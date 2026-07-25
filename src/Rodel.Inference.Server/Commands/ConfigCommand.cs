@@ -19,11 +19,14 @@ internal static class ConfigCommand
 
         Console.WriteLine();
         Console.WriteLine("  Precedence");
-        Console.WriteLine("    --models-dir / --runtimes-dir");
-        Console.WriteLine("    RODEL_INFERENCE_MODELS / RODEL_INFERENCE_RUNTIMES");
-        Console.WriteLine("    RODEL_INFERENCE_HOME");
-        Console.WriteLine("    config.json");
-        Console.WriteLine("    default");
+        Console.WriteLine("    1  --models-dir / --runtimes-dir");
+        Console.WriteLine("    2  RODEL_INFERENCE_MODELS / RODEL_INFERENCE_RUNTIMES");
+        Console.WriteLine("    3  RODEL_INFERENCE_HOME");
+        Console.WriteLine("    4  config.json");
+        Console.WriteLine("    5  default");
+        Console.WriteLine();
+        Console.WriteLine("    Mechanism decides between layers, specificity within one. Each path");
+        Console.WriteLine("    resolves on its own, so the two can come from different sources.");
 
         var problems = ReportProblems(context.Paths);
 

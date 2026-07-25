@@ -60,15 +60,25 @@ runtimes\llama\b10107-…    the llama.cpp payload
 ```
 
 Both locations are configurable and resolve independently, since models are cold data that belong on
-a large disk while payloads are read on every launch. Precedence, highest first:
+a large disk while payloads are read on every launch.
 
-| Source | Example |
-|---|---|
-| Command line | `rin run --models-dir D:\ai\models …` |
-| Environment | `RODEL_INFERENCE_MODELS`, `RODEL_INFERENCE_RUNTIMES` |
-| Environment (both) | `RODEL_INFERENCE_HOME` |
-| Config file | `rin config set --models-dir D:\ai\models` |
-| Default | `%LOCALAPPDATA%\Rodel.Inference` |
+Precedence follows two rules: **mechanism between layers**, and **specificity within a layer**.
+
+| # | Source | Example |
+|---|---|---|
+| 1 | Command line | `rin run --models-dir D:\ai\models …` |
+| 2 | Environment, specific | `RODEL_INFERENCE_MODELS`, `RODEL_INFERENCE_RUNTIMES` |
+| 3 | Environment, general | `RODEL_INFERENCE_HOME` |
+| 4 | Config file | `rin config set --models-dir D:\ai\models` |
+| 5 | Default | `%LOCALAPPDATA%\Rodel.Inference` |
+
+An environment variable beats the config file deliberately: the point of `RODEL_INFERENCE_HOME` is
+"for this shell or container, put everything here", and a persisted file silently winning would
+defeat it. Within the environment layer, naming one path is more deliberate than moving everything,
+so `RODEL_INFERENCE_MODELS` beats `RODEL_INFERENCE_HOME`.
+
+Each path resolves on its own, so a config file that sets only `runtimesPath` leaves the models path
+free to follow an environment variable.
 
 `rin config` prints the effective paths **and which source decided each one**, and flags a directory
 that cannot be written to or a path likely to break the native worker.
