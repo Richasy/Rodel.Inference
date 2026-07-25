@@ -7,7 +7,7 @@ internal static class ListCommand
 {
     public static async Task<int> ExecuteAsync(CancellationToken cancellationToken)
     {
-        using var context = new CommandContext();
+        using var context = await CommandContext.CreateAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
 
         var references = context.Store.List();
         if (references.Count == 0)
@@ -49,7 +49,7 @@ internal static class RemoveCommand
             return 2;
         }
 
-        using var context = new CommandContext();
+        using var context = await CommandContext.CreateAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
 
         var removed = await context.Store.RemoveAsync(reference, cancellationToken).ConfigureAwait(false);
         if (removed.Count == 0)
@@ -74,7 +74,7 @@ internal static class DoctorCommand
 {
     public static async Task<int> ExecuteAsync(CancellationToken cancellationToken)
     {
-        using var context = new CommandContext();
+        using var context = await CommandContext.CreateAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
 
         Console.WriteLine();
         Console.WriteLine("  Machine");
@@ -83,7 +83,8 @@ internal static class DoctorCommand
             + $"{System.Runtime.InteropServices.RuntimeInformation.OSDescription}");
 
         Console.WriteLine("  Store");
-        Console.WriteLine($"    {context.RootPath}");
+        Console.WriteLine($"    models    {context.Paths.Models}");
+        Console.WriteLine($"    runtimes  {context.Paths.Runtimes}");
         Console.WriteLine($"    {context.Store.List().Count} model(s), "
             + $"{context.Store.Blobs.List().Count} blob(s)");
 

@@ -1,0 +1,221 @@
+using Rodel.Inference.Core;
+
+namespace Rodel.Inference.Tests;
+
+/// <summary>
+/// Path resolution is tested against the failure modes reported upstream, since those are the ones
+/// real users hit rather than the ones that seem likely from the code.
+/// </summary>
+[TestClass]
+public sealed class StorePathsTests
+{
+    private string _root = null!;
+
+    [TestInitialize]
+    public void Initialize() =>
+        _root = Path.Combine(Path.GetTempPath(), "rodel-inference-path-tests", Guid.NewGuid().ToString("N"));
+
+    [TestCleanup]
+    public void Cleanup()
+    {
+        if (Directory.Exists(_root))
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+    }
+
+    private static Func<string, string?> Env(params (string Key, string Value)[] entries)
+    {
+        var map = entries.ToDictionary(e => e.Key, e => e.Value, StringComparer.Ordinal);
+        return key => map.GetValueOrDefault(key);
+    }
+
+    [TestMethod]
+    public void DefaultsToLocalApplicationData()
+    {
+        var paths = StorePaths.Resolve(environment: Env());
+
+        Assert.AreEqual(PathOrigin.Default, paths.Models.Origin);
+        StringAssert.Contains(paths.Models.Path, "Rodel.Inference");
+    }
+
+    [TestMethod]
+    public void CommandLineBeatsEverythingElse()
+    {
+        var paths = StorePaths.Resolve(
+            modelsOverride: Path.Combine(_root, "cli"),
+            configuration: new StoreConfiguration { ModelsPath = Path.Combine(_root, "config") },
+            environment: Env(("RODEL_INFERENCE_MODELS", Path.Combine(_root, "env"))));
+
+        Assert.AreEqual(PathOrigin.CommandLine, paths.Models.Origin);
+        StringAssert.EndsWith(paths.Models.Path, "cli");
+    }
+
+    [TestMethod]
+    public void EnvironmentBeatsTheConfigFile()
+    {
+        var paths = StorePaths.Resolve(
+            configuration: new StoreConfiguration { ModelsPath = Path.Combine(_root, "config") },
+            environment: Env(("RODEL_INFERENCE_MODELS", Path.Combine(_root, "env"))));
+
+        Assert.AreEqual(PathOrigin.Environment, paths.Models.Origin);
+        StringAssert.EndsWith(paths.Models.Path, "env");
+    }
+
+    [TestMethod]
+    public void TheConfigFileBeatsTheDefault()
+    {
+        // The config file is what survives a service context, where the daemon runs as another
+        // account and never sees the environment the user exported into — ollama #1560, #9877 and
+        // llama.cpp #20952 are all this failure.
+        var paths = StorePaths.Resolve(
+            configuration: new StoreConfiguration { ModelsPath = Path.Combine(_root, "config") },
+            environment: Env());
+
+        Assert.AreEqual(PathOrigin.ConfigurationFile, paths.Models.Origin);
+        StringAssert.EndsWith(paths.Models.Path, "config");
+    }
+
+    [TestMethod]
+    public void HomeMovesBothPathsTogether()
+    {
+        var paths = StorePaths.Resolve(environment: Env(("RODEL_INFERENCE_HOME", _root)));
+
+        StringAssert.StartsWith(paths.Models.Path, _root);
+        StringAssert.StartsWith(paths.Runtimes.Path, _root);
+        Assert.AreEqual(PathOrigin.Environment, paths.Models.Origin);
+    }
+
+    [TestMethod]
+    public void ModelsAndRuntimesResolveIndependently()
+    {
+        // They have opposite characteristics: models are tens of gigabytes of cold data that belong
+        // on a large disk, payloads are tens of megabytes read on every launch.
+        var paths = StorePaths.Resolve(
+            environment: Env(
+                ("RODEL_INFERENCE_MODELS", Path.Combine(_root, "big-disk")),
+                ("RODEL_INFERENCE_RUNTIMES", Path.Combine(_root, "fast-disk"))));
+
+        StringAssert.EndsWith(paths.Models.Path, "big-disk");
+        StringAssert.EndsWith(paths.Runtimes.Path, "fast-disk");
+    }
+
+    [TestMethod]
+    public void EverySettingReportsWhereItCameFrom()
+    {
+        // ollama #14347 is titled "How is one supposed to change models directory now?" — a user
+        // who did everything right with no way to see why it had no effect.
+        var paths = StorePaths.Resolve(environment: Env(("RODEL_INFERENCE_MODELS", Path.Combine(_root, "m"))));
+
+        StringAssert.Contains(paths.Models.ToString(), "RODEL_INFERENCE_MODELS");
+        Assert.AreEqual("RODEL_INFERENCE_MODELS", paths.Models.Source);
+    }
+
+    [TestMethod]
+    public void ADefaultPathDoesNotClaimASource()
+    {
+        Assert.IsFalse(StorePaths.Resolve(environment: Env()).Models.ToString().Contains("from", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public void RelativePathsBecomeAbsolute()
+    {
+        // A relative path resolved lazily would mean the store moves with the working directory.
+        var paths = StorePaths.Resolve(modelsOverride: "models", environment: Env());
+
+        Assert.IsTrue(Path.IsPathFullyQualified(paths.Models.Path));
+    }
+
+    [TestMethod]
+    public void BlankValuesAreIgnoredRatherThanUsed()
+    {
+        var paths = StorePaths.Resolve(
+            modelsOverride: "   ",
+            environment: Env(("RODEL_INFERENCE_MODELS", string.Empty)));
+
+        Assert.AreEqual(PathOrigin.Default, paths.Models.Origin);
+    }
+
+    [TestMethod]
+    public void CheckWritable_AcceptsAUsableDirectory()
+    {
+        Assert.IsNull(StorePaths.CheckWritable(Path.Combine(_root, "usable")));
+    }
+
+    [TestMethod]
+    public void CheckWritable_CreatesTheDirectoryItChecks()
+    {
+        var path = Path.Combine(_root, "created");
+
+        StorePaths.CheckWritable(path);
+
+        Assert.IsTrue(Directory.Exists(path));
+    }
+
+    [TestMethod]
+    public void CheckWritable_RejectsAPathBlockedByAFile()
+    {
+        // The service-context case: the path exists but cannot be used. ollama #2147 shows this
+        // crash-looping a daemon, restart counter at 151.
+        Directory.CreateDirectory(_root);
+        var blocker = Path.Combine(_root, "blocker");
+        File.WriteAllText(blocker, "not a directory");
+
+        Assert.IsNotNull(StorePaths.CheckWritable(blocker));
+    }
+
+    [TestMethod]
+    public void CheckNativeSafety_AcceptsAnAsciiPath()
+    {
+        Assert.IsNull(StorePaths.CheckNativeSafety(@"D:\ai\models"));
+    }
+
+    [TestMethod]
+    [DataRow(@"D:\模型\models")]
+    [DataRow(@"C:\Users\Müller\models")]
+    [DataRow(@"D:\モデル")]
+    public void CheckNativeSafety_FlagsNonAsciiPaths(string path)
+    {
+        // ollama #5329: multimodal models fail to load when the path contains unicode characters on
+        // Windows. Flagged rather than rejected — the failure is real but not certain.
+        var risk = StorePaths.CheckNativeSafety(path);
+
+        Assert.IsNotNull(risk);
+        StringAssert.Contains(risk, "non-ASCII");
+    }
+
+    [TestMethod]
+    public async Task ConfigurationRoundTrips()
+    {
+        var path = Path.Combine(_root, "config.json");
+        var configuration = new StoreConfiguration
+        {
+            ModelsPath = @"D:\ai\models",
+            RuntimesPath = @"C:\fast\runtimes",
+        };
+
+        await StorePaths.SaveConfigurationAsync(configuration, path);
+        var read = await StorePaths.LoadConfigurationAsync(path);
+
+        Assert.IsNotNull(read);
+        Assert.AreEqual(@"D:\ai\models", read.ModelsPath);
+        Assert.AreEqual(@"C:\fast\runtimes", read.RuntimesPath);
+    }
+
+    [TestMethod]
+    public async Task LoadConfiguration_ReturnsNullForAnAbsentFile()
+    {
+        Assert.IsNull(await StorePaths.LoadConfigurationAsync(Path.Combine(_root, "missing.json")));
+    }
+
+    [TestMethod]
+    public async Task LoadConfiguration_FallsBackRatherThanThrowingOnMalformedJson()
+    {
+        // Refusing to start because of a stray comma is a worse outcome than using defaults.
+        Directory.CreateDirectory(_root);
+        var path = Path.Combine(_root, "broken.json");
+        await File.WriteAllTextAsync(path, "{ this is not json");
+
+        Assert.IsNull(await StorePaths.LoadConfigurationAsync(path));
+    }
+}
