@@ -1,0 +1,116 @@
+---
+title: Memory and fit
+description: What loading a model costs, how that is predicted without loading it, and what to do when it does not fit.
+---
+
+A model's file size is not what it occupies. Loading `Qwen3-0.6B-Q4_0` — 409 MB on disk — at its
+full trained context needs **4.8 GB**, because the attention cache dwarfs the weights.
+
+`rin fit` prices a load without performing it:
+
+```
+> rin fit hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+
+  Model
+    hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 · qwen3 · Q4_0 · 409 MB
+    28 layers · trained context 40960 · chat, completion, tools, structuredoutput, reasoning
+  Hardware
+    CUDA0 · NVIDIA GeForce RTX 4090 · 22.5 GB free of 24.0 GB
+  Plan
+    ctx 40960 · parallel 1 · KV f16
+    weights 409 MB + KV 4.4 GB + compute 30 MB = 4.8 GB
+    28/28 layers on device · fits
+```
+
+Nothing is loaded to produce this. Only the GGUF header is read — a few kilobytes of a file that may
+be tens of gigabytes — and the device list comes from the backend that would do the allocating.
+
+## The three costs
+
+| Part | Scales with | Notes |
+|---|---|---|
+| **weights** | the artifact | Fixed by the model and its quantization. |
+| **KV cache** | context length | Usually the largest term, and the one people do not expect. |
+| **compute buffers** | batch size | Transient activations; small, but they are why a model that loads can still fail on its first long prompt. |
+
+The KV cache is `layers x kv_heads x (key_width + value_width) x context x bytes_per_element`. For
+this model that is 28 x 8 x 256 = 114688 bytes per token, so 40960 tokens cost 4480 MiB. Loading it
+for real reports exactly that:
+
+```
+llama_kv_cache: size = 4480.00 MiB ( 40960 cells,  28 layers,  1/1 seqs), K (f16): 2240.00 MiB, V (f16): 2240.00 MiB
+```
+
+## When it does not fit
+
+Rather than failing with an out-of-memory message, the options that would work are priced too:
+
+```
+> rin fit hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --ctx 262144
+
+  Plan
+    ctx 262144 · parallel 1 · KV f16
+    weights 409 MB + KV 28.0 GB + compute 30 MB = 28.4 GB
+    x 21/28 layers fit on device, 7.1 GB would spill to host memory
+  What you can do
+    --ctx 65536               7.4 GB  remembers 65536 tokens instead of 262144
+    --kv-cache q8_0          15.3 GB  halves the attention cache, slight quality loss
+    --gpu-layers 21          21.3 GB  runs 7 of 28 layers on the CPU, much slower
+```
+
+They are ordered least disruptive first, and each is a command you can run. A shorter context costs
+nothing but history. A quantized cache costs a little accuracy. Partial offload costs throughput,
+which is why it is last: spilling even a tenth of a model to the CPU can cost most of your
+generation speed.
+
+Only changes that genuinely fit are listed. If nothing single-handedly helps, the tool says so
+rather than suggesting something that will fail too.
+
+<Callout title="Context length is the total, not per conversation">
+`--ctx` is the whole cache, matching `llama-server --ctx-size`. With `--parallel 8` the engine
+divides that one allocation among eight slots, giving each 1/8 of the tokens — it does not allocate
+eight caches. This is why reducing concurrency is never offered as a way to save memory: it buys
+per-conversation context, not free VRAM.
+</Callout>
+
+## Why the estimate is not padded
+
+It would be easy to add a safety margin so a prediction never falls short. That is the wrong trade,
+and upstream has measured the cost: an estimator that over-reported a model by 1.2 GiB pushed it
+just past a 24 GB card, spilled a tenth of it to the CPU, and took generation from
+[33.8 to 4.7 tokens per second](https://github.com/ollama/ollama/issues/17099) — a sevenfold loss
+caused entirely by caution. The same project
+[filed the mirror-image bug against itself](https://github.com/ollama/ollama/issues/9987) when its
+estimates stopped tracking a memory optimization.
+
+So the numbers here are the arithmetic and nothing else. Headroom, when the scheduler wants it, is
+requested explicitly and shown.
+
+## Checking your hardware
+
+`rin doctor` reports what the backend can see, including how much memory is actually free right now:
+
+```
+  Backend
+    accelerators Cuda, Vulkan
+    candidates   win-cuda-13.3-x64, win-vulkan-x64, win-cpu-x64
+    llama.cpp b10107
+    installed at C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama\b10107-win-cuda-13.3-x64
+  Devices
+    CUDA0      NVIDIA GeForce RTX 4090 · 22.5 GB free of 24.0 GB
+```
+
+Free memory is re-read every time, never cached. Another application can take VRAM between two
+loads, and a stale reading describes a machine that no longer exists.
+
+<Callout type="warn" title="Integrated GPUs are reported, not excluded">
+A device that shares memory with the CPU is marked `integrated`. It still counts towards the budget:
+on Apple Silicon and on AMD APUs that shared memory is the fast path, and excluding it would make
+those machines look as though they had no GPU at all.
+</Callout>
+
+## Split models
+
+A model published in shards is inspected through its **first** shard, and its size is the sum of all
+of them. Pointing at a later shard is refused with an explanation, because only the first carries the
+metadata — parsing another fails deep inside the header in a way that looks like file corruption.

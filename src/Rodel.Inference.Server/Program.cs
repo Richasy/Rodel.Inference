@@ -22,6 +22,7 @@ internal static class Program
         var root = new RootCommand($"{ProductName} — local model inference service and CLI.");
 
         root.Subcommands.Add(BuildRunCommand(cancellation.Token));
+        root.Subcommands.Add(BuildFitCommand(cancellation.Token));
         root.Subcommands.Add(BuildListCommand(cancellation.Token));
         root.Subcommands.Add(BuildRemoveCommand(cancellation.Token));
         root.Subcommands.Add(BuildDoctorCommand(cancellation.Token));
@@ -79,6 +80,46 @@ internal static class Program
             result.GetValue(context),
             result.GetValue(gpuLayers),
             result.GetValue(prompt),
+            result.GetValue(modelsDirectory),
+            cancellationToken));
+
+        return command;
+    }
+
+    private static Command BuildFitCommand(CancellationToken cancellationToken)
+    {
+        var model = new Argument<string>("model")
+        {
+            Description = "A stored model reference.",
+        };
+
+        var context = new Option<int?>("--ctx")
+        {
+            Description = "Context length to price. Omit to use the model's trained length.",
+        };
+
+        var parallel = new Option<int?>("--parallel")
+        {
+            Description = "Concurrent sequences to price. Each one holds its own KV cache.",
+        };
+
+        var modelsDirectory = new Option<string?>("--models-dir")
+        {
+            Description = "Where models are stored, overriding the environment and config file.",
+        };
+
+        var command = new Command("fit", "Predict what loading a model costs, without loading it.")
+        {
+            model,
+            context,
+            parallel,
+            modelsDirectory,
+        };
+
+        command.SetAction((result, _) => FitCommand.ExecuteAsync(
+            result.GetValue(model)!,
+            result.GetValue(context),
+            result.GetValue(parallel),
             result.GetValue(modelsDirectory),
             cancellationToken));
 

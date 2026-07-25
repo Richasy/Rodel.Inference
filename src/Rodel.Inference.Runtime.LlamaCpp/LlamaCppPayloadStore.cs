@@ -109,6 +109,83 @@ public sealed class LlamaCppPayloadStore
     }
 
     /// <summary>
+    /// Finds the best installed payload, at any build when none is pinned.
+    /// </summary>
+    /// <param name="candidates">Candidate payloads, best first.</param>
+    /// <param name="build">Upstream build tag, or null to accept whichever build is installed.</param>
+    /// <returns>The best installed payload, or null when none is.</returns>
+    /// <remarks>
+    /// Hardware probing has to work before anything has been downloaded and without reaching the
+    /// network to learn what the newest build is called, so an unpinned probe accepts a payload that
+    /// is already on disk. Preference order still comes first: an installed CUDA payload beats an
+    /// installed CPU one even if the CPU one is newer.
+    /// </remarks>
+    public LlamaCppPayload? FindBestInstalled(IEnumerable<LlamaCppPayloadId> candidates, string? build)
+    {
+        ArgumentNullException.ThrowIfNull(candidates);
+
+        if (build is not null)
+        {
+            return FindBest(candidates, build);
+        }
+
+        if (!Directory.Exists(_rootPath))
+        {
+            return null;
+        }
+
+        // Ordered by build number, not by name. Upstream tags are `b` plus a decimal, so a string
+        // comparison puts b9999 above b10000 and would keep selecting a stale payload forever.
+        var installed = Directory.EnumerateDirectories(_rootPath)
+            .Select(path => Path.GetFileName(path) ?? string.Empty)
+            .Select(name => (Name: name, Build: ParseBuildNumber(name)))
+            .Where(entry => entry.Build > 0)
+            .OrderByDescending(entry => entry.Build)
+            .ToList();
+
+        foreach (var candidate in candidates)
+        {
+            var suffix = "-" + candidate.ToString();
+            foreach (var (name, _) in installed)
+            {
+                if (name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
+                    && Find(candidate, name[..^suffix.Length]) is { } payload)
+                {
+                    return payload;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Reads the build number out of an install directory name such as <c>b10107-win-cpu-x64</c>.
+    /// </summary>
+    /// <param name="directoryName">The directory name.</param>
+    /// <returns>The build number, or zero when the name is not an install directory.</returns>
+    private static long ParseBuildNumber(string directoryName)
+    {
+        if (directoryName.Length < 2 || directoryName[0] is not ('b' or 'B'))
+        {
+            return 0;
+        }
+
+        var end = 1;
+        while (end < directoryName.Length && char.IsAsciiDigit(directoryName[end]))
+        {
+            end++;
+        }
+
+        return end > 1 && long.TryParse(
+            directoryName.AsSpan(1, end - 1),
+            System.Globalization.CultureInfo.InvariantCulture,
+            out var number)
+            ? number
+            : 0;
+    }
+
+    /// <summary>
     /// Reads the newest upstream build tag.
     /// </summary>
     /// <param name="cancellationToken">Cancels the request.</param>

@@ -24,6 +24,24 @@ rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--models-dir <
 
 会话中输入 `/exit` 或 `/quit` 结束。`Ctrl+C` 取消生成并回收 worker。
 
+## `rin fit`
+
+在不加载的前提下预测加载一个已存储模型的开销；装不下时列出哪些方案可行。
+详见[显存与适配](/docs/guide/memory)。
+
+```powershell
+rin fit <model> [--ctx <n>] [--parallel <n>] [--models-dir <path>]
+```
+
+| 选项 | 含义 |
+|---|---|
+| `<model>` | 已在存储中的模型引用。 |
+| `--ctx` | 要评估的上下文长度。省略则使用模型的训练上下文长度。 |
+| `--parallel` | 要评估的并发序列数。 |
+| `--models-dir` | 为本次命令覆盖模型目录。 |
+
+装得下时退出码为 `0`，装不下为 `1`，因此可以直接用于脚本判断。
+
 ## `rin list`
 
 列出已存储的模型。别名 `rin ls`。
@@ -58,7 +76,7 @@ rin config set --home <path>
 
 ## `rin doctor`
 
-报告机器、存储、注册表可达性与后端状态。
+报告机器、存储、注册表可达性、后端状态，以及后端能看到的设备与它们当前的空闲显存。
 
 ## `rin serve`
 

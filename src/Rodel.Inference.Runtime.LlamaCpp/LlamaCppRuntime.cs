@@ -22,55 +22,105 @@ public sealed class LlamaCppRuntimeOptions
 /// </summary>
 public sealed class LlamaCppRuntime : IInferenceRuntime
 {
+    /// <summary>How long a device probe may take before it is abandoned.</summary>
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(15);
+
     private readonly LlamaCppPayloadStore _payloads;
     private readonly LlamaCppRuntimeOptions _options;
     private readonly Func<HttpClient> _clientFactory;
+    private readonly Func<IReadOnlyCollection<AcceleratorKind>> _accelerators;
 
     /// <summary>Creates the runtime.</summary>
     /// <param name="payloads">Where payloads are installed.</param>
     /// <param name="options">Backend settings.</param>
     /// <param name="clientFactory">Creates clients for talking to workers.</param>
+    /// <param name="accelerators">
+    /// Detects accelerator families. Injectable so payload selection can be tested for hardware
+    /// nobody running the tests owns.
+    /// </param>
     public LlamaCppRuntime(
         LlamaCppPayloadStore payloads,
         LlamaCppRuntimeOptions options,
-        Func<HttpClient>? clientFactory = null)
+        Func<HttpClient>? clientFactory = null,
+        Func<IReadOnlyCollection<AcceleratorKind>>? accelerators = null)
     {
         ArgumentNullException.ThrowIfNull(payloads);
         ArgumentNullException.ThrowIfNull(options);
         _payloads = payloads;
         _options = options;
         _clientFactory = clientFactory ?? (() => new HttpClient());
+        _accelerators = accelerators ?? AcceleratorProbe.Detect;
     }
 
     /// <inheritdoc />
     public string Id => "llama.cpp";
 
     /// <inheritdoc />
-    public ValueTask<HardwareProfile?> ProbeHardwareAsync(CancellationToken cancellationToken = default)
+    /// <remarks>
+    /// Free memory is read on every call rather than cached. Another process can take VRAM between
+    /// two loads, which is the failure in ollama
+    /// <see href="https://github.com/ollama/ollama/issues/3765">#3765</see>: a reading kept from an
+    /// earlier probe describes a machine that no longer exists.
+    /// </remarks>
+    public async ValueTask<HardwareProfile?> ProbeHardwareAsync(CancellationToken cancellationToken = default)
     {
-        // Device enumeration lands with the scheduler, which is the only component that needs it.
-        // Until then the CPU profile is reported honestly rather than guessed at.
-        var profile = new HardwareProfile(
-            [],
-            0,
-            0,
-            LlamaCppPayloadId.Cpu(OperatingSystem.IsWindows() ? "win" : "ubuntu", "x64").ToString());
+        var accelerators = _accelerators();
+        var candidates = LlamaCppPayloadResolver.Resolve(
+            accelerators,
+            architecture: AcceleratorProbe.ProcessArchitecture);
 
-        return ValueTask.FromResult<HardwareProfile?>(profile);
+        var payload = _payloads.FindBestInstalled(candidates, _options.Build);
+        var (totalMemory, freeMemory) = ReadSystemMemory();
+
+        // Without an installed payload there is nothing to ask. Reporting the CPU profile is honest:
+        // it is what this machine can serve until a backend is fetched.
+        if (payload is null)
+        {
+            return new HardwareProfile([], totalMemory, freeMemory, candidates[^1].ToString());
+        }
+
+        var devices = await ListDevicesAsync(payload, cancellationToken).ConfigureAwait(false);
+        return new HardwareProfile(devices, totalMemory, freeMemory, payload.Id.ToString());
+    }
+
+    /// <summary>
+    /// Reads host memory, which bounds what a partial offload can spill.
+    /// </summary>
+    /// <remarks>
+    /// The runtime's own view is used rather than a platform API, so this stays portable and
+    /// allocation-free. It reflects any container or job-object limit the process is under, which is
+    /// the number that actually applies.
+    /// </remarks>
+    private static (ulong Total, ulong Free) ReadSystemMemory()
+    {
+        var info = GC.GetGCMemoryInfo();
+        if (info.TotalAvailableMemoryBytes <= 0)
+        {
+            return (0, 0);
+        }
+
+        var total = (ulong)info.TotalAvailableMemoryBytes;
+        var load = info.MemoryLoadBytes > 0 ? (ulong)info.MemoryLoadBytes : 0;
+        return (total, total > load ? total - load : 0);
     }
 
     /// <inheritdoc />
     public ValueTask<ModelInfo> InspectModelAsync(
         string modelPath,
-        CancellationToken cancellationToken = default) =>
-        throw new NotImplementedException("GGUF metadata parsing lands with the scheduler.");
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(modelPath);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        return ValueTask.FromResult(GgufModelInspector.Inspect(modelPath));
+    }
 
     /// <inheritdoc />
     public MemoryEstimate EstimateMemory(
         ModelInfo model,
         ModelLoadOptions options,
         HardwareProfile hardware) =>
-        throw new NotImplementedException("Memory estimation lands with the scheduler.");
+        LlamaCppMemoryEstimator.Estimate(model, options, hardware);
 
     /// <inheritdoc />
     public async ValueTask<IInferenceWorker> StartWorkerAsync(
@@ -86,9 +136,12 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         var build = _options.Build
             ?? await _payloads.GetLatestBuildAsync(cancellationToken).ConfigureAwait(false);
 
-        var candidates = LlamaCppPayloadResolver.Resolve([]);
+        var candidates = LlamaCppPayloadResolver.Resolve(
+            _accelerators(),
+            architecture: AcceleratorProbe.ProcessArchitecture);
+
         var payload = _payloads.FindBest(candidates, build)
-            ?? await _payloads.InstallAsync(candidates[^1], build, null, cancellationToken).ConfigureAwait(false);
+            ?? await _payloads.InstallAsync(candidates[0], build, null, cancellationToken).ConfigureAwait(false);
 
         var port = ReservePort();
 
@@ -160,6 +213,77 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         }
 
         return new LlamaServerWorker(model, options, process, http, http.BaseAddress, job);
+    }
+
+    /// <summary>
+    /// Asks an installed payload which devices it can see.
+    /// </summary>
+    /// <remarks>
+    /// The probe is a short-lived child process that prints and exits, so it is subject to the same
+    /// process isolation as a worker: a backend that faults while enumerating takes down the probe,
+    /// not the control plane. Both streams are captured because backends write their banners to
+    /// stderr and the list to stdout.
+    /// </remarks>
+    private static async Task<IReadOnlyList<DeviceInfo>> ListDevicesAsync(
+        LlamaCppPayload payload,
+        CancellationToken cancellationToken)
+    {
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = payload.ServerPath,
+            WorkingDirectory = payload.Directory,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+
+        foreach (var argument in LlamaServerDeviceList.ProbeArguments)
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
+
+        using var process = Process.Start(startInfo);
+        if (process is null)
+        {
+            return [];
+        }
+
+        using var job = ProcessJob.Create();
+        job?.Assign(process.Handle);
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(ProbeTimeout);
+
+        var stdout = process.StandardOutput.ReadToEndAsync(timeout.Token);
+        var stderr = process.StandardError.ReadToEndAsync(timeout.Token);
+
+        try
+        {
+            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+            return LlamaServerDeviceList.Parse(
+                await stdout.ConfigureAwait(false) + await stderr.ConfigureAwait(false));
+        }
+        catch (OperationCanceledException)
+        {
+            // A probe that hangs is reported as "no devices" rather than stalling every caller
+            // behind it. A driver that wedges on enumeration is a real failure mode, and it must not
+            // become the control plane's failure mode.
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                // Already gone.
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            return [];
+        }
     }
 
     /// <summary>

@@ -100,13 +100,20 @@ internal static class DoctorCommand
         }
 
         Console.WriteLine("  Backend");
+        var accelerators = Runtime.LlamaCpp.AcceleratorProbe.Detect();
+        var candidates = Runtime.LlamaCpp.LlamaCppPayloadResolver.Resolve(
+            accelerators,
+            architecture: Runtime.LlamaCpp.AcceleratorProbe.ProcessArchitecture);
+
+        Console.WriteLine($"    accelerators {(accelerators.Count == 0 ? "none detected" : string.Join(", ", accelerators))}");
+        Console.WriteLine($"    candidates   {string.Join(", ", candidates)}");
+
         try
         {
             var build = await context.Payloads.GetLatestBuildAsync(cancellationToken).ConfigureAwait(false);
-            var candidates = Runtime.LlamaCpp.LlamaCppPayloadResolver.Resolve([]);
             var installed = context.Payloads.FindBest(candidates, build);
 
-            Console.WriteLine($"    llama.cpp {build} · candidates {string.Join(", ", candidates)}");
+            Console.WriteLine($"    llama.cpp {build}");
             Console.WriteLine(installed is null
                 ? "    not installed yet; it is fetched on first run"
                 : $"    installed at {installed.Directory}");
@@ -114,6 +121,29 @@ internal static class DoctorCommand
         catch (HttpRequestException)
         {
             Console.WriteLine("    release feed unreachable; a previously installed backend still works");
+        }
+
+        // Devices come from the installed payload rather than from a vendor library, so the free
+        // figures are the ones the loader itself will see.
+        Console.WriteLine("  Devices");
+        var runtime = new Runtime.LlamaCpp.LlamaCppRuntime(
+            context.Payloads,
+            new Runtime.LlamaCpp.LlamaCppRuntimeOptions { PayloadRootPath = context.Paths.Runtimes.Path });
+
+        var hardware = await runtime.ProbeHardwareAsync(cancellationToken).ConfigureAwait(false);
+        if (hardware is null || hardware.Devices.Count == 0)
+        {
+            Console.WriteLine("    none visible; install a backend and re-run to enumerate");
+        }
+        else
+        {
+            foreach (var device in hardware.Devices)
+            {
+                Console.WriteLine($"    {device.Id,-10} {device.Name} · "
+                    + $"{ConsoleReporter.Format((long)device.FreeMemoryBytes)} free of "
+                    + $"{ConsoleReporter.Format((long)device.TotalMemoryBytes)}"
+                    + (device.IsIntegrated ? " · integrated" : string.Empty));
+            }
         }
 
         Console.WriteLine();
