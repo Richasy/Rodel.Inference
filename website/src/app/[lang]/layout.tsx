@@ -1,6 +1,7 @@
-import { RootProvider } from 'fumadocs-ui/provider/next';
+import '../global.css';
 import { defineI18nUI } from 'fumadocs-ui/i18n';
 import { Inter } from 'next/font/google';
+import { I18nShell } from '@/components/i18n-shell';
 import { i18n } from '@/lib/i18n';
 
 const inter = Inter({
@@ -8,7 +9,7 @@ const inter = Inter({
 });
 
 // The translation table is the second argument itself; fumadocs 16 removed the `translations`
-// wrapper the older examples show.
+// wrapper that older examples show.
 const { provider } = defineI18nUI(i18n, {
   en: {
     displayName: 'English',
@@ -28,13 +29,18 @@ const { provider } = defineI18nUI(i18n, {
   },
 });
 
+/**
+ * This is the root layout, despite sitting under a dynamic segment, and there must be no
+ * `app/layout.tsx` above it. The official fumadocs i18n setup has none: an extra pass-through
+ * layer would leave `<html>` and `<body>` rendering inside a non-root layout for no benefit.
+ */
 export default async function Layout({ params, children }: LayoutProps<'/[lang]'>) {
   const { lang } = await params;
 
   return (
     <html lang={lang} className={inter.className} suppressHydrationWarning>
       <body className="flex flex-col min-h-screen">
-        <RootProvider i18n={provider(lang)}>{children}</RootProvider>
+        <I18nShell i18nProps={provider(lang)}>{children}</I18nShell>
       </body>
     </html>
   );
