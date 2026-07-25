@@ -153,6 +153,10 @@ llama-b10107-bin-win-cpu-arm64.zip        11.5 MB
 - [ADR 0002 — Model knowledge is fetched, not baked](docs/decisions/0002-model-knowledge.md)：
   二进制只放算法不放事实、结构化反噪声过滤、只报事实与适配度不做品味排名、
   可刷新索引、HF + ModelScope 双源、`rin` 命名
+- [ADR 0003 — Fit is predicted here, enforced upstream](docs/decisions/0003-model-fit.md)：
+  快速纯函数预测 vs 上游 `--fit` 权威执行、不加隐藏安全余量、GGUF 解析归后端而 planner 归 Core、
+  用 worker 自报数据对账、通过 `--list-devices` 枚举设备、按每设备而非聚合预算、
+  `--ctx-size` 是总量且并发不是省显存手段
 
 产品规划见 [`docs/roadmap.md`](docs/roadmap.md)（能力分层、体验主张、M1–M6 里程碑）。
 

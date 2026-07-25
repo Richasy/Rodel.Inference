@@ -1,4 +1,4 @@
-# ADR NNNN — Fit is predicted here, enforced upstream
+# ADR 0003 — Fit is predicted here, enforced upstream
 
 - **Status:** Accepted
 - **Date:** 2026-07-26
