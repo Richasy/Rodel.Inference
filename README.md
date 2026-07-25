@@ -47,6 +47,32 @@ The gap this fills is a **reliable local-model operating layer for .NET**:
 Each project's role and the rule for where a new file goes are in
 [`docs/source-tree.md`](docs/source-tree.md).
 
+## Storage
+
+Models and llama.cpp payloads default to `%LOCALAPPDATA%\Rodel.Inference` — local application data
+rather than the roaming profile, because these are caches measured in gigabytes.
+
+```
+models\blobs\sha256-…      weights, content-addressed
+models\manifests\hf\…      names, pointing at digests
+models\partial\            unverified downloads, resumable
+runtimes\llama\b10107-…    the llama.cpp payload
+```
+
+Both locations are configurable and resolve independently, since models are cold data that belong on
+a large disk while payloads are read on every launch. Precedence, highest first:
+
+| Source | Example |
+|---|---|
+| Command line | `rin run --models-dir D:\ai\models …` |
+| Environment | `RODEL_INFERENCE_MODELS`, `RODEL_INFERENCE_RUNTIMES` |
+| Environment (both) | `RODEL_INFERENCE_HOME` |
+| Config file | `rin config set --models-dir D:\ai\models` |
+| Default | `%LOCALAPPDATA%\Rodel.Inference` |
+
+`rin config` prints the effective paths **and which source decided each one**, and flags a directory
+that cannot be written to or a path likely to break the native worker.
+
 ## Building
 
 ```powershell

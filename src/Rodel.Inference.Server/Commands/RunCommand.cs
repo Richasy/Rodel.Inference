@@ -18,6 +18,7 @@ internal static class RunCommand
         int? contextLength,
         int? gpuLayers,
         string? prompt,
+        string? modelsDirectory,
         CancellationToken cancellationToken)
     {
         var reporter = new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
@@ -30,7 +31,24 @@ internal static class RunCommand
             return 2;
         }
 
-        using var context = new CommandContext();
+        using var context = await CommandContext
+            .CreateAsync(modelsDirectory, cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+
+        // A path the account cannot write to is reported before anything is fetched. Discovering it
+        // after a multi-gigabyte download, or as a crash loop, is the failure ollama #2147 records.
+        if (StorePaths.CheckWritable(context.Paths.Models.Path) is { } problem)
+        {
+            reporter.Failure($"models directory is not usable: {problem}");
+            reporter.Detail(context.Paths.Models.ToString());
+            reporter.Detail("change it with: rin config set --models-dir <path>");
+            return 1;
+        }
+
+        if (StorePaths.CheckNativeSafety(context.Paths.Models.Path) is { } risk)
+        {
+            reporter.Warning($"models path {risk}");
+        }
 
         Console.WriteLine();
 

@@ -1,0 +1,329 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Rodel.Inference.Core;
+
+/// <summary>Where a resolved path came from.</summary>
+public enum PathOrigin
+{
+    /// <summary>Nothing configured it; the built-in default applies.</summary>
+    Default,
+
+    /// <summary>A configuration file set it.</summary>
+    ConfigurationFile,
+
+    /// <summary>An environment variable set it.</summary>
+    Environment,
+
+    /// <summary>A command-line argument set it.</summary>
+    CommandLine,
+}
+
+/// <summary>A resolved path and the reason it has that value.</summary>
+/// <param name="Path">The absolute path.</param>
+/// <param name="Origin">What decided it.</param>
+/// <param name="Source">A human-readable description of the origin, such as the variable name.</param>
+public sealed record ResolvedPath(string Path, PathOrigin Origin, string Source)
+{
+    /// <inheritdoc />
+    public override string ToString() =>
+        Origin is PathOrigin.Default ? Path : $"{Path} (from {Source})";
+}
+
+/// <summary>On-disk settings.</summary>
+public sealed record StoreConfiguration
+{
+    /// <summary>Where models are stored.</summary>
+    [JsonPropertyName("modelsPath")]
+    public string? ModelsPath { get; init; }
+
+    /// <summary>Where llama.cpp payloads are installed.</summary>
+    [JsonPropertyName("runtimesPath")]
+    public string? RuntimesPath { get; init; }
+}
+
+[JsonSourceGenerationOptions(WriteIndented = true)]
+[JsonSerializable(typeof(StoreConfiguration))]
+internal sealed partial class ConfigurationJsonContext : JsonSerializerContext;
+
+/// <summary>
+/// Decides where models and runtime payloads live.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Storage location is the single most reported configuration problem in comparable projects. On
+/// ollama/ollama, 35 issues name <c>OLLAMA_MODELS</c> in their title alone and a further 18 concern
+/// the models directory. Reading them, four failure modes recur, and each one shapes a decision
+/// here.
+/// </para>
+/// <para>
+/// <b>The daemon does not see the user's environment.</b> A person exports the variable in their
+/// shell, the service runs as another account, and the setting is silently ignored — ollama
+/// <a href="https://github.com/ollama/ollama/issues/1560">#1560</a> (macOS app),
+/// <a href="https://github.com/ollama/ollama/issues/9877">#9877</a>, and llama.cpp
+/// <a href="https://github.com/ggml-org/llama.cpp/issues/20952">#20952</a> for the same problem
+/// under systemd. An environment variable alone is therefore not a sufficient mechanism: a
+/// configuration file, which any account can read, is the one that survives a service context.
+/// </para>
+/// <para>
+/// <b>A directory that cannot be created kills the process.</b> ollama
+/// <a href="https://github.com/ollama/ollama/issues/2147">#2147</a> shows a service crash-looping
+/// on <c>mkdir … permission denied</c>, restart counter at 151. Writability is therefore checked
+/// during resolution and reported as a diagnosis, not as a fatal error at first use.
+/// </para>
+/// <para>
+/// <b>Nobody can tell which setting won.</b> ollama
+/// <a href="https://github.com/ollama/ollama/issues/14347">#14347</a> is titled "How is one
+/// supposed to change models directory now?" — a user who did everything right and had no way to
+/// see why it had no effect. Every resolved path therefore carries its origin, and the CLI prints
+/// it.
+/// </para>
+/// <para>
+/// <b>Non-ASCII paths break the native child.</b> ollama
+/// <a href="https://github.com/ollama/ollama/issues/5329">#5329</a>: multimodal models fail to load
+/// when the path contains unicode characters on Windows. A path that would hit this is flagged
+/// while it can still be changed, rather than surfacing later as an unexplained load failure.
+/// </para>
+/// </remarks>
+public sealed class StorePaths
+{
+    private const string HomeVariable = "RODEL_INFERENCE_HOME";
+    private const string ModelsVariable = "RODEL_INFERENCE_MODELS";
+    private const string RuntimesVariable = "RODEL_INFERENCE_RUNTIMES";
+
+    private StorePaths(ResolvedPath models, ResolvedPath runtimes, string configurationPath)
+    {
+        Models = models;
+        Runtimes = runtimes;
+        ConfigurationPath = configurationPath;
+    }
+
+    /// <summary>Where models are stored.</summary>
+    public ResolvedPath Models { get; }
+
+    /// <summary>Where llama.cpp payloads are installed.</summary>
+    public ResolvedPath Runtimes { get; }
+
+    /// <summary>Where the configuration file is read from and written to.</summary>
+    public string ConfigurationPath { get; }
+
+    /// <summary>The default root, used when nothing overrides it.</summary>
+    /// <remarks>
+    /// Local application data rather than the roaming profile: these are caches measured in
+    /// gigabytes, and roaming them across machines would be actively harmful.
+    /// </remarks>
+    public static string DefaultRoot => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Rodel.Inference");
+
+    /// <summary>The configuration file location.</summary>
+    /// <remarks>
+    /// Deliberately not under the models directory: it has to be findable before that directory is
+    /// known, and it must stay put when the models move.
+    /// </remarks>
+    public static string DefaultConfigurationPath => Path.Combine(DefaultRoot, "config.json");
+
+    /// <summary>
+    /// Resolves both paths.
+    /// </summary>
+    /// <param name="modelsOverride">A command-line models path, if given.</param>
+    /// <param name="runtimesOverride">A command-line runtimes path, if given.</param>
+    /// <param name="configuration">Settings read from disk, if any.</param>
+    /// <param name="environment">Environment lookup; defaults to the process environment.</param>
+    /// <returns>The resolved paths and their origins.</returns>
+    /// <remarks>
+    /// Precedence runs command line, then environment, then configuration file, then default.
+    /// Models and runtimes resolve independently because they have opposite characteristics: models
+    /// are tens of gigabytes of cold data that belong on a large disk, while payloads are tens of
+    /// megabytes read on every launch. Forcing them to share a root serves neither.
+    /// </remarks>
+    public static StorePaths Resolve(
+        string? modelsOverride = null,
+        string? runtimesOverride = null,
+        StoreConfiguration? configuration = null,
+        Func<string, string?>? environment = null)
+    {
+        var lookup = environment ?? Environment.GetEnvironmentVariable;
+
+        var home = lookup(HomeVariable);
+        var homeOrigin = home is null ? PathOrigin.Default : PathOrigin.Environment;
+        var root = home ?? DefaultRoot;
+
+        var models = Resolve(
+            modelsOverride,
+            "--models-dir",
+            lookup(ModelsVariable),
+            ModelsVariable,
+            configuration?.ModelsPath,
+            Path.Combine(root, "models"),
+            homeOrigin,
+            HomeVariable);
+
+        var runtimes = Resolve(
+            runtimesOverride,
+            "--runtimes-dir",
+            lookup(RuntimesVariable),
+            RuntimesVariable,
+            configuration?.RuntimesPath,
+            Path.Combine(root, "runtimes", "llama"),
+            homeOrigin,
+            HomeVariable);
+
+        return new StorePaths(models, runtimes, DefaultConfigurationPath);
+    }
+
+    /// <summary>
+    /// Reads settings from disk.
+    /// </summary>
+    /// <param name="path">The configuration file; defaults to <see cref="DefaultConfigurationPath"/>.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>The settings, or null when the file is absent or unreadable.</returns>
+    /// <remarks>
+    /// A malformed file yields null rather than throwing. Refusing to start because of a stray
+    /// comma would be a worse outcome than falling back to defaults and saying so.
+    /// </remarks>
+    public static async ValueTask<StoreConfiguration?> LoadConfigurationAsync(
+        string? path = null,
+        CancellationToken cancellationToken = default)
+    {
+        path ??= DefaultConfigurationPath;
+
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            return await JsonSerializer
+                .DeserializeAsync(file, ConfigurationJsonContext.Default.StoreConfiguration, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Writes settings to disk.
+    /// </summary>
+    /// <param name="configuration">The settings to persist.</param>
+    /// <param name="path">The configuration file; defaults to <see cref="DefaultConfigurationPath"/>.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    public static async ValueTask SaveConfigurationAsync(
+        StoreConfiguration configuration,
+        string? path = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+
+        path ??= DefaultConfigurationPath;
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+
+        var temporary = path + ".tmp";
+        await using (var file = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            await JsonSerializer
+                .SerializeAsync(file, configuration, ConfigurationJsonContext.Default.StoreConfiguration, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        File.Move(temporary, path, overwrite: true);
+    }
+
+    /// <summary>
+    /// Checks whether a directory can actually be written to.
+    /// </summary>
+    /// <param name="path">The directory to check.</param>
+    /// <returns>Null when writable, otherwise a description of the problem.</returns>
+    /// <remarks>
+    /// Creating the directory and writing a probe file is the only reliable test — an existing
+    /// directory can still be unwritable by this account, which is exactly the service-context case
+    /// that crash-looped ollama #2147.
+    /// </remarks>
+    public static string? CheckWritable(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        try
+        {
+            Directory.CreateDirectory(path);
+
+            var probe = Path.Combine(path, $".write-probe-{Environment.ProcessId}");
+            File.WriteAllText(probe, string.Empty);
+            File.Delete(probe);
+
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return "permission denied";
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return "the parent directory does not exist";
+        }
+        catch (IOException ex)
+        {
+            return ex.Message;
+        }
+    }
+
+    /// <summary>
+    /// Reports whether a path is likely to break the native worker.
+    /// </summary>
+    /// <param name="path">The path to inspect.</param>
+    /// <returns>Null when the path is safe, otherwise a description of the risk.</returns>
+    /// <remarks>
+    /// Flagged rather than rejected: the failure it predicts is real but not certain, and refusing
+    /// a path the user deliberately chose would be worse than warning about it.
+    /// </remarks>
+    public static string? CheckNativeSafety(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        foreach (var c in path)
+        {
+            if (c > 127)
+            {
+                return $"contains the non-ASCII character '{c}', which has broken multimodal model "
+                    + "loading in the upstream worker on Windows";
+            }
+        }
+
+        return null;
+    }
+
+    private static ResolvedPath Resolve(
+        string? commandLine,
+        string commandLineName,
+        string? environmentValue,
+        string environmentName,
+        string? configurationValue,
+        string fallback,
+        PathOrigin fallbackOrigin,
+        string fallbackSource)
+    {
+        if (!string.IsNullOrWhiteSpace(commandLine))
+        {
+            return new ResolvedPath(Path.GetFullPath(commandLine), PathOrigin.CommandLine, commandLineName);
+        }
+
+        if (!string.IsNullOrWhiteSpace(environmentValue))
+        {
+            return new ResolvedPath(Path.GetFullPath(environmentValue), PathOrigin.Environment, environmentName);
+        }
+
+        if (!string.IsNullOrWhiteSpace(configurationValue))
+        {
+            return new ResolvedPath(
+                Path.GetFullPath(configurationValue),
+                PathOrigin.ConfigurationFile,
+                "config.json");
+        }
+
+        return new ResolvedPath(Path.GetFullPath(fallback), fallbackOrigin, fallbackSource);
+    }
+}

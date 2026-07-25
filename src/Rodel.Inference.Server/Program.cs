@@ -25,6 +25,7 @@ internal static class Program
         root.Subcommands.Add(BuildListCommand(cancellation.Token));
         root.Subcommands.Add(BuildRemoveCommand(cancellation.Token));
         root.Subcommands.Add(BuildDoctorCommand(cancellation.Token));
+        root.Subcommands.Add(BuildConfigCommand(cancellation.Token));
         root.Subcommands.Add(BuildServeCommand());
 
         try
@@ -59,12 +60,18 @@ internal static class Program
             Description = "Run one prompt and exit instead of starting a session.",
         };
 
+        var modelsDirectory = new Option<string?>("--models-dir")
+        {
+            Description = "Where models are stored, overriding the environment and config file.",
+        };
+
         var command = new Command("run", "Prepare a model and talk to it.")
         {
             model,
             context,
             gpuLayers,
             prompt,
+            modelsDirectory,
         };
 
         command.SetAction((result, _) => RunCommand.ExecuteAsync(
@@ -72,8 +79,32 @@ internal static class Program
             result.GetValue(context),
             result.GetValue(gpuLayers),
             result.GetValue(prompt),
+            result.GetValue(modelsDirectory),
             cancellationToken));
 
+        return command;
+    }
+
+    private static Command BuildConfigCommand(CancellationToken cancellationToken)
+    {
+        var command = new Command("config", "Show or change where models and runtimes are stored.");
+        command.SetAction((_, _) => ConfigCommand.ShowAsync(cancellationToken));
+
+        var models = new Option<string?>("--models-dir") { Description = "Where models are stored." };
+        var runtimes = new Option<string?>("--runtimes-dir") { Description = "Where llama.cpp payloads are installed." };
+
+        var set = new Command("set", "Persist a storage location to the config file.")
+        {
+            models,
+            runtimes,
+        };
+
+        set.SetAction((result, _) => ConfigCommand.SetAsync(
+            result.GetValue(models),
+            result.GetValue(runtimes),
+            cancellationToken));
+
+        command.Subcommands.Add(set);
         return command;
     }
 

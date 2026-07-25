@@ -8,22 +8,22 @@ internal sealed class CommandContext : IDisposable
 {
     private readonly HttpClient _http;
 
-    public CommandContext(string? rootPath = null)
+    private CommandContext(StorePaths paths)
     {
-        RootPath = rootPath ?? DefaultRootPath();
+        Paths = paths;
 
         _http = new HttpClient();
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("Rodel.Inference");
         _http.Timeout = TimeSpan.FromMinutes(30);
 
-        Store = new ModelStore(Path.Combine(RootPath, "models"));
+        Store = new ModelStore(paths.Models.Path);
         Sources = [new HuggingFaceSource(_http), new ModelScopeSource(_http)];
         Resolver = new ModelResolver(Sources);
         Downloader = new ModelDownloader(_http, Store.Blobs);
-        Payloads = new LlamaCppPayloadStore(_http, Path.Combine(RootPath, "runtimes", "llama"));
+        Payloads = new LlamaCppPayloadStore(_http, paths.Runtimes.Path);
     }
 
-    public string RootPath { get; }
+    public StorePaths Paths { get; }
 
     public ModelStore Store { get; }
 
@@ -36,17 +36,23 @@ internal sealed class CommandContext : IDisposable
     public LlamaCppPayloadStore Payloads { get; }
 
     /// <summary>
-    /// The default store location.
+    /// Creates a context with paths resolved from every configured source.
     /// </summary>
-    /// <remarks>
-    /// Local application data rather than the user profile root: these are caches measured in
-    /// gigabytes, and on Windows the roaming profile must not carry them across machines.
-    /// </remarks>
-    public static string DefaultRootPath() =>
-        Environment.GetEnvironmentVariable("RODEL_INFERENCE_HOME")
-        ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Rodel.Inference");
+    /// <param name="modelsOverride">A command-line models path, if given.</param>
+    /// <param name="runtimesOverride">A command-line runtimes path, if given.</param>
+    /// <param name="cancellationToken">Cancels reading the configuration file.</param>
+    /// <returns>The context.</returns>
+    public static async ValueTask<CommandContext> CreateAsync(
+        string? modelsOverride = null,
+        string? runtimesOverride = null,
+        CancellationToken cancellationToken = default)
+    {
+        var configuration = await StorePaths
+            .LoadConfigurationAsync(cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+
+        return new CommandContext(StorePaths.Resolve(modelsOverride, runtimesOverride, configuration));
+    }
 
     public void Dispose() => _http.Dispose();
 }

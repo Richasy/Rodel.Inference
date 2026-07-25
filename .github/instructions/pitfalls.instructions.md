@@ -65,6 +65,23 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 
 ## Model store
 
+- **DON'T** rely on an environment variable alone to locate the store. A daemon runs as a different
+  account and never sees the variable a user exported into their shell — the single most reported
+  configuration failure upstream (ollama
+  [#1560](https://github.com/ollama/ollama/issues/1560),
+  [#9877](https://github.com/ollama/ollama/issues/9877); llama.cpp
+  [#20952](https://github.com/ggml-org/llama.cpp/issues/20952)). A config file is what survives a
+  service context. (`src/Rodel.Inference.Core/Configuration/StorePaths.cs`)
+- **DO** report which source decided a path. ollama
+  [#14347](https://github.com/ollama/ollama/issues/14347) is a user who configured everything
+  correctly and had no way to see why it had no effect. Every `ResolvedPath` carries its origin.
+- **DO** check writability by creating the directory and writing a probe file, before persisting a
+  setting or downloading anything. An existing directory can still be unwritable by this account,
+  which crash-looped a daemon 151 times in ollama
+  [#2147](https://github.com/ollama/ollama/issues/2147).
+- **DON'T** let a non-ASCII store path pass unremarked on Windows. Multimodal loading fails in the
+  upstream worker (ollama [#5329](https://github.com/ollama/ollama/issues/5329)); warn while the
+  path can still be changed rather than surfacing it later as an unexplained load failure.
 - **DON'T** interpolate a digest into a filesystem path without validating it first. A digest is
   attacker-influenced input when it comes from a remote manifest; only exactly `sha256` plus 64 hex
   characters may reach the filesystem. (`src/Rodel.Inference.Core/Store/ModelStoreLayout.cs`)
