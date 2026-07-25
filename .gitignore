@@ -33,3 +33,9 @@ runtimes/llama/
 
 ## Local model store used during development (content-addressed blobs are large).
 .models/
+
+## Documentation site (Next.js / fumadocs)
+website/node_modules/
+website/.next/
+website/.source/
+website/out/

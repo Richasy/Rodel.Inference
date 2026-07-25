@@ -65,6 +65,13 @@ dotnet test Rodel.Inference.slnx
 > Do not pass `--nologo` to `dotnet test`; the .NET 10 SDK forwards it to the test application,
 > which then reports zero tests.
 
+If the change alters user-visible behaviour, update `website/` in **both languages** and verify it:
+
+```powershell
+cd website
+npm run build
+```
+
 ### 3. Open the PR
 
 ```powershell

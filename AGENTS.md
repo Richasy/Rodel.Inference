@@ -18,6 +18,20 @@
 **调研先行（每块新功能）**：动手前先读参考地图里 ollama / llama.cpp 的对应实现——这两个仓库是本项目的
 权威参照，它们已经把大部分坑踩过一遍。综合比较后得出 Rodel.Inference 自己的方案，先报告确认、再动手实现。
 
+**读上游 issue（硬规则，凡涉及用户可配置/可命名/可安装/可排障的功能）**：不只读实现，**更要读
+issue 列表**——实现告诉你他们怎么做，issue 告诉你他们哪里做错了。按 reactions 排序，读失败案例而不是
+功能请求。实战效果：搜「存储位置」搜出**光标题里带 `OLLAMA_MODELS` 的就有 35 个 issue**，四类反复出现
+的失败全部变成了我们的设计决策和测试，没有一条是能靠想出来的。写进 DO/DON'T 时**必须附 issue 链接**。
+
+**质疑设计是否成立，而不只是能否工作（硬规则）**：功能能跑 ≠ 设计正确。宣布完成前逐项自问：
+删掉它会坏什么？（答案若是「多打一行字」就删）它是否重复了已有的东西？是否存在一条只为给它消歧而存在
+的规则？便利性能否挪到写入时？——**该删就删，哪怕是一小时前刚合并的**。删掉比永远解释它便宜。
+真实案例：三个环境变量干两件事，代价是一个优先级层级 + 一条特例规则 + 本仓库唯一的优先级缺陷。
+
+**文档与代码同步（硬规则）**：改动只要影响用户可见行为，**同一个 PR 里必须更新 `website/`，且中英双语
+同步**。文档声称的行为必须有测试钉死——CLI 打印的优先级表曾和解析器完全相反，两边都写得很认真，只是
+没人检查。详见 [`.github/instructions/design.instructions.md`](.github/instructions/design.instructions.md)。
+
 **提交门槛（硬规则）**：commit 前必须 `dotnet format --verify-no-changes` + 构建 + 测试全过，达到
 **0 警告 0 错误**，否则不许提交（详见 [`.github/instructions/verification.instructions.md`](.github/instructions/verification.instructions.md)）。
 
@@ -112,6 +126,8 @@ llama-b10107-bin-win-cpu-arm64.zip        11.5 MB
 - `src/Rodel.Inference.Core` —— 编排核心（模型仓库 CAS、调度器、worker 监管）。
 - `src/Rodel.Inference.Runtime.LlamaCpp` —— llama-server 后端驱动 + 产物解析。
 - `src/Rodel.Inference.Server` —— ASP.NET Core 控制平面 + CLI 合一可执行文件（NativeAOT）。
+- `website/` —— **面向用户的文档站**（fumadocs，中英双语）。与 `docs/` 分工明确：
+  `docs/` 是给贡献者的工程记录（ADR / 源码树 / 调研），只用英文；`website/` 是给使用者的，双语。
 - 按**子特征**分文件夹，不按 `Models/Services/Helpers` 这类技术性分类。
 - 子文件夹下**命名空间保持扁平**（`Rodel.Inference.Core` 而非 `Rodel.Inference.Core.Store`）。
 

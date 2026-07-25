@@ -43,6 +43,7 @@ The gap this fills is a **reliable local-model operating layer for .NET**:
 | `src/Rodel.Inference.Runtime.LlamaCpp` | The llama.cpp backend: supervises upstream `llama-server`, resolves per-RID native payloads. |
 | `src/Rodel.Inference.Server` | ASP.NET Core control plane and CLI in one NativeAOT executable (`rin`). |
 | `tests/Rodel.Inference.Tests` | Headless test suite. |
+| `website/` | The user-facing documentation site — fumadocs, English and Chinese. |
 
 Each project's role and the rule for where a new file goes are in
 [`docs/source-tree.md`](docs/source-tree.md).
@@ -121,7 +122,12 @@ branch naming, PR conventions and post-merge cleanup — is in
 - [`docs/source-tree.md`](docs/source-tree.md) — where a new file belongs.
 - [`docs/investigation/`](docs/investigation/) — the research this design rests on.
 - [`AGENTS.md`](AGENTS.md) — session briefing for AI agents working in this repository.
-- [`.github/instructions/`](.github/instructions/) — workflow, verification gate and pitfalls.
+- [`.github/instructions/`](.github/instructions/) — workflow, verification gate, design discipline
+  and pitfalls.
+
+User-facing documentation lives in [`website/`](website/) — a bilingual (English and Chinese)
+fumadocs site. Run it with `cd website && npm run dev`. Anything that changes what a user sees must
+update it, in both languages, in the same pull request.
 
 ## Licence
 
