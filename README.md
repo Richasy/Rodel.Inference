@@ -124,6 +124,8 @@ branch naming, PR conventions and post-merge cleanup — is in
 - [`AGENTS.md`](AGENTS.md) — session briefing for AI agents working in this repository.
 - [`.github/instructions/`](.github/instructions/) — workflow, verification gate, design discipline
   and pitfalls.
+- [`.github/skills/`](.github/skills/) — the opening and closing checklist for a feature, and how to
+  write the hand-off prompt that starts one in a fresh session.
 
 User-facing documentation lives in [`website/`](website/) — a bilingual (English and Chinese)
 fumadocs site. Run it with `cd website && npm run dev`. Anything that changes what a user sees must

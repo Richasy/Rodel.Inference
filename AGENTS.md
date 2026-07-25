@@ -131,6 +131,19 @@ llama-b10107-bin-win-cpu-arm64.zip        11.5 MB
 - 按**子特征**分文件夹，不按 `Models/Services/Helpers` 这类技术性分类。
 - 子文件夹下**命名空间保持扁平**（`Rodel.Inference.Core` 而非 `Rodel.Inference.Core.Store`）。
 
+## 跨会话延续
+
+本仓库的任务会跨会话推进，所以「怎么开局」和「怎么收尾」被固化成一对技能：
+
+- **[`rodel-inference-startup`](.github/skills/rodel-inference-startup/SKILL.md)** —— 新会话开一块
+  功能时执行的清单：worktree、绿基线、**实现 + issue 两条线的调研**、四项提交门禁、双语文档、
+  合并后清理。**每次都跑完整流程，不要因为「这次很小」跳步** —— 最常被跳过的那几步（绿基线、
+  读上游 issue、质疑设计是否成立），恰恰是历史上真正抓到缺陷的那几步。
+- **[`rodel-inference-kickoff`](.github/skills/rodel-inference-kickoff/SKILL.md)** —— 本会话给
+  下一个会话写开场白时用：给地图、给分叉、给倾向，**但不给已经查好的结论**（下个会话要从零查）。
+
+两者是一对：kickoff 写简报，startup 是简报所指向的清单。
+
 ## 设计决策（ADR）
 
 见 [`docs/decisions/`](docs/decisions/)（英文，地基决策的权威记录）。已有：
