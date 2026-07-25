@@ -1,0 +1,86 @@
+---
+title: 快速开始
+description: 一条命令，从零到对话。
+---
+
+## 安装
+
+Rodel.Inference 以单个自包含可执行文件 `rin` 分发，无运行时前置依赖：NativeAOT 编译，约 10 MB。
+
+<Callout>
+  打包安装器在里程碑 4 提供。在此之前请从源码构建，见仓库 README。
+</Callout>
+
+## 开始对话
+
+```powershell
+rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+```
+
+一条命令覆盖整个首次运行：探测机器、下载匹配的 llama.cpp 后端、解析模型、下载并校验、展示计划、
+启动 worker、进入会话。
+
+```
+  Model
+    ggml-org/Qwen3-0.6B-GGUF @ b5f37287 · Qwen3-0.6B-Q4_0.gguf
+    409 MB · apache-2.0 · base Qwen/Qwen3-0.6B
+    Qwen3-0.6B-Q4_0.gguf [====================] 100%  409 MB
+    sha256 verified
+  Plan
+    context 2048 · layers auto · weights 409 MB
+  Worker
+    ready in 3.0s
+
+>>>
+```
+
+### 输出为什么长这样
+
+溯源信息在**下载开始之前**就打印出来：不可变 revision、要下载的文件、许可证、以及它由什么量化而来。
+上游随时可以把一个 tag 重新指向别处，所以光看名字无法确定即将运行的到底是什么。
+
+所有内容都会对照注册表公布的摘要校验，通过后才入库。
+
+## 单次提问后退出
+
+```powershell
+rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --prompt "Reply with exactly: PONG"
+```
+
+## 第二次运行
+
+```
+  Model
+    ggml-org/Qwen3-0.6B-GGUF @ b5f37287 · Q4_0 · 409 MB · apache-2.0
+    already in the store
+  Worker
+    ready in 1.1s
+```
+
+完全不走网络。由于采用内容寻址存储，文件存在就意味着它已经通过校验，无需重复检查。
+
+## 查看这台机器能跑什么
+
+```powershell
+rin doctor
+```
+
+```
+  Machine
+    24 logical processors · X64 · Microsoft Windows 10.0.26200
+  Registries
+    HuggingFace     598 ms
+    ModelScope      480 ms
+  Backend
+    llama.cpp b10107 · candidates win-cpu-x64
+    not installed yet; it is fetched on first run
+```
+
+注册表可达性是**实测**的，不是从语言环境或 IP 推断的。
+
+## 下一步
+
+<Cards>
+  <Card href="/zh/docs/guide/storage" title="存储位置" description="模型放在哪里，以及如何移动。" />
+  <Card href="/zh/docs/guide/model-references" title="模型引用" description="名字如何解析到权重。" />
+</Cards>

@@ -54,6 +54,8 @@ integration-test only what is below it.
 1. `dotnet format Rodel.Inference.slnx --verify-no-changes` exits 0.
 2. `dotnet build Rodel.Inference.slnx` reports **0 warnings / 0 errors**.
 3. `dotnet test Rodel.Inference.slnx` passes.
+4. If the change alters user-visible behaviour, `website/` is updated **in both languages** and
+   `npm run build` succeeds in `website/`.
 
 No exceptions — fix or revert first; never commit a dirty or warning-emitting tree.
 
@@ -71,8 +73,16 @@ a command-line `-p:` is a global property applied to every project in the graph.
 
 When a feature's implementation and tests pass, **before** declaring it done:
 
-1. **Docs are part of "done".** Refresh the affected guide page and any DO/DON'T assertions.
-2. **Gap analysis against the references.** Read the corresponding implementation **and its tests**
+1. **Read the upstream issue tracker**, not just the upstream implementation. Search
+   `ollama/ollama` and `ggml-org/llama.cpp` for the feature, sorted by reactions, and read the
+   failures. Every recurring failure becomes a design decision and a test, with the issue cited.
+   See [`design.instructions.md`](design.instructions.md).
+2. **Question whether the design is justified.** What breaks if this element is removed? Does it
+   duplicate something? Does a rule exist only to disambiguate it? Delete rather than defend, even
+   if it was merged an hour ago.
+3. **Docs are part of "done".** Update `website/` in **both languages** in the same pull request,
+   with console output copied from real runs, and refresh the DO/DON'T assertions.
+4. **Gap analysis against the references.** Read the corresponding implementation **and its tests**
    in `repos\ollama` and `repos\llama.cpp`. Classify each gap: **MISSING-COMMON** (add now),
    **MISSING-NICHE** (defer with an ADR note), or **OK**.
-3. **Re-run the full gate** after any additions, then commit.
+5. **Re-run the full gate** after any additions, then commit.

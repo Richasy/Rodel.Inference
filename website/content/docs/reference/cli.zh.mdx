@@ -1,0 +1,81 @@
+---
+title: CLI 参考
+description: 全部命令与选项。
+---
+
+## `rin run`
+
+准备模型并与之对话。
+
+```powershell
+rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--models-dir <path>]
+```
+
+| 选项 | 含义 |
+|---|---|
+| `<model>` | 模型引用，例如 `hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0`。 |
+| `--ctx` | 上下文长度（token）。省略则由后端决定。 |
+| `--gpu-layers` | 卸载到 GPU 的层数。省略则自动探测；`0` 表示强制 CPU。 |
+| `--prompt`、`-p` | 执行单次提问后退出，不进入会话。 |
+| `--models-dir` | 仅本次命令覆盖模型目录。 |
+
+通常应当省略 `--ctx` 和 `--gpu-layers`：`llama-server` 是在加载模型之后做判断的，比事先的猜测更有
+依据。
+
+会话中输入 `/exit` 或 `/quit` 结束。`Ctrl+C` 取消生成并回收 worker。
+
+## `rin list`
+
+列出已存储的模型。别名 `rin ls`。
+
+```
+NAME                                  SIZE  REVISION   LICENCE
+hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0    409 MB  b5f37287   apache-2.0
+```
+
+## `rin rm`
+
+删除已存储的模型。
+
+```powershell
+rin rm hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+```
+
+仍被其它名字引用的内容会被保留，并且会明确说明，而不是报告一个具有误导性的零。
+
+## `rin config`
+
+显示生效路径及其来源。
+
+```powershell
+rin config
+rin config set --models-dir <path>
+rin config set --runtimes-dir <path>
+rin config set --home <path>
+```
+
+`--home` 在保存时展开成两条路径。详见[存储位置](/zh/docs/guide/storage)。
+
+## `rin doctor`
+
+报告机器、存储、注册表可达性与后端状态。
+
+## `rin serve`
+
+运行控制平面。里程碑 2 提供。
+
+## 环境变量
+
+| 变量 | 含义 |
+|---|---|
+| `RODEL_INFERENCE_MODELS` | 模型存储位置。 |
+| `RODEL_INFERENCE_RUNTIMES` | llama.cpp 产物安装位置。 |
+
+## 退出码
+
+| 码 | 含义 |
+|---|---|
+| `0` | 成功。 |
+| `1` | 操作失败。 |
+| `2` | 输入无效。 |
+| `130` | 被 `Ctrl+C` 取消。 |

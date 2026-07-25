@@ -1,0 +1,40 @@
+---
+title: Rodel.Inference
+description: The local model operating layer for .NET — a resident inference service with a CLI, and a NuGet core package other applications embed.
+---
+
+Rodel.Inference is not an inference engine. It is the **operating layer** above one: engines
+(llama.cpp today, ONNX Runtime later) are replaceable drivers, and the product is the scheduling,
+distribution, protocol and governance around them.
+
+<Callout type="warn" title="Status">
+  Milestone 1. A model can be fetched, verified, loaded and talked to. The scheduler, the HTTP
+  control plane and the NuGet package are not implemented yet.
+</Callout>
+
+## What makes it different
+
+A C# control plane **supervises native worker processes** rather than loading an inference kernel
+into its own address space. An access violation, a native assertion or a driver fault kills one
+worker and leaves the service running.
+
+That is not a novel idea — it is the shape Ollama arrived at after building an in-process engine and
+removing it. This project starts where that migration ended.
+
+The gap it fills is a reliable local-model layer for .NET specifically:
+
+<Cards>
+  <Card title="Windows as a first-class target" description="Service hosting, Job Object process-tree cleanup, ETW, ARM64, enterprise proxies and private CAs." />
+  <Card title="Worker isolation" description="A native fault kills one worker, not the service. OOM degrades instead of failing." />
+  <Card title="Two registries" description="Hugging Face and ModelScope as peers, so the tool works where either one is impractical." />
+  <Card title="Embedded and client modes" description="Host the engine in-process, or attach to a shared service — from one API." />
+</Cards>
+
+## Get started
+
+<Cards>
+  <Card href="/docs/guide/quickstart" title="Quickstart" description="From nothing to a conversation, in one command." />
+  <Card href="/docs/guide/storage" title="Storage" description="Where models live, and how to move them." />
+  <Card href="/docs/guide/model-references" title="Model references" description="How a name resolves to weights." />
+  <Card href="/docs/reference/cli" title="CLI reference" description="Every command and option." />
+</Cards>

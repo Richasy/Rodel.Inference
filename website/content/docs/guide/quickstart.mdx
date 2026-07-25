@@ -1,0 +1,90 @@
+---
+title: Quickstart
+description: From nothing to a conversation, in one command.
+---
+
+## Install
+
+Rodel.Inference ships as a single self-contained executable named `rin`. It has no runtime
+prerequisite: the binary is NativeAOT-compiled and around 10 MB.
+
+<Callout>
+  Packaged installers arrive with milestone 4. Until then, build from source — see the repository
+  README.
+</Callout>
+
+## Hold a conversation
+
+```powershell
+rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+```
+
+One command carries the whole first run: probe the machine, fetch a matching llama.cpp backend,
+resolve the model, download and verify it, show the plan, launch a worker, and start a session.
+
+```
+  Model
+    ggml-org/Qwen3-0.6B-GGUF @ b5f37287 · Qwen3-0.6B-Q4_0.gguf
+    409 MB · apache-2.0 · base Qwen/Qwen3-0.6B
+    Qwen3-0.6B-Q4_0.gguf [====================] 100%  409 MB
+    sha256 verified
+  Plan
+    context 2048 · layers auto · weights 409 MB
+  Worker
+    ready in 3.0s
+
+>>>
+```
+
+### Why the output looks like that
+
+Provenance is printed **before** anything downloads: the immutable revision, the file being fetched,
+its licence, and what it was quantized from. A tag can be repointed upstream, so a name alone cannot
+tell you what is about to run.
+
+Everything is verified against the digest the registry published, and only then stored.
+
+## Run one prompt and exit
+
+```powershell
+rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --prompt "Reply with exactly: PONG"
+```
+
+## The second run
+
+```
+  Model
+    ggml-org/Qwen3-0.6B-GGUF @ b5f37287 · Q4_0 · 409 MB · apache-2.0
+    already in the store
+  Worker
+    ready in 1.1s
+```
+
+No network is used. Because storage is content-addressed, a file that is present has already been
+verified, so there is nothing to re-check.
+
+## Check what your machine can do
+
+```powershell
+rin doctor
+```
+
+```
+  Machine
+    24 logical processors · X64 · Microsoft Windows 10.0.26200
+  Registries
+    HuggingFace     598 ms
+    ModelScope      480 ms
+  Backend
+    llama.cpp b10107 · candidates win-cpu-x64
+    not installed yet; it is fetched on first run
+```
+
+Registry reachability is **measured**, not inferred from your locale or address.
+
+## Next
+
+<Cards>
+  <Card href="/docs/guide/storage" title="Storage" description="Where models live, and how to move them." />
+  <Card href="/docs/guide/model-references" title="Model references" description="How a name resolves to weights." />
+</Cards>

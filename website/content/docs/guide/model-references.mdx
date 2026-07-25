@@ -1,0 +1,75 @@
+---
+title: Model references
+description: How a name resolves to weights, and why the tool never guesses.
+---
+
+## Shape
+
+```
+[source:]owner/repository[:quantization]
+```
+
+```powershell
+rin run hf:unsloth/Qwen3.6-27B-GGUF:IQ4_NL   # Hugging Face, a named quantization
+rin run ms:unsloth/Qwen3.6-27B-GGUF          # ModelScope, quantization chosen for you
+rin run unsloth/Qwen3.6-27B-GGUF             # either registry
+```
+
+A **fully qualified** reference always resolves directly against the registry. It never depends on
+a catalogue, an index or a network service of ours — which is what stops any of those from becoming
+a prerequisite for running a model.
+
+## Short aliases
+
+Something like `qwen3.6:27b` is an alias, and aliases need the model index, which is not built yet.
+Until then a short name fails with a message rather than a guess:
+
+```
+  x 'qwen3.6' is a short alias. Until the model index ships, use a fully qualified
+    reference such as hf:owner/repository:QUANT.
+```
+
+Guessing at a repository is exactly the behaviour this project avoids — see below.
+
+## Choosing a quantization
+
+If you do not name one, the resolver prefers `Q4_K_M`, then `Q4_K_S`, `IQ4_NL`, and so on. This is a
+choice **between files of the same weights**, so a different pick is a different size/quality
+tradeoff, never a different model.
+
+Multi-part models resolve to the first shard. Handing back a later shard would give you the middle
+of a model and fail at load time with an error that points nowhere useful.
+
+## Why there is no curated model list
+
+<Callout type="info" title="The binary contains algorithms, not facts">
+  Memory estimation is an algorithm and will be true for years. "The model worth running today" is a
+  fact that goes stale in weeks. A list compiled into the binary is out of date the day it ships.
+</Callout>
+
+Ranking by popularity does not work either. Measured on Hugging Face, the second most downloaded
+Qwen3.6 GGUF repository was an "uncensored" derivative with more downloads than the faithful
+quantization.
+
+Instead, admission to any recommendation is **structural**. A repository qualifies when:
+
+1. it publishes a GGUF model file,
+2. it declares a base model, and the relation is a *quantization* — not a fine-tune, adapter or merge,
+3. that base is **terminal**, meaning the base declares no base of its own, and
+4. its name is a minimal extension of the base name, adding only quantization vocabulary.
+
+Rule 3 does the work. Grouping every `Qwen3.6-27B` GGUF repository by declared relation admits all
+seventeen faithful quantizations and rejects every derivative — without knowing any of those
+publishers, and without needing an update when the next model appears.
+
+Rule 4 covers the gap: a repository can declare a terminal base and still have modified behaviour.
+Subtracting the base name from `Qwen3.6-35B-A3B-Uncensored-…-Aggressive` leaves words that do not
+describe a quantization.
+
+## Registries
+
+Hugging Face and ModelScope are peers. ModelScope is not a degraded fallback: it serves the same
+mainstream quantizers, exposes the same base-model metadata the filter above needs, and publishes
+`sha256` and an immutable revision for every file.
+
+The same GGUF has the same digest from either, so switching registry cannot duplicate stored bytes.

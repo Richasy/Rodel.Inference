@@ -1,0 +1,67 @@
+---
+title: 模型引用
+description: 名字如何解析到权重，以及为什么这个工具从不猜测。
+---
+
+## 形式
+
+```
+[source:]owner/repository[:quantization]
+```
+
+```powershell
+rin run hf:unsloth/Qwen3.6-27B-GGUF:IQ4_NL   # Hugging Face，指定量化
+rin run ms:unsloth/Qwen3.6-27B-GGUF          # ModelScope，量化由工具选择
+rin run unsloth/Qwen3.6-27B-GGUF             # 任一注册表
+```
+
+**完全限定**的引用总是直接对注册表解析，不依赖任何目录、索引或我们自己的网络服务 —— 这正是防止这些
+东西变成「运行模型的前置条件」的关键。
+
+## 短别名
+
+`qwen3.6:27b` 这类是别名，别名需要模型索引，而索引尚未构建。在此之前，短名字会明确报错而不是猜测：
+
+```
+  x 'qwen3.6' is a short alias. Until the model index ships, use a fully qualified
+    reference such as hf:owner/repository:QUANT.
+```
+
+猜测仓库名正是本项目刻意规避的行为 —— 原因见下。
+
+## 量化的选择
+
+如果你不指定，解析器按 `Q4_K_M`、`Q4_K_S`、`IQ4_NL`……的顺序偏好。这是**同一份权重的不同文件**之间
+的选择，所以选得不同只是体积/质量取舍不同，绝不会变成另一个模型。
+
+分片模型会解析到第一个分片。返回后面的分片等于把模型的中段交给你，加载时会报一个指向不明的错误。
+
+## 为什么没有精选模型列表
+
+<Callout type="info" title="二进制里只放算法，不放事实">
+  显存估算是算法，多年有效。「今天值得跑的模型是哪个」是事实，几周就过期。编译进二进制的列表，
+  发布当天就已经过时。
+</Callout>
+
+按热度排序同样行不通。实测 Hugging Face 上下载量第二高的 Qwen3.6 GGUF 仓库，是一个「uncensored」
+衍生版，下载量高于正牌量化。
+
+取而代之的是**结构化**准入。一个仓库合格，当且仅当：
+
+1. 它发布了 GGUF 模型文件，
+2. 它声明了 base model，且关系是**量化** —— 不是微调、adapter 或合并，
+3. 该 base 是**终端**的，即 base 自身不再声明 base，
+4. 它的名字是 base 名的最小扩展，只增加量化词汇。
+
+规则 3 是关键。把所有 `Qwen3.6-27B` 的 GGUF 仓库按声明关系分组，它接纳全部十七个正牌量化、排除所有
+衍生版 —— 无需认识其中任何一个发布者，也无需在下一个模型出现时更新。
+
+规则 4 补上缺口：一个仓库可以声明终端 base，却仍然修改了行为。从
+`Qwen3.6-35B-A3B-Uncensored-…-Aggressive` 中减去 base 名，剩下的词并不描述量化。
+
+## 注册表
+
+Hugging Face 与 ModelScope 是对等的。ModelScope 不是降级备胎：主流量化方同样在上面，过滤器所需的
+base model 元数据同样存在，每个文件同样提供 `sha256` 和不可变 revision。
+
+同一份 GGUF 在两边摘要相同，所以换源不会重复占用磁盘。

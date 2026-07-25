@@ -1,0 +1,37 @@
+---
+title: Rodel.Inference
+description: .NET 的本地模型操作层 —— 一个常驻推理服务 + CLI，以及可被其它应用引用的 NuGet 核心包。
+---
+
+Rodel.Inference 不是推理引擎，而是引擎之上的**操作层**：引擎（当前是 llama.cpp，之后会有 ONNX
+Runtime）是可替换的驱动程序，产品本身是它们之上的调度、分发、协议与治理。
+
+<Callout type="warn" title="当前状态">
+  里程碑 1。模型可以被下载、校验、加载并对话。调度器、HTTP 控制平面和 NuGet 包尚未实现。
+</Callout>
+
+## 它的不同之处
+
+C# 控制平面**监管原生 worker 进程**，而不是把推理内核加载进自己的地址空间。一次 access violation、
+原生断言或驱动崩溃只会杀死一个 worker，服务本身继续运行。
+
+这不是什么新想法 —— Ollama 自研了进程内引擎，然后砍掉了它，最终收敛到的正是这个形态。本项目从那次
+迁移的终点开始。
+
+它填补的空白，是专门给 .NET 的可靠本地模型层：
+
+<Cards>
+  <Card title="Windows 一等公民" description="Service 托管、Job Object 进程树回收、ETW、ARM64、企业代理与私有 CA。" />
+  <Card title="Worker 隔离" description="原生崩溃只影响单个 worker，不影响服务。显存不足时降级而非失败。" />
+  <Card title="双注册表" description="Hugging Face 与 ModelScope 平等对待，任一不可用时另一条路仍然通。" />
+  <Card title="嵌入式与客户端双模式" description="进程内托管引擎，或连接共享服务 —— 同一套 API。" />
+</Cards>
+
+## 开始使用
+
+<Cards>
+  <Card href="/zh/docs/guide/quickstart" title="快速开始" description="一条命令，从零到对话。" />
+  <Card href="/zh/docs/guide/storage" title="存储位置" description="模型放在哪里，以及如何移动。" />
+  <Card href="/zh/docs/guide/model-references" title="模型引用" description="名字如何解析到权重。" />
+  <Card href="/zh/docs/reference/cli" title="CLI 参考" description="全部命令与选项。" />
+</Cards>

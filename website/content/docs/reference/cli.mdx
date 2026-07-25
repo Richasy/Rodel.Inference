@@ -1,0 +1,82 @@
+---
+title: CLI reference
+description: Every command and option.
+---
+
+## `rin run`
+
+Prepare a model and talk to it.
+
+```powershell
+rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--models-dir <path>]
+```
+
+| Option | Meaning |
+|---|---|
+| `<model>` | Model reference, for example `hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0`. |
+| `--ctx` | Context length in tokens. Omit to let the backend decide. |
+| `--gpu-layers` | Layers to offload. Omit to auto-detect; `0` forces CPU. |
+| `--prompt`, `-p` | Run one prompt and exit instead of starting a session. |
+| `--models-dir` | Override the models directory for this command. |
+
+Omitting `--ctx` and `--gpu-layers` is usually right: `llama-server` decides after loading the
+model, so it is better informed than a guess made beforehand.
+
+Inside a session, `/exit` or `/quit` ends it. `Ctrl+C` cancels generation and reaps the worker.
+
+## `rin list`
+
+List stored models. Aliased as `rin ls`.
+
+```
+NAME                                  SIZE  REVISION   LICENCE
+hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0    409 MB  b5f37287   apache-2.0
+```
+
+## `rin rm`
+
+Remove a stored model.
+
+```powershell
+rin rm hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+```
+
+Content still referenced by another name is kept, and the output says so rather than reporting a
+misleading zero.
+
+## `rin config`
+
+Show the effective paths and where each came from.
+
+```powershell
+rin config
+rin config set --models-dir <path>
+rin config set --runtimes-dir <path>
+rin config set --home <path>
+```
+
+`--home` expands to both paths when saved. See [Storage](/docs/guide/storage).
+
+## `rin doctor`
+
+Report machine, store, registry reachability and backend status.
+
+## `rin serve`
+
+Run the control plane. Arrives with milestone 2.
+
+## Environment variables
+
+| Variable | Meaning |
+|---|---|
+| `RODEL_INFERENCE_MODELS` | Where models are stored. |
+| `RODEL_INFERENCE_RUNTIMES` | Where llama.cpp payloads are installed. |
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success. |
+| `1` | The operation failed. |
+| `2` | The input was not valid. |
+| `130` | Cancelled with `Ctrl+C`. |
