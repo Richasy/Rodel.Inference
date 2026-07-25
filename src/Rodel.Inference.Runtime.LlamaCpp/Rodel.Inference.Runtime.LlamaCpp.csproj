@@ -7,6 +7,12 @@
     <IsPackable>true</IsPackable>
     <PackageId>Rodel.Inference.Runtime.LlamaCpp</PackageId>
     <Description>llama.cpp backend for Rodel.Inference: supervises upstream llama-server worker processes and resolves per-RID native payloads.</Description>
+
+    <!-- Scoped to this project rather than Directory.Build.props: the LibraryImport source
+         generator emits unsafe code, and this is the only project that P/Invokes. Keeping the
+         relaxation local means a stray pointer cannot appear in the contract or orchestration
+         assemblies without someone noticing. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

@@ -1,0 +1,322 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Net.Sockets;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Rodel.Inference.Runtime.LlamaCpp;
+
+internal sealed class ChatRequestDto
+{
+    [JsonPropertyName("messages")]
+    public List<ChatMessageDto> Messages { get; set; } = [];
+
+    [JsonPropertyName("stream")]
+    public bool Stream { get; set; } = true;
+
+    [JsonPropertyName("stream_options")]
+    public StreamOptionsDto StreamOptions { get; set; } = new();
+
+    [JsonPropertyName("temperature")]
+    public float? Temperature { get; set; }
+
+    [JsonPropertyName("top_p")]
+    public float? TopP { get; set; }
+
+    [JsonPropertyName("top_k")]
+    public int? TopK { get; set; }
+
+    [JsonPropertyName("max_tokens")]
+    public int? MaxTokens { get; set; }
+
+    [JsonPropertyName("seed")]
+    public ulong? Seed { get; set; }
+
+    [JsonPropertyName("stop")]
+    public List<string>? Stop { get; set; }
+
+    [JsonPropertyName("json_schema")]
+    public JsonElement? JsonSchema { get; set; }
+
+    [JsonPropertyName("grammar")]
+    public string? Grammar { get; set; }
+}
+
+internal sealed class StreamOptionsDto
+{
+    // Without this the final chunk carries no usage, and every caller that reports token counts
+    // would have to estimate them.
+    [JsonPropertyName("include_usage")]
+    public bool IncludeUsage { get; set; } = true;
+}
+
+internal sealed class ChatMessageDto
+{
+    [JsonPropertyName("role")]
+    public string Role { get; set; } = "user";
+
+    [JsonPropertyName("content")]
+    public string Content { get; set; } = string.Empty;
+}
+
+[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(ChatRequestDto))]
+internal sealed partial class LlamaServerRequestContext : JsonSerializerContext;
+
+/// <summary>
+/// A <c>llama-server</c> child process serving one model.
+/// </summary>
+/// <remarks>
+/// The process boundary is the architecture, not an implementation detail: an access violation, a
+/// native assertion or a driver fault in the inference kernel kills this process and leaves the
+/// control plane running. See ADR 0001 D2.
+/// </remarks>
+public sealed class LlamaServerWorker : IInferenceWorker
+{
+    private readonly Process _process;
+    private readonly HttpClient _http;
+    private readonly ProcessJob? _job;
+    private readonly Uri _baseAddress;
+    private int _activeRequests;
+    private DateTimeOffset? _idleSince = DateTimeOffset.UtcNow;
+    private bool _disposed;
+
+    internal LlamaServerWorker(
+        ModelId model,
+        ModelLoadOptions loadOptions,
+        Process process,
+        HttpClient http,
+        Uri baseAddress,
+        ProcessJob? job)
+    {
+        Model = model;
+        LoadOptions = loadOptions;
+        _process = process;
+        _http = http;
+        _baseAddress = baseAddress;
+        _job = job;
+    }
+
+    /// <inheritdoc />
+    public ModelId Model { get; }
+
+    /// <inheritdoc />
+    public ModelLoadOptions LoadOptions { get; }
+
+    /// <inheritdoc />
+    public bool IsHealthy => !_disposed && !_process.HasExited;
+
+    /// <summary>The worker process identifier, for diagnostics.</summary>
+    public int ProcessId => _process.Id;
+
+    /// <summary>The loopback address the worker listens on.</summary>
+    public Uri BaseAddress => _baseAddress;
+
+    /// <inheritdoc />
+    public async IAsyncEnumerable<InferenceEvent> InferAsync(
+        InferenceRequest request,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        Interlocked.Increment(ref _activeRequests);
+        _idleSince = null;
+
+        try
+        {
+            if (!IsHealthy)
+            {
+                yield return new InferenceEvent.Failed(new InferenceError(
+                    InferenceErrorKind.WorkerCrashed,
+                    $"Worker for '{Model}' is not running."));
+                yield break;
+            }
+
+            await foreach (var evt in StreamAsync(request, cancellationToken).ConfigureAwait(false))
+            {
+                yield return evt;
+            }
+        }
+        finally
+        {
+            if (Interlocked.Decrement(ref _activeRequests) == 0)
+            {
+                _idleSince = DateTimeOffset.UtcNow;
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public ValueTask<WorkerMetrics> CollectMetricsAsync(CancellationToken cancellationToken = default)
+    {
+        ulong resident = 0;
+        try
+        {
+            _process.Refresh();
+            if (!_process.HasExited)
+            {
+                resident = (ulong)_process.WorkingSet64;
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // The process exited between the check and the read; zero is the honest answer.
+        }
+
+        return ValueTask.FromResult(new WorkerMetrics(
+            resident,
+            new Dictionary<string, ulong>(StringComparer.Ordinal),
+            Volatile.Read(ref _activeRequests),
+            _idleSince));
+    }
+
+    /// <inheritdoc />
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+
+        try
+        {
+            if (!_process.HasExited)
+            {
+                // Killing the tree matters: llama-server can spawn helpers, and terminating only the
+                // direct child leaves orphans holding VRAM until the user notices.
+                _process.Kill(entireProcessTree: true);
+                await _process.WaitForExitAsync().ConfigureAwait(false);
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // Already gone.
+        }
+        finally
+        {
+            _process.Dispose();
+            _http.Dispose();
+
+            // Closing the job is the backstop that reaps anything the kill missed.
+            _job?.Dispose();
+        }
+    }
+
+    private async IAsyncEnumerable<InferenceEvent> StreamAsync(
+        InferenceRequest request,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var payload = BuildRequest(request);
+
+        using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(_baseAddress, "v1/chat/completions"))
+        {
+            Content = JsonContent.Create(payload, LlamaServerRequestContext.Default.ChatRequestDto),
+        };
+
+        HttpResponseMessage? response = null;
+        InferenceError? transportFailure = null;
+        try
+        {
+            response = await _http
+                .SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (HttpRequestException ex)
+        {
+            transportFailure = new InferenceError(
+                InferenceErrorKind.WorkerCrashed,
+                $"Worker for '{Model}' could not be reached.",
+                ex.Message);
+        }
+
+        if (transportFailure is not null || response is null)
+        {
+            yield return new InferenceEvent.Failed(transportFailure ?? new InferenceError(
+                InferenceErrorKind.WorkerCrashed,
+                $"Worker for '{Model}' returned no response."));
+            yield break;
+        }
+
+        using (response)
+        {
+            if (!response.IsSuccessStatusCode)
+            {
+                var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                yield return new InferenceEvent.Failed(new InferenceError(
+                    response.StatusCode is HttpStatusCode.ServiceUnavailable
+                        ? InferenceErrorKind.ModelLoadFailed
+                        : InferenceErrorKind.Internal,
+                    $"Worker returned {(int)response.StatusCode}.",
+                    body));
+                yield break;
+            }
+
+            var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            await using (stream.ConfigureAwait(false))
+            {
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+
+                // Cancellation flows into the reader, and abandoning the response disposes the
+                // connection, which is what actually stops the worker generating. Merely dropping
+                // the enumerator would leave a slot occupied and tokens being produced.
+                await foreach (var evt in LlamaServerStreamReader
+                    .ReadAsync(reader, Model, cancellationToken)
+                    .ConfigureAwait(false))
+                {
+                    yield return evt;
+                }
+            }
+        }
+    }
+
+    private static ChatRequestDto BuildRequest(InferenceRequest request)
+    {
+        var payload = new ChatRequestDto();
+
+        foreach (var message in request.Messages)
+        {
+            payload.Messages.Add(new ChatMessageDto
+            {
+                Role = message.Role switch
+                {
+                    ChatRole.System => "system",
+                    ChatRole.Assistant => "assistant",
+                    ChatRole.Tool => "tool",
+                    _ => "user",
+                },
+                Content = string.Concat(message.Content.OfType<ContentPart.Text>().Select(t => t.Value)),
+            });
+        }
+
+        if (request.Sampling is { } sampling)
+        {
+            payload.Temperature = sampling.Temperature;
+            payload.TopP = sampling.TopP;
+            payload.TopK = sampling.TopK;
+            payload.MaxTokens = sampling.MaxTokens;
+            payload.Seed = sampling.Seed;
+            payload.Stop = sampling.StopSequences.Count > 0 ? [.. sampling.StopSequences] : null;
+        }
+
+        // Schemas and grammars are handed to the worker untouched. Compiling a schema to a grammar
+        // here would duplicate work llama.cpp already does, and do it worse.
+        switch (request.Constraint)
+        {
+            case OutputConstraint.JsonSchema schema:
+                payload.JsonSchema = JsonDocument.Parse(schema.Schema).RootElement.Clone();
+                break;
+            case OutputConstraint.Grammar grammar:
+                payload.Grammar = grammar.Gbnf;
+                break;
+        }
+
+        return payload;
+    }
+}

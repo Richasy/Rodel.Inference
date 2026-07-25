@@ -1,0 +1,134 @@
+using System.Globalization;
+
+namespace Rodel.Inference.Runtime.LlamaCpp;
+
+/// <summary>
+/// Builds the command line a <c>llama-server</c> worker is launched with.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Kept a pure function so every flag combination is testable without launching anything, which
+/// matters because a wrong flag surfaces as a worker that starts and then behaves subtly wrongly.
+/// </para>
+/// <para>
+/// The set is deliberately minimal. <c>llama-server</c> auto-detects layer offload, thread count
+/// and flash attention, and its detection is better informed than ours — it can see the model after
+/// loading it. Flags are passed only where the caller asked for something specific, which is the
+/// same division Ollama settled on.
+/// </para>
+/// </remarks>
+public static class LlamaServerArguments
+{
+    /// <summary>
+    /// Builds the argument list.
+    /// </summary>
+    /// <param name="modelPath">Path to the weights.</param>
+    /// <param name="port">Loopback port to listen on.</param>
+    /// <param name="apiKey">Per-launch bearer token the control plane will present.</param>
+    /// <param name="options">Load options.</param>
+    /// <param name="projectorPath">Path to a multimodal projector, when the model has one.</param>
+    /// <returns>The arguments, excluding the executable itself.</returns>
+    public static IReadOnlyList<string> Build(
+        string modelPath,
+        int port,
+        string apiKey,
+        ModelLoadOptions options,
+        string? projectorPath = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(modelPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(port);
+        ArgumentNullException.ThrowIfNull(options);
+
+        var arguments = new List<string>
+        {
+            "--model", modelPath,
+
+            // Bound to loopback: a worker is an implementation detail of this host, never a service
+            // on the network, and it holds no authentication of its own beyond the launch token.
+            "--host", "127.0.0.1",
+            "--port", port.ToString(CultureInfo.InvariantCulture),
+            "--api-key", apiKey,
+
+            // Without this the server would apply the GGUF chat template itself. The control plane
+            // owns rendering so that one canonical request shape can serve every wire protocol.
+            "--jinja",
+        };
+
+        if (projectorPath is not null)
+        {
+            arguments.Add("--mmproj");
+            arguments.Add(projectorPath);
+        }
+
+        if (options.ContextLength is { } context)
+        {
+            arguments.Add("--ctx-size");
+            arguments.Add(context.ToString(CultureInfo.InvariantCulture));
+        }
+
+        if (options.ParallelSequences > 1)
+        {
+            arguments.Add("--parallel");
+            arguments.Add(options.ParallelSequences.ToString(CultureInfo.InvariantCulture));
+        }
+
+        // Only passed when the caller was explicit. Omitting it leaves the server on its own
+        // detection, which sees the loaded model and the live device state.
+        if (options.GpuLayers is { } layers)
+        {
+            arguments.Add("--n-gpu-layers");
+            arguments.Add(layers.ToString(CultureInfo.InvariantCulture));
+        }
+
+        if (options.BatchSize is { } batch)
+        {
+            arguments.Add("--batch-size");
+            arguments.Add(batch.ToString(CultureInfo.InvariantCulture));
+        }
+
+        return arguments;
+    }
+
+    /// <summary>
+    /// Builds the environment overrides a worker is launched with.
+    /// </summary>
+    /// <param name="deviceIds">Devices the worker may use. Empty leaves the choice to the backend.</param>
+    /// <returns>Environment variables to set on the child process.</returns>
+    /// <remarks>
+    /// Device restriction is applied through the environment rather than a flag because the vendor
+    /// runtimes read it at initialization, before any argument is parsed.
+    /// </remarks>
+    public static IReadOnlyDictionary<string, string> BuildEnvironment(IReadOnlyList<string> deviceIds)
+    {
+        ArgumentNullException.ThrowIfNull(deviceIds);
+
+        var environment = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (deviceIds.Count == 0)
+        {
+            return environment;
+        }
+
+        var cuda = deviceIds
+            .Where(id => id.StartsWith("CUDA", StringComparison.OrdinalIgnoreCase))
+            .Select(id => id["CUDA".Length..])
+            .ToList();
+
+        if (cuda.Count > 0)
+        {
+            environment["CUDA_VISIBLE_DEVICES"] = string.Join(',', cuda);
+        }
+
+        var rocm = deviceIds
+            .Where(id => id.StartsWith("ROCm", StringComparison.OrdinalIgnoreCase))
+            .Select(id => id["ROCm".Length..])
+            .ToList();
+
+        if (rocm.Count > 0)
+        {
+            environment["HIP_VISIBLE_DEVICES"] = string.Join(',', rocm);
+        }
+
+        return environment;
+    }
+}
