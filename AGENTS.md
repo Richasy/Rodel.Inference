@@ -21,6 +21,14 @@
 **提交门槛（硬规则）**：commit 前必须 `dotnet format --verify-no-changes` + 构建 + 测试全过，达到
 **0 警告 0 错误**，否则不许提交（详见 [`.github/instructions/verification.instructions.md`](.github/instructions/verification.instructions.md)）。
 
+**Worktree + PR 纪律（硬规则，绝不能破）**：地基之后，每块新功能**必须**在它**自己的独立 git worktree**
+里开（`C:\…\Rodel.Inference-<slug>`，分支 `richasy/<slug>`，基于最新 `origin/main`），完成后提 PR 进
+`main`、**squash merge**，合并后清理本地 worktree + 本地分支 + 远端分支。
+**绝对禁止**在主 checkout `C:\…\Rodel.Inference` 上 `git switch -c` / `git checkout -b` 建功能分支——
+主 checkout **永远停在 `main`**，本机会有多个并行 worktree 同时在飞，切走会污染其他 worktree 的构建。
+**绝不直接 push 到 `main`。** 完整流程见
+[`.github/instructions/workflow.instructions.md`](.github/instructions/workflow.instructions.md)。
+
 **进程隔离是架构红线（硬规则）**：**绝不**把 `libllama` / 任何原生推理库加载进控制平面进程。一次
 access violation、原生断言或驱动崩溃会带走整个服务。推理一律在独立 worker 进程里，通过 HTTP 通信，
 崩溃可被监管器回收重启。in-process 模式只能是显式选择的、标注为"受信任嵌入"的可选项。

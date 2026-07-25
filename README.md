@@ -68,6 +68,13 @@ dotnet publish src\Rodel.Inference.Server\Rodel.Inference.Server.csproj -c Relea
 .\bin\Rodel.Inference.Server\Release\net10.0\win-x64\publish\rodel-inference.exe --help
 ```
 
+## Contributing
+
+Every change ships as a **squash-merged pull request** from its own **git worktree**; the main
+checkout stays on `main` and is never pushed to directly. The full loop — worktree creation,
+branch naming, PR conventions and post-merge cleanup — is in
+[`.github/instructions/workflow.instructions.md`](.github/instructions/workflow.instructions.md).
+
 ## Documentation
 
 - [`docs/decisions/`](docs/decisions/) — architecture decision records; start with
@@ -75,6 +82,7 @@ dotnet publish src\Rodel.Inference.Server\Rodel.Inference.Server.csproj -c Relea
 - [`docs/source-tree.md`](docs/source-tree.md) — where a new file belongs.
 - [`docs/investigation/`](docs/investigation/) — the research this design rests on.
 - [`AGENTS.md`](AGENTS.md) — session briefing for AI agents working in this repository.
+- [`.github/instructions/`](.github/instructions/) — workflow, verification gate and pitfalls.
 
 ## Licence
 
