@@ -1,0 +1,37 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The .NET AI integration surface. Rodel.Inference.Abstractions models the FULL engine contract
+         (pull/load/unload/estimate/schedule) that IChatClient deliberately does not express; the
+         Microsoft.Extensions.AI types are the interop adapter layer on top of it. -->
+    <PackageVersion Include="Microsoft.Extensions.AI.Abstractions" Version="10.8.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Hosting / DI / logging / options for the control plane and the worker supervisor. -->
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.10" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.10" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.10" />
+    <PackageVersion Include="Microsoft.Extensions.Options" Version="10.0.10" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Windows Service registration for the `serve` command's service mode. Referenced ONLY by the
+         Server project and only meaningful on Windows; the host falls back to a plain console
+         lifetime elsewhere. -->
+    <PackageVersion Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.10" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- CLI parsing for the single `rodel-inference` executable (serve / run / pull / list / ps). -->
+    <PackageVersion Include="System.CommandLine" Version="2.0.10" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Test stack. MSTest matches the Sprout house style. -->
+    <PackageVersion Include="MSTest" Version="4.3.2" />
+  </ItemGroup>
+</Project>

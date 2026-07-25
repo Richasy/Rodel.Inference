@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- The orchestration core: model store, scheduler and worker supervision. This is the primary
+         deliverable for applications that embed the engine instead of talking to the daemon. -->
+    <IsPackable>true</IsPackable>
+    <PackageId>Rodel.Inference.Core</PackageId>
+    <Description>Orchestration core for Rodel.Inference: content-addressed model store, memory-aware scheduler and native worker supervision.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Rodel.Inference.Abstractions\Rodel.Inference.Abstractions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Options" />
+  </ItemGroup>
+
+</Project>

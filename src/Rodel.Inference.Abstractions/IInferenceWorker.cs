@@ -1,0 +1,77 @@
+namespace Rodel.Inference;
+
+/// <summary>
+/// Options that determine how a model is loaded, and therefore what a worker can serve without
+/// being restarted.
+/// </summary>
+/// <remarks>
+/// These are separated from per-request parameters on purpose: changing any value here requires
+/// tearing down and relaunching the worker, whereas sampling settings do not. The scheduler
+/// compares two <see cref="ModelLoadOptions"/> values to decide whether a loaded worker can be
+/// reused for an incoming request.
+/// </remarks>
+public sealed record ModelLoadOptions
+{
+    /// <summary>Context length in tokens. Null lets the runtime derive it from the model and free memory.</summary>
+    public int? ContextLength { get; init; }
+
+    /// <summary>Number of sequences the worker may decode concurrently.</summary>
+    public int ParallelSequences { get; init; } = 1;
+
+    /// <summary>
+    /// Layers to offload to accelerators. Null means the runtime decides; zero forces CPU-only.
+    /// </summary>
+    public int? GpuLayers { get; init; }
+
+    /// <summary>Logical batch size. Null lets the runtime decide.</summary>
+    public int? BatchSize { get; init; }
+
+    /// <summary>Devices the model may be placed on. Empty means the scheduler chooses.</summary>
+    public IReadOnlyList<string> DeviceIds { get; init; } = [];
+
+    /// <summary>How long an idle worker stays resident before it is unloaded.</summary>
+    public TimeSpan KeepAlive { get; init; } = TimeSpan.FromMinutes(5);
+}
+
+/// <summary>A worker process that has one model loaded and is ready to serve requests.</summary>
+/// <remarks>
+/// A worker owns exactly one model. That constraint is what makes a crash recoverable: the
+/// supervisor can terminate and relaunch the process tree without disturbing other loaded models.
+/// </remarks>
+public interface IInferenceWorker : IAsyncDisposable
+{
+    /// <summary>The model this worker serves.</summary>
+    ModelId Model { get; }
+
+    /// <summary>The load options this worker was started with.</summary>
+    ModelLoadOptions LoadOptions { get; }
+
+    /// <summary>Whether the worker is currently able to accept requests.</summary>
+    bool IsHealthy { get; }
+
+    /// <summary>
+    /// Runs one request, yielding the canonical event stream.
+    /// </summary>
+    /// <remarks>
+    /// Cancelling <paramref name="cancellationToken"/> must reach the worker promptly and stop
+    /// token generation, not merely abandon the local enumerator: an abandoned generation keeps
+    /// occupying a slot and burning compute.
+    /// </remarks>
+    IAsyncEnumerable<InferenceEvent> InferAsync(
+        InferenceRequest request,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Collects point-in-time metrics, including the memory the worker actually occupies.</summary>
+    ValueTask<WorkerMetrics> CollectMetricsAsync(CancellationToken cancellationToken = default);
+}
+
+/// <summary>Observed state of a running worker.</summary>
+/// <param name="ResidentMemoryBytes">Host memory the worker process occupies.</param>
+/// <param name="DeviceMemoryBytes">Device memory per device id, as measured after load.</param>
+/// <param name="ActiveRequests">Requests currently being served.</param>
+/// <param name="IdleSince">When the worker last finished a request, or null if it is busy.</param>
+public sealed record WorkerMetrics(
+    ulong ResidentMemoryBytes,
+    IReadOnlyDictionary<string, ulong> DeviceMemoryBytes,
+    int ActiveRequests,
+    DateTimeOffset? IdleSince);

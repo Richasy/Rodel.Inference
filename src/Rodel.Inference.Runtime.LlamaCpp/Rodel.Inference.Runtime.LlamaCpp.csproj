@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- The llama.cpp backend. It drives upstream `llama-server` as an isolated child process over
+         HTTP and never loads libllama into this process — a native fault must not take down the host.
+         See ADR 0001 D2. -->
+    <IsPackable>true</IsPackable>
+    <PackageId>Rodel.Inference.Runtime.LlamaCpp</PackageId>
+    <Description>llama.cpp backend for Rodel.Inference: supervises upstream llama-server worker processes and resolves per-RID native payloads.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Rodel.Inference.Abstractions\Rodel.Inference.Abstractions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Options" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <OutputType>Exe</OutputType>
+    <EnableMSTestRunner>true</EnableMSTestRunner>
+    <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
+
+    <!-- The test host itself is not AOT-published; opting out keeps the analyzer from flagging the
+         test framework's reflection. The projects under test keep IsAotCompatible=true. -->
+    <IsAotCompatible>false</IsAotCompatible>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Rodel.Inference.Abstractions\Rodel.Inference.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Rodel.Inference.Core\Rodel.Inference.Core.csproj" />
+    <ProjectReference Include="..\..\src\Rodel.Inference.Runtime.LlamaCpp\Rodel.Inference.Runtime.LlamaCpp.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MSTest" />
+  </ItemGroup>
+
+</Project>

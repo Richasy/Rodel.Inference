@@ -1,0 +1,78 @@
+# Source tree
+
+Where a new file belongs, and why the boundaries are where they are.
+
+## Projects
+
+### `src/Rodel.Inference.Abstractions`
+
+The stable ABI floor. Downstream applications bind to these contracts, so this project takes **no
+dependency outside the BCL** — anything added here propagates to every consumer of the NuGet core
+package.
+
+Contains only contracts and the data they exchange: `IInferenceRuntime`, `IInferenceWorker`,
+`InferenceEvent`, `InferenceRequest`, `ModelId`, `ModelCapabilities`, `HardwareProfile`.
+
+**Does not contain** implementations, I/O, or anything that needs configuration.
+
+### `src/Rodel.Inference.Core`
+
+Orchestration that is independent of any particular backend: the content-addressed model store,
+the scheduler, worker supervision, and the canonical-stream-to-protocol translation helpers.
+
+Depends on Abstractions plus the `Microsoft.Extensions` DI, logging and options abstractions —
+never on a concrete backend.
+
+### `src/Rodel.Inference.Runtime.LlamaCpp`
+
+One backend. Resolves which upstream llama.cpp release payload matches the machine, acquires it,
+launches `llama-server`, and adapts its HTTP surface to the canonical event stream.
+
+A second backend (ONNX Runtime for NPUs) will be a sibling project with the same shape. If a type
+here would be useful to that sibling, it belongs in Core or Abstractions instead.
+
+### `src/Rodel.Inference.Server`
+
+The `rodel-inference` executable: ASP.NET Core control plane and CLI in one binary, published with
+NativeAOT. This is the only project that references a concrete backend, and the only one that
+composes the object graph.
+
+### `tests/Rodel.Inference.Tests`
+
+Headless tests. Anything that needs a real model or a real GPU belongs in a separate integration
+project, not here.
+
+## Rules
+
+**Group by sub-feature, not by technical kind.** A folder is named for what its files are *about*
+(`Store/`, `Scheduling/`, `Protocols/`), never `Models/`, `Services/` or `Helpers/`. Data types and
+enums live **with** the feature that uses them, not in a shared bucket.
+
+**Namespaces stay flat under organizational sub-folders.** A file in `Core/Store/` still declares
+`namespace Rodel.Inference.Core`. Deepening the namespace turns a reorganization into an API break,
+whereas a flat namespace makes it a pure `git mv`. `IDE0130` (folder≠namespace) is suggestion-level
+and stays below the warning gate.
+
+**Collect interface seams in `Abstractions/` only at two or more.** A lone interface stays at its
+area root; do not create a folder for one file.
+
+**Split a file that outgrows roughly 1000 lines** into same-named `partial` siblings by sub-feature
+(`Scheduler.Placement.cs`, `Scheduler.Eviction.cs`). Cite a member by its symbol with the bare
+primary file as the class anchor — the partials share the class.
+
+**Protocol adapters get one file per protocol.** OpenAI Chat Completions, OpenAI Responses, Ollama
+NDJSON and Anthropic Messages each translate the canonical stream independently; sharing code
+between them tends to make one protocol's quirk leak into another.
+
+## Where does a new file go?
+
+| The file… | goes in |
+|---|---|
+| declares a contract downstream code implements or consumes | `Abstractions/` |
+| is a data type exchanged across that contract | `Abstractions/`, beside the contract |
+| decides *which* model runs *where* | `Core/`, `Scheduling/` |
+| reads or writes the model store | `Core/`, `Store/` |
+| translates the canonical stream to or from a wire format | `Core/`, `Protocols/` |
+| knows a backend's command line, HTTP shape or payload naming | that backend's project |
+| composes the object graph or defines an endpoint | `Server/` |
+| needs a real model or GPU to run | an integration test project, not `tests/Rodel.Inference.Tests` |

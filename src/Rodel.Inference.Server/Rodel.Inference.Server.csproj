@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>rodel-inference</AssemblyName>
+    <RootNamespace>Rodel.Inference.Server</RootNamespace>
+
+    <!-- One executable is both the daemon (`serve`) and the CLI (`run`/`pull`/`list`/`ps`), the way
+         `ollama serve` and `ollama run` are one binary. NativeAOT keeps CLI startup instant and
+         removes the shared-runtime dependency; it is enabled from the first commit so a
+         reflection-dependent dependency is rejected when it is introduced, not at release time. -->
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Rodel.Inference.Abstractions\Rodel.Inference.Abstractions.csproj" />
+    <ProjectReference Include="..\Rodel.Inference.Core\Rodel.Inference.Core.csproj" />
+    <ProjectReference Include="..\Rodel.Inference.Runtime.LlamaCpp\Rodel.Inference.Runtime.LlamaCpp.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.CommandLine" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(OS)' == 'Windows_NT'">
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" />
+  </ItemGroup>
+
+</Project>

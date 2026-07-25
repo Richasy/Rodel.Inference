@@ -1,0 +1,113 @@
+# AGENTS.md — Rodel.Inference
+
+> **Rodel.Inference = .NET 的本地模型操作层。** 一个 Windows 优先的常驻推理服务 + 可被任意 .NET 应用引用的
+> NuGet 核心包：C# 控制平面监管原生 worker 进程，而不是把推理内核塞进自己的进程。
+> 本文件是每次会话的"引导清单"——参考代码在哪、关键结论别丢、边界在哪。
+
+## 语言偏好
+
+始终使用**中文**回复用户（技术术语保留英文）。
+
+**但所有会提交的产物一律英文**：代码注释、`docs/`、ADR、README、commit message、PR 标题/正文、
+配置文件注释。唯一例外是 `docs/investigation/` 下的中文调研记录（定点快照，允许中文）。
+
+## 原则
+
+秉持第一性原则。不要替用户假定需求：方向不清就先问，路径非最优或有更优解就直接说。
+
+**调研先行（每块新功能）**：动手前先读参考地图里 ollama / llama.cpp 的对应实现——这两个仓库是本项目的
+权威参照，它们已经把大部分坑踩过一遍。综合比较后得出 Rodel.Inference 自己的方案，先报告确认、再动手实现。
+
+**提交门槛（硬规则）**：commit 前必须 `dotnet format --verify-no-changes` + 构建 + 测试全过，达到
+**0 警告 0 错误**，否则不许提交（详见 [`.github/instructions/verification.instructions.md`](.github/instructions/verification.instructions.md)）。
+
+**进程隔离是架构红线（硬规则）**：**绝不**把 `libllama` / 任何原生推理库加载进控制平面进程。一次
+access violation、原生断言或驱动崩溃会带走整个服务。推理一律在独立 worker 进程里，通过 HTTP 通信，
+崩溃可被监管器回收重启。in-process 模式只能是显式选择的、标注为"受信任嵌入"的可选项。
+
+**踩坑清单（习惯）**：开发中可复现的小坑用 DO/DON'T 断言记进
+[`.github/instructions/pitfalls.instructions.md`](.github/instructions/pitfalls.instructions.md)。
+动手前扫一眼，踩到新坑就补一条——别让同一个坑咬第二次。
+
+**协议兼容不是注册路由（硬规则）**：宣称 OpenAI 兼容之前必须有流式 + 工具调用的一致性测试。
+`data: [DONE]` 终止帧、取消传播、`stream_options.include_usage`、**增量 tool-call 参数 delta**、
+并行 tool calls、finish reason、token 用量——少一个就不算兼容。
+
+## 项目定位（已达成共识）
+
+**不是**"再做一个 Ollama"。llama.cpp 的 `llama-server` 已内置 router 模式（多模型管理、自动加载/卸载、
+HF 下载、空闲休眠、OpenAI + Anthropic 双兼容），单纯复刻的价值已被上游吃掉。
+
+**是**"给 .NET 生态做一个可靠的本地模型操作层"。四个差异化支点：
+
+1. **Windows 一等公民部署** —— 真 Windows Service、Job Object 进程树回收、ETW/Event Log、ARM64、
+   企业代理与私有 CA、签名的后端包与受控更新。
+2. **进程隔离与崩溃恢复** —— worker 崩溃不影响控制平面，OOM 后可降级重试。
+3. **NPU / ONNX 第二后端** —— llama.cpp 在 Windows NPU 上基本空白，而这条路只有 .NET 走得顺。
+   目标是 GGUF + ONNX 双引擎统一调度，这是目前市面上没有的。
+4. **可辩护的模型溯源** —— HF commit + OCI digest + license/provenance + gated 模型接受记录。
+
+**NuGet 包的 Embedded / Client 双模式**是 Ollama 结构上给不了的，这是本项目最独特的一张牌：
+同一套 API，既能进程内嵌入（单机桌面应用零外部依赖），也能连已运行的常驻服务（多应用共享）。
+
+## 关键架构决策（源码级验证过，别推翻）
+
+**Ollama 自己已经放弃了自研引擎。** 它现在是 Go 编排层 + llama.cpp 官方 `llama-server` 子进程（HTTP）：
+
+- `ollama/CMakeLists.txt:39` — "GGML backend for inference is provided by llama-server"
+- `ollama/llm/llama_server.go:1` — "wraps the llama-server binary as a subprocess"
+- `ollama/runner/runner.go` — Go runner 只剩 `--imagegen-engine` / `--mlx-engine`
+- `ollama/LLAMA_CPP_VERSION` — pin 上游 tag，构建时 FetchContent 拉源码 + 打 patch
+
+它先自研 Go 引擎、再砍掉改成拉子进程。**我们没有理由重走它已走完并放弃的那一段。**
+
+**为什么不用 LLamaSharp 当主力后端**（实测数据，2026-07）：
+
+- v0.27.0（最新发布）pin llama.cpp `3f7c29d3` (2026-04-16)，上游 HEAD 已是 2026-07-24 → **落后约 3.3 个月**
+- 对比 Ollama pin b10091 vs 上游 b10107 → **仅差数天**
+- `llama-server` 的 router 模式、mtmd 多模态、built-in tools、chat template、Anthropic 兼容层
+  **全部写在 `tools/server/` 里，binding 拿不到**
+- 静态初始化后后端配置锁死，一个进程里无法在 CUDA/Vulkan/CPU 间切换——而调度器恰恰需要这个
+- `include/llama.h` 84KB / 242 个 `LLAMA_API` 导出，上游日更，手工维护追不上是必然
+
+LLamaSharp 只保留为**可选的 in-process 嵌入后端**，不做默认路径。
+
+**分发策略**：llama.cpp 官方每天发布 Windows 预编译产物，按硬件下载即可，零 C++ 工具链：
+
+```
+llama-b10107-bin-win-cpu-x64.zip          17.4 MB
+llama-b10107-bin-win-vulkan-x64.zip       31.9 MB
+llama-b10107-bin-win-cuda-13.3-x64.zip   137.7 MB
+llama-b10107-bin-win-cpu-arm64.zip        11.5 MB
+（另有 hip-radeon / sycl / openvino / opencl-adreno）
+```
+
+## 参考资料地图
+
+本机 `repos\` = `C:\Users\zrich\source\repos\`。
+
+| 库 | 本地路径 | 远程 | 作用 / 为什么参考 |
+|---|---|---|---|
+| **ollama** ⭐ | `repos\ollama` | `ollama/ollama` | **首要架构参照**（MIT，Go）。控制平面的权威范本：`server/sched.go` 调度与显存记账、`server/routes.go` 全部 API 面、`manifest/` 内容寻址存储、`llm/llama_server.go` 子进程监管、`discover/` 硬件探测。注意它的 MIT 只覆盖代码，不覆盖模型权重与上游模型条款。 |
+| **llama.cpp** ⭐ | `repos\llama.cpp` | `ggml-org/llama.cpp` | **推理内核 + worker 协议的权威**（MIT）。`tools/server/README.md` 是必读：router 模式、`/models*` 生命周期、`--sleep-idle-seconds`、slots/连续批处理、grammar、mtmd 多模态、OpenAI + Anthropic 端点。`include/llama.h` 是 C API 面。 |
+| **ggml** | `repos\ggml` | `ggml-org/ggml` | 张量库本体与后端注册表；理解 `GGML_BACKEND_DL` 动态后端加载。 |
+| **Sprout** | `repos\Sprout` | `Richasy/Sprout` | **本仓库的工程约定来源**：`.editorconfig`、`Directory.Build.props` 质量门禁、ADR 体例、skills/instructions 组织方式。 |
+
+> 需要横向对照时（LocalAI / Jan / llama-swap / Docker Model Runner / RamaLama / Foundry Local），
+> 优先派 explore/research agent 读远程仓库，不必都克隆到本机。
+
+## 源码树规范
+
+见 [`docs/source-tree.md`](docs/source-tree.md)。要点：
+
+- `src/Rodel.Inference.Abstractions` —— 稳定 ABI 底座，**除 BCL 外零依赖**。加一个依赖会传染给每个下游。
+- `src/Rodel.Inference.Core` —— 编排核心（模型仓库 CAS、调度器、worker 监管）。
+- `src/Rodel.Inference.Runtime.LlamaCpp` —— llama-server 后端驱动 + 产物解析。
+- `src/Rodel.Inference.Server` —— ASP.NET Core 控制平面 + CLI 合一可执行文件（NativeAOT）。
+- 按**子特征**分文件夹，不按 `Models/Services/Helpers` 这类技术性分类。
+- 子文件夹下**命名空间保持扁平**（`Rodel.Inference.Core` 而非 `Rodel.Inference.Core.Store`）。
+
+## 设计决策（ADR）
+
+见 [`docs/decisions/`](docs/decisions/)（英文，地基决策的权威记录）。
+**ADR 编号在合并时领取**：开发期用占位符，合并时取当时 `main` 的 max+1，杜绝预留号段留下 gap。

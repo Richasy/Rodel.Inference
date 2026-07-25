@@ -1,0 +1,7 @@
+# Test-project overrides.
+#
+# Test method names use the Method_Scenario convention, which CA1707 (no underscores in member
+# names) flags. The convention is more valuable than the rule here: it makes a failing test name
+# readable in the runner output. Scoped to tests/ so production code keeps the rule.
+[*.cs]
+dotnet_diagnostic.CA1707.severity = none

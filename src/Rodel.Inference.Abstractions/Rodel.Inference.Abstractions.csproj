@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- The stable ABI floor. Downstream applications bind to these contracts, so this project
+         deliberately takes NO dependency beyond the BCL: adding one here would propagate to every
+         consumer of the NuGet core package. -->
+    <IsPackable>true</IsPackable>
+    <PackageId>Rodel.Inference.Abstractions</PackageId>
+    <Description>Contracts for the Rodel.Inference local inference stack: runtime, worker, model and canonical event-stream abstractions.</Description>
+  </PropertyGroup>
+
+</Project>
