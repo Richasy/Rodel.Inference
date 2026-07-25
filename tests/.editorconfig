@@ -1,7 +1,16 @@
 # Test-project overrides.
 #
-# Test method names use the Method_Scenario convention, which CA1707 (no underscores in member
-# names) flags. The convention is more valuable than the rule here: it makes a failing test name
-# readable in the runner output. Scoped to tests/ so production code keeps the rule.
+# These are rules that fight readable tests. Scoped to tests/ so production code keeps every rule.
 [*.cs]
+
+# CA1707 (no underscores in member names): test method names use the Method_Scenario convention,
+# which makes a failing test readable in the runner output.
 dotnet_diagnostic.CA1707.severity = none
+
+# CA1861 (prefer a static readonly field over a constant array argument): an expected-value array
+# belongs at the assertion, next to the actual value, not hoisted into a field far from the test.
+dotnet_diagnostic.CA1861.severity = none
+
+# CA1859 (prefer a concrete type over an interface): a micro-optimisation with no bearing on a test
+# helper's correctness.
+dotnet_diagnostic.CA1859.severity = none
