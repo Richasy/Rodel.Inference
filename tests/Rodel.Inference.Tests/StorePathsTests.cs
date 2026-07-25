@@ -80,18 +80,15 @@ public sealed class StorePathsTests
     /// Every ordered pair of layers, not just adjacent ones.
     /// </summary>
     /// <remarks>
-    /// The original tests compared each layer only against the one below it, and the one pair left
-    /// untested — <c>RODEL_INFERENCE_HOME</c> against the configuration file — was exactly where the
-    /// implementation disagreed with what the CLI printed. Enumerating the full matrix is what makes
-    /// that class of bug impossible to reintroduce.
+    /// An earlier revision compared each layer only against the one below it, and the single pair
+    /// left untested was exactly where the implementation disagreed with what the CLI printed.
+    /// Enumerating the full matrix is what makes that class of bug impossible to reintroduce, and it
+    /// stays enumerated even though removing the "home" variable shrank the matrix.
     /// </remarks>
     [TestMethod]
     [DataRow("cli", "cli+env")]
-    [DataRow("cli", "cli+home")]
     [DataRow("cli", "cli+config")]
-    [DataRow("env", "env+home")]
     [DataRow("env", "env+config")]
-    [DataRow("home", "home+config")]
     [DataRow("cli", "all")]
     public void HigherLayersWinOverEveryLowerLayer(string expected, string combination)
     {
@@ -105,54 +102,44 @@ public sealed class StorePathsTests
             variables.Add(("RODEL_INFERENCE_MODELS", Path.Combine(_root, "env")));
         }
 
-        if (combination.Contains("home", StringComparison.Ordinal) || combination == "all")
-        {
-            variables.Add(("RODEL_INFERENCE_HOME", Path.Combine(_root, "home")));
-        }
-
         var cli = combination.Contains("cli", StringComparison.Ordinal) || combination == "all"
             ? Path.Combine(_root, "cli")
             : null;
 
         var paths = StorePaths.Resolve(cli, configuration: configuration, environment: Env([.. variables]));
 
-        var expectedSegment = expected == "home" ? Path.Combine("home", "models") : expected;
-        StringAssert.EndsWith(paths.Models.Path, expectedSegment);
+        StringAssert.EndsWith(paths.Models.Path, expected);
     }
 
     [TestMethod]
-    public void HomeBeatsTheConfigFile()
+    public void ThereIsNoEnvironmentVariableThatMovesBothPaths()
     {
-        // A temporary override is the entire purpose of RODEL_INFERENCE_HOME — "for this shell or
-        // container, put everything here". A persisted config file silently winning would defeat it,
-        // and would do so invisibly.
-        var paths = StorePaths.Resolve(
-            configuration: new StoreConfiguration
-            {
-                ModelsPath = Path.Combine(_root, "config"),
-                RuntimesPath = Path.Combine(_root, "config-runtimes"),
-            },
-            environment: Env(("RODEL_INFERENCE_HOME", Path.Combine(_root, "home"))));
+        // The variable that did this was removed: it bought nothing over setting both, and being a
+        // root rather than a path is what let it rank below the config file while the CLI said
+        // otherwise. An unrecognised variable must now be inert rather than quietly special.
+        var paths = StorePaths.Resolve(environment: Env(("RODEL_INFERENCE_HOME", _root)));
 
-        Assert.AreEqual(PathOrigin.Environment, paths.Models.Origin);
-        Assert.AreEqual("RODEL_INFERENCE_HOME", paths.Models.Source);
-        Assert.AreEqual("RODEL_INFERENCE_HOME", paths.Runtimes.Source);
+        Assert.AreEqual(PathOrigin.Default, paths.Models.Origin);
+        Assert.AreEqual(PathOrigin.Default, paths.Runtimes.Origin);
     }
 
     [TestMethod]
-    public void SpecificEnvironmentVariablesBeatTheGeneralOne()
+    public void ExpandHome_ProducesTwoConcretePaths()
     {
-        // Within one layer, specificity decides: naming a single path is more deliberate than
-        // moving everything.
-        var paths = StorePaths.Resolve(
-            environment: Env(
-                ("RODEL_INFERENCE_HOME", Path.Combine(_root, "home")),
-                ("RODEL_INFERENCE_MODELS", Path.Combine(_root, "models-only"))));
+        // "Move everything" survives as a write-time convenience, so nothing general reaches
+        // resolution to disagree with anything specific.
+        var expanded = StorePaths.ExpandHome(Path.Combine(_root, "ai"));
 
-        StringAssert.EndsWith(paths.Models.Path, "models-only");
+        Assert.AreEqual(Path.Combine(_root, "ai", "models"), expanded.ModelsPath);
+        Assert.AreEqual(Path.Combine(_root, "ai", "runtimes", "llama"), expanded.RuntimesPath);
+    }
 
-        // Runtimes were not named specifically, so they still follow HOME.
-        StringAssert.StartsWith(paths.Runtimes.Path, Path.Combine(_root, "home"));
+    [TestMethod]
+    public void ExpandHome_MakesTheRootAbsolute()
+    {
+        var expanded = StorePaths.ExpandHome("relative-root");
+
+        Assert.IsTrue(Path.IsPathFullyQualified(expanded.ModelsPath!));
     }
 
     [TestMethod]
@@ -181,18 +168,7 @@ public sealed class StorePathsTests
 
         Assert.AreEqual("--models-dir", Resolve(("cli", string.Empty)));
         Assert.AreEqual("RODEL_INFERENCE_MODELS", Resolve(("RODEL_INFERENCE_MODELS", Path.Combine(_root, "m"))));
-        Assert.AreEqual("RODEL_INFERENCE_HOME", Resolve(("RODEL_INFERENCE_HOME", Path.Combine(_root, "h"))));
         Assert.AreEqual("config.json", Resolve());
-    }
-
-    [TestMethod]
-    public void HomeMovesBothPathsTogether()
-    {
-        var paths = StorePaths.Resolve(environment: Env(("RODEL_INFERENCE_HOME", _root)));
-
-        StringAssert.StartsWith(paths.Models.Path, _root);
-        StringAssert.StartsWith(paths.Runtimes.Path, _root);
-        Assert.AreEqual(PathOrigin.Environment, paths.Models.Origin);
     }
 
     [TestMethod]

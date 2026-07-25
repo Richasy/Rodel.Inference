@@ -84,10 +84,18 @@ internal sealed partial class ConfigurationJsonContext : JsonSerializerContext;
 /// when the path contains unicode characters on Windows. A path that would hit this is flagged
 /// while it can still be changed, rather than surfacing later as an unexplained load failure.
 /// </para>
+/// <para>
+/// There is deliberately no environment variable that moves both paths at once. One existed, and it
+/// caused the only precedence defect this file has had: being a <em>root</em> rather than a path, it
+/// did not fit the resolution chain, so it silently ranked below the configuration file while the
+/// CLI advertised the opposite. It also bought nothing that setting both variables does not, and it
+/// forced a "specificity within a layer" rule that existed solely to disambiguate it. Moving
+/// everything at once is now a write-time convenience — <c>rin config set --home</c> — which expands
+/// to two concrete paths and never participates in resolution.
+/// </para>
 /// </remarks>
 public sealed class StorePaths
 {
-    private const string HomeVariable = "RODEL_INFERENCE_HOME";
     private const string ModelsVariable = "RODEL_INFERENCE_MODELS";
     private const string RuntimesVariable = "RODEL_INFERENCE_RUNTIMES";
 
@@ -132,26 +140,13 @@ public sealed class StorePaths
     /// <param name="environment">Environment lookup; defaults to the process environment.</param>
     /// <returns>The resolved paths and their origins.</returns>
     /// <remarks>
-    /// <para>
-    /// Two rules decide precedence, applied in this order:
-    /// </para>
-    /// <list type="number">
-    ///   <item><description>
-    ///     <b>Mechanism between layers.</b> Command line beats environment beats configuration file
-    ///     beats default. The decisive case is a temporary override: the entire purpose of
-    ///     <c>RODEL_INFERENCE_HOME</c> is "for this shell or container, put everything here", and a
-    ///     persisted configuration file silently winning would defeat it.
-    ///   </description></item>
-    ///   <item><description>
-    ///     <b>Specificity within a layer.</b> Inside the environment layer,
-    ///     <c>RODEL_INFERENCE_MODELS</c> beats <c>RODEL_INFERENCE_HOME</c>, because naming one path
-    ///     is more deliberate than moving everything.
-    ///   </description></item>
-    /// </list>
+    /// One rule: the more immediate the source, the higher the priority. Command line beats
+    /// environment beats configuration file beats default.
     /// <para>
     /// Models and runtimes resolve independently because they have opposite characteristics: models
     /// are tens of gigabytes of cold data that belong on a large disk, while payloads are tens of
-    /// megabytes read on every launch. Forcing them to share a root serves neither.
+    /// megabytes read on every launch. Forcing them to share a root serves neither, and a
+    /// configuration file that sets only one leaves the other free to follow its own variable.
     /// </para>
     /// </remarks>
     public static StorePaths Resolve(
@@ -161,23 +156,42 @@ public sealed class StorePaths
         Func<string, string?>? environment = null)
     {
         var lookup = environment ?? Environment.GetEnvironmentVariable;
-        var home = lookup(HomeVariable);
 
         var models = FirstConfigured(
             (modelsOverride, PathOrigin.CommandLine, "--models-dir"),
             (lookup(ModelsVariable), PathOrigin.Environment, ModelsVariable),
-            (Combine(home, "models"), PathOrigin.Environment, HomeVariable),
             (configuration?.ModelsPath, PathOrigin.ConfigurationFile, "config.json"),
             (Path.Combine(DefaultRoot, "models"), PathOrigin.Default, "default"));
 
         var runtimes = FirstConfigured(
             (runtimesOverride, PathOrigin.CommandLine, "--runtimes-dir"),
             (lookup(RuntimesVariable), PathOrigin.Environment, RuntimesVariable),
-            (Combine(home, "runtimes", "llama"), PathOrigin.Environment, HomeVariable),
             (configuration?.RuntimesPath, PathOrigin.ConfigurationFile, "config.json"),
             (Path.Combine(DefaultRoot, "runtimes", "llama"), PathOrigin.Default, "default"));
 
         return new StorePaths(models, runtimes, DefaultConfigurationPath);
+    }
+
+    /// <summary>
+    /// Expands a single root into the two concrete paths it implies.
+    /// </summary>
+    /// <param name="root">The directory to place everything under.</param>
+    /// <returns>Configuration naming both paths explicitly.</returns>
+    /// <remarks>
+    /// This is what replaced the "move everything" environment variable. Expanding at write time
+    /// keeps the convenience while leaving resolution with one entry per path, so there is nothing
+    /// for a general setting and a specific one to disagree about at run time.
+    /// </remarks>
+    public static StoreConfiguration ExpandHome(string root)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(root);
+
+        var full = Path.GetFullPath(root);
+        return new StoreConfiguration
+        {
+            ModelsPath = Path.Combine(full, "models"),
+            RuntimesPath = Path.Combine(full, "runtimes", "llama"),
+        };
     }
 
     /// <summary>
@@ -310,10 +324,10 @@ public sealed class StorePaths
     /// <param name="candidates">Candidates in descending precedence; the last must always have a value.</param>
     /// <returns>The winning path and why it won.</returns>
     /// <remarks>
-    /// Expressing precedence as one ordered list, rather than nested fallbacks, is deliberate: the
-    /// previous shape treated <c>RODEL_INFERENCE_HOME</c> as a fallback root instead of an entry in
-    /// the environment layer, which silently placed it <em>below</em> the configuration file while
-    /// the CLI advertised the opposite. A single list cannot disagree with itself.
+    /// Expressing precedence as one ordered list, rather than nested fallbacks, is deliberate: an
+    /// earlier shape treated a general "home" setting as a fallback root instead of an entry in its
+    /// layer, which silently placed it below the configuration file while the CLI advertised the
+    /// opposite. A single list cannot disagree with itself.
     /// </remarks>
     private static ResolvedPath FirstConfigured(
         params (string? Value, PathOrigin Origin, string Source)[] candidates)
@@ -328,7 +342,4 @@ public sealed class StorePaths
 
         throw new InvalidOperationException("No storage path candidate was configured.");
     }
-
-    private static string? Combine(string? root, params string[] segments) =>
-        string.IsNullOrWhiteSpace(root) ? null : Path.Combine([root, .. segments]);
 }
