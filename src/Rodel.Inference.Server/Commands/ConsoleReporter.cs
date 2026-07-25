@@ -1,0 +1,94 @@
+using Rodel.Inference.Core;
+
+namespace Rodel.Inference.Server;
+
+/// <summary>
+/// Writes the progress and plan output the CLI shows while preparing a model.
+/// </summary>
+/// <remarks>
+/// Preparing a model can take minutes and involves several distinct stages, so silence reads as a
+/// hang. Showing the stages, and the provenance of what is about to run, is the experience decision
+/// recorded in the roadmap: the user should never have to guess why a model is slow or what was
+/// actually loaded.
+/// </remarks>
+internal sealed class ConsoleReporter
+{
+    private readonly TextWriter _writer;
+    private readonly bool _interactive;
+    private string? _currentFile;
+    private int _lastPercent = -1;
+
+    public ConsoleReporter(TextWriter writer, bool interactive)
+    {
+        _writer = writer;
+        _interactive = interactive;
+    }
+
+    public void Section(string name) => _writer.WriteLine($"  {name}");
+
+    public void Detail(string text) => _writer.WriteLine($"    {text}");
+
+    public void Warning(string text) => _writer.WriteLine($"  ! {text}");
+
+    public void Failure(string text) => _writer.WriteLine($"  x {text}");
+
+    public void Report(DownloadProgress progress)
+    {
+        if (progress.Fraction is not { } fraction)
+        {
+            return;
+        }
+
+        var percent = (int)(fraction * 100);
+
+        if (!string.Equals(_currentFile, progress.Path, StringComparison.Ordinal))
+        {
+            _currentFile = progress.Path;
+            _lastPercent = -1;
+        }
+
+        // Redrawing on every chunk would flood a redirected stream with megabytes of progress, so
+        // output is throttled to whole percentage points and only animated on a real terminal.
+        if (percent == _lastPercent)
+        {
+            return;
+        }
+
+        _lastPercent = percent;
+
+        var bar = new string('=', percent / 5).PadRight(20);
+        var line = $"    {progress.Path} [{bar}] {percent,3}%  {Format(progress.BytesCompleted)}";
+
+        if (_interactive)
+        {
+            _writer.Write('\r' + line);
+            if (percent >= 100)
+            {
+                _writer.WriteLine();
+            }
+        }
+        else if (percent % 10 == 0)
+        {
+            _writer.WriteLine(line);
+        }
+    }
+
+    public void EndProgress()
+    {
+        if (_interactive && _currentFile is not null)
+        {
+            _writer.WriteLine();
+        }
+
+        _currentFile = null;
+        _lastPercent = -1;
+    }
+
+    public static string Format(long bytes) => bytes switch
+    {
+        >= 1024L * 1024 * 1024 => $"{bytes / (1024.0 * 1024 * 1024):F1} GB",
+        >= 1024 * 1024 => $"{bytes / (1024.0 * 1024):F0} MB",
+        >= 1024 => $"{bytes / 1024.0:F0} KB",
+        _ => $"{bytes} B",
+    };
+}
