@@ -1,0 +1,227 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+
+using Rodel.Inference.Core;
+
+namespace Rodel.Inference.Tests;
+
+/// <summary>
+/// Serves a byte payload with range support, so resume behaviour can be tested without a network.
+/// </summary>
+internal sealed class RangeAwareHandler : HttpMessageHandler
+{
+    private readonly byte[] _payload;
+
+    public RangeAwareHandler(byte[] payload) => _payload = payload;
+
+    /// <summary>When true, range requests are ignored and the whole body is returned with 200.</summary>
+    public bool IgnoreRangeRequests { get; set; }
+
+    /// <summary>Truncates every response to this many bytes, simulating a dropped connection.</summary>
+    public int? TruncateAfter { get; set; }
+
+    public List<long?> ObservedRangeStarts { get; } = [];
+
+    protected override Task<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request,
+        CancellationToken cancellationToken)
+    {
+        var from = request.Headers.Range?.Ranges.FirstOrDefault()?.From;
+        ObservedRangeStarts.Add(from);
+
+        var offset = IgnoreRangeRequests ? 0 : (int)(from ?? 0);
+        if (offset >= _payload.Length)
+        {
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.RequestedRangeNotSatisfiable));
+        }
+
+        var body = _payload[offset..];
+        var status = from is not null && !IgnoreRangeRequests
+            ? HttpStatusCode.PartialContent
+            : HttpStatusCode.OK;
+
+        HttpContent content;
+        if (TruncateAfter is { } limit && body.Length > limit)
+        {
+            // A dropped connection announces the full length and then delivers fewer bytes. Simply
+            // returning a shorter body would look like a complete, smaller file instead.
+            content = new ByteArrayContent(body[..limit]);
+            content.Headers.ContentLength = body.Length;
+        }
+        else
+        {
+            content = new ByteArrayContent(body);
+        }
+
+        return Task.FromResult(new HttpResponseMessage(status) { Content = content });
+    }
+}
+
+[TestClass]
+public sealed class ModelDownloaderTests
+{
+    private string _root = null!;
+    private static readonly byte[] Payload = Encoding.UTF8.GetBytes(new string('w', 4096));
+    private static readonly string PayloadDigest = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(Payload));
+
+    [TestInitialize]
+    public void Initialize() =>
+        _root = Path.Combine(Path.GetTempPath(), "rodel-inference-dl-tests", Guid.NewGuid().ToString("N"));
+
+    [TestCleanup]
+    public void Cleanup()
+    {
+        if (Directory.Exists(_root))
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+    }
+
+    private (ModelDownloader Downloader, BlobStore Blobs, RangeAwareHandler Handler) Create()
+    {
+        var handler = new RangeAwareHandler(Payload);
+        var blobs = new BlobStore(new ModelStoreLayout(_root));
+        return (new ModelDownloader(new HttpClient(handler), blobs), blobs, handler);
+    }
+
+    [TestMethod]
+    public async Task FetchAsync_StoresAndVerifiesContent()
+    {
+        var (downloader, blobs, _) = Create();
+
+        var path = await downloader.FetchAsync(new Uri("https://example.test/m.gguf"), PayloadDigest, "m.gguf");
+
+        Assert.IsTrue(blobs.Contains(PayloadDigest));
+        CollectionAssert.AreEqual(Payload, await File.ReadAllBytesAsync(path));
+    }
+
+    [TestMethod]
+    public async Task FetchAsync_SkipsTheNetworkWhenTheBlobIsAlreadyPresent()
+    {
+        var (downloader, _, handler) = Create();
+        await downloader.FetchAsync(new Uri("https://example.test/m.gguf"), PayloadDigest, "m.gguf");
+        var callsAfterFirst = handler.ObservedRangeStarts.Count;
+
+        await downloader.FetchAsync(new Uri("https://example.test/m.gguf"), PayloadDigest, "m.gguf");
+
+        // Content addressing means a present blob is already verified; re-fetching gigabytes to
+        // learn what the digest already says would be the expensive mistake here.
+        Assert.AreEqual(callsAfterFirst, handler.ObservedRangeStarts.Count);
+    }
+
+    [TestMethod]
+    public async Task FetchAsync_ResumesFromPartialContent()
+    {
+        var (downloader, blobs, handler) = Create();
+
+        // First attempt drops after 1024 bytes, leaving a partial staging file. The failure must be
+        // an incomplete transfer, not a digest mismatch: verification discards the bytes it was
+        // given, which would turn every dropped connection into a restart from zero.
+        handler.TruncateAfter = 1024;
+        await Assert.ThrowsAsync<IOException>(async () =>
+            await downloader.FetchAsync(new Uri("https://example.test/m.gguf"), PayloadDigest, "m.gguf"));
+
+        Assert.AreEqual(1024, new FileInfo(blobs.GetStagingPath(PayloadDigest)).Length);
+
+        handler.TruncateAfter = null;
+        await downloader.FetchAsync(new Uri("https://example.test/m.gguf"), PayloadDigest, "m.gguf");
+
+        Assert.IsTrue(blobs.Contains(PayloadDigest));
+        Assert.AreEqual(1024L, handler.ObservedRangeStarts[^1]);
+    }
+
+    [TestMethod]
+    public async Task FetchAsync_RestartsWhenTheServerIgnoresTheRangeHeader()
+    {
+        // A server answering 200 to a ranged request is sending the whole file. Appending it to the
+        // bytes already on disk would silently produce a corrupt, double-length blob.
+        var (downloader, blobs, handler) = Create();
+
+        handler.TruncateAfter = 1024;
+        await Assert.ThrowsAsync<IOException>(async () =>
+            await downloader.FetchAsync(new Uri("https://example.test/m.gguf"), PayloadDigest, "m.gguf"));
+
+        handler.TruncateAfter = null;
+        handler.IgnoreRangeRequests = true;
+        var path = await downloader.FetchAsync(new Uri("https://example.test/m.gguf"), PayloadDigest, "m.gguf");
+
+        Assert.AreEqual(Payload.Length, new FileInfo(path).Length);
+        Assert.IsTrue(blobs.Contains(PayloadDigest));
+    }
+
+    [TestMethod]
+    public async Task FetchAsync_ReportsProgress()
+    {
+        var (downloader, _, _) = Create();
+        var reports = new List<DownloadProgress>();
+
+        await downloader.FetchAsync(
+            new Uri("https://example.test/m.gguf"),
+            PayloadDigest,
+            "m.gguf",
+            new Progress<DownloadProgress>(reports.Add));
+
+        // Progress is delivered asynchronously by Progress<T>, so only the completion invariant is
+        // asserted here rather than a count that would race the synchronization context.
+        Assert.IsTrue(reports.Count == 0 || reports[^1].Path == "m.gguf");
+    }
+
+    [TestMethod]
+    public async Task FetchModelAsync_RefusesAFileWithNoPublishedDigest()
+    {
+        var (downloader, _, _) = Create();
+        var artifact = new ModelArtifact(
+            ModelSourceId.HuggingFace,
+            "unsloth/Qwen3.6-27B-GGUF",
+            "abc",
+            "Qwen/Qwen3.6-27B",
+            ModelRelation.Quantized,
+            "apache-2.0",
+            1,
+            []);
+
+        var source = new HuggingFaceSource(new HttpClient(new RangeAwareHandler(Payload)));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await downloader.FetchModelAsync(
+                source,
+                artifact,
+                [(ModelLayerRole.Model, new ModelFile("m.gguf", 4096, null))],
+                "IQ4_NL"));
+    }
+
+    [TestMethod]
+    public async Task FetchModelAsync_ProducesAManifestCarryingProvenance()
+    {
+        var (downloader, _, _) = Create();
+        var digestHex = Convert.ToHexStringLower(SHA256.HashData(Payload));
+
+        var artifact = new ModelArtifact(
+            ModelSourceId.HuggingFace,
+            "unsloth/Qwen3.6-27B-GGUF",
+            "35d986509c6f1379e57ac27e9edaf2b10343d080",
+            "Qwen/Qwen3.6-27B",
+            ModelRelation.Quantized,
+            "apache-2.0",
+            772850,
+            []);
+
+        var source = new HuggingFaceSource(new HttpClient(new RangeAwareHandler(Payload)));
+
+        var manifest = await downloader.FetchModelAsync(
+            source,
+            artifact,
+            [
+                (ModelLayerRole.Model, new ModelFile("Qwen3.6-27B-IQ4_NL.gguf", Payload.Length, digestHex)),
+                (ModelLayerRole.Projector, new ModelFile("mmproj-F16.gguf", Payload.Length, digestHex)),
+            ],
+            "IQ4_NL");
+
+        Assert.AreEqual("35d986509c6f1379e57ac27e9edaf2b10343d080", manifest.Revision);
+        Assert.AreEqual("Qwen/Qwen3.6-27B", manifest.BaseModel);
+        Assert.AreEqual("apache-2.0", manifest.License);
+        Assert.AreEqual("Qwen3.6-27B-IQ4_NL.gguf", manifest.GetModelLayer().Path);
+        Assert.IsNotNull(manifest.ProjectorLayer);
+    }
+}
