@@ -117,5 +117,14 @@ llama-b10107-bin-win-cpu-arm64.zip        11.5 MB
 
 ## 设计决策（ADR）
 
-见 [`docs/decisions/`](docs/decisions/)（英文，地基决策的权威记录）。
+见 [`docs/decisions/`](docs/decisions/)（英文，地基决策的权威记录）。已有：
+
+- [ADR 0001 — Foundation](docs/decisions/0001-foundation.md)：运行时基线、进程隔离红线、
+  llama.cpp 消费方式、为什么不用 LLamaSharp、规范化事件流、契约分层、内容寻址存储
+- [ADR 0002 — Model knowledge is fetched, not baked](docs/decisions/0002-model-knowledge.md)：
+  二进制只放算法不放事实、结构化反噪声过滤、只报事实与适配度不做品味排名、
+  可刷新索引、HF + ModelScope 双源、`rin` 命名
+
+产品规划见 [`docs/roadmap.md`](docs/roadmap.md)（能力分层、体验主张、M1–M6 里程碑）。
+
 **ADR 编号在合并时领取**：开发期用占位符，合并时取当时 `main` 的 max+1，杜绝预留号段留下 gap。

@@ -61,7 +61,7 @@ No exceptions — fix or revert first; never commit a dirty or warning-emitting 
 
 ```powershell
 dotnet publish src\Rodel.Inference.Server\Rodel.Inference.Server.csproj -c Release -r win-x64
-.\bin\Rodel.Inference.Server\Release\net10.0\win-x64\publish\rodel-inference.exe --help
+.\bin\Rodel.Inference.Server\Release\net10.0\win-x64\publish\rin.exe --help
 ```
 
 `PublishAot` lives in the Server csproj. Do **not** pass `-p:PublishAot=true` on the command line:

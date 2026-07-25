@@ -41,7 +41,7 @@ The gap this fills is a **reliable local-model operating layer for .NET**:
 | `src/Rodel.Inference.Abstractions` | The stable ABI floor: runtime, worker, model and canonical event-stream contracts. **No dependency outside the BCL.** |
 | `src/Rodel.Inference.Core` | Orchestration: content-addressed model store, memory-aware scheduler, worker supervision. |
 | `src/Rodel.Inference.Runtime.LlamaCpp` | The llama.cpp backend: supervises upstream `llama-server`, resolves per-RID native payloads. |
-| `src/Rodel.Inference.Server` | ASP.NET Core control plane and CLI in one NativeAOT executable (`rodel-inference`). |
+| `src/Rodel.Inference.Server` | ASP.NET Core control plane and CLI in one NativeAOT executable (`rin`). |
 | `tests/Rodel.Inference.Tests` | Headless test suite. |
 
 Each project's role and the rule for where a new file goes are in
@@ -65,7 +65,7 @@ AOT publish, which is part of the gate for the executable:
 
 ```powershell
 dotnet publish src\Rodel.Inference.Server\Rodel.Inference.Server.csproj -c Release -r win-x64
-.\bin\Rodel.Inference.Server\Release\net10.0\win-x64\publish\rodel-inference.exe --help
+.\bin\Rodel.Inference.Server\Release\net10.0\win-x64\publish\rin.exe --help
 ```
 
 ## Contributing
@@ -77,8 +77,10 @@ branch naming, PR conventions and post-merge cleanup — is in
 
 ## Documentation
 
+- [`docs/roadmap.md`](docs/roadmap.md) — what gets built, in what order, and what using it feels like.
 - [`docs/decisions/`](docs/decisions/) — architecture decision records; start with
-  [ADR 0001](docs/decisions/0001-foundation.md).
+  [ADR 0001](docs/decisions/0001-foundation.md) and
+  [ADR 0002](docs/decisions/0002-model-knowledge.md).
 - [`docs/source-tree.md`](docs/source-tree.md) — where a new file belongs.
 - [`docs/investigation/`](docs/investigation/) — the research this design rests on.
 - [`AGENTS.md`](AGENTS.md) — session briefing for AI agents working in this repository.
