@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <AssemblyName>rodel-inference</AssemblyName>
+    <AssemblyName>rin</AssemblyName>
     <RootNamespace>Rodel.Inference.Server</RootNamespace>
 
     <!-- One executable is both the daemon (`serve`) and the CLI (`run`/`pull`/`list`/`ps`), the way
