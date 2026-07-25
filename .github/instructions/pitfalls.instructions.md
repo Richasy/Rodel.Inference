@@ -84,12 +84,17 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   path can still be changed rather than surfacing it later as an unexplained load failure.
 - **DO** express layered precedence as one ordered list, not as nested fallbacks. Passing a
   general setting in as the *fallback* of a specific one silently places it below every earlier
-  tier: `RODEL_INFERENCE_HOME` was the fallback root, which put it under `config.json` while the
-  CLI advertised the opposite. A single list cannot disagree with itself.
+  tier: a "home" variable was the fallback root, which put it under `config.json` while the CLI
+  advertised the opposite. A single list cannot disagree with itself.
   (`src/Rodel.Inference.Core/Configuration/StorePaths.cs`)
+- **DON'T** add a coarse setting that only duplicates finer ones. The "home" variable moved both
+  paths at once, which setting both already did; what it added was a fifth precedence tier, a
+  "specificity within a layer" rule that existed solely to disambiguate it, and the one bug this
+  file has had. A convenience worth one line of typing is not worth a precedence tier — expand it at
+  write time instead (`rin config set --home`).
 - **DO** test every ordered pair of precedence layers, not just adjacent ones. Testing
-  command-line > environment and environment > config leaves `HOME` versus `config.json` unproven —
-  and that untested pair is where the bug lived. (`tests/Rodel.Inference.Tests/StorePathsTests.cs`)
+  command-line > environment and environment > config left one pair unproven, and that untested
+  pair is where the bug lived. (`tests/Rodel.Inference.Tests/StorePathsTests.cs`)
 - **DON'T** interpolate a digest into a filesystem path without validating it first. A digest is
   attacker-influenced input when it comes from a remote manifest; only exactly `sha256` plus 64 hex
   characters may reach the filesystem. (`src/Rodel.Inference.Core/Store/ModelStoreLayout.cs`)

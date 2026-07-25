@@ -21,12 +21,11 @@ internal static class ConfigCommand
         Console.WriteLine("  Precedence");
         Console.WriteLine("    1  --models-dir / --runtimes-dir");
         Console.WriteLine("    2  RODEL_INFERENCE_MODELS / RODEL_INFERENCE_RUNTIMES");
-        Console.WriteLine("    3  RODEL_INFERENCE_HOME");
-        Console.WriteLine("    4  config.json");
-        Console.WriteLine("    5  default");
+        Console.WriteLine("    3  config.json");
+        Console.WriteLine("    4  default");
         Console.WriteLine();
-        Console.WriteLine("    Mechanism decides between layers, specificity within one. Each path");
-        Console.WriteLine("    resolves on its own, so the two can come from different sources.");
+        Console.WriteLine("    Each path resolves on its own, so the two can come from different");
+        Console.WriteLine("    sources. To place both under one root: rin config set --home <path>");
 
         var problems = ReportProblems(context.Paths);
 
@@ -37,12 +36,23 @@ internal static class ConfigCommand
     public static async Task<int> SetAsync(
         string? modelsPath,
         string? runtimesPath,
+        string? homePath,
         CancellationToken cancellationToken)
     {
-        if (modelsPath is null && runtimesPath is null)
+        if (modelsPath is null && runtimesPath is null && homePath is null)
         {
-            Console.WriteLine("Nothing to set. Pass --models-dir or --runtimes-dir.");
+            Console.WriteLine("Nothing to set. Pass --models-dir, --runtimes-dir or --home.");
             return 2;
+        }
+
+        // --home is expanded here rather than being remembered as a root, so what gets persisted is
+        // two concrete paths. Nothing general survives into resolution to disagree with anything
+        // specific later.
+        if (homePath is not null)
+        {
+            var expanded = StorePaths.ExpandHome(homePath);
+            modelsPath ??= expanded.ModelsPath;
+            runtimesPath ??= expanded.RuntimesPath;
         }
 
         var existing = await StorePaths.LoadConfigurationAsync(cancellationToken: cancellationToken)

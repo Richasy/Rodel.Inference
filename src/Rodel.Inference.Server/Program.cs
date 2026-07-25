@@ -92,16 +92,22 @@ internal static class Program
 
         var models = new Option<string?>("--models-dir") { Description = "Where models are stored." };
         var runtimes = new Option<string?>("--runtimes-dir") { Description = "Where llama.cpp payloads are installed." };
+        var home = new Option<string?>("--home")
+        {
+            Description = "Place both under one root. Expanded to two paths when saved.",
+        };
 
         var set = new Command("set", "Persist a storage location to the config file.")
         {
             models,
             runtimes,
+            home,
         };
 
         set.SetAction((result, _) => ConfigCommand.SetAsync(
             result.GetValue(models),
             result.GetValue(runtimes),
+            result.GetValue(home),
             cancellationToken));
 
         command.Subcommands.Add(set);
