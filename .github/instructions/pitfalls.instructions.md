@@ -67,8 +67,19 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 
 - **DON'T** interpolate a digest into a filesystem path without validating it first. A digest is
   attacker-influenced input when it comes from a remote manifest; only exactly `sha256` plus 64 hex
-  characters may reach the filesystem. (`src/Rodel.Inference.Core/ModelStoreLayout.cs`)
+  characters may reach the filesystem. (`src/Rodel.Inference.Core/Store/ModelStoreLayout.cs`)
 - **DO** publish a blob only after its hash is verified, by renaming out of `partial/`. A blob that
   exists must always be a blob whose content matches its name.
+- **DON'T** hand a short transfer to digest verification. Verification treats a mismatch as
+  corruption and deletes the bytes, so an interrupted multi-gigabyte download would restart from
+  zero — the exact failure staging exists to prevent. Compare bytes received against
+  `Content-Length` first and fail with a distinct error that keeps the partial file.
+  (`src/Rodel.Inference.Core/Store/ModelDownloader.cs`)
+- **DON'T** append a resumed transfer without checking the status code. A server that ignores
+  `Range` answers `200` with the whole body; appending that to the bytes already on disk silently
+  produces a corrupt, double-length file. Only append on `206 PartialContent`.
+- **DO** create the blob directory before `File.Move`. `GetBlobPath` composes a path but does not
+  create it, so publishing the very first blob otherwise fails with `DirectoryNotFoundException`
+  from inside `MoveFile`, which reads like a path-construction bug rather than a missing `mkdir`.
 - **DON'T** store a mutable model name without the immutable digest it resolved to. A tag can be
   repointed upstream, so a record keeping only the name cannot describe what actually ran.

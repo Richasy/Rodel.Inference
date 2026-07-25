@@ -1,0 +1,96 @@
+using System.Text.Json.Serialization;
+
+namespace Rodel.Inference.Core;
+
+/// <summary>What role a stored file plays in a model.</summary>
+public enum ModelLayerRole
+{
+    /// <summary>The weights themselves.</summary>
+    Model,
+
+    /// <summary>A multimodal projector, loaded alongside the weights.</summary>
+    Projector,
+
+    /// <summary>A draft model used for speculative decoding.</summary>
+    Draft,
+}
+
+/// <summary>One file belonging to a stored model.</summary>
+/// <param name="Role">What the file is for.</param>
+/// <param name="Path">The file name as published by the registry.</param>
+/// <param name="Digest">Content digest, as <c>sha256:{hex}</c>.</param>
+/// <param name="SizeBytes">Size in bytes.</param>
+public sealed record ModelLayer(ModelLayerRole Role, string Path, string Digest, long SizeBytes);
+
+/// <summary>
+/// What a stored model name resolves to.
+/// </summary>
+/// <remarks>
+/// <para>
+/// A manifest is the mutable half of the store: it maps a name a user typed onto immutable content.
+/// Everything needed to answer "what actually ran" is recorded here, because a registry tag can be
+/// repointed upstream — a record keeping only the name cannot describe what was executed.
+/// </para>
+/// <para>
+/// Provenance is not bookkeeping. Upstream project licences cover code, never model weights or
+/// their acceptable-use terms, so the source, the immutable revision and the declared licence have
+/// to survive alongside the bytes. See ADR 0001 D7.
+/// </para>
+/// </remarks>
+public sealed record ModelManifest
+{
+    /// <summary>Schema version, so the layout can change without silently misreading old entries.</summary>
+    [JsonPropertyName("schemaVersion")]
+    public int SchemaVersion { get; init; } = 1;
+
+    /// <summary>Which registry the model came from.</summary>
+    [JsonPropertyName("source")]
+    public required ModelSourceId Source { get; init; }
+
+    /// <summary>Repository path, as <c>owner/name</c>.</summary>
+    [JsonPropertyName("repository")]
+    public required string Repository { get; init; }
+
+    /// <summary>The immutable revision the files were taken from.</summary>
+    [JsonPropertyName("revision")]
+    public required string Revision { get; init; }
+
+    /// <summary>The quantization this entry selected, when the repository offered several.</summary>
+    [JsonPropertyName("quantization")]
+    public string? Quantization { get; init; }
+
+    /// <summary>The upstream original this was quantized from, when one was declared.</summary>
+    [JsonPropertyName("baseModel")]
+    public string? BaseModel { get; init; }
+
+    /// <summary>The declared licence identifier.</summary>
+    [JsonPropertyName("license")]
+    public string? License { get; init; }
+
+    /// <summary>When this entry was written.</summary>
+    [JsonPropertyName("pulledAt")]
+    public required DateTimeOffset PulledAt { get; init; }
+
+    /// <summary>The files this model consists of.</summary>
+    [JsonPropertyName("layers")]
+    public required IReadOnlyList<ModelLayer> Layers { get; init; }
+
+    /// <summary>Total size of all layers.</summary>
+    [JsonIgnore]
+    public long TotalSizeBytes => Layers.Sum(l => l.SizeBytes);
+
+    /// <summary>The projector layer, when the model is multimodal.</summary>
+    [JsonIgnore]
+    public ModelLayer? ProjectorLayer => Layers.FirstOrDefault(l => l.Role is ModelLayerRole.Projector);
+
+    /// <summary>The weights layer.</summary>
+    /// <returns>The layer whose role is <see cref="ModelLayerRole.Model"/>.</returns>
+    /// <exception cref="InvalidOperationException">The manifest has no weights layer.</exception>
+    public ModelLayer GetModelLayer() =>
+        Layers.FirstOrDefault(l => l.Role is ModelLayerRole.Model)
+        ?? throw new InvalidOperationException($"Manifest for '{Repository}' has no model layer.");
+}
+
+[JsonSourceGenerationOptions(WriteIndented = true, UseStringEnumConverter = true)]
+[JsonSerializable(typeof(ModelManifest))]
+internal sealed partial class ManifestJsonContext : JsonSerializerContext;
