@@ -1,0 +1,267 @@
+---
+title: The .NET package
+description: One package, one API — attach to the running service if there is one, host the engine in your process if there is not.
+---
+
+Add one package and a .NET application can hold a local conversation. The same API attaches to a
+running service when one is there, and hosts the engine inside the calling process when it is not.
+
+```powershell
+dotnet add package Rodel.Inference
+```
+
+```csharp
+using Microsoft.Extensions.AI;
+using Rodel.Inference;
+
+await using var engine = await InferenceEngine.CreateAsync();
+
+IChatClient chat = await engine.GetChatClientAsync("hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0");
+
+await foreach (var update in chat.GetStreamingResponseAsync("Say hello."))
+{
+    Console.Write(update.Text);
+}
+```
+
+What you get back is a plain
+[`IChatClient`](https://learn.microsoft.com/dotnet/ai/microsoft-extensions-ai). There is no wrapper
+type to learn and nothing to adapt: anything that accepts an `IChatClient` accepts this one.
+
+## The two modes
+
+| Situation | Mode | What happens |
+|---|---|---|
+| No service running | **Embedded** | The control plane runs in your process; the model runs in a worker process it starts |
+| `rin serve` is running | **Client** | Attaches over HTTP; the model is loaded once for the machine |
+| Several applications at once | **Client** | They share one resident copy instead of one each |
+
+The last row is the point. Two applications open at the same time should not each hold their own
+copy of an 8B model.
+
+<Callout type="warn" title="Embedded does not mean in-process inference">
+  In **both** modes the model runs in a separate worker process. "Embedded" describes where the
+  *scheduling* lives. An access violation or a driver fault inside an inference kernel must not be
+  able to take your application down with it, so the inference kernel is never loaded into it.
+</Callout>
+
+## How the mode is decided
+
+One ordered list. The first source that names an endpoint wins, and it is the only one tried:
+
+| Order | Source | Kind |
+|---|---|---|
+| 1 | `InferenceEngineOptions.Endpoint` | stated |
+| 2 | `RODEL_INFERENCE_ENDPOINT` | stated |
+| 3 | `daemon.json`, written by a running `rin serve` | probed |
+| 4 | `http://127.0.0.1:11922` | probed |
+
+Then one rule decides what happens when nothing answers:
+
+- An endpoint **you stated** must answer. If it does not, `CreateAsync` throws — it never quietly
+  hosts an engine instead.
+- An endpoint that was merely **looked for** need not. If nothing answers, the engine is hosted in
+  your process.
+
+Nothing walks further down the list after a failure. If it did, an endpoint you configured could be
+silently replaced by a guessed one, and you would pay for a second copy of the model to find out.
+
+<Callout title="Why there is a daemon.json">
+  A fixed port is not enough. The moment somebody runs `rin serve --port 9999`, a client still
+  looking at 11922 concludes nothing is running — and here that conclusion costs a second copy of
+  the weights. A running daemon therefore records where it can be reached. The file is never trusted
+  on its own: whatever it names still has to answer the handshake, so a note left behind by a daemon
+  that died simply fails and is ignored.
+</Callout>
+
+### The handshake
+
+A status code is not an answer, so `GET /health` says who is listening:
+
+```json
+{
+  "service": "rodel-inference",
+  "version": "0.1.0-preview.1+7aaaca49948e8a4b1ab25583814552b791700871"
+}
+```
+
+Any process can hold a port and return `200`. Both wrong answers are expensive — attaching to a
+stranger, or hosting a second engine because a live service was not recognised — so the service is
+identified by name before anything attaches to it.
+
+### No service is ever started for you
+
+`CreateAsync` never spawns a background daemon. If you want one, you run `rin serve`. An application
+that quietly installs a persistent background process is a thing users notice and object to, and
+hosting the engine in-process is a complete answer to "nothing is running".
+
+## Knowing which mode you got
+
+The mode is transparent, never hidden. It is a property, and it explains itself:
+
+```csharp
+await using var engine = await InferenceEngine.CreateAsync();
+
+Console.WriteLine(engine.Mode);                      // Client or Embedded
+Console.WriteLine(engine.Endpoint);                  // null when Embedded
+Console.WriteLine(engine.Resolution.Explanation);    // why
+```
+
+Attached to a service that had been started on a non-default port:
+
+```
+mode      Client
+endpoint  http://127.0.0.1:11923/
+why       attached to the service at http://127.0.0.1:11923/ (from daemon.json).
+decided   DaemonRegistration
+```
+
+The same program a moment after that service stopped:
+
+```
+mode      Embedded
+endpoint  (none)
+why       no service answered at http://127.0.0.1:11923/ (from daemon.json), so the engine is hosted in this process.
+```
+
+Silently getting Embedded when you believed you were attached costs twice the memory, so it is
+always printable.
+
+## Pinning a mode
+
+`Mode` turns the looking off:
+
+```csharp
+// Fails if no service answers, instead of hosting one.
+await using var engine = await InferenceEngine.CreateAsync(new InferenceEngineOptions
+{
+    Mode = InferenceMode.Client,
+});
+
+// Never looks for a service at all.
+await using var engine = await InferenceEngine.CreateAsync(new InferenceEngineOptions
+{
+    Mode = InferenceMode.Embedded,
+});
+```
+
+And an explicit endpoint, which must answer:
+
+```csharp
+await using var engine = await InferenceEngine.CreateAsync(new InferenceEngineOptions
+{
+    Endpoint = new Uri("http://127.0.0.1:11922"),
+    ApiKey = "...",             // only if the service was started with one
+});
+```
+
+## Tools
+
+Tool execution is middleware, not something this package does for you — which means you decide
+whether it happens:
+
+```csharp
+IChatClient chat = (await engine.GetChatClientAsync("hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0"))
+    .AsBuilder()
+    .UseFunctionInvocation()
+    .Build();
+
+var options = new ChatOptions
+{
+    Tools = [AIFunctionFactory.Create(
+        (string city) => $"It is sunny in {city}.",
+        "get_weather",
+        "Looks up the weather for a city.")],
+};
+
+var response = await chat.GetResponseAsync("What is the weather in Paris?", options);
+```
+
+`UseFunctionInvocation` needs complete calls with parsed arguments, so the streamed argument
+fragments are assembled here before they reach it. Parallel calls keep their own identities, and a
+turn that asked for a tool reports `tool_calls` as its finish reason whatever stopped generation.
+
+## Which models are available
+
+```csharp
+foreach (var model in await engine.GetModelsAsync())
+{
+    Console.WriteLine(model);
+}
+```
+
+```
+hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0
+hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+```
+
+The store in Embedded mode, whatever the service holds in Client mode — an application should not
+have to know which. Only models already present are listed; nothing here starts a download, because
+a multi-gigabyte transfer stays an explicit act. Asking for one that is not there says so, and says
+what is:
+
+```
+'hf:owner/missing:Q4_0' is not available. It is not in the model store.
+Available: hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0, hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0.
+Add it with: rin run hf:owner/missing:Q4_0
+```
+
+## Embeddings
+
+```csharp
+IEmbeddingGenerator<string, Embedding<float>> embeddings =
+    await engine.GetEmbeddingGeneratorAsync("hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0");
+
+var vectors = await embeddings.GenerateAsync(["the first text", "the second text"]);
+```
+
+```
+vectors   2 x 768 dims
+usage     in=10
+```
+
+Asking one model for both chat and embeddings produces two residents. That is a property of the
+backend rather than a choice here — the flag that enables embeddings *restricts* the worker to them.
+
+## Dependency injection
+
+Build both before the host, so nothing blocks on an async call:
+
+```csharp
+var builder = WebApplication.CreateBuilder(args);
+
+var engine = await InferenceEngine.CreateAsync();
+var chat = await engine.GetChatClientAsync("hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0");
+
+builder.Services.AddSingleton(engine);
+builder.Services
+    .AddChatClient(chat)
+    .UseFunctionInvocation()
+    .UseLogging();
+```
+
+Hold the engine for the lifetime of the application. It owns the scheduler in Embedded mode, and
+disposing it is what stops worker processes outliving the application that asked for them.
+
+## Ownership
+
+Disposing the engine tears down only what the engine created:
+
+- **Client** — the service keeps running. It was there first, and other applications may be using it.
+- **Embedded** — the scheduler goes down with the engine, and every worker process with it.
+
+An `HttpClient` you supply through `InferenceEngineOptions.HttpClient` is yours and is never
+disposed. The chat clients and embedding generators the engine hands out borrow its session, so
+disposing them does nothing; dispose the engine.
+
+## What is deliberately not here
+
+- **No load options and no store override.** Context length, GPU layers, keep-alive and the models
+  directory are not on this API. A service owns residency and its own store for the whole machine, so
+  those settings could only ever apply in Embedded mode — and a setting honoured in one mode and
+  silently ignored in the other is worse than not having it. Use `rin serve` and `rin run`, or
+  `RODEL_INFERENCE_MODELS` for the store.
+- **No images or audio.** The daemon's request reader accepts text, so anything else would be
+  accepted and silently not reach the model.
+- **No middleware baked in.** Function invocation, telemetry, caching and retries are yours to add
+  through `AsBuilder()`.

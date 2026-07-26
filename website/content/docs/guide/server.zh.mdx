@@ -16,10 +16,38 @@ description: 把 rin 作为 OpenAI 兼容的常驻服务运行，以及这里的
 
   Endpoints
     POST /v1/chat/completions   OpenAI chat, streaming and complete
+    POST /v1/embeddings         OpenAI embeddings, float or base64
     GET  /v1/models             models in the store
     GET  /ps                    what is loaded right now
-    GET  /health                readiness
+    GET  /health                who is listening, and readiness
 ```
+
+`/health` 会说明自己是谁，而不是返回一个空的 `200`：
+
+```
+> curl -s http://127.0.0.1:11922/health
+
+{"service":"rodel-inference","version":"0.1.0-preview.1+7aaaca4"}
+```
+
+任何进程都可以占住端口并返回 `200`，所以客户端需要一种办法把这个 daemon 和其他可能在监听的东西区分开。
+[.NET 包](/zh/docs/guide/dotnet)正是用它来决定是连上去还是自己托管一个引擎，而两个方向的错判都很昂贵。
+
+运行中的 daemon 还会把自己可被访问的位置记录在 `config.json` 旁边的 `daemon.json` 里，这样即使端口是
+谁也猜不到的，客户端也能找到它：
+
+```
+> rin serve --port 9999
+...
+> type %LOCALAPPDATA%\Rodel.Inference\daemon.json
+
+{
+  "endpoint": "http://127.0.0.1:9999/"
+}
+```
+
+记录下来的地址总是客户端可以直接拨号的：即使绑定 `0.0.0.0`，记录里写的仍然是 `127.0.0.1` —— 因为
+未指定地址可以用来监听，却不能用来连接。
 
 这个服务持有一个[调度器](/docs/guide/scheduling)。这正是 `rin serve` 和 `rin run` 的区别：为一个请求
 加载的模型，对下一个请求仍然是加载着的，不管请求来自谁。

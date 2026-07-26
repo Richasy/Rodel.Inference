@@ -3,8 +3,14 @@ using System.Globalization;
 namespace Rodel.Inference.Core;
 
 /// <summary>
-/// Raised when the scheduler could not produce a worker for a request.
+/// Raised when a model could not be produced for a request, or failed while serving one.
 /// </summary>
+/// <remarks>
+/// One type rather than two. A caller cannot act differently on "the worker never started" and "the
+/// worker stopped part-way", and both carry the same <see cref="Error"/>, which says precisely what
+/// happened. A second exception distinguished by nothing anyone branches on is a second thing to
+/// document and catch.
+/// </remarks>
 public sealed class ModelLoadException : InvalidOperationException
 {
     /// <summary>Initializes a new instance of the <see cref="ModelLoadException"/> class.</summary>

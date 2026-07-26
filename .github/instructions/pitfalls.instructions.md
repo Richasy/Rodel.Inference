@@ -191,6 +191,102 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   endpoint is somebody else's GPU and every stored model; a startup warning scrolls past and is
   never seen again. (`src/Rodel.Inference.Server/Commands/ServeCommand.cs`)
 
+## Service discovery & the client package
+
+- **DON'T** reuse a bind address as a connect address. `0.0.0.0` and `::` are valid to listen on and
+  are not routable targets; connecting to one fails outright on Windows. Three independent projects
+  shipped this: ollama [#13377](https://github.com/ollama/ollama/issues/13377) hung a desktop app on
+  a loading screen forever and was fixed by adding a dedicated `ConnectableHost()` in
+  [#14885](https://github.com/ollama/ollama/pull/14885); ollama-python
+  [#407](https://github.com/ollama/ollama-python/issues/407) is the same bug unfixed; llama.cpp
+  [#17862](https://github.com/ggml-org/llama.cpp/issues/17862) is its own router telling a child to
+  connect to `0.0.0.0` and logging "failed to notify router server". Convert where the address is
+  *written*, so nothing downstream has to remember.
+  (`src/Rodel.Inference.Core/Daemon/DaemonEndpoint.cs`)
+- **DON'T** put `localhost` in a default endpoint. Measured on Windows, it resolves to `::1` before
+  `127.0.0.1`, and a daemon bound to `127.0.0.1` refuses the IPv6 attempt — so a client that takes
+  the first resolved address concludes nothing is running. Here that conclusion means hosting a
+  second engine and loading the same weights twice. Spell the literal loopback address.
+- **DO** make a health endpoint say *who* is answering. Any process can hold a port and return
+  `200`, and both wrong answers are expensive: attaching to a stranger, or hosting a second engine
+  because a live service went unrecognised. Foundry Local
+  [#146](https://github.com/microsoft/Foundry-Local/issues/146) is a stop that left a process holding
+  the port; ollama's handshake is a bare `HEAD /` with nothing to identify it.
+  (`src/Rodel.Inference.Server/Protocols/ControlPlane.cs`)
+- **DON'T** rely on a fixed default port alone to find a local service. `--port 9999` then makes the
+  service invisible to every client — Foundry Local
+  [#317](https://github.com/microsoft/Foundry-Local/issues/317) (a fresh port per run breaking
+  clients) and [#13](https://github.com/microsoft/Foundry-Local/issues/13) (`--port` not honoured at
+  all). Have the daemon record its endpoint, and still make whatever it names pass the handshake, so
+  a note left by a daemon that died needs no cleanup rule.
+- **DON'T** coerce an unusable endpoint onto the default. ollama's `envconfig` warns and substitutes
+  its default port, which turns a typo into a client talking confidently to the wrong place. Report
+  the value as written.
+- **DO** fail loudly when an endpoint somebody *stated* does not answer, and fall through only for
+  one that was merely looked for. Without the first half, a typo becomes an application silently
+  holding a second copy of an 8B model — the waste ollama declined to fix in
+  [#11196](https://github.com/ollama/ollama/issues/11196) and observed in
+  [#9625](https://github.com/ollama/ollama/issues/9625), and that Foundry Local answers with "each
+  service instance has independent memory" in
+  [#317](https://github.com/microsoft/Foundry-Local/issues/317).
+  (`src/Rodel.Inference/Engine/EngineResolution.cs`)
+- **DON'T** start a background service on the user's behalf from a library. ollama
+  [#8783](https://github.com/ollama/ollama/issues/8783) is 28 reactions on "Ollama Auto-Starts on
+  Windows Without User Permission"; hosting in-process is a complete answer to "nothing is running".
+- **DO** dispose only what the facade created. In client mode the service was there first and other
+  applications may be using it; a caller-supplied `HttpClient` is still the caller's. Every
+  comparable library converged on this — Foundry Local's `Dispose` frees only its `HttpClient` and
+  stopping the service is a separate call, and OllamaSharp disposes its transport only when it
+  constructed it.
+- **DO** report which mode was resolved and why. No comparable SDK does — Foundry Local, LM Studio,
+  OllamaSharp and LLamaSharp expose a resolved endpoint at most — and a silently-chosen embedded mode
+  costs double the device memory with nothing on screen to say so.
+- **DON'T** treat an SSE stream that ended without its terminal marker as a normal stop. A service
+  that dies mid-response otherwise looks exactly like a model that finished, and the caller gets a
+  silently truncated answer with nothing to distinguish it — the worst shape a failure can take.
+  Track whether `data: [DONE]` actually arrived.
+  (`src/Rodel.Inference/Sessions/OpenAiEventReader.cs`)
+- **DO** give a resolved endpoint a trailing slash before combining relative paths with it.
+  `new Uri(new Uri("https://gateway/inference"), "v1/models")` resolves against the *containing
+  directory* and yields `https://gateway/v1/models`, quietly dropping the prefix a reverse proxy is
+  serving under. (`src/Rodel.Inference.Core/Daemon/DaemonEndpoint.cs`)
+
+## Microsoft.Extensions.AI adapters
+
+- **DO** assemble streaming tool calls before handing them to `Microsoft.Extensions.AI`. It is the
+  exact opposite of the wire requirement: OpenAI clients need incremental `function.arguments`
+  fragments, and M.E.AI needs one `FunctionCallContent` whose `Arguments` dictionary is complete.
+  Its own OpenAI adapter buffers per tool-call index and emits one consolidated content after the
+  stream ends, and `FunctionInvokingChatClient` acts on nothing less — the confusion in
+  dotnet/extensions [#5542](https://github.com/dotnet/extensions/issues/5542).
+  (`src/Rodel.Inference/Ai/ChatUpdateTranslator.cs`)
+- **DON'T** finalize a tool call on a "call complete" event when the same code must serve a wire
+  format that has no such event. Chat Completions cannot render `ToolCallCompleted`, so it does not
+  survive the round trip and the in-process and attached paths would disagree. Finalize at the
+  terminal event instead.
+- **DO** give every update the same `MessageId` (and set it equal to `ResponseId`). The library
+  starts a new `ChatMessage` whenever the author, role or message id changes, so a response whose
+  updates disagree folds into several assistant messages rather than one.
+- **DO** report usage as a `UsageContent` in `Contents`. `ChatResponseUpdate` has no usage property,
+  and a client that never emits one gives its consumer no token accounting at all.
+- **DO** always ask the daemon for `stream_options.include_usage`. The counts arrive in a trailing
+  frame the daemon omits unless asked.
+- **DO** answer `GetResponseAsync` by folding the streaming updates with `ToChatResponseAsync`.
+  Answering the two shapes from two code paths is how they come to disagree about finish reason,
+  usage or which contents landed in the message.
+- **DO** implement `GetService` to return the client itself and its metadata, and nothing for a key
+  it never registered. The contract is "itself or any services it might be wrapping", and returning
+  null breaks telemetry and middleware discovery.
+- **DON'T** bake `UseFunctionInvocation` into a leaf `IChatClient`. It is middleware in the
+  `Microsoft.Extensions.AI` package, implementations reference only
+  `Microsoft.Extensions.AI.Abstractions`, and baking it in forces the dependency on everyone.
+- **DO** alias `ChatRole` in any file that sees both. A file under `namespace Rodel.Inference.Tests`
+  resolves the unqualified name to `Rodel.Inference.ChatRole` regardless of the
+  `using Microsoft.Extensions.AI`, and the error points at the argument rather than the namespace.
+- **DON'T** compare two compile-time constants in an MSTest assertion. `MSTEST0032` fails the build
+  for a condition known to be always true, which is easy to write when pinning a documented value —
+  assert it through something computed instead.
+
 ## Model store
 
 - **DON'T** rely on an environment variable alone to locate the store. A daemon runs as a different

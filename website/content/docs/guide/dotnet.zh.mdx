@@ -1,0 +1,251 @@
+---
+title: .NET 包
+description: 一个包，一套 API —— 有常驻服务就连上去，没有就把引擎托管在你自己的进程里。
+---
+
+加一个包，.NET 应用就能进行本地对话。同一套 API：有常驻服务时连上去，没有时把引擎托管在调用进程里。
+
+```powershell
+dotnet add package Rodel.Inference
+```
+
+```csharp
+using Microsoft.Extensions.AI;
+using Rodel.Inference;
+
+await using var engine = await InferenceEngine.CreateAsync();
+
+IChatClient chat = await engine.GetChatClientAsync("hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0");
+
+await foreach (var update in chat.GetStreamingResponseAsync("Say hello."))
+{
+    Console.Write(update.Text);
+}
+```
+
+你拿到的就是一个普通的
+[`IChatClient`](https://learn.microsoft.com/dotnet/ai/microsoft-extensions-ai)。没有需要学习的包装类型，
+也没有需要适配的东西：任何接受 `IChatClient` 的地方都接受它。
+
+## 两种模式
+
+| 情况 | 模式 | 实际行为 |
+|---|---|---|
+| 没有服务在运行 | **Embedded** | 控制平面跑在你的进程里；模型跑在它启动的 worker 进程里 |
+| `rin serve` 正在运行 | **Client** | 通过 HTTP 连上去；整台机器只加载一份模型 |
+| 多个应用同时开着 | **Client** | 它们共享同一份驻留副本，而不是各持一份 |
+
+最后一行才是重点。两个同时打开的应用，不应该各自持有一份 8B 模型。
+
+<Callout type="warn" title="Embedded 不等于进程内推理">
+  **两种模式下**模型都跑在独立的 worker 进程里。“Embedded”描述的是**调度**在哪里。推理内核中的一次
+  access violation 或驱动故障绝不能把你的应用一起带走，所以推理内核永远不会被加载进来。
+</Callout>
+
+## 模式是怎么定的
+
+一条有序列表。第一个给出端点的来源胜出，并且**只**尝试这一个：
+
+| 顺序 | 来源 | 性质 |
+|---|---|---|
+| 1 | `InferenceEngineOptions.Endpoint` | 显式指定 |
+| 2 | `RODEL_INFERENCE_ENDPOINT` | 显式指定 |
+| 3 | `daemon.json`，由运行中的 `rin serve` 写入 | 探测 |
+| 4 | `http://127.0.0.1:11922` | 探测 |
+
+然后由一条规则决定「没人应答」时会发生什么：
+
+- **你指定的**端点必须应答。如果没有应答，`CreateAsync` 抛出异常 —— 它绝不会悄悄改为托管一个引擎。
+- 仅仅是**被查找到的**端点则不必。如果没人应答，引擎就托管在你的进程里。
+
+失败后不会继续往列表下方走。若会，那么你配置的端点就可能被一个猜出来的端点悄悄取代，而你要付出多加载
+一份模型的代价才会发现。
+
+<Callout title="为什么会有 daemon.json">
+  固定端口是不够的。只要有人运行了 `rin serve --port 9999`，仍然盯着 11922 的客户端就会断定「没有服务
+  在运行」—— 而在这里这个结论的代价是多加载一份权重。因此运行中的 daemon 会记录自己可被访问的位置。
+  这个文件本身从不被单独信任：它写的地址仍然必须通过握手，所以一个已经死掉的 daemon 留下的记录只会握手
+  失败并被忽略。
+</Callout>
+
+### 握手
+
+状态码不构成答案，所以 `GET /health` 会说明是谁在监听：
+
+```json
+{
+  "service": "rodel-inference",
+  "version": "0.1.0-preview.1+7aaaca49948e8a4b1ab25583814552b791700871"
+}
+```
+
+任何进程都可以占住一个端口并返回 `200`。两个方向的错判都很昂贵 —— 连上一个陌生进程，或者因为没认出
+活着的服务而托管了第二个引擎 —— 所以在连上去之前会先按名字确认服务身份。
+
+### 绝不替你启动服务
+
+`CreateAsync` 从不派生后台 daemon。需要的话，请自己运行 `rin serve`。一个悄悄装上常驻后台进程的应用
+是用户会察觉并反感的，而把引擎托管在进程内已经是对「没有服务在运行」的完整回答。
+
+## 知道自己拿到了哪个模式
+
+模式是透明的，但绝不是隐藏的。它是一个属性，而且会自我解释：
+
+```csharp
+await using var engine = await InferenceEngine.CreateAsync();
+
+Console.WriteLine(engine.Mode);                      // Client 或 Embedded
+Console.WriteLine(engine.Endpoint);                  // Embedded 时为 null
+Console.WriteLine(engine.Resolution.Explanation);    // 原因
+```
+
+连上了一个启动在非默认端口上的服务：
+
+```
+mode      Client
+endpoint  http://127.0.0.1:11923/
+why       attached to the service at http://127.0.0.1:11923/ (from daemon.json).
+decided   DaemonRegistration
+```
+
+同一个程序，在该服务停止之后：
+
+```
+mode      Embedded
+endpoint  (none)
+why       no service answered at http://127.0.0.1:11923/ (from daemon.json), so the engine is hosted in this process.
+```
+
+在你以为已经连上时却悄悄拿到 Embedded，代价是双倍内存，所以它始终可打印。
+
+## 钉死某个模式
+
+`Mode` 会关闭「查找」这一步：
+
+```csharp
+// 没有服务应答时直接失败，而不是托管一个。
+await using var engine = await InferenceEngine.CreateAsync(new InferenceEngineOptions
+{
+    Mode = InferenceMode.Client,
+});
+
+// 完全不去查找服务。
+await using var engine = await InferenceEngine.CreateAsync(new InferenceEngineOptions
+{
+    Mode = InferenceMode.Embedded,
+});
+```
+
+以及显式端点 —— 它必须应答：
+
+```csharp
+await using var engine = await InferenceEngine.CreateAsync(new InferenceEngineOptions
+{
+    Endpoint = new Uri("http://127.0.0.1:11922"),
+    ApiKey = "...",             // 仅当服务是带 api key 启动的
+});
+```
+
+## 工具调用
+
+工具的执行属于中间件，不是本包替你做的事 —— 这意味着由你决定它是否发生：
+
+```csharp
+IChatClient chat = (await engine.GetChatClientAsync("hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0"))
+    .AsBuilder()
+    .UseFunctionInvocation()
+    .Build();
+
+var options = new ChatOptions
+{
+    Tools = [AIFunctionFactory.Create(
+        (string city) => $"It is sunny in {city}.",
+        "get_weather",
+        "Looks up the weather for a city.")],
+};
+
+var response = await chat.GetResponseAsync("What is the weather in Paris?", options);
+```
+
+`UseFunctionInvocation` 需要参数已解析完整的调用，因此流式传输的参数片段会先在这里被拼装好再交给它。
+并行调用各自保持自己的身份，而只要这一轮请求过工具，无论生成因何停止，finish reason 都会报 `tool_calls`。
+
+## 有哪些模型可用
+
+```csharp
+foreach (var model in await engine.GetModelsAsync())
+{
+    Console.WriteLine(model);
+}
+```
+
+```
+hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0
+hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+```
+
+Embedded 模式下是本地存储，Client 模式下是服务持有的那些 —— 应用不必知道是哪一种。只会列出已经存在的
+模型；这里不会触发任何下载，因为动辄数 GB 的传输始终是一个显式的动作。请求一个不存在的模型会明确说出来，
+并且告诉你有什么：
+
+```
+'hf:owner/missing:Q4_0' is not available. It is not in the model store.
+Available: hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0, hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0.
+Add it with: rin run hf:owner/missing:Q4_0
+```
+
+## 向量嵌入
+
+```csharp
+IEmbeddingGenerator<string, Embedding<float>> embeddings =
+    await engine.GetEmbeddingGeneratorAsync("hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0");
+
+var vectors = await embeddings.GenerateAsync(["the first text", "the second text"]);
+```
+
+```
+vectors   2 x 768 dims
+usage     in=10
+```
+
+同一个模型既要 chat 又要 embeddings，会产生两个驻留。这是后端的性质而非这里的选择 —— 启用 embeddings
+的那个 flag 会把 worker **限制**为只做这件事。
+
+## 依赖注入
+
+在构建 host 之前把两者都建好，这样不会有任何地方阻塞在异步调用上：
+
+```csharp
+var builder = WebApplication.CreateBuilder(args);
+
+var engine = await InferenceEngine.CreateAsync();
+var chat = await engine.GetChatClientAsync("hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0");
+
+builder.Services.AddSingleton(engine);
+builder.Services
+    .AddChatClient(chat)
+    .UseFunctionInvocation()
+    .UseLogging();
+```
+
+请让 engine 与应用同寿命。在 Embedded 模式下它持有调度器，而销毁它正是阻止 worker 进程比应用活得更久的
+那一步。
+
+## 所有权
+
+销毁 engine 只会拆掉 engine 自己创建的东西：
+
+- **Client** —— 服务继续运行。它先于你存在，而且别的应用可能正在用它。
+- **Embedded** —— 调度器随 engine 一起关闭，其下每一个 worker 进程也是。
+
+你通过 `InferenceEngineOptions.HttpClient` 传入的 `HttpClient` 属于你，永远不会被销毁。engine 交出的
+chat client 与 embedding generator 借用它的会话，因此销毁它们不做任何事；请销毁 engine。
+
+## 刻意没有的东西
+
+- **没有加载选项，也没有存储路径覆盖。** 上下文长度、GPU 层数、keep-alive 与模型目录都不在这套 API 上。
+  服务为整台机器持有驻留与自己的存储，所以这些设置只可能在 Embedded 模式下生效 —— 而一个在一种模式下
+  有效、在另一种模式下被静默忽略的设置，比没有更糟。这些请用 `rin serve` 和 `rin run`，存储位置用
+  `RODEL_INFERENCE_MODELS`。
+- **没有图像与音频。** daemon 的请求读取器只接受文本，因此其他内容会被接受却悄悄到不了模型。
+- **没有内建中间件。** 工具调用、遥测、缓存与重试由你通过 `AsBuilder()` 自行添加。

@@ -1,0 +1,364 @@
+using System.Net.Http.Headers;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+using Rodel.Inference.Core;
+
+namespace Rodel.Inference;
+
+/// <summary>
+/// Talks to a service that is already running.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The model is loaded once for the whole machine, which is the entire reason this mode is
+/// preferred. Two applications open at the same time share one resident copy rather than holding one
+/// each — the failure ollama declined to solve in
+/// <a href="https://github.com/ollama/ollama/issues/11196">#11196</a> and observed in
+/// <a href="https://github.com/ollama/ollama/issues/9625">#9625</a>, and that Foundry Local answers
+/// with "each service instance has independent memory" in
+/// <a href="https://github.com/microsoft/Foundry-Local/issues/317">#317</a>.
+/// </para>
+/// <para>
+/// Requests always ask for usage. The counts arrive in a trailing frame that the daemon omits unless
+/// asked, and a client that never asks reports no token accounting at all — which is one of the
+/// behaviours the Microsoft.Extensions.AI conformance tests assert.
+/// </para>
+/// </remarks>
+internal sealed class ClientSession : IInferenceSession
+{
+    private const string DataPrefix = "data: ";
+
+    private readonly HttpClient _http;
+    private readonly bool _ownsHttp;
+    private readonly Uri _endpoint;
+
+    private ClientSession(HttpClient http, bool ownsHttp, Uri endpoint)
+    {
+        _http = http;
+        _ownsHttp = ownsHttp;
+        _endpoint = endpoint;
+    }
+
+    /// <inheritdoc />
+    public Uri? Endpoint => _endpoint;
+
+    /// <summary>Attaches to a service.</summary>
+    /// <param name="endpoint">Where it is listening.</param>
+    /// <param name="apiKey">The bearer token it requires, if any.</param>
+    /// <param name="http">The client to send with.</param>
+    /// <param name="ownsHttp">Whether disposing this session should dispose that client.</param>
+    /// <returns>The session.</returns>
+    public static ClientSession Create(Uri endpoint, string? apiKey, HttpClient http, bool ownsHttp)
+    {
+        ArgumentNullException.ThrowIfNull(endpoint);
+        ArgumentNullException.ThrowIfNull(http);
+
+        if (apiKey is { Length: > 0 } key)
+        {
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        }
+
+        return new ClientSession(http, ownsHttp, endpoint);
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<IReadOnlyList<string>> ListModelsAsync(CancellationToken cancellationToken = default)
+    {
+        using var response = await _http
+            .GetAsync(new Uri(_endpoint, "v1/models"), cancellationToken)
+            .ConfigureAwait(false);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            return [];
+        }
+
+        var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        await using (stream.ConfigureAwait(false))
+        {
+            var list = await JsonSerializer
+                .DeserializeAsync(stream, ClientWireContext.Default.WireModelList, cancellationToken)
+                .ConfigureAwait(false);
+
+            return [.. (list?.Data ?? []).Select(entry => entry.Id).OfType<string>()];
+        }
+    }
+
+    /// <inheritdoc />
+    public async IAsyncEnumerable<InferenceEvent> InferAsync(
+        string model,
+        InferenceRequest request,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        var body = ToWire(model, request);
+        using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(_endpoint, "v1/chat/completions"))
+        {
+            Content = JsonContent(body, ClientWireContext.Default.WireChatRequest),
+        };
+
+        using var response = await _http
+            .SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+
+        await ThrowIfFailedAsync(response, cancellationToken).ConfigureAwait(false);
+
+        var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        await using (stream.ConfigureAwait(false))
+        {
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            var events = new OpenAiEventReader();
+            var terminated = false;
+
+            while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
+            {
+                if (!line.StartsWith(DataPrefix, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var payload = line[DataPrefix.Length..];
+                if (payload == OpenAiEventReader.DonePayload)
+                {
+                    terminated = true;
+                    break;
+                }
+
+                foreach (var evt in events.Read(payload))
+                {
+                    yield return evt;
+                }
+            }
+
+            foreach (var evt in events.Complete(terminated))
+            {
+                yield return evt;
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<EmbeddingResult> EmbedAsync(
+        string model,
+        EmbeddingRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var body = new WireEmbeddingsRequest { Model = model, Input = [.. request.Inputs] };
+        using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(_endpoint, "v1/embeddings"))
+        {
+            Content = JsonContent(body, ClientWireContext.Default.WireEmbeddingsRequest),
+        };
+
+        using var response = await _http.SendAsync(message, cancellationToken).ConfigureAwait(false);
+        await ThrowIfFailedAsync(response, cancellationToken).ConfigureAwait(false);
+
+        var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        WireEmbeddingsResponse? parsed;
+        await using (stream.ConfigureAwait(false))
+        {
+            parsed = await JsonSerializer
+                .DeserializeAsync(stream, ClientWireContext.Default.WireEmbeddingsResponse, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        // Ordered by the index the service reported, never by arrival. A batch is answered by
+        // several slots, so pairing vectors with inputs positionally would hand back the wrong text
+        // for the wrong vector. See ADR 0006.
+        var items = (parsed?.Data ?? []).OrderBy(item => item.Index).ToList();
+        var vectors = new List<ReadOnlyMemory<float>>(items.Count);
+        foreach (var item in items)
+        {
+            vectors.Add(item.Embedding ?? []);
+        }
+
+        var usage = parsed?.Usage;
+        return new EmbeddingResult(
+            vectors,
+            new InferenceUsage(usage?.PromptTokens ?? 0, 0));
+    }
+
+    /// <inheritdoc />
+    public ValueTask DisposeAsync()
+    {
+        // Only what this session created. A client handed in by the caller is still theirs, and may
+        // still be in use elsewhere — the ownership rule every comparable library converged on.
+        if (_ownsHttp)
+        {
+            _http.Dispose();
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    private static StringContent JsonContent<T>(
+        T value,
+        System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo)
+        => new(JsonSerializer.Serialize(value, typeInfo), Encoding.UTF8, "application/json");
+
+    private static WireChatRequest ToWire(string model, InferenceRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var wire = new WireChatRequest
+        {
+            Model = model,
+            Stream = true,
+
+            // Always. The daemon omits the trailing usage frame unless asked, and token accounting
+            // is part of what a consumer of this package is entitled to see.
+            StreamOptions = new WireStreamOptions { IncludeUsage = true },
+        };
+
+        foreach (var message in request.Messages)
+        {
+            wire.Messages.Add(ToWire(message));
+        }
+
+        if (request.Sampling is { } sampling)
+        {
+            wire.Temperature = sampling.Temperature;
+            wire.TopP = sampling.TopP;
+            wire.MaxCompletionTokens = sampling.MaxTokens;
+            wire.Seed = sampling.Seed;
+            wire.Stop = sampling.StopSequences.Count > 0 ? [.. sampling.StopSequences] : null;
+        }
+
+        if (request.Tools is { Count: > 0 } tools)
+        {
+            wire.Tools = [];
+            foreach (var tool in tools)
+            {
+                wire.Tools.Add(new WireTool
+                {
+                    Function = new WireToolFunction
+                    {
+                        Name = tool.Name,
+                        Description = tool.Description,
+                        Parameters = ParseSchema(tool.ParametersSchema),
+                    },
+                });
+            }
+        }
+
+        // A grammar has no Chat Completions representation and is not reachable from this package's
+        // own request builder, so there is nothing to drop silently here.
+        wire.ResponseFormat = request.Constraint switch
+        {
+            OutputConstraint.Json => new WireResponseFormat { Type = "json_object" },
+            OutputConstraint.JsonSchema schema => new WireResponseFormat
+            {
+                Type = "json_schema",
+                JsonSchema = new WireJsonSchema { Schema = ParseSchema(schema.Schema) },
+            },
+            _ => null,
+        };
+
+        return wire;
+    }
+
+    private static WireMessage ToWire(ChatMessage message)
+    {
+        var text = new StringBuilder();
+        foreach (var part in message.Content)
+        {
+            if (part is ContentPart.Text piece)
+            {
+                text.Append(piece.Value);
+            }
+        }
+
+        var wire = new WireMessage
+        {
+            Role = message.Role switch
+            {
+                ChatRole.System => "system",
+                ChatRole.Assistant => "assistant",
+                ChatRole.Tool => "tool",
+                _ => "user",
+            },
+            Content = text.ToString(),
+            ToolCallId = message.ToolCallId,
+        };
+
+        // Carried, not dropped. A conversation replays both halves of a tool exchange, and a
+        // request that keeps only the result stops every tool conversation after the first call.
+        if (message.ToolCalls is { Count: > 0 } calls)
+        {
+            wire.ToolCalls = [];
+            for (var index = 0; index < calls.Count; index++)
+            {
+                wire.ToolCalls.Add(new WireToolCall
+                {
+                    Index = index,
+                    Id = calls[index].Id,
+                    Type = "function",
+                    Function = new WireToolCallFunction
+                    {
+                        Name = calls[index].ToolName,
+                        Arguments = calls[index].ArgumentsJson,
+                    },
+                });
+            }
+        }
+
+        return wire;
+    }
+
+    private static JsonNode? ParseSchema(string schema)
+    {
+        try
+        {
+            return JsonNode.Parse(schema);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static async ValueTask ThrowIfFailedAsync(
+        HttpResponseMessage response,
+        CancellationToken cancellationToken)
+    {
+        if (response.IsSuccessStatusCode)
+        {
+            return;
+        }
+
+        // The service already said what went wrong. Replacing that with the status code alone is
+        // how a caller ends up reading "the service returned 503" while the answer was in hand.
+        WireErrorEnvelope? envelope = null;
+        try
+        {
+            var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            await using (stream.ConfigureAwait(false))
+            {
+                envelope = await JsonSerializer
+                    .DeserializeAsync(stream, ClientWireContext.Default.WireErrorEnvelope, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or HttpRequestException)
+        {
+            // Fall through to the status-derived message below.
+        }
+
+        var kind = (int)response.StatusCode switch
+        {
+            400 => InferenceErrorKind.InvalidRequest,
+            401 or 403 => InferenceErrorKind.Unauthorized,
+            404 => InferenceErrorKind.ModelNotFound,
+            502 => InferenceErrorKind.WorkerCrashed,
+            503 => InferenceErrorKind.ModelLoadFailed,
+            _ => InferenceErrorKind.Internal,
+        };
+
+        throw new ModelLoadException(new InferenceError(
+            kind,
+            envelope?.Error?.Message ?? $"The service answered {(int)response.StatusCode}."));
+    }
+}

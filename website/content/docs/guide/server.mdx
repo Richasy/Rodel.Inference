@@ -16,10 +16,39 @@ and it works — no adapter, no shim.
 
   Endpoints
     POST /v1/chat/completions   OpenAI chat, streaming and complete
+    POST /v1/embeddings         OpenAI embeddings, float or base64
     GET  /v1/models             models in the store
     GET  /ps                    what is loaded right now
-    GET  /health                readiness
+    GET  /health                who is listening, and readiness
 ```
+
+`/health` names the service rather than answering with an empty `200`:
+
+```
+> curl -s http://127.0.0.1:11922/health
+
+{"service":"rodel-inference","version":"0.1.0-preview.1+7aaaca4"}
+```
+
+Any process can hold a port and return `200`, so a client needs a way to tell this daemon from
+whatever else might be listening. The [.NET package](/docs/guide/dotnet) uses exactly this to decide
+whether to attach or to host an engine of its own, and both wrong answers are expensive.
+
+A running daemon also records where it can be reached, in `daemon.json` beside `config.json`, so a
+client finds it even on a port nobody would guess:
+
+```
+> rin serve --port 9999
+...
+> type %LOCALAPPDATA%\Rodel.Inference\daemon.json
+
+{
+  "endpoint": "http://127.0.0.1:9999/"
+}
+```
+
+The recorded address is always one a client can dial: bind `0.0.0.0` and the note still says
+`127.0.0.1`, because an unspecified address is valid to listen on and not to connect to.
 
 The daemon holds one [scheduler](/docs/guide/scheduling). That is the difference between `rin serve`
 and `rin run`: a model loaded to answer one request is still loaded for the next, whoever sent it.

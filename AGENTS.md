@@ -123,8 +123,10 @@ llama-b10107-bin-win-cpu-arm64.zip        11.5 MB
 见 [`docs/source-tree.md`](docs/source-tree.md)。要点：
 
 - `src/Rodel.Inference.Abstractions` —— 稳定 ABI 底座，**除 BCL 外零依赖**。加一个依赖会传染给每个下游。
-- `src/Rodel.Inference.Core` —— 编排核心（模型仓库 CAS、调度器、worker 监管）。
+- `src/Rodel.Inference.Core` —— 编排核心（模型仓库 CAS、调度器、worker 监管、daemon 发现）。
 - `src/Rodel.Inference.Runtime.LlamaCpp` —— llama-server 后端驱动 + 产物解析。
+- `src/Rodel.Inference` —— **面向 NuGet 消费者的门面包**：`InferenceEngine` 的 Embedded/Client 双模式，
+  以及 `Microsoft.Extensions.AI` 的 `IChatClient` / `IEmbeddingGenerator` 适配。唯一允许引用具体后端的库。
 - `src/Rodel.Inference.Server` —— ASP.NET Core 控制平面 + CLI 合一可执行文件（NativeAOT）。
 - `website/` —— **面向用户的文档站**（fumadocs，中英双语）。与 `docs/` 分工明确：
   `docs/` 是给贡献者的工程记录（ADR / 源码树 / 调研），只用英文；`website/` 是给使用者的，双语。
@@ -175,6 +177,13 @@ llama-b10107-bin-win-cpu-arm64.zip        11.5 MB
   协议面固定为 OpenAI Chat Completions + OpenAI Responses + Anthropic Messages，**Ollama 原生面不是推迟
   而是彻底不做**；ADR 只加 Update 注记不改写历史、`docs/investigation/` 定点快照不动；规范事件流不因此
   简化，但已记下 Anthropic 的 `stop_sequence` 是 `InferenceFinishReason` 待补的一项
+- [ADR 0008 — One API, two modes, and the mode is never a secret](docs/decisions/0008-dual-mode-sdk.md)：
+  门面独立成包（`Core` 结构上装不下，因为 Embedded 必须构造具体后端），M.E.AI 适配并入同包（net10 上零
+  额外依赖，且验收标准就是「一个包」）；Embedded 直接调度器、Client 把 SSE 解析**回规范事件流**，两条路径
+  共用唯一翻译器，一致性由构造保证并有等价性测试钉死；端点优先级是一条有序列表且只试第一个候选，不设
+  config 层；一条失败规则「显式必须应答、探测才回落」；`/health` 自报身份、daemon 写 discovery 文件且
+  该文件从不被单独信任；bind→connect 转换发生在写入时；绝不替用户启动服务；模式可查可打印；
+  工具调用参数在译器内按 call id 拼装并在终止事件处完成；门面不暴露加载选项
 
 产品规划见 [`docs/roadmap.md`](docs/roadmap.md)（能力分层、体验主张、M1–M6 里程碑）。
 
