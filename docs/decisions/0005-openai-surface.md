@@ -160,6 +160,11 @@ compatible. The Ollama NDJSON surface is scheduled for M5, whole.
 **Trade-offs.** Tools hardcoded to ollama do not work yet. They would not have worked correctly
 against a partial surface either.
 
+> **Update.** "Yet" is no longer accurate: the Ollama-native surface has since been dropped from the
+> roadmap entirely rather than deferred, so tools hardcoded to ollama are out of scope permanently.
+> Everything else this section decides — the port, and the refusal to ship a partial surface — is
+> unchanged and is in fact why the daemon was already free of it. See ADR 0007.
+
 ---
 
 ## D8 — The daemon serves what is in the store, and does not pull
@@ -181,7 +186,7 @@ the error message names it.
 | Gap | Verdict |
 |---|---|
 | `/v1/embeddings` | **Next.** Needs an embedding contract in `Abstractions` and a worker launched with `--embeddings`, which restricts a worker to embeddings only and therefore makes chat and embedding two residents of the same model. |
-| Ollama-native `/api/*` | **Deferred to M5**, whole rather than partially. |
+| Ollama-native `/api/*` | **Dropped.** Was "deferred to M5"; the surface is no longer planned at all. See ADR 0007. |
 | OpenAI Responses API | **Deferred to M5.** The canonical stream is what makes it an adapter rather than a rewrite. |
 | `logprobs`, `n > 1` | **Declined for now.** Neither is expressible in the canonical stream, and adding a field for an unrequested feature is a contract change with no caller. |
 | `prompt_tokens_details.cached_tokens` | **Deferred.** `InferenceUsage` carries `CachedPromptTokens` already; surfacing it needs a decision about whether to match llama.cpp's shape or OpenAI's. |
@@ -189,5 +194,6 @@ the error message names it.
 | `/v1/completions` (legacy text completion) | **Declined.** Deprecated by OpenAI itself; every current client uses Chat Completions. |
 | `GET /v1/models/{id}` | **Deferred.** Some SDKs probe it before a request. One line once there is a caller that needs it. |
 | CORS (ollama's `OLLAMA_ORIGINS`) | **Deferred.** The default binding is loopback-only, and a browser application talking straight to an inference daemon is a deployment shape M4 should decide on rather than one a default should quietly enable. |
+
 
 

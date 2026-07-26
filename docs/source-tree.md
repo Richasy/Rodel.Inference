@@ -60,9 +60,9 @@ area root; do not create a folder for one file.
 (`Scheduler.Placement.cs`, `Scheduler.Eviction.cs`). Cite a member by its symbol with the bare
 primary file as the class anchor — the partials share the class.
 
-**Protocol adapters get one file per protocol.** OpenAI Chat Completions, OpenAI Responses, Ollama
-NDJSON and Anthropic Messages each translate the canonical stream independently; sharing code
-between them tends to make one protocol's quirk leak into another.
+**Protocol adapters get one file per protocol.** OpenAI Chat Completions, OpenAI Responses and
+Anthropic Messages each translate the canonical stream independently; sharing code between them
+tends to make one protocol's quirk leak into another.
 
 ## Where does a new file go?
 

@@ -118,8 +118,6 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 
 ## Protocol compatibility
 
-- **DON'T** return OpenAI SSE from an Ollama-native route. `/api/chat` and `/api/generate` use
-  **NDJSON** framing; a client that hardcodes Ollama will not parse `data: `-prefixed frames.
 - **DO** stream tool-call arguments as incremental fragments. OpenAI-compatible clients expect
   successive `function.arguments` deltas; buffering the whole call and emitting it once is a common
   source of silent incompatibility. ollama does exactly this — its parser waits for the complete

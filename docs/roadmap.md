@@ -14,7 +14,7 @@ distribution, protocol and governance above them.
 L4  SDK          NuGet core package · Embedded/Client modes · IChatClient adapters
 L3  Windows      Service · Job Objects · ETW · tray · signed backend packs · enterprise networking
 L2  Governance   Content-addressed store · HF + ModelScope · provenance · licence and gating records
-L1  Service      Control plane · scheduler · OpenAI/Ollama/Anthropic protocols · CLI
+L1  Service      Control plane · scheduler · OpenAI + Anthropic protocols · CLI
 L0  Engine       Worker supervision · hardware probing · memory estimation · payload resolution
 ```
 
@@ -134,7 +134,7 @@ offer client mode.
 | **M2 A service** | Scheduler (estimation, residency, keep-alive, eviction, OOM retry), OpenAI Chat Completions and Embeddings, `serve`/`ps`/`list`/`pull`/`rm` | Any OpenAI-compatible client can be pointed at it |
 | **M3 The NuGet package** | Embedded and Client modes, `IChatClient`/`IEmbeddingGenerator` adapters | A WinUI app holds a local conversation by adding one package |
 | **M4 Windows citizenship** | Service hosting, Job Objects, ETW, tray, signed backend packs, proxies and private CAs | Deployable in a managed environment |
-| **M5 Protocols and a second backend** | OpenAI Responses, Ollama NDJSON, Anthropic Messages, ONNX Runtime GenAI for NPUs | GGUF and ONNX scheduled through one abstraction |
+| **M5 Protocols and a second backend** | OpenAI Responses, Anthropic Messages, ONNX Runtime GenAI for NPUs | GGUF and ONNX scheduled through one abstraction |
 | **M6 Governance** | Provenance auditing, gated-model acceptance records, policy | Model usage is auditable |
 
 M1 to M3 make it usable. M4 to M6 are what the alternatives do not do.
