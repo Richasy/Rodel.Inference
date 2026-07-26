@@ -15,18 +15,34 @@ internal static class OpenAiError
     /// <summary>Builds the envelope for a failure.</summary>
     /// <param name="error">The canonical failure.</param>
     /// <returns>The envelope.</returns>
+    /// <remarks>
+    /// The diagnostic detail is folded into the message rather than dropped. Without it a caller
+    /// asking an embedding model to chat is told only "Worker returned 500", when the worker said
+    /// exactly what was wrong. It is bounded because a worker's detail can be a log.
+    /// </remarks>
     public static ErrorEnvelopeDto Envelope(InferenceError error)
     {
         ArgumentNullException.ThrowIfNull(error);
+
+        var message = error.Detail is { Length: > 0 } detail
+            ? $"{error.Message} {Trim(detail)}"
+            : error.Message;
 
         return new ErrorEnvelopeDto
         {
             Error = new ErrorBodyDto
             {
-                Message = error.Message,
+                Message = message,
                 Type = TypeOf(error.Kind),
             },
         };
+    }
+
+    private static string Trim(string detail)
+    {
+        const int Limit = 400;
+        var single = detail.ReplaceLineEndings(" ").Trim();
+        return single.Length <= Limit ? single : single[..Limit] + "...";
     }
 
     /// <summary>Builds an envelope for a rejection that never reached a worker.</summary>

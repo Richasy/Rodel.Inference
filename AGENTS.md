@@ -167,6 +167,10 @@ llama-b10107-bin-win-cpu-arm64.zip        11.5 MB
   tool-call 参数按片段转发且每个调用带真实 index；tools 必须真的下发且历史要能带 assistant 的 tool_calls；
   兼容性逐条按字面字节断言；用 relaxed JSON 编码器（默认编码器会把中文膨胀三倍）；
   默认只绑 loopback 且暴露时是拒绝而非警告；端口 11922 且不做半个 Ollama 面；daemon 只服务仓库里已有的模型
+- [ADR 0006 — A worker's purpose is part of what it is](docs/decisions/0006-embeddings.md)：
+  `--embeddings` 是限制而非开关，所以 purpose 进 `ModelLoadOptions` 且同一模型的 chat/embed 是两个驻留；
+  `encoding_format: base64` 是必须项（openai-dotnet 每次都发）；批量按 worker 报的 index 排序而非到达顺序；
+  token 数组输入拒绝而非近似；错误要带上 worker 自己的解释
 
 产品规划见 [`docs/roadmap.md`](docs/roadmap.md)（能力分层、体验主张、M1–M6 里程碑）。
 

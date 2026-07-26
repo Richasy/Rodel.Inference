@@ -117,6 +117,7 @@ breaks one of them fails a test rather than a client:
 | Usage | its own frame with `choices: []`, only when asked for |
 | Errors mid-stream | delivered in the stream, and the stream is still terminated |
 | Text | non-ASCII is written verbatim, not as `\uXXXX` escapes |
+| Embeddings | batches, `float` and `base64`, little-endian float32 |
 
 That last row is not cosmetic. Escaping every non-ASCII character roughly triples a Chinese or
 Japanese token stream on the wire:
@@ -126,6 +127,73 @@ data: {...,"choices":[{"index":0,"delta":{"content":"你好"},"finish_reason":nu
 data: {...,"choices":[{"index":0,"delta":{"content":"，"},"finish_reason":null}]}
 data: {...,"choices":[{"index":0,"delta":{"content":"世界"},"finish_reason":null}]}
 ```
+
+## Embeddings
+
+`POST /v1/embeddings` takes one string or a batch, and returns one vector per input:
+
+```
+> curl -s http://127.0.0.1:11922/v1/embeddings \
+    -d '{"model":"hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0","input":["hello world","你好世界"]}'
+
+{"object":"list","model":"hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0",
+ "data":[{"object":"embedding","index":0,"embedding":[-0.21389504,0.026462615,0.06702673, ...768 values]},
+         {"object":"embedding","index":1,"embedding":[...]}],
+ "usage":{"prompt_tokens":8,"total_tokens":8}}
+```
+
+Batches matter: embedding a corpus one HTTP round trip at a time is the difference between indexing
+a document in seconds and in minutes.
+
+### `encoding_format: base64`
+
+Both encodings are supported, and base64 is not optional here.
+
+<Callout title="The .NET client always asks for base64">
+The official `OpenAI` package sets `encoding_format = base64` on **every** embedding request, in all
+three of its input overloads, and older releases threw outright when given an array of numbers. A
+server that ignores the parameter is broken specifically for .NET callers — which is most of this
+project's audience.
+</Callout>
+
+The vector is little-endian IEEE 754 float32, base64 encoded — 768 floats become 3072 bytes become a
+4096-character string:
+
+```
+> curl -s http://127.0.0.1:11922/v1/embeddings \
+    -d '{"model":"...","input":"hello world","encoding_format":"base64"}'
+
+{"data":[{"object":"embedding","index":0,"embedding":"5PJa..."}], ...}
+```
+
+### An embedding worker is a different worker
+
+`llama-server` is launched with `--embeddings` to serve embeddings, and that flag *restricts* the
+process to the embedding endpoints — its own help text reads "restrict to only support embedding use
+case". So a model asked for both jobs is loaded twice:
+
+```
+> rin ps
+
+  Loaded
+    hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0 · 325 MB on device · idle since 11:41:02
+      ctx backend default · keep-alive 0:05:00
+    hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0 · 325 MB on device · idle since 11:41:14
+      ctx backend default · keep-alive 0:05:00
+```
+
+That is not a bug and not double-counting: they are two processes, each holding its own memory. Both
+are subject to the same admission, eviction and keep-alive rules as any other resident.
+
+Asking an embedding model to chat fails with what the worker actually said, rather than a bare
+status code:
+
+```
+{"error":{"message":"Worker returned 500. {\"error\":{\"code\":500,\"message\":\"the current context does not logits computation. skipping\",\"type\":\"server_error\"}}","type":"api_error","param":null,"code":null}}
+```
+
+Token-array input (`"input": [[1,2,3]]`) is part of the specification and is refused rather than
+silently embedding something the caller did not mean.
 
 ## Listening beyond this machine
 
@@ -177,6 +245,7 @@ Failures use the OpenAI error envelope, with the status code the condition deser
 
 ## What is not here yet
 
-Embeddings, and the Ollama-native `/api/*` routes. Both are planned. Neither is half-implemented:
-a route that partially matches a protocol is worse than one that plainly does not, because a client
-discovers the gap at the point it breaks rather than at the point it connects.
+The Ollama-native `/api/*` routes. They are planned, and will not be half-implemented: a route that
+partially matches a protocol is worse than one that plainly does not, because a client discovers the
+gap at the point it breaks rather than at the point it connects.
+

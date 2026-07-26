@@ -158,6 +158,29 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 - **DO** flush the response after every SSE frame and set `X-Accel-Buffering: no`. Without both, a
   proxy or the framework buffers the stream and it arrives in one delivery at the end, which is
   indistinguishable from the server not streaming.
+- **DO** support `encoding_format: base64` on `/v1/embeddings`. The official `OpenAI` NuGet package
+  sets it on **every** embedding request — all three input overloads of `EmbeddingClient` do it
+  unconditionally — and older releases threw outright on an array of numbers, which is ollama
+  [#6934](https://github.com/ollama/ollama/issues/6934). For a .NET-first project this is mandatory.
+  The payload is little-endian IEEE 754 float32.
+  (`src/Rodel.Inference.Server/Protocols/OpenAiEmbeddings.cs`)
+- **DO** treat `--embeddings` as changing what a worker *is*, not what it can do. The flag
+  *restricts* `llama-server` to the embedding endpoints, so one model asked for chat and embeddings
+  is two workers, and the reuse predicate has to compare purpose or an embedding request gets handed
+  a chat worker that cannot answer it.
+  (`src/Rodel.Inference.Abstractions/IInferenceWorker.cs`)
+- **DO** order a batch of embeddings by the index the worker reports, not by arrival. A batch is
+  answered by several slots, so arrival order is not request order, and a caller pairing vectors
+  with its own inputs positionally would silently get the wrong text for the wrong vector.
+- **DON'T** drop `InferenceError.Detail` when rendering an error to a client. Asking an embedding
+  model to chat produced `{"message":"Worker returned 500."}` while the worker had already said "the
+  current context does not logits computation" — the answer was in hand and thrown away one layer
+  before the caller. Fold it in, bounded, because a worker's detail can be a log.
+  (`src/Rodel.Inference.Server/Protocols/OpenAiError.cs`)
+- **DON'T** use `JsonSerializer.SerializeToElement` in the executable. It is reflection-based and
+  NativeAOT rejects it at build time with `IL2026`/`IL3050`; build the element with a
+  `Utf8JsonWriter` instead. The AOT gate catching this at introduction rather than at release is
+  exactly what it is for.
 - **DO** check the cancellation token inside a protocol renderer, not only in the event source. An
   async iterator does not observe its own `[EnumeratorCancellation]` token automatically, so a
   renderer that only forwards it keeps producing frames for a client that has gone away — and a

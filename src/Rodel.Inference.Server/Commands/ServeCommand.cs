@@ -63,6 +63,7 @@ internal static class ServeCommand
         Console.WriteLine();
         reporter.Section("Endpoints");
         reporter.Detail("POST /v1/chat/completions   OpenAI chat, streaming and complete");
+        reporter.Detail("POST /v1/embeddings         OpenAI embeddings, float or base64");
         reporter.Detail("GET  /v1/models             models in the store");
         reporter.Detail("GET  /ps                    what is loaded right now");
         reporter.Detail("GET  /health                readiness");

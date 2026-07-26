@@ -78,6 +78,14 @@ public static class LlamaServerArguments
             arguments.Add(options.ParallelSequences.ToString(CultureInfo.InvariantCulture));
         }
 
+        // Restricts the process to the embedding endpoints, which is why a purpose is part of what
+        // a worker is rather than a per-request choice. Without it `/v1/embeddings` answers 400
+        // with "This server does not support embeddings".
+        if (options.Purpose is WorkerPurpose.Embed)
+        {
+            arguments.Add("--embeddings");
+        }
+
         // Only passed when the caller was explicit. Omitting it leaves the server on its own
         // detection, which sees the loaded model and the live device state.
         if (options.GpuLayers is { } layers)

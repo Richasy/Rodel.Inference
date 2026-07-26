@@ -116,8 +116,35 @@ internal sealed class HistoryFunctionDto
     public string Arguments { get; set; } = string.Empty;
 }
 
+/// <summary>An embedding request in the shape `llama-server` accepts.</summary>
+internal sealed class EmbeddingRequestDto
+{
+    [JsonPropertyName("input")]
+    public List<string> Input { get; set; } = [];
+}
+
+internal sealed class EmbeddingResponseDto
+{
+    [JsonPropertyName("data")]
+    public List<EmbeddingDataDto>? Data { get; set; }
+
+    [JsonPropertyName("usage")]
+    public UsageDto? Usage { get; set; }
+}
+
+internal sealed class EmbeddingDataDto
+{
+    [JsonPropertyName("index")]
+    public int Index { get; set; }
+
+    [JsonPropertyName("embedding")]
+    public float[]? Embedding { get; set; }
+}
+
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(ChatRequestDto))]
+[JsonSerializable(typeof(EmbeddingRequestDto))]
+[JsonSerializable(typeof(EmbeddingResponseDto))]
 internal sealed partial class LlamaServerRequestContext : JsonSerializerContext;
 
 /// <summary>
@@ -235,6 +262,80 @@ public sealed class LlamaServerWorker : IInferenceWorker
             _memory.DeviceMemoryBytes(),
             Volatile.Read(ref _activeRequests),
             _idleSince));
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<EmbeddingResult> EmbedAsync(
+        EmbeddingRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        if (LoadOptions.Purpose is not WorkerPurpose.Embed)
+        {
+            throw new InvalidOperationException(
+                $"The worker for '{Model}' was started to generate text, not to embed. "
+                    + "An embedding worker is launched separately, with --embeddings.");
+        }
+
+        // Counted like any other request so the scheduler cannot evict this worker while a batch is
+        // in flight, and so an idle embedding model expires on the same clock as a chat one.
+        Interlocked.Increment(ref _activeRequests);
+        _idleSince = null;
+
+        try
+        {
+            var payload = new EmbeddingRequestDto { Input = [.. request.Inputs] };
+
+            using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(_baseAddress, "v1/embeddings"))
+            {
+                Content = JsonContent.Create(payload, LlamaServerRequestContext.Default.EmbeddingRequestDto),
+            };
+
+            using var response = await _http.SendAsync(message, cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                throw new InvalidOperationException(
+                    $"The worker returned {(int)response.StatusCode} for an embedding request: {body}");
+            }
+
+            var result = await response.Content
+                .ReadFromJsonAsync(LlamaServerRequestContext.Default.EmbeddingResponseDto, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (result?.Data is not { } data)
+            {
+                throw new InvalidOperationException("The worker returned no embeddings.");
+            }
+
+            // Ordered by the index the worker reported rather than by arrival. A batch is answered
+            // by several slots, so the response order is not the request order, and a caller
+            // pairing vectors with its own inputs positionally would silently mismatch them.
+            var vectors = new ReadOnlyMemory<float>[data.Count];
+            foreach (var item in data)
+            {
+                if (item.Index < 0 || item.Index >= vectors.Length)
+                {
+                    throw new InvalidOperationException(
+                        $"The worker reported embedding index {item.Index} for a batch of {vectors.Length}.");
+                }
+
+                vectors[item.Index] = item.Embedding ?? [];
+            }
+
+            return new EmbeddingResult(
+                vectors,
+                new InferenceUsage(result.Usage?.PromptTokens ?? 0, 0));
+        }
+        finally
+        {
+            if (Interlocked.Decrement(ref _activeRequests) == 0)
+            {
+                _idleSince = DateTimeOffset.UtcNow;
+            }
+        }
     }
 
     /// <inheritdoc />
