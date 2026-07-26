@@ -8,8 +8,9 @@ Rodel.Inference is not an inference engine. It is the **operating layer** above 
 distribution, protocol and governance around them.
 
 <Callout type="warn" title="Status">
-  Milestone 1. A model can be fetched, verified, loaded and talked to. The scheduler, the HTTP
-  control plane and the NuGet package are not implemented yet.
+  Milestone 3. A model can be fetched, verified, loaded and talked to; a daemon serves an
+  OpenAI-compatible API with a scheduler behind it; and the NuGet package gives .NET applications
+  both modes from one API. Windows service hosting and a second backend are next.
 </Callout>
 
 ## What makes it different
@@ -34,7 +35,7 @@ The gap it fills is a reliable local-model layer for .NET specifically:
 
 <Cards>
   <Card href="/docs/guide/quickstart" title="Quickstart" description="From nothing to a conversation, in one command." />
+  <Card href="/docs/guide/dotnet" title="The .NET package" description="Add one package and hold a local conversation, in either mode." />
   <Card href="/docs/guide/storage" title="Storage" description="Where models live, and how to move them." />
-  <Card href="/docs/guide/model-references" title="Model references" description="How a name resolves to weights." />
   <Card href="/docs/reference/cli" title="CLI reference" description="Every command and option." />
 </Cards>

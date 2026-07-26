@@ -7,7 +7,8 @@ Rodel.Inference 不是推理引擎，而是引擎之上的**操作层**：引擎
 Runtime）是可替换的驱动程序，产品本身是它们之上的调度、分发、协议与治理。
 
 <Callout type="warn" title="当前状态">
-  里程碑 1。模型可以被下载、校验、加载并对话。调度器、HTTP 控制平面和 NuGet 包尚未实现。
+  里程碑 3。模型可以被下载、校验、加载并对话；daemon 以调度器为后端提供 OpenAI 兼容 API；NuGet 包让
+  .NET 应用用同一套 API 获得两种模式。Windows Service 托管与第二后端是下一步。
 </Callout>
 
 ## 它的不同之处
@@ -31,7 +32,7 @@ C# 控制平面**监管原生 worker 进程**，而不是把推理内核加载�
 
 <Cards>
   <Card href="/zh/docs/guide/quickstart" title="快速开始" description="一条命令，从零到对话。" />
+  <Card href="/zh/docs/guide/dotnet" title=".NET 包" description="加一个包就能本地对话，两种模式通用。" />
   <Card href="/zh/docs/guide/storage" title="存储位置" description="模型放在哪里，以及如何移动。" />
-  <Card href="/zh/docs/guide/model-references" title="模型引用" description="名字如何解析到权重。" />
   <Card href="/zh/docs/reference/cli" title="CLI 参考" description="全部命令与选项。" />
 </Cards>

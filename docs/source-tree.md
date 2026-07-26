@@ -31,11 +31,23 @@ launches `llama-server`, and adapts its HTTP surface to the canonical event stre
 A second backend (ONNX Runtime for NPUs) will be a sibling project with the same shape. If a type
 here would be useful to that sibling, it belongs in Core or Abstractions instead.
 
+### `src/Rodel.Inference`
+
+The package a .NET application adds to hold a local conversation. `InferenceEngine` attaches to a
+running service or hosts the control plane in the calling process, and hands out
+`Microsoft.Extensions.AI` `IChatClient` and `IEmbeddingGenerator` implementations.
+
+The only **library** allowed to reference a concrete backend, because Embedded mode has to construct
+one. Everything it publishes is an interface or a small record; the engine, the two sessions and the
+adapters are internal.
+
+Depends on Abstractions, Core, Runtime.LlamaCpp and `Microsoft.Extensions.AI.Abstractions` — which
+adds no NuGet dependency of its own on net10.
+
 ### `src/Rodel.Inference.Server`
 
 The `rodel-inference` executable: ASP.NET Core control plane and CLI in one binary, published with
-NativeAOT. This is the only project that references a concrete backend, and the only one that
-composes the object graph.
+NativeAOT. This is the only project that composes the object graph for a daemon.
 
 ### `tests/Rodel.Inference.Tests`
 
@@ -74,5 +86,6 @@ tends to make one protocol's quirk leak into another.
 | reads or writes the model store | `Core/`, `Store/` |
 | translates the canonical stream to or from a wire format | `Core/`, `Protocols/` |
 | knows a backend's command line, HTTP shape or payload naming | that backend's project |
+| is the API a NuGet consumer binds to, or adapts to `Microsoft.Extensions.AI` | `Rodel.Inference/` |
 | composes the object graph or defines an endpoint | `Server/` |
 | needs a real model or GPU to run | an integration test project, not `tests/Rodel.Inference.Tests` |

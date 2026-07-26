@@ -1,0 +1,179 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+
+using Microsoft.Extensions.AI;
+
+using MeaiChatMessage = Microsoft.Extensions.AI.ChatMessage;
+using MeaiChatRole = Microsoft.Extensions.AI.ChatRole;
+
+namespace Rodel.Inference;
+
+/// <summary>
+/// Reads a <c>Microsoft.Extensions.AI</c> request into the canonical one.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Both halves of a tool exchange are carried. After a model asks for a tool, the middleware that
+/// ran it replays the assistant turn that requested the call <em>and</em> the result; a translation
+/// that keeps only the result stops every tool conversation after the first call.
+/// </para>
+/// <para>
+/// Non-text content is dropped rather than approximated. The daemon's own request reader accepts
+/// text parts only, so pretending an image reached the model would be a silent wrong answer rather
+/// than a missing feature.
+/// </para>
+/// </remarks>
+internal static class ChatRequestTranslator
+{
+    /// <summary>Translates a conversation and its options.</summary>
+    /// <param name="messages">The conversation as the caller holds it.</param>
+    /// <param name="options">Per-request settings, if any.</param>
+    /// <returns>The canonical request.</returns>
+    public static InferenceRequest ToRequest(IEnumerable<MeaiChatMessage> messages, ChatOptions? options)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+
+        var translated = new List<ChatMessage>();
+        foreach (var message in messages)
+        {
+            Append(translated, message);
+        }
+
+        return new InferenceRequest(
+            translated,
+            ToSampling(options),
+            ToTools(options),
+            ToConstraint(options));
+    }
+
+    private static void Append(List<ChatMessage> target, MeaiChatMessage message)
+    {
+        var text = new StringBuilder();
+        List<ToolCall>? calls = null;
+        List<FunctionResultContent>? results = null;
+
+        foreach (var content in message.Contents)
+        {
+            switch (content)
+            {
+                case TextContent piece:
+                    text.Append(piece.Text);
+                    break;
+
+                case FunctionCallContent call:
+                    (calls ??= []).Add(new ToolCall(call.CallId, call.Name, Serialize(call.Arguments)));
+                    break;
+
+                case FunctionResultContent result:
+                    (results ??= []).Add(result);
+                    break;
+            }
+        }
+
+        // A tool result is its own message with the identifier of the call it answers, which is the
+        // shape the model was trained on and the one the daemon expects.
+        if (results is not null)
+        {
+            foreach (var result in results)
+            {
+                target.Add(new ChatMessage(
+                    ChatRole.Tool,
+                    [new ContentPart.Text(Describe(result.Result))],
+                    result.CallId));
+            }
+        }
+
+        if (text.Length == 0 && calls is null)
+        {
+            return;
+        }
+
+        target.Add(new ChatMessage(
+            ToRole(message.Role),
+            [new ContentPart.Text(text.ToString())],
+            ToolCalls: calls));
+    }
+
+    private static ChatRole ToRole(MeaiChatRole role)
+    {
+        if (role == MeaiChatRole.System)
+        {
+            return ChatRole.System;
+        }
+
+        if (role == MeaiChatRole.Assistant)
+        {
+            return ChatRole.Assistant;
+        }
+
+        return role == MeaiChatRole.Tool ? ChatRole.Tool : ChatRole.User;
+    }
+
+    private static SamplingOptions? ToSampling(ChatOptions? options)
+    {
+        if (options is null)
+        {
+            return null;
+        }
+
+        return new SamplingOptions
+        {
+            Temperature = options.Temperature,
+            TopP = options.TopP,
+            TopK = options.TopK,
+            MaxTokens = options.MaxOutputTokens,
+            Seed = options.Seed is { } seed ? unchecked((ulong)seed) : null,
+            StopSequences = options.StopSequences is { Count: > 0 } stops ? [.. stops] : [],
+            RepeatPenalty = options.FrequencyPenalty,
+        };
+    }
+
+    private static List<ToolDefinition>? ToTools(ChatOptions? options)
+    {
+        if (options?.Tools is not { Count: > 0 } tools)
+        {
+            return null;
+        }
+
+        List<ToolDefinition>? translated = null;
+        foreach (var tool in tools)
+        {
+            // Declarations only. A tool this package cannot describe to a model is not one it can
+            // silently pretend to offer.
+            if (tool is not AIFunctionDeclaration function)
+            {
+                continue;
+            }
+
+            (translated ??= []).Add(new ToolDefinition(
+                function.Name,
+                function.Description,
+                function.JsonSchema.GetRawText()));
+        }
+
+        return translated;
+    }
+
+    private static OutputConstraint? ToConstraint(ChatOptions? options) => options?.ResponseFormat switch
+    {
+        ChatResponseFormatJson { Schema: { } schema } => new OutputConstraint.JsonSchema(schema.GetRawText()),
+        ChatResponseFormatJson => new OutputConstraint.Json(),
+        _ => null,
+    };
+
+    private static string Serialize(IDictionary<string, object?>? arguments)
+        => arguments is null
+            ? "{}"
+            : JsonSerializer.Serialize(
+                arguments,
+                (JsonTypeInfo<IDictionary<string, object?>>)
+                    AIJsonUtilities.DefaultOptions.GetTypeInfo(typeof(IDictionary<string, object?>)));
+
+    private static string Describe(object? result) => result switch
+    {
+        null => string.Empty,
+        string text => text,
+        _ => JsonSerializer.Serialize(result, AIJsonUtilities.DefaultOptions.GetTypeInfo(typeof(object))),
+    };
+}

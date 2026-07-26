@@ -28,6 +28,15 @@ internal sealed record ControlPlaneOptions(IPAddress Address, int Port, string? 
     public string Url => Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6
         ? string.Create(CultureInfo.InvariantCulture, $"http://[{Address}]:{Port}")
         : string.Create(CultureInfo.InvariantCulture, $"http://{Address}:{Port}");
+
+    /// <summary>Where a client on this machine should connect.</summary>
+    /// <remarks>
+    /// Not the same value as <see cref="Url"/>, and computed here — at the moment the binding is
+    /// decided — so nothing downstream has to remember that <c>0.0.0.0</c> can be listened on but
+    /// not dialled. See <see cref="DaemonEndpoint"/> for the three upstream projects that learned
+    /// this the other way round.
+    /// </remarks>
+    public Uri ConnectableEndpoint => DaemonEndpoint.ToConnectable(Address, Port);
 }
 
 /// <summary>
@@ -46,6 +55,14 @@ internal sealed record ControlPlaneOptions(IPAddress Address, int Port, string? 
 /// </remarks>
 internal static class ControlPlane
 {
+    private static readonly DaemonIdentity Identity = new()
+    {
+        Version = typeof(ControlPlane).Assembly
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
+            .FirstOrDefault()?.InformationalVersion,
+    };
+
     /// <summary>
     /// Builds and runs the control plane until cancelled.
     /// </summary>
@@ -93,13 +110,32 @@ internal static class ControlPlane
 
         MapRoutes(app, scheduler, context);
 
-        await app.RunAsync(cancellationToken).ConfigureAwait(false);
+        // The note is written after the routes exist and removed on the way out, so a client that
+        // finds it is looking at something that was at least intended to answer. Liveness is still
+        // the handshake's job, which is why nothing here tries to detect a stale file.
+        await DaemonRegistration.WriteAsync(options.ConnectableEndpoint, cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+
+        try
+        {
+            await app.RunAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            DaemonRegistration.Delete();
+        }
+
         return 0;
     }
 
     private static void MapRoutes(WebApplication app, ModelScheduler scheduler, CommandContext context)
     {
-        app.MapGet("/health", () => Results.Ok());
+        // Answering with an identity rather than an empty 200. A client probing this port has to be
+        // able to tell a live daemon of ours from any other process that happens to hold the port,
+        // because getting that wrong in either direction is expensive: attaching to a stranger, or
+        // hosting a second engine and loading the same weights twice.
+        app.MapGet("/health", async (HttpContext http, CancellationToken token) =>
+            await WriteJsonAsync(http, Identity, DaemonJson.Identity).ConfigureAwait(false));
 
         app.MapGet("/v1/models", async (HttpContext http, CancellationToken token) =>
         {
@@ -183,7 +219,9 @@ internal static class ControlPlane
             return;
         }
 
-        var located = await ModelLocator.LocateAsync(context, modelName, cancellationToken).ConfigureAwait(false);
+        var located = await ModelLocator.LocateAsync(context.Store, modelName, cancellationToken)
+            .ConfigureAwait(false);
+
         if (located is not { } model)
         {
             await WriteErrorAsync(
@@ -275,7 +313,9 @@ internal static class ControlPlane
             return;
         }
 
-        var located = await ModelLocator.LocateAsync(context, modelName, cancellationToken).ConfigureAwait(false);
+        var located = await ModelLocator.LocateAsync(context.Store, modelName, cancellationToken)
+            .ConfigureAwait(false);
+
         if (located is not { } model)
         {
             await WriteErrorAsync(

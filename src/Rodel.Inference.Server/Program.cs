@@ -1,5 +1,7 @@
 using System.CommandLine;
 
+using Rodel.Inference.Core;
+
 namespace Rodel.Inference.Server;
 
 /// <summary>Entry point for the combined daemon and CLI executable.</summary>
@@ -8,15 +10,12 @@ internal static class Program
     /// <summary>The product name shown in help output; the command itself is <c>rin</c>.</summary>
     private const string ProductName = "Rodel.Inference";
 
-    /// <summary>
-    /// The port the daemon listens on and the CLI looks for.
-    /// </summary>
+    /// <summary>The port the daemon listens on and the CLI looks for.</summary>
     /// <remarks>
-    /// Deliberately not 11434. Answering on a competitor's port would make a client that found
-    /// this daemon believe it had found that one, and the first incompatibility would surface as a
-    /// parse error with no clue where it came from.
+    /// Taken from <see cref="DaemonEndpoint"/> rather than repeated here, because the SDK looks for
+    /// the same number and two constants that must agree eventually will not.
     /// </remarks>
-    private const int DefaultPort = 11922;
+    private const int DefaultPort = DaemonEndpoint.DefaultPort;
 
     private static async Task<int> Main(string[] args)
     {
