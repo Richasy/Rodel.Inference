@@ -30,6 +30,19 @@ public sealed record DaemonIdentity
     [JsonPropertyName("version")]
     public string? Version { get; init; }
 
+    /// <summary>
+    /// The accelerators this daemon can actually see, or null while it has not been able to ask.
+    /// </summary>
+    /// <remarks>
+    /// An empty list and a null mean different things, and the difference matters: empty is "asked,
+    /// and there are none", which is the answer a user needs when inference is unexpectedly slow.
+    /// A daemon hosted by the Windows Service Control Manager runs in session 0, and whether an
+    /// accelerator is reachable from there is the reason comparable products avoid running as a
+    /// service at all — so it is measured at run time and published rather than assumed.
+    /// </remarks>
+    [JsonPropertyName("accelerators")]
+    public IReadOnlyList<string>? Accelerators { get; init; }
+
     /// <summary>Whether this identity is the service a client was looking for.</summary>
     [JsonIgnore]
     public bool IsRodelInference =>
@@ -110,10 +123,22 @@ public static class DaemonRegistration
 {
     /// <summary>Where the discovery file is written.</summary>
     /// <remarks>
-    /// Beside the configuration file rather than inside the model store: it has to be findable
-    /// without first knowing where models live, and it must not move when they do.
+    /// <para>
+    /// Machine-wide rather than per-user, because the daemon and its clients are not necessarily the
+    /// same account. A service logs on as <c>LocalService</c>, whose <c>%LOCALAPPDATA%</c> is inside
+    /// <c>C:\Windows\ServiceProfiles</c> — a note left there is invisible to every application that
+    /// would want to read it, which would make an installed service undiscoverable by the very
+    /// clients it exists to serve.
+    /// </para>
+    /// <para>
+    /// Writing here can fail for an unprivileged process, and that is tolerated: a client that finds
+    /// no note falls back to the well-known port, which is where the daemon usually is anyway.
+    /// </para>
     /// </remarks>
-    public static string DefaultPath { get; } = Path.Combine(StorePaths.DefaultRoot, "daemon.json");
+    public static string DefaultPath { get; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        "Rodel.Inference",
+        "daemon.json");
 
     /// <summary>
     /// Records where this daemon can be reached.

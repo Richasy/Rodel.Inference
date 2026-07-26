@@ -256,6 +256,43 @@ public sealed class StorePaths
     }
 
     /// <summary>
+    /// Checks whether a directory can be read.
+    /// </summary>
+    /// <param name="path">The directory to check.</param>
+    /// <returns>Null when readable, otherwise a description of the problem.</returns>
+    /// <remarks>
+    /// The right question for a daemon, which serves what is already in the store and never pulls
+    /// into it. Asking whether the directory is <em>writable</em> instead is not a stricter version
+    /// of the same check — it is a different one, and it fails for a correctly configured
+    /// least-privilege service account that was deliberately granted read and nothing more.
+    /// </remarks>
+    public static string? CheckReadable(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        if (!Directory.Exists(path))
+        {
+            return "the directory does not exist";
+        }
+
+        try
+        {
+            // Enumerating is the operation that actually needs the permission; testing for
+            // existence alone succeeds on a directory this account cannot open.
+            _ = Directory.EnumerateFileSystemEntries(path).Take(1).Count();
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return "permission denied";
+        }
+        catch (IOException ex)
+        {
+            return ex.Message;
+        }
+    }
+
+    /// <summary>
     /// Checks whether a directory can actually be written to.
     /// </summary>
     /// <param name="path">The directory to check.</param>

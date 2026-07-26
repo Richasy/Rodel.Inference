@@ -184,6 +184,14 @@ llama-b10107-bin-win-cpu-arm64.zip        11.5 MB
   config 层；一条失败规则「显式必须应答、探测才回落」；`/health` 自报身份、daemon 写 discovery 文件且
   该文件从不被单独信任；bind→connect 转换发生在写入时；绝不替用户启动服务；模式可查可打印；
   工具调用参数在译器内按 call id 拼装并在终止事件处完成；门面不暴露加载选项
+- [ADR 0009 — A Windows service is viable, and the measurement is the reason](docs/decisions/0009-windows-service.md)：
+  **实测推翻了「session 0 够不到 GPU」这一通行说法**（RTX 4090 上 `SYSTEM` 5194 t/s、`LocalService`
+  4545 t/s，交互式 5111 t/s），这正是 ollama 与 Foundry Local 都不做真服务的理由；因此以
+  `LocalService` 最小权限运行而非 `LocalSystem`，模型库只读、运行时可写（写不进模型库就无法被诱导塞满磁盘）；
+  加速器运行时探测并发布在 `/health`（空数组与 null 含义不同），且必须在 `StartAsync` 之后探测否则 1053；
+  路径在安装时烧进服务命令行，复用最高优先级层而不新增机器级 config 层，漂移由 `doctor` 报出；
+  发现文件移到 `%ProgramData%`（服务的 `%LOCALAPPDATA%` 在 ServiceProfiles 下，客户端根本读不到）；
+  只有 `install`/`uninstall` 两个命令，卸载先停再删；`serve` 检查可读而非可写
 
 产品规划见 [`docs/roadmap.md`](docs/roadmap.md)（能力分层、体验主张、M1–M6 里程碑）。
 

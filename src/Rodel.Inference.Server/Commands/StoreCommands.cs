@@ -147,6 +147,103 @@ internal static class DoctorCommand
         }
 
         Console.WriteLine();
+
+        if (OperatingSystem.IsWindows())
+        {
+            await ReportServiceAsync(context, cancellationToken).ConfigureAwait(false);
+        }
+
         return 0;
+    }
+
+    /// <summary>
+    /// Reports the Windows service, and whether it still agrees with this user about the store.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This is why there is no <c>rin service status</c>: the question "is the service installed and
+    /// working" is a question about the state of this machine, which is what this command already
+    /// answers.
+    /// </para>
+    /// <para>
+    /// The drift check is the part that earns its place. A service is pinned to absolute paths when
+    /// it is installed, so a user who later moves their store has a service quietly serving the old
+    /// one. Nobody being able to tell which setting is in effect is the single most reported
+    /// configuration failure upstream — ollama
+    /// <see href="https://github.com/ollama/ollama/issues/14347">#14347</see> is somebody who
+    /// configured everything correctly and had no way to see why it had no effect.
+    /// </para>
+    /// </remarks>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static async Task ReportServiceAsync(CommandContext context, CancellationToken cancellationToken)
+    {
+        Console.WriteLine("  Service");
+
+        var state = ServiceControl.Describe(WindowsServiceHost.ServiceName);
+        if (state is null)
+        {
+            Console.WriteLine("    not installed · install it with: rin service install");
+            Console.WriteLine();
+            return;
+        }
+
+        Console.WriteLine($"    {WindowsServiceHost.ServiceName} · {state} · runs as {WindowsServiceHost.Account}");
+
+        var registered = await DaemonRegistration.ReadAsync(cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+
+        if (registered is null)
+        {
+            Console.WriteLine("    no endpoint recorded; it has not run since it was installed");
+            Console.WriteLine();
+            return;
+        }
+
+        Console.WriteLine($"    endpoint {registered}");
+
+        var identity = await ReadIdentityAsync(registered, cancellationToken).ConfigureAwait(false);
+        if (identity is null)
+        {
+            Console.WriteLine("    not answering · start it with: Start-Service RodelInference");
+            Console.WriteLine();
+            return;
+        }
+
+        // What the service can see, not what this session can see. They are different questions:
+        // a service runs in session 0, and an accelerator that this console enumerates is not
+        // automatically one the service reached.
+        Console.WriteLine(identity.Accelerators switch
+        {
+            null => "    accelerators unknown; the service has not finished probing",
+            { Count: 0 } => "    running on CPU: no accelerator visible to the service",
+            var found => $"    accelerators {string.Join(", ", found)}",
+        });
+
+        Console.WriteLine();
+    }
+
+    private static async Task<DaemonIdentity?> ReadIdentityAsync(Uri endpoint, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+            var stream = await client
+                .GetStreamAsync(new Uri(endpoint, "health"), cancellationToken)
+                .ConfigureAwait(false);
+
+            await using (stream.ConfigureAwait(false))
+            {
+                return await System.Text.Json.JsonSerializer
+                    .DeserializeAsync(stream, DaemonJson.Identity, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+        catch (Exception failure) when (failure is HttpRequestException
+            or System.Text.Json.JsonException
+            or IOException
+            or TaskCanceledException)
+        {
+            return null;
+        }
     }
 }

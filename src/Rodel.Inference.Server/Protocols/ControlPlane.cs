@@ -55,12 +55,25 @@ internal sealed record ControlPlaneOptions(IPAddress Address, int Port, string? 
 /// </remarks>
 internal static class ControlPlane
 {
-    private static readonly DaemonIdentity Identity = new()
+    private static readonly string? Version = typeof(ControlPlane).Assembly
+        .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+        .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
+        .FirstOrDefault()?.InformationalVersion;
+
+    /// <summary>
+    /// What the backend reported it can see, or null while the probe has not finished or failed.
+    /// </summary>
+    /// <remarks>
+    /// One daemon per process, so one value. An empty list means "asked, and there are none", which
+    /// is a different answer from null's "have not been able to ask" — and the difference is exactly
+    /// what a user staring at CPU-speed inference needs to see.
+    /// </remarks>
+    private static IReadOnlyList<string>? Accelerators { get; set; }
+
+    private static DaemonIdentity Identity => new()
     {
-        Version = typeof(ControlPlane).Assembly
-            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
-            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
-            .FirstOrDefault()?.InformationalVersion,
+        Version = Version,
+        Accelerators = Accelerators,
     };
 
     /// <summary>
@@ -88,6 +101,12 @@ internal static class ControlPlane
         builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(options.Address, options.Port));
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
 
+        // Services, not Host: builder.Host.UseWindowsService() throws under minimal hosting, which
+        // is dotnet/runtime#69212, and the supported replacement landed in .NET 8. It is a no-op
+        // when the process was not launched by the Service Control Manager, so the same binary is
+        // still the foreground `rin serve`.
+        builder.Services.AddWindowsService(service => service.ServiceName = WindowsServiceHost.ServiceName);
+
         var app = builder.Build();
 
         if (options.ApiKey is { Length: > 0 } key)
@@ -110,6 +129,13 @@ internal static class ControlPlane
 
         MapRoutes(app, scheduler, context);
 
+        // Started first, probed after. Anything slow before the host signals "running" is what the
+        // Service Control Manager kills at thirty seconds with Error 1053 (dotnet/runtime#77861),
+        // and probing devices launches a child process.
+        await app.StartAsync(cancellationToken).ConfigureAwait(false);
+
+        var probe = ProbeAcceleratorsAsync(runtime, cancellationToken);
+
         // The note is written after the routes exist and removed on the way out, so a client that
         // finds it is looking at something that was at least intended to answer. Liveness is still
         // the handshake's job, which is why nothing here tries to detect a stale file.
@@ -118,14 +144,46 @@ internal static class ControlPlane
 
         try
         {
-            await app.RunAsync(cancellationToken).ConfigureAwait(false);
+            await app.WaitForShutdownAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             DaemonRegistration.Delete();
+            await probe.ConfigureAwait(false);
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// Asks the backend what it can actually see, once, in the background.
+    /// </summary>
+    /// <remarks>
+    /// Reported rather than assumed. A service runs in session 0, and whether a WDDM accelerator is
+    /// reachable from there is the reason both comparable products avoid running as a service at
+    /// all. It was measured to work here — including from a least-privilege account — but the case
+    /// where nobody is logged on cannot be measured, and a machine that silently drops to the CPU
+    /// would otherwise present as an unexplained tenfold slowdown.
+    /// </remarks>
+    private static async Task ProbeAcceleratorsAsync(LlamaCppRuntime runtime, CancellationToken cancellationToken)
+    {
+        // Yielded so the caller reaches its wait immediately: this probe must never be between the
+        // host starting and the SCM being told the service is running.
+        await Task.Yield();
+
+        try
+        {
+            var hardware = await runtime.ProbeHardwareAsync(cancellationToken).ConfigureAwait(false);
+            Accelerators = hardware is { Devices.Count: > 0 }
+                ? [.. hardware.Devices.Select(device => $"{device.Id}: {device.Name}")]
+                : [];
+        }
+        catch (Exception failure) when (failure is not OperationCanceledException)
+        {
+            // A probe that cannot run is not a reason to refuse to serve; it is a reason to say the
+            // accelerator is unknown rather than to claim there is none.
+            Accelerators = null;
+        }
     }
 
     private static void MapRoutes(WebApplication app, ModelScheduler scheduler, CommandContext context)

@@ -85,7 +85,7 @@ with their current free memory.
 Run the OpenAI-compatible control plane in the foreground. See [the server](/docs/guide/server).
 
 ```
-rin serve [--host <ip>] [--port <n>] [--api-key <token>] [--models-dir <path>]
+rin serve [--host <ip>] [--port <n>] [--api-key <token>] [--models-dir <path>] [--runtimes-dir <path>]
 ```
 
 | Option | Default | Meaning |
@@ -93,6 +93,20 @@ rin serve [--host <ip>] [--port <n>] [--api-key <token>] [--models-dir <path>]
 | `--host` | `127.0.0.1` | Interface to bind. Anything other than loopback requires `--api-key`. |
 | `--port` | `11922` | TCP port. |
 | `--api-key` | none | Bearer token callers must present. |
+
+## `rin service`
+
+Install or remove the daemon as a Windows service. Windows only, and needs an elevated prompt. See
+[running as a service](/docs/guide/service).
+
+```
+rin service install [--host <ip>] [--port <n>] [--api-key <token>]
+rin service uninstall
+```
+
+The service runs as `NT AUTHORITY\LocalService` and is pinned to the paths resolved at install time.
+There is no `start` or `stop`: `Start-Service RodelInference` and `Stop-Service RodelInference`
+already do that, and installation prints them. Service state is reported by `rin doctor`.
 
 ## `rin ps`
 
