@@ -144,6 +144,91 @@ internal static class ControlPlane
 
         app.MapPost("/v1/chat/completions", (HttpContext http, CancellationToken token) =>
             ChatAsync(http, scheduler, context, token));
+
+        app.MapPost("/v1/embeddings", (HttpContext http, CancellationToken token) =>
+            EmbedAsync(http, scheduler, context, token));
+    }
+
+    private static async Task EmbedAsync(
+        HttpContext http,
+        ModelScheduler scheduler,
+        CommandContext context,
+        CancellationToken cancellationToken)
+    {
+        EmbeddingsRequestDto? body;
+        try
+        {
+            body = await JsonSerializer
+                .DeserializeAsync(http.Request.Body, EmbeddingsJson.Request, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (JsonException failure)
+        {
+            await WriteErrorAsync(http, InferenceErrorKind.InvalidRequest, failure.Message).ConfigureAwait(false);
+            return;
+        }
+
+        if (body?.Model is not { Length: > 0 } modelName)
+        {
+            await WriteErrorAsync(http, InferenceErrorKind.InvalidRequest, "'model' is required.")
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var (request, format, rejection) = OpenAiEmbeddingsTranslator.Read(body);
+        if (rejection is not null || request is null)
+        {
+            await WriteErrorAsync(http, InferenceErrorKind.InvalidRequest, rejection ?? "Invalid request.")
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var located = await ModelLocator.LocateAsync(context, modelName, cancellationToken).ConfigureAwait(false);
+        if (located is not { } model)
+        {
+            await WriteErrorAsync(
+                http,
+                InferenceErrorKind.ModelNotFound,
+                $"'{modelName}' is not in the store. Pull it first with: rin run {modelName}")
+                .ConfigureAwait(false);
+            return;
+        }
+
+        // A different worker from the chat one, even for the same model: the backend is launched
+        // with a flag that restricts the process to embeddings.
+        var options = new ModelLoadOptions { Purpose = WorkerPurpose.Embed };
+
+        ModelLease lease;
+        try
+        {
+            lease = await scheduler
+                .AcquireAsync(model.Id, model.Path, options, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (ModelLoadException failure)
+        {
+            await WriteErrorAsync(http, failure.Error.Kind, failure.Error.Message).ConfigureAwait(false);
+            return;
+        }
+
+        using (lease)
+        {
+            EmbeddingResult result;
+            try
+            {
+                result = await lease.Worker.EmbedAsync(request, cancellationToken).ConfigureAwait(false);
+            }
+            catch (InvalidOperationException failure)
+            {
+                await WriteErrorAsync(http, InferenceErrorKind.Internal, failure.Message).ConfigureAwait(false);
+                return;
+            }
+
+            await WriteJsonAsync(
+                http,
+                OpenAiEmbeddingsTranslator.Write(result, modelName, format),
+                EmbeddingsJson.Response).ConfigureAwait(false);
+        }
     }
 
     private static async Task ChatAsync(
@@ -239,8 +324,9 @@ internal static class ControlPlane
             {
                 await WriteErrorAsync(
                     http,
-                    failure?.Kind ?? InferenceErrorKind.Internal,
-                    failure?.Message ?? "The worker produced no response.").ConfigureAwait(false);
+                    failure ?? new InferenceError(
+                        InferenceErrorKind.Internal,
+                        "The worker produced no response.")).ConfigureAwait(false);
                 return;
             }
 
@@ -299,13 +385,16 @@ internal static class ControlPlane
             Encoding.UTF8.GetBytes(right));
 
     private static async Task WriteErrorAsync(HttpContext http, InferenceErrorKind kind, string message)
+        => await WriteErrorAsync(http, new InferenceError(kind, message)).ConfigureAwait(false);
+
+    private static async Task WriteErrorAsync(HttpContext http, InferenceError error)
     {
-        http.Response.StatusCode = OpenAiError.StatusOf(kind);
+        http.Response.StatusCode = OpenAiError.StatusOf(error.Kind);
         http.Response.ContentType = "application/json";
 
         await JsonSerializer.SerializeAsync(
             http.Response.Body,
-            OpenAiError.Envelope(kind, message),
+            OpenAiError.Envelope(error),
             OpenAiJson.Failure).ConfigureAwait(false);
     }
 

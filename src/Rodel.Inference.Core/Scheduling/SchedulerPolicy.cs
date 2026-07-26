@@ -83,6 +83,12 @@ public static class SchedulerPolicy
         ArgumentNullException.ThrowIfNull(resident);
         ArgumentNullException.ThrowIfNull(requested);
 
+        if (resident.Purpose != requested.Purpose)
+        {
+            reason = Differs("purpose", resident.Purpose, requested.Purpose);
+            return false;
+        }
+
         if (resident.ContextLength != requested.ContextLength)
         {
             reason = Differs("context length", resident.ContextLength, requested.ContextLength);

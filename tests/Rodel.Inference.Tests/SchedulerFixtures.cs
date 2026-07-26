@@ -113,6 +113,26 @@ internal sealed class FakeWorker : IInferenceWorker
         CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
 
+    /// <summary>Returns one vector per input, each holding the input's length.</summary>
+    /// <remarks>
+    /// Deterministic and trivially checkable: a test asserting the round trip through base64 needs
+    /// values it can predict, not values that look like embeddings.
+    /// </remarks>
+    public ValueTask<EmbeddingResult> EmbedAsync(
+        EmbeddingRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var vectors = new ReadOnlyMemory<float>[request.Inputs.Count];
+        for (var index = 0; index < request.Inputs.Count; index++)
+        {
+            vectors[index] = new float[] { request.Inputs[index].Length, index };
+        }
+
+        return ValueTask.FromResult(new EmbeddingResult(vectors, new InferenceUsage(request.Inputs.Count, 0)));
+    }
+
     public ValueTask<WorkerMetrics> CollectMetricsAsync(CancellationToken cancellationToken = default)
         => ValueTask.FromResult(new WorkerMetrics(0, _deviceMemory, 0, DateTimeOffset.UnixEpoch));
 

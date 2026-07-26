@@ -113,6 +113,7 @@ data: {...,"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
 | 用量 | 单独一帧且 `choices: []`，只在被要求时出现 |
 | 流中出错 | 在流里投递，并且流仍然被正常终止 |
 | 文本 | 非 ASCII 原样写出，不转成 `\uXXXX` |
+| Embeddings | 批量、`float` 与 `base64`、小端 float32 |
 
 最后一行不是美观问题。把每个非 ASCII 字符都转义，会让中文或日文的 token 流在传输上大约膨胀三倍：
 
@@ -121,6 +122,69 @@ data: {...,"choices":[{"index":0,"delta":{"content":"你好"},"finish_reason":nu
 data: {...,"choices":[{"index":0,"delta":{"content":"，"},"finish_reason":null}]}
 data: {...,"choices":[{"index":0,"delta":{"content":"世界"},"finish_reason":null}]}
 ```
+
+## Embeddings
+
+`POST /v1/embeddings`接受单个字符串或一批，并为每个输入返回一个向量：
+
+```
+> curl -s http://127.0.0.1:11922/v1/embeddings \
+    -d '{"model":"hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0","input":["hello world","你好世界"]}'
+
+{"object":"list","model":"hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0",
+ "data":[{"object":"embedding","index":0,"embedding":[-0.21389504,0.026462615,0.06702673, ...共 768 个值]},
+         {"object":"embedding","index":1,"embedding":[...]}],
+ "usage":{"prompt_tokens":8,"total_tokens":8}}
+```
+
+批量很重要：一次 HTTP 往返只嵌入一段，和批量嵌入之间，是一篇文档索引「几秒」和「几分钟」的差别。
+
+### `encoding_format: base64`
+
+两种编码都支持，而 base64 在这里不是可选项。
+
+<Callout title=".NET 客户端总是要 base64">
+官方 `OpenAI` 包在**每一次** embedding 请求上都设置 `encoding_format = base64`，三个输入重载全都如此；
+更早的版本在拿到数字数组时会直接抛异常。一个忽略这个参数的服务端，恰恰是对 .NET 调用方坏掉的 ——
+而那正是本项目的主要受众。
+</Callout>
+
+向量是小端 IEEE 754 float32 再做 base64 —— 768 个 float 变成 3072 字节，再变成 4096 个字符的字符串：
+
+```
+> curl -s http://127.0.0.1:11922/v1/embeddings \
+    -d '{"model":"...","input":"hello world","encoding_format":"base64"}'
+
+{"data":[{"object":"embedding","index":0,"embedding":"5PJa..."}], ...}
+```
+
+### embedding worker 是另一个 worker
+
+`llama-server` 要靠 `--embeddings` 启动才能提供 embeddings，而这个 flag 会把进程**限制**在 embedding
+端点上 —— 它自己的帮助文本就写着「restrict to only support embedding use case」。所以一个同时被要求做
+两件事的模型会被加载两次：
+
+```
+> rin ps
+
+  Loaded
+    hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0 · 325 MB on device · idle since 11:41:02
+      ctx backend default · keep-alive 0:05:00
+    hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0 · 325 MB on device · idle since 11:41:14
+      ctx backend default · keep-alive 0:05:00
+```
+
+这不是 bug，也不是重复计数：它们是两个进程，各自占着各自的内存。两者都和任何其他驻留一样，受同一套准入、
+驱逐和 keep-alive 规则约束。
+
+让一个 embedding 模型去聊天会失败，并且给出 worker 真正说的话，而不是一个光秃秃的状态码：
+
+```
+{"error":{"message":"Worker returned 500. {\"error\":{\"code\":500,\"message\":\"the current context does not logits computation. skipping\",\"type\":\"server_error\"}}","type":"api_error","param":null,"code":null}}
+```
+
+token 数组输入（`"input": [[1,2,3]]`）是规范的一部分，这里会被拒绝，而不是默默嵌入一个调用方并不想要的
+东西。
 
 ## 监听到本机之外
 
@@ -171,5 +235,5 @@ data: {...,"choices":[{"index":0,"delta":{"content":"世界"},"finish_reason":nu
 
 ## 目前还没有的
 
-Embeddings，以及 Ollama 原生的 `/api/*` 路由。两者都在计划中。但都不会做成半成品：一个只部分匹配某协议
-的路由，比一个干脆没有的更糟 —— 客户端会在它出问题的那一刻才发现缺口，而不是在连上的那一刻。
+Ollama 原生的 `/api/*` 路由。它在计划中，而且不会做成半成品：一个只部分匹配某协议的路由，比一个干脆
+没有的更糟 —— 客户端会在它出问题的那一刻才发现缺口，而不是在连上的那一刻。

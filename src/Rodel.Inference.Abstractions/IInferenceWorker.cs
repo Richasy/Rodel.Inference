@@ -42,6 +42,14 @@ public sealed record ModelLoadOptions
     /// <summary>Devices the model may be placed on. Empty means the scheduler chooses.</summary>
     public IReadOnlyList<string> DeviceIds { get; init; } = [];
 
+    /// <summary>What the worker is built to do.</summary>
+    /// <remarks>
+    /// Part of what a worker <em>is</em>, not a per-request choice: the backend is launched with a
+    /// flag that restricts it to one job. Two purposes for one model are therefore two workers, and
+    /// this is what keeps the scheduler from handing an embedding request to a chat worker.
+    /// </remarks>
+    public WorkerPurpose Purpose { get; init; } = WorkerPurpose.Generate;
+
     /// <summary>How long an idle worker stays resident before it is unloaded.</summary>
     /// <remarks>
     /// Zero unloads the worker as soon as its last request finishes; a negative value holds it until
@@ -80,6 +88,22 @@ public interface IInferenceWorker : IAsyncDisposable
 
     /// <summary>Collects point-in-time metrics, including the memory the worker actually occupies.</summary>
     ValueTask<WorkerMetrics> CollectMetricsAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Embeds a batch of texts.
+    /// </summary>
+    /// <param name="request">The texts to embed.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>One vector per input, in the order asked for.</returns>
+    /// <remarks>
+    /// Separate from <see cref="InferAsync"/> rather than a mode of it: there is no token stream to
+    /// yield, and the worker serving this was launched to do only this. A worker whose
+    /// <see cref="ModelLoadOptions.Purpose"/> is not <see cref="WorkerPurpose.Embed"/> is expected
+    /// to throw rather than to produce something plausible.
+    /// </remarks>
+    ValueTask<EmbeddingResult> EmbedAsync(
+        EmbeddingRequest request,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Observed state of a running worker.</summary>
