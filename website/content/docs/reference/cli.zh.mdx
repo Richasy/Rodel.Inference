@@ -8,7 +8,7 @@ description: 全部命令与选项。
 准备模型并与之对话。
 
 ```powershell
-rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--models-dir <path>]
+rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local] [--models-dir <path>]
 ```
 
 | 选项 | 含义 |
@@ -17,10 +17,15 @@ rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--models-dir <
 | `--ctx` | 上下文长度（token）。省略则由后端决定。 |
 | `--gpu-layers` | 卸载到 GPU 的层数。省略则自动探测；`0` 表示强制 CPU。 |
 | `--prompt`、`-p` | 执行单次提问后退出，不进入会话。 |
+| `--local` | 即使有服务可用，也使用私有 worker。 |
 | `--models-dir` | 仅本次命令覆盖模型目录。 |
 
 通常应当省略 `--ctx` 和 `--gpu-layers`：`llama-server` 是在加载模型之后做判断的，比事先的猜测更有
 依据。
+
+当服务正在运行且提供这个模型时，`rin run` 会直接用它，而不是往显存里再放一份。钉住 `--ctx` 或
+`--gpu-layers` 则改走私有 worker，因为它们是在模型加载时决定的，而服务那份副本属于机器上所有应用。
+命令会说明自己走了哪条。参见[快速开始](/zh/docs/guide/quickstart)。
 
 会话中输入 `/exit` 或 `/quit` 结束。`Ctrl+C` 取消生成并回收 worker。
 

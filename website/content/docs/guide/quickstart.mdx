@@ -63,6 +63,64 @@ rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --prompt "Reply with exactly: PONG"
 No network is used. Because storage is content-addressed, a file that is present has already been
 verified, so there is nothing to re-check.
 
+## When a service is running
+
+If you have installed [the service](/docs/guide/service) — or just left `rin serve` running — then
+`rin run` uses it instead of starting a worker of its own:
+
+```
+  Worker
+    using the service at http://127.0.0.1:11923/, which keeps the model loaded for every application.
+    CUDA0 holds 4.8 GB in the service
+```
+
+That is the whole point: one copy of the model in device memory, shared by this session, by every
+other terminal, and by every application using the [.NET package](/docs/guide/dotnet). It also stays
+loaded after you leave the conversation, so the next thing that asks for it does not wait.
+
+The plan above the worker section is still yours — it is computed from the model file and this
+machine, neither of which needs the worker. The allocation, though, is read back from the service
+rather than predicted here, because a number describing a load this process did not perform would be
+a number describing a state it is not in. Before the first message there is nothing to report yet,
+and it says so:
+
+```
+  Worker
+    using the service at http://127.0.0.1:11923/, which keeps the model loaded for every application.
+    not loaded yet; the service loads it on the first message
+```
+
+### Pinning an option gives you your own worker
+
+Context length and layer offload are decided when a model is *loaded*, so they cannot be applied to
+a copy a service is already holding. Passing either one therefore runs privately, and says so:
+
+```
+> rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --ctx 4096
+
+  Worker
+    running in a private worker: --ctx is decided when a model loads, and a running service holds
+    its own copy for every application on this machine.
+    ready in 1.2s
+    CUDA0 holds 798 MB
+    predicted 887 MB on device · 89 MB less than predicted
+```
+
+<Callout type="warn" title="Why not just reload the service's copy?">
+  Because it is not yours to reload. Another terminal, a background application or a web client may
+  be using it, and evicting it to satisfy one command is how a machine ends up thrashing a model in
+  and out of memory — ollama [#8029](https://github.com/ollama/ollama/issues/8029) is two clients
+  with different context sizes doing exactly that. Silently *ignoring* your flag is worse still: LM
+  Studio [#1463](https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/1463) is a saved context
+  length being quietly dropped. A private worker is the only answer that is both honest and harmless.
+</Callout>
+
+Use `--local` when you want a private worker without pinning anything.
+
+`rin run` also stays private when the service does not serve the model you asked for — which happens
+when the service was installed against a different store. It asks the service what it serves rather
+than comparing paths, so the answer cannot be stale.
+
 ## Check what your machine can do
 
 ```powershell

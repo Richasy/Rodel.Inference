@@ -3,6 +3,16 @@ using Rodel.Inference.Runtime.LlamaCpp;
 
 namespace Rodel.Inference.Server;
 
+/// <summary>Streams one turn, printing it, and reports whether it failed.</summary>
+/// <param name="history">The conversation so far, ending with the user's turn.</param>
+/// <param name="capture">Collects the answer text so it can be added to the history.</param>
+/// <param name="cancellationToken">Cancels generation.</param>
+/// <returns>True when the turn failed and should be dropped from the history.</returns>
+internal delegate Task<bool> ChatExchange(
+    IReadOnlyList<ChatMessage> history,
+    System.Text.StringBuilder? capture,
+    CancellationToken cancellationToken);
+
 /// <summary>
 /// Prepares a model and holds a conversation with it.
 /// </summary>
@@ -18,6 +28,7 @@ internal static class RunCommand
         int? contextLength,
         int? gpuLayers,
         string? prompt,
+        bool local,
         string? modelsDirectory,
         CancellationToken cancellationToken)
     {
@@ -70,8 +81,72 @@ internal static class RunCommand
         var predicted = await ShowPlanAsync(runtime, reporter, manifest, modelPath, options, cancellationToken)
             .ConfigureAwait(false);
 
-        reporter.Section("Worker");
+        // Looked for only when it could be used. A run that pinned a load option is going to own its
+        // worker whatever the answer, so asking would be a round trip whose result is discarded.
+        var attachable = local || contextLength is not null || gpuLayers is not null
+            ? null
+            : await AttachedRun.FindServiceAsync(model.Name, cancellationToken).ConfigureAwait(false);
 
+        try
+        {
+            var placement = RunPlacementPolicy.Decide(
+                local,
+                contextLength,
+                gpuLayers,
+                attachable?.Endpoint,
+                serviceHasModel: attachable is not null);
+
+            reporter.Section("Worker");
+            reporter.Detail(placement.Explanation);
+
+            if (placement.Target is RunTarget.Attached && attachable is not null)
+            {
+                await AttachedRun
+                    .ShowResidencyAsync(reporter, attachable.Endpoint!, model.Name, cancellationToken)
+                    .ConfigureAwait(false);
+
+                Console.WriteLine();
+
+                var chat = await attachable.GetChatClientAsync(model.Name, cancellationToken)
+                    .ConfigureAwait(false);
+
+                var attached = AttachedRun.Exchange(chat);
+                return prompt is null
+                    ? await ChatLoopAsync(attached, cancellationToken).ConfigureAwait(false)
+                    : await SinglePromptAsync(attached, prompt, cancellationToken).ConfigureAwait(false);
+            }
+
+            return await RunPrivatelyAsync(
+                runtime, reporter, model, modelPath, options, prompt, predicted, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            if (attachable is not null)
+            {
+                await attachable.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Holds the conversation in a worker this process owns and stops.
+    /// </summary>
+    /// <remarks>
+    /// Unchanged from before a service could be attached to, and deliberately so: this is the path
+    /// that loads a model for the first time, and the plan, the admission decision and the measured
+    /// allocation are most worth showing exactly then.
+    /// </remarks>
+    private static async Task<int> RunPrivatelyAsync(
+        LlamaCppRuntime runtime,
+        ConsoleReporter reporter,
+        ModelId model,
+        string modelPath,
+        ModelLoadOptions options,
+        string? prompt,
+        ulong predicted,
+        CancellationToken cancellationToken)
+    {
         // The scheduler owns the worker's lifetime, and the run holds a lease on it. Even with one
         // model on the command line this is the path that runs: it is what applies the keep-alive,
         // and what retries with one setting reduced when a pinned load does not start.
@@ -120,9 +195,12 @@ internal static class RunCommand
 
             Console.WriteLine();
 
+            ChatExchange exchange = (history, capture, token) =>
+                StreamAsync(worker, new InferenceRequest(history), token, capture);
+
             return prompt is null
-                ? await ChatLoopAsync(worker, cancellationToken).ConfigureAwait(false)
-                : await SinglePromptAsync(worker, prompt, cancellationToken).ConfigureAwait(false);
+                ? await ChatLoopAsync(exchange, cancellationToken).ConfigureAwait(false)
+                : await SinglePromptAsync(exchange, prompt, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -319,17 +397,29 @@ internal static class RunCommand
     }
 
     private static async Task<int> SinglePromptAsync(
-        IInferenceWorker worker,
+        ChatExchange exchange,
         string prompt,
         CancellationToken cancellationToken)
     {
-        var request = new InferenceRequest([ChatMessage.FromText(ChatRole.User, prompt)]);
-        var failed = await StreamAsync(worker, request, cancellationToken).ConfigureAwait(false);
+        var failed = await exchange(
+            [ChatMessage.FromText(ChatRole.User, prompt)],
+            null,
+            cancellationToken).ConfigureAwait(false);
+
         Console.WriteLine();
         return failed ? 1 : 0;
     }
 
-    private static async Task<int> ChatLoopAsync(IInferenceWorker worker, CancellationToken cancellationToken)
+    /// <summary>
+    /// Reads, sends and prints turns until the user leaves.
+    /// </summary>
+    /// <remarks>
+    /// One loop for both placements. Only the exchange differs — whether a turn goes to a worker
+    /// this process owns or to a service that owns it — and keeping the loop single is what stops
+    /// the two paths growing different histories, different exit words or different failure
+    /// handling.
+    /// </remarks>
+    private static async Task<int> ChatLoopAsync(ChatExchange exchange, CancellationToken cancellationToken)
     {
         var history = new List<ChatMessage>();
 
@@ -351,11 +441,7 @@ internal static class RunCommand
             history.Add(ChatMessage.FromText(ChatRole.User, line));
 
             var reply = new System.Text.StringBuilder();
-            var failed = await StreamAsync(
-                worker,
-                new InferenceRequest(history),
-                cancellationToken,
-                reply).ConfigureAwait(false);
+            var failed = await exchange(history, reply, cancellationToken).ConfigureAwait(false);
 
             Console.WriteLine();
             Console.WriteLine();

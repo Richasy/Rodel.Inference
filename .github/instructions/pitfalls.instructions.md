@@ -343,6 +343,43 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   ("Access is denied" versus "did not respond in a timely fashion"), and 7045 prints the exact
   command line that was registered, which is the fastest way to see a quoting mistake.
 
+## A CLI that shares a service
+
+- **DON'T** let an interactive command load a model the local service already holds. That is a
+  second copy of the weights in device memory, and it is the waste ollama users hit by running a
+  second server — [#13230](https://github.com/ollama/ollama/issues/13230),
+  [#9054](https://github.com/ollama/ollama/issues/9054),
+  [#11196](https://github.com/ollama/ollama/issues/11196).
+  (`src/Rodel.Inference.Server/Commands/RunPlacementPolicy.cs`)
+- **DO** run privately whenever a load option was pinned, and never reload the service's copy to
+  honour it. Context length and layer offload are decided at load time, so a pinned value leaves
+  only three behaviours: ignoring it silently, which is LM Studio
+  [#1463](https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/1463); reloading a model other
+  applications are using, which is ollama [#8029](https://github.com/ollama/ollama/issues/8029),
+  [#8903](https://github.com/ollama/ollama/issues/8903),
+  [#10948](https://github.com/ollama/ollama/issues/10948); or a private worker, which is the only
+  one that is both honest and harmless.
+- **DON'T** compare pinned options against what a service already holds in order to attach anyway.
+  It saves a worker only when they happen to match, and needs a rule for whether an explicit
+  `--ctx 4096` equals a model loaded at the backend's default — a rule that exists only to
+  disambiguate the optimisation that created it.
+- **DON'T** stop and ask the user which behaviour they want when a conflict is detected. A command
+  that may be scripted must decide; the printed reason is what makes the decision reviewable.
+- **DO** ask the service what it serves rather than comparing store paths. A service is pinned to
+  the store it was installed against, so it can be running and still not serve what was just pulled
+  into a different one, and its own model list is the answer that cannot be stale.
+- **DON'T** print a local prediction-versus-measurement comparison for a load this process did not
+  perform. Read the residency back from the service instead; showing a state the runtime is not in
+  is Jan [#8517](https://github.com/janhq/jan/issues/8517), a model displayed as loaded while device
+  memory was empty.
+- **DO** expect a shared model to outlive the conversation. Once a run attaches, leaving the session
+  no longer frees device memory — the service's keep-alive owns it, and users are repeatedly
+  surprised by this: ollama [#5272](https://github.com/ollama/ollama/issues/5272),
+  [#7773](https://github.com/ollama/ollama/issues/7773).
+- **DO** measure a binary-size claim after the reference is actually *used*. Referencing a project
+  and not calling it costs nothing, because the trimmer removes it — the same reference measured
+  0.00 MB unused and 3.4 MB once the attached path called into it.
+
 ## Model store
 
 - **DON'T** rely on an environment variable alone to locate the store. A daemon runs as a different
