@@ -110,24 +110,60 @@ public static class ModelFitPlanner
             return new FitPlan(options, estimate, []);
         }
 
-        var remedies = new List<FitRemedy>();
+        return new FitPlan(options, estimate, [.. Search(runtime, model, options, hardware, estimate)]);
+    }
 
+    /// <summary>
+    /// Finds the least disruptive single change to a configuration that has already failed to load.
+    /// </summary>
+    /// <param name="runtime">The backend that prices a configuration.</param>
+    /// <param name="model">The inspected model.</param>
+    /// <param name="options">The options that failed.</param>
+    /// <param name="hardware">The target hardware.</param>
+    /// <returns>The next step down, or null when no single change is available.</returns>
+    /// <remarks>
+    /// The same ladder as <see cref="Plan"/>, in the same order, entered without its short circuit.
+    /// <see cref="Plan"/> stops when the request is predicted to fit, because there is nothing to
+    /// advise; a caller here has evidence that the prediction was wrong and needs the next rung
+    /// anyway. Sharing the search rather than writing a second one is the point: two ladders would
+    /// eventually disagree about which change is least disruptive.
+    /// </remarks>
+    public static FitRemedy? NextStepDown(
+        IInferenceRuntime runtime,
+        ModelInfo model,
+        ModelLoadOptions options,
+        HardwareProfile hardware)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
+        ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(hardware);
+
+        var estimate = runtime.EstimateMemory(model, options, hardware);
+        return Search(runtime, model, options, hardware, estimate).FirstOrDefault();
+    }
+
+    private static IEnumerable<FitRemedy> Search(
+        IInferenceRuntime runtime,
+        ModelInfo model,
+        ModelLoadOptions options,
+        HardwareProfile hardware,
+        MemoryEstimate estimate)
+    {
         if (FindContextRemedy(runtime, model, options, hardware) is { } context)
         {
-            remedies.Add(context);
+            yield return context;
         }
 
         if (FindKvCacheRemedy(runtime, model, options, hardware) is { } cache)
         {
-            remedies.Add(cache);
+            yield return cache;
         }
 
         if (FindOffloadRemedy(runtime, model, options, hardware, estimate) is { } offload)
         {
-            remedies.Add(offload);
+            yield return offload;
         }
-
-        return new FitPlan(options, estimate, remedies);
     }
 
     private static FitRemedy? FindContextRemedy(

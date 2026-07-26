@@ -157,6 +157,11 @@ llama-b10107-bin-win-cpu-arm64.zip        11.5 MB
   快速纯函数预测 vs 上游 `--fit` 权威执行、不加隐藏安全余量、GGUF 解析归后端而 planner 归 Core、
   用 worker 自报数据对账、通过 `--list-devices` 枚举设备、按每设备而非聚合预算、
   `--ctx-size` 是总量且并发不是省显存手段
+- [ADR 0004 — The scheduler decides as data, and evicts by exiting](docs/decisions/0004-scheduler.md)：
+  决策是纯函数、执行才有状态；请求驱动而非后台循环；准入用预测而驻留记账用实测且驻留模型不入预算；
+  不设隐藏阈值且驱逐只在能改变结果时发生；忙的 worker 不是驱逐候选而是等它；驱逐顺序是全序；
+  一个旋钮都不加；复用逐字段比较且排除 keep-alive；只在用户钉死参数时降一档重试一次；
+  卸载即进程退出所以不轮询显存回收；崩溃重启有上限退避
 
 产品规划见 [`docs/roadmap.md`](docs/roadmap.md)（能力分层、体验主张、M1–M6 里程碑）。
 

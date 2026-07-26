@@ -6,9 +6,10 @@ namespace Rodel.Inference;
 /// </summary>
 /// <remarks>
 /// These are separated from per-request parameters on purpose: changing any value here requires
-/// tearing down and relaunching the worker, whereas sampling settings do not. The scheduler
-/// compares two <see cref="ModelLoadOptions"/> values to decide whether a loaded worker can be
-/// reused for an incoming request.
+/// tearing down and relaunching the worker, whereas sampling settings do not. The one exception is
+/// <see cref="KeepAlive"/>, which no worker ever sees — it is how long the scheduler holds the
+/// worker, not how the worker was built, so it is excluded from the reuse comparison and simply
+/// adopted from the newest request.
 /// </remarks>
 public sealed record ModelLoadOptions
 {
@@ -42,6 +43,10 @@ public sealed record ModelLoadOptions
     public IReadOnlyList<string> DeviceIds { get; init; } = [];
 
     /// <summary>How long an idle worker stays resident before it is unloaded.</summary>
+    /// <remarks>
+    /// Zero unloads the worker as soon as its last request finishes; a negative value holds it until
+    /// something needs its memory. A worker that is serving a request is never unloaded by this.
+    /// </remarks>
     public TimeSpan KeepAlive { get; init; } = TimeSpan.FromMinutes(5);
 }
 

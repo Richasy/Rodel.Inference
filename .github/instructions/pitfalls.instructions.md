@@ -55,6 +55,67 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 - **DO** kill a worker as a whole **process tree**. `llama-server` can spawn helpers, and terminating
   only the direct child leaves orphans holding VRAM.
 
+## Scheduling
+
+- **DON'T** compare a worker's load options with record equality to decide whether it can be reused.
+  `ModelLoadOptions` holds `IReadOnlyList<string> DeviceIds`, which record equality compares **by
+  reference**, so two independently built option sets naming the same devices silently force a
+  reload. It also includes `KeepAlive`, which no worker ever sees — a second caller asking to hold
+  the model for longer would tear down and relaunch it, which is ollama
+  [#8903](https://github.com/ollama/ollama/issues/8903). Compare field by field, sequence-compare the
+  devices, and exclude keep-alive.
+  (`src/Rodel.Inference.Core/Scheduling/SchedulerPolicy.cs`)
+- **DO** exclude a busy worker from the eviction candidates, rather than ranking it last. Ranking it
+  last still selects it when nothing else is available, which interrupts the request it is serving —
+  llama.cpp [#21678](https://github.com/ggml-org/llama.cpp/issues/21678) and its fix
+  [#23640](https://github.com/ggml-org/llama.cpp/pull/23640), whose stated desired behaviour is
+  "router waits because Model A is loading/running". Wait for it instead.
+- **DO** give the eviction order a final total-ordering key. With equal keep-alives ollama's victim
+  came from Go's map iteration order and "varied across runs and platforms"
+  ([#10185](https://github.com/ollama/ollama/pull/10185)); a scheduler whose choice is not
+  reproducible cannot be tested or explained.
+- **DON'T** evict anything when evicting everything would still not be enough. Unloading one model at
+  a time and re-checking discovers this only after the damage, so compute the minimal sufficient
+  prefix up front and evict nothing when no prefix qualifies.
+- **DON'T** add resident models into the memory budget. A freshly probed `HardwareProfile` already
+  reports free memory net of everything loaded, so adding them back double-counts. A resident's
+  measured footprint answers one question only — how much unloading it would give back — and it is
+  credited to the device that held it, clamped to that device's total so a stale reading cannot
+  invent capacity.
+- **DON'T** apply a percentage threshold to free memory at admission. ollama refuses a load above
+  80 % of free (`sched.go:551`); that is the hidden margin ADR 0003 D1 forbids, wearing a different
+  name, and over-estimating is what cost 33.8 -> 4.7 tokens per second in ollama
+  [#17099](https://github.com/ollama/ollama/issues/17099).
+- **DON'T** poll device memory for recovery after an eviction. ollama samples free memory for five
+  seconds and its timeout message is the entire user-facing error in
+  [#4427](https://github.com/ollama/ollama/issues/4427) plus four duplicates
+  ([#9160](https://github.com/ollama/ollama/issues/9160),
+  [#9016](https://github.com/ollama/ollama/issues/9016),
+  [#7654](https://github.com/ollama/ollama/issues/7654),
+  [#7745](https://github.com/ollama/ollama/issues/7745)). Killing the process tree and awaiting exit
+  is the event itself, not a proxy for it, and needs no timeout.
+- **DON'T** rely on `--sleep-idle-seconds` to return device memory. It releases the model inside a
+  living process, which keeps its device context — roughly 600 MB per idle worker (llama.cpp
+  [#19379](https://github.com/ggml-org/llama.cpp/issues/19379),
+  [#25570](https://github.com/ggml-org/llama.cpp/issues/25570)). Only process exit returns
+  everything.
+- **DO** reap a worker whose process has exited before planning. Left in the table it is offered for
+  reuse and, worse, credits an eviction with memory the machine already has back.
+- **DON'T** retry a failed load with reduced settings when the caller pinned nothing. `llama-server`
+  runs `--fit` by default but reduces context only when `--ctx-size` was left unset
+  (`fit.cpp:287-368`) and aborts fitting entirely on an explicit `n_gpu_layers` (`fit.cpp:375`), so a
+  retry is the only fitting there is when something *was* pinned — and a worse-informed second guess
+  when nothing was.
+- **DO** bound worker restarts with a capped backoff. ollama's scheduler has none, and a daemon
+  crash-looped 151 times in [#2147](https://github.com/ollama/ollama/issues/2147). The cap matters
+  more than the curve: an uncapped ladder eventually refuses a model that has since been fixed.
+- **DON'T** assume exceeding VRAM fails on Windows. Measured on an RTX 4090: `--ctx 262144
+  --gpu-layers 28` on Qwen3-0.6B reports `CUDA0 holds 28.6 GB` on a 24 GB card and loads
+  successfully, taking 41s instead of 14.5s, because the display driver spills the allocation into
+  system memory. Nothing errors and nothing announces it, so the degraded-retry path is exercised far
+  less often here than the estimate suggests — print the measurement next to the prediction instead
+  of trusting either.
+
 ## Protocol compatibility
 
 - **DON'T** return OpenAI SSE from an Ollama-native route. `/api/chat` and `/api/generate` use
