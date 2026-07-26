@@ -116,6 +116,11 @@ disagree on how to surface it, and merging them makes the distinction unrecovera
 **Trade-offs.** One extra mapping layer, and a protocol feature with no canonical representation
 must be added to the canonical model first.
 
+> **Update.** The protocol set named here has been narrowed: Ollama NDJSON is no longer planned, and
+> the surface is OpenAI Chat Completions, OpenAI Responses and Anthropic Messages. The decision this
+> section records is unaffected — the seam exists because there is more than one protocol, and there
+> still is. See ADR 0007.
+
 ---
 
 ## D6 — Contracts model the whole engine, not just chat
@@ -152,3 +157,4 @@ acceptable-use terms.
 
 **Trade-offs.** More metadata than a flat directory of GGUF files. That metadata is the
 differentiator identified for enterprise use.
+

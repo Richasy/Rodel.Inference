@@ -7,8 +7,8 @@ namespace Rodel.Inference;
 /// <para>
 /// This is the single internal representation every backend produces and every wire protocol is
 /// translated from. Without it, each backend would have to speak OpenAI Chat Completions, OpenAI
-/// Responses, the Ollama NDJSON API and Anthropic Messages directly, which multiplies backends by
-/// protocols. With it, a backend emits this stream once and each adapter renders it independently.
+/// Responses and Anthropic Messages directly, which multiplies backends by protocols. With it, a
+/// backend emits this stream once and each adapter renders it independently.
 /// </para>
 /// <para>
 /// The hierarchy is closed: <see cref="InferenceEvent"/> has a private constructor, so only the

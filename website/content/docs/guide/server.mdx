@@ -245,7 +245,14 @@ Failures use the OpenAI error envelope, with the status code the condition deser
 
 ## What is not here yet
 
-The Ollama-native `/api/*` routes. They are planned, and will not be half-implemented: a route that
-partially matches a protocol is worse than one that plainly does not, because a client discovers the
-gap at the point it breaks rather than at the point it connects.
+The OpenAI Responses API and Anthropic Messages. Both are planned, and both will be implemented
+whole: a route that partially matches a protocol is worse than one that plainly does not, because a
+client discovers the gap at the point it breaks rather than at the point it connects.
+
+<Callout title="There is no Ollama-compatible surface, and there will not be">
+`/api/chat` and the rest of Ollama's native API are not planned. Tools written for Ollama almost
+always speak OpenAI too — Ollama ships its own OpenAI-compatible layer for that reason — so the
+surface would cost a full adapter and a full conformance suite to reach clients that
+`/v1/chat/completions` already reaches.
+</Callout>
 

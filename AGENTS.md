@@ -171,6 +171,10 @@ llama-b10107-bin-win-cpu-arm64.zip        11.5 MB
   `--embeddings` 是限制而非开关，所以 purpose 进 `ModelLoadOptions` 且同一模型的 chat/embed 是两个驻留；
   `encoding_format: base64` 是必须项（openai-dotnet 每次都发）；批量按 worker 报的 index 排序而非到达顺序；
   token 数组输入拒绝而非近似；错误要带上 worker 自己的解释
+- [ADR 0007 — Three protocols, and Ollama is not one of them](docs/decisions/0007-protocol-scope.md)：
+  协议面固定为 OpenAI Chat Completions + OpenAI Responses + Anthropic Messages，**Ollama 原生面不是推迟
+  而是彻底不做**；ADR 只加 Update 注记不改写历史、`docs/investigation/` 定点快照不动；规范事件流不因此
+  简化，但已记下 Anthropic 的 `stop_sequence` 是 `InferenceFinishReason` 待补的一项
 
 产品规划见 [`docs/roadmap.md`](docs/roadmap.md)（能力分层、体验主张、M1–M6 里程碑）。
 
