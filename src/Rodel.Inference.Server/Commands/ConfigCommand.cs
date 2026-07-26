@@ -18,6 +18,11 @@ internal static class ConfigCommand
             + (File.Exists(context.Paths.ConfigurationPath) ? string.Empty : " (not created yet)"));
 
         Console.WriteLine();
+        Console.WriteLine("  Registry");
+        Console.WriteLine($"    huggingface  {context.HuggingFace}");
+        Console.WriteLine("    modelscope   https://modelscope.cn/ (default)");
+
+        Console.WriteLine();
         Console.WriteLine("  Precedence");
         Console.WriteLine("    1  --models-dir / --runtimes-dir");
         Console.WriteLine("    2  RODEL_INFERENCE_MODELS / RODEL_INFERENCE_RUNTIMES");
@@ -26,6 +31,9 @@ internal static class ConfigCommand
         Console.WriteLine();
         Console.WriteLine("    Each path resolves on its own, so the two can come from different");
         Console.WriteLine("    sources. To place both under one root: rin config set --home <path>");
+        Console.WriteLine();
+        Console.WriteLine("    The registry endpoint follows the same order, minus the command line:");
+        Console.WriteLine("    HF_ENDPOINT, then config.json, then the public hub.");
 
         var problems = ReportProblems(context.Paths);
 
@@ -37,11 +45,22 @@ internal static class ConfigCommand
         string? modelsPath,
         string? runtimesPath,
         string? homePath,
+        string? huggingFaceEndpoint,
         CancellationToken cancellationToken)
     {
-        if (modelsPath is null && runtimesPath is null && homePath is null)
+        if (modelsPath is null && runtimesPath is null && homePath is null && huggingFaceEndpoint is null)
         {
-            Console.WriteLine("Nothing to set. Pass --models-dir, --runtimes-dir or --home.");
+            Console.WriteLine("Nothing to set. Pass --models-dir, --runtimes-dir, --home or --hf-endpoint.");
+            return 2;
+        }
+
+        // Rejected rather than coerced, and before anything is written. A value that cannot be
+        // reached is more useful handed back to whoever wrote it than silently replaced by a
+        // default they did not ask for.
+        if (huggingFaceEndpoint is { Length: > 0 } && !RegistryEndpoints.TryParse(huggingFaceEndpoint, out _))
+        {
+            Console.WriteLine($"  x '{huggingFaceEndpoint}' is not an http or https endpoint.");
+            Console.WriteLine("    expected something like https://hf-mirror.com");
             return 2;
         }
 
@@ -62,6 +81,17 @@ internal static class ConfigCommand
         {
             ModelsPath = modelsPath is null ? existing.ModelsPath : Path.GetFullPath(modelsPath),
             RuntimesPath = runtimesPath is null ? existing.RuntimesPath : Path.GetFullPath(runtimesPath),
+
+            // An empty string clears it, which is how somebody goes back to the public hub without
+            // editing the file by hand.
+            HuggingFaceEndpoint = huggingFaceEndpoint switch
+            {
+                null => existing.HuggingFaceEndpoint,
+                "" => null,
+                var value => RegistryEndpoints.TryParse(value, out var parsed)
+                    ? parsed.ToString()
+                    : existing.HuggingFaceEndpoint,
+            },
         };
 
         // Writability is checked before the setting is persisted. Saving a path that cannot be
@@ -96,6 +126,7 @@ internal static class ConfigCommand
         Console.WriteLine();
         Console.WriteLine($"  models    {context.Paths.Models}");
         Console.WriteLine($"  runtimes  {context.Paths.Runtimes}");
+        Console.WriteLine($"  registry  {context.HuggingFace}");
 
         var stored = context.Store.List().Count;
         if (stored == 0)

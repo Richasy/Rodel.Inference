@@ -458,6 +458,32 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 
 
 
+## Proxies, mirrors and restricted networks
+
+- **DON'T** add a proxy setting. Measured on Windows: a plain `HttpClient` already follows the
+  system proxy including PAC, honours `HTTPS_PROXY` **and** `https_proxy`, applies `NO_PROXY`, and
+  bypasses loopback — `DefaultProxy` switches from `HttpWindowsProxy` to `HttpEnvironmentProxy` on
+  its own. A setting of ours would duplicate the framework and give one question two answers, and
+  somebody who set the standard variable would have to discover that ours overrode it.
+- **DO** report which proxy is in effect. Configuration was never the gap; *diagnosis* was. A
+  download failing behind a corporate proxy otherwise leaves nothing on screen saying whether a
+  proxy was even involved. (`src/Rodel.Inference.Core/Sources/RegistryEndpoints.cs`)
+- **DO** check that loopback is bypassed before believing a proxy is harmless here. The daemon
+  talks to its workers over `127.0.0.1`, and a proxy interposed there breaks inference itself while
+  presenting as a network fault.
+- **DO** name a setting after the variable users already have set. A mirror endpoint is
+  `HF_ENDPOINT` because that is what `huggingface_hub` reads — inventing
+  `RODEL_INFERENCE_HUGGINGFACE_ENDPOINT` would be a second name for a thing with a standard one,
+  and it would have to be discovered before it could be used.
+- **DO** put a registry endpoint in the configuration file as well as the environment. A service
+  runs as `LocalService` and never sees a shell variable, so a variable-only setting is invisible to
+  exactly the installation that most needs it — the same reason storage paths have a file tier.
+- **DO** measure registry latency against the endpoint actually in effect. A probe that always hits
+  the public hub reports a healthy number for a machine whose configured mirror is unreachable.
+- **DON'T** name a Core type `ResolvedEndpoint`. `Rodel.Inference.ResolvedEndpoint` already exists in
+  the facade package, and a file that sees both namespaces fails with a conversion error pointing at
+  the argument rather than at the collision.
+
 ## Backend payload integrity
 
 - **DO** verify a downloaded backend archive against the digest the **release API** published, not

@@ -91,6 +91,8 @@ internal static class DoctorCommand
         // Reachability is measured rather than inferred from locale or address: it answers the
         // question that actually matters, and guessing at a user's location would be presumptuous.
         Console.WriteLine("  Registries");
+        Console.WriteLine($"    huggingface  {context.HuggingFace}");
+        Console.WriteLine($"    proxy        {ProxyProbe.Describe(context.HuggingFace.Endpoint)}");
         foreach (var source in context.Sources)
         {
             var latency = await source.ProbeAsync(cancellationToken).ConfigureAwait(false);

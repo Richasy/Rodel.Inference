@@ -8,22 +8,29 @@ internal sealed class CommandContext : IDisposable
 {
     private readonly HttpClient _http;
 
-    private CommandContext(StorePaths paths)
+    private CommandContext(StorePaths paths, ResolvedRegistry huggingFace)
     {
         Paths = paths;
+        HuggingFace = huggingFace;
 
+        // Plain, on purpose. A plain client already follows the Windows system proxy, HTTPS_PROXY
+        // and NO_PROXY; configuring one here would duplicate the framework and give one question
+        // two answers.
         _http = new HttpClient();
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("Rodel.Inference");
         _http.Timeout = TimeSpan.FromMinutes(30);
 
         Store = new ModelStore(paths.Models.Path);
-        Sources = [new HuggingFaceSource(_http), new ModelScopeSource(_http)];
+        Sources = [new HuggingFaceSource(_http, huggingFace.Endpoint), new ModelScopeSource(_http)];
         Resolver = new ModelResolver(Sources);
         Downloader = new ModelDownloader(_http, Store.Blobs);
         Payloads = new LlamaCppPayloadStore(_http, paths.Runtimes.Path);
     }
 
     public StorePaths Paths { get; }
+
+    /// <summary>Where Hugging Face is reached, and what decided it.</summary>
+    public ResolvedRegistry HuggingFace { get; }
 
     public ModelStore Store { get; }
 
@@ -51,7 +58,9 @@ internal sealed class CommandContext : IDisposable
             .LoadConfigurationAsync(cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
-        return new CommandContext(StorePaths.Resolve(modelsOverride, runtimesOverride, configuration));
+        return new CommandContext(
+            StorePaths.Resolve(modelsOverride, runtimesOverride, configuration),
+            RegistryEndpoints.HuggingFace(configuration));
     }
 
     public void Dispose() => _http.Dispose();

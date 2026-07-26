@@ -40,6 +40,16 @@ public sealed record StoreConfiguration
     /// <summary>Where llama.cpp payloads are installed.</summary>
     [JsonPropertyName("runtimesPath")]
     public string? RuntimesPath { get; init; }
+
+    /// <summary>
+    /// Where the Hugging Face Hub is reached, when it is not the public hub.
+    /// </summary>
+    /// <remarks>
+    /// In the file as well as in <c>HF_ENDPOINT</c> for the reason the paths are: a service runs as
+    /// another account and never sees a variable exported into somebody's shell.
+    /// </remarks>
+    [JsonPropertyName("huggingFaceEndpoint")]
+    public string? HuggingFaceEndpoint { get; init; }
 }
 
 [JsonSourceGenerationOptions(WriteIndented = true)]
