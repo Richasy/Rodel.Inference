@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace Rodel.Inference;
 
 /// <summary>
@@ -37,19 +39,61 @@ public sealed record HardwareProfile(
     string BackendId);
 
 /// <summary>Static facts read from a model artifact without loading its weights.</summary>
+/// <remarks>
+/// The hyperparameters are here rather than in a backend-specific type because they are facts about
+/// a transformer, not about a container format: an ONNX artifact declares the same quantities. They
+/// are what makes <see cref="IInferenceRuntime.EstimateMemory"/> a pure function, which in turn is
+/// what lets a caller price dozens of hypothetical configurations without loading anything.
+/// </remarks>
 /// <param name="Architecture">Model architecture identifier, for example <c>qwen3</c>.</param>
 /// <param name="Quantization">Quantization scheme, for example <c>Q4_K_M</c>.</param>
 /// <param name="ParameterCount">Parameter count when the artifact declares it.</param>
 /// <param name="TrainedContextLength">The context length the model was trained for.</param>
 /// <param name="Capabilities">What the model supports.</param>
-/// <param name="FileSizeBytes">Total on-disk size of all artifacts for the model.</param>
+/// <param name="FileSizeBytes">Total on-disk size of all artifacts for the model, shards included.</param>
+/// <param name="BlockCount">Number of repeating transformer blocks, each of which holds KV cache.</param>
+/// <param name="EmbeddingLength">Embedding width.</param>
+/// <param name="HeadCountKv">
+/// Key/value head count. Under grouped-query attention this is smaller than the query head count,
+/// and it is the one that sizes the KV cache.
+/// </param>
+/// <param name="KeyLength">Per-head key width.</param>
+/// <param name="ValueLength">Per-head value width.</param>
 public sealed record ModelInfo(
     string Architecture,
     string? Quantization,
     long? ParameterCount,
     int TrainedContextLength,
     ModelCapabilities Capabilities,
-    ulong FileSizeBytes);
+    ulong FileSizeBytes,
+    int BlockCount,
+    int EmbeddingLength,
+    int HeadCountKv,
+    int KeyLength,
+    int ValueLength);
+
+/// <summary>How the key/value cache is stored, which trades accuracy for memory.</summary>
+/// <remarks>
+/// One setting covers both the key and the value cache. The upstream engine accepts them separately,
+/// but two knobs where one does the job is a configuration surface nobody asked for.
+/// </remarks>
+[SuppressMessage(
+    "Naming",
+    "CA1707:Identifiers should not contain underscores",
+    Justification = "These are upstream's identifiers, passed verbatim to llama-server's -ctk and "
+        + "-ctv flags and printed in its logs. A name that exists nowhere upstream would need a "
+        + "translation table and would not survive a search of either project.")]
+public enum KvCacheType
+{
+    /// <summary>16-bit, the default and the only universally supported choice.</summary>
+    F16,
+
+    /// <summary>8-bit, roughly halving the cache at a small accuracy cost.</summary>
+    Q8_0,
+
+    /// <summary>4-bit, roughly quartering the cache at a noticeable accuracy cost.</summary>
+    Q4_0,
+}
 
 /// <summary>A prediction of what loading a model under given options will cost.</summary>
 /// <remarks>
@@ -60,13 +104,25 @@ public sealed record ModelInfo(
 /// <param name="WeightsBytes">Weight memory.</param>
 /// <param name="KvCacheBytes">KV cache memory at the requested context length and parallelism.</param>
 /// <param name="ComputeBufferBytes">Transient compute buffers at the requested batch size.</param>
-/// <param name="FitsFullyOnDevices">Whether the total fits without spilling layers to the CPU.</param>
+/// <param name="DeviceBytes">The share of the total that lands on accelerators.</param>
+/// <param name="HostBytes">The share of the total that stays in host memory.</param>
+/// <param name="GpuLayers">How many of the model's blocks this placement puts on accelerators.</param>
 public sealed record MemoryEstimate(
     ulong WeightsBytes,
     ulong KvCacheBytes,
     ulong ComputeBufferBytes,
-    bool FitsFullyOnDevices)
+    ulong DeviceBytes,
+    ulong HostBytes,
+    int GpuLayers)
 {
     /// <summary>Total predicted footprint.</summary>
     public ulong TotalBytes => WeightsBytes + KvCacheBytes + ComputeBufferBytes;
+
+    /// <summary>Whether the total fits without spilling layers to the CPU.</summary>
+    /// <remarks>
+    /// Derived rather than stored. Holding it separately would allow it to disagree with the
+    /// placement it describes, and a documented value that can contradict the code is the defect
+    /// this repository has already had once.
+    /// </remarks>
+    public bool FitsFullyOnDevices => HostBytes == 0;
 }

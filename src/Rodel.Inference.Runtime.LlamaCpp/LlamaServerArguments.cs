@@ -87,6 +87,29 @@ public static class LlamaServerArguments
             arguments.Add(batch.ToString(CultureInfo.InvariantCulture));
         }
 
+        // Only passed when it differs from the default, so a command line stays readable and a
+        // worker started with default settings is not spuriously distinguishable from one that was
+        // asked for them.
+        if (options.KvCacheType is not KvCacheType.F16)
+        {
+            var type = options.KvCacheType switch
+            {
+                KvCacheType.Q8_0 => "q8_0",
+                KvCacheType.Q4_0 => "q4_0",
+                _ => "f16",
+            };
+
+            arguments.Add("--cache-type-k");
+            arguments.Add(type);
+            arguments.Add("--cache-type-v");
+            arguments.Add(type);
+
+            // A quantized V cache requires flash attention; without this the worker starts and then
+            // fails on the first token rather than at launch.
+            arguments.Add("--flash-attn");
+            arguments.Add("on");
+        }
+
         return arguments;
     }
 

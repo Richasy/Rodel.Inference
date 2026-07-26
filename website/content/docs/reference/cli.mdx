@@ -24,6 +24,24 @@ model, so it is better informed than a guess made beforehand.
 
 Inside a session, `/exit` or `/quit` ends it. `Ctrl+C` cancels generation and reaps the worker.
 
+## `rin fit`
+
+Predict what loading a stored model costs, without loading it, and list what would fit when it does
+not. See [Memory and fit](/docs/guide/memory).
+
+```powershell
+rin fit <model> [--ctx <n>] [--parallel <n>] [--models-dir <path>]
+```
+
+| Option | Meaning |
+|---|---|
+| `<model>` | A model reference that is already in the store. |
+| `--ctx` | Context length to price. Omit to use the model's trained length. |
+| `--parallel` | Concurrent sequences to price. |
+| `--models-dir` | Override the models directory for this command. |
+
+Exits `0` when the load fits and `1` when it does not, so it can gate a script.
+
 ## `rin list`
 
 List stored models. Aliased as `rin ls`.
@@ -59,7 +77,8 @@ rin config set --home <path>
 
 ## `rin doctor`
 
-Report machine, store, registry reachability and backend status.
+Report machine, store, registry reachability, backend status and the devices the backend can see,
+with their current free memory.
 
 ## `rin serve`
 

@@ -1,0 +1,301 @@
+using Rodel.Inference.Runtime.LlamaCpp;
+
+namespace Rodel.Inference.Tests;
+
+[TestClass]
+public sealed class GgufModelInspectorTests
+{
+    private static ModelInfo Describe(GgufBuilder builder)
+    {
+        using var stream = builder.Stream();
+        return GgufModelInspector.Describe(GgufMetadata.Read(stream), 1024);
+    }
+
+    [TestMethod]
+    public void Describe_ReadsTheHyperparametersTheEstimatorNeeds()
+    {
+        var info = Describe(GgufBuilder.Model("qwen3"));
+
+        Assert.AreEqual("qwen3", info.Architecture);
+        Assert.AreEqual(32, info.BlockCount);
+        Assert.AreEqual(4096, info.EmbeddingLength);
+        Assert.AreEqual(8, info.HeadCountKv);
+        Assert.AreEqual(8192, info.TrainedContextLength);
+    }
+
+    [TestMethod]
+    public void Describe_DerivesHeadWidthsFromTheEmbeddingWhenTheyAreNotDeclared()
+    {
+        // Most models omit key_length and value_length. Defaulting them to zero would silently
+        // predict a KV cache of nothing at all.
+        var info = Describe(GgufBuilder.Model());
+
+        Assert.AreEqual(128, info.KeyLength);
+        Assert.AreEqual(128, info.ValueLength);
+    }
+
+    [TestMethod]
+    public void Describe_PrefersDeclaredHeadWidths()
+    {
+        var builder = GgufBuilder.Model("deepseek2");
+        builder.UInt32Value("deepseek2.attention.key_length", 192);
+        builder.UInt32Value("deepseek2.attention.value_length", 128);
+
+        var info = Describe(builder);
+
+        Assert.AreEqual(192, info.KeyLength);
+        Assert.AreEqual(128, info.ValueLength);
+    }
+
+    [TestMethod]
+    public void Describe_TreatsAModelWithoutGroupedQueryAsMultiHead()
+    {
+        var builder = new GgufBuilder();
+        builder.String("general.architecture", "llama");
+        builder.UInt32Value("llama.block_count", 32);
+        builder.UInt32Value("llama.embedding_length", 4096);
+        builder.UInt32Value("llama.context_length", 4096);
+        builder.UInt32Value("llama.attention.head_count", 32);
+
+        var info = Describe(builder);
+
+        Assert.AreEqual(32, info.HeadCountKv);
+    }
+
+    [TestMethod]
+    public void Describe_RejectsAHyperparameterThatCannotDescribeAModel()
+    {
+        // Every one of these is multiplied into a memory prediction, so a zero silently produces a
+        // model that appears to need no cache at all.
+        var builder = GgufBuilder.Model();
+        builder.UInt32Value("llama.attention.head_count_kv", 0);
+
+        var error = Assert.ThrowsExactly<GgufFormatException>(() => Describe(builder));
+
+        StringAssert.Contains(error.Message, "head_count_kv");
+    }
+
+    [TestMethod]
+    public void Describe_RejectsAModelWithNoTrainedContext()
+    {
+        // Without it there is no default context to price, and zero would predict an empty cache.
+        var builder = new GgufBuilder();
+        builder.String("general.architecture", "llama");
+        builder.UInt32Value("llama.block_count", 32);
+        builder.UInt32Value("llama.embedding_length", 4096);
+        builder.UInt32Value("llama.attention.head_count", 32);
+
+        var error = Assert.ThrowsExactly<GgufFormatException>(() => Describe(builder));
+
+        StringAssert.Contains(error.Message, "context_length");
+    }
+
+    [TestMethod]
+    public void Describe_NamesTheQuantizationFromTheFileType()
+    {
+        var info = Describe(GgufBuilder.Model());
+
+        Assert.AreEqual("Q4_K_M", info.Quantization);
+    }
+
+    [TestMethod]
+    [DataRow(0u, "F32")]
+    [DataRow(1u, "F16")]
+    [DataRow(7u, "Q8_0")]
+    [DataRow(14u, "Q4_K_S")]
+    [DataRow(15u, "Q4_K_M")]
+    [DataRow(18u, "Q6_K")]
+    [DataRow(25u, "IQ4_NL")]
+    [DataRow(30u, "IQ4_XS")]
+    [DataRow(32u, "BF16")]
+    public void Describe_MatchesUpstreamFileTypeNumbering(uint fileType, string expected)
+    {
+        // This is llama_ftype, whose numbering has gaps where upstream removed schemes. An
+        // off-by-one here would report every model's quantization as its neighbour, which the CLI
+        // and the docs both display. Pinned the way upstream pins its own
+        // (ollama/fs/ggml/type_test.go: TestFileTypeStringMatchesLlamaFType).
+        var builder = GgufBuilder.Model();
+        builder.UInt32Value("general.file_type", fileType);
+
+        Assert.AreEqual(expected, Describe(builder).Quantization);
+    }
+
+    [TestMethod]
+    public void Describe_LeavesARemovedFileTypeUnnamed()
+    {
+        // Values upstream retired must not be reused for their neighbours.
+        var builder = GgufBuilder.Model();
+        builder.UInt32Value("general.file_type", 4);
+
+        Assert.IsNull(Describe(builder).Quantization);
+    }
+
+    [TestMethod]
+    public void Describe_FallsBackToTheTensorCountForParameters()
+    {
+        // Third-party quantizations routinely omit general.parameter_count, and the summed tensor
+        // shapes are already known by the time it is needed.
+        var builder = GgufBuilder.Model();
+        builder.Tensor("blk.0.attn_q.weight", 0, 4096, 4096);
+
+        var info = Describe(builder);
+
+        Assert.AreEqual(4096L * 4096, info.ParameterCount);
+    }
+
+    [TestMethod]
+    public void Describe_DetectsChatAndToolsFromTheTemplate()
+    {
+        var builder = GgufBuilder.Model();
+        builder.String("tokenizer.chat_template", "{% if tools %}{{ tool_call }}{% endif %}");
+
+        var info = Describe(builder);
+
+        Assert.IsTrue(info.Capabilities.HasFlag(ModelCapabilities.Chat));
+        Assert.IsTrue(info.Capabilities.HasFlag(ModelCapabilities.Tools));
+    }
+
+    [TestMethod]
+    public void Describe_DetectsReasoningFromTheTemplate()
+    {
+        var builder = GgufBuilder.Model();
+        builder.String("tokenizer.chat_template", "{{ '<think>' }}...{{ '</think>' }}");
+
+        var info = Describe(builder);
+
+        Assert.IsTrue(info.Capabilities.HasFlag(ModelCapabilities.Reasoning));
+    }
+
+    [TestMethod]
+    public void Describe_DetectsEmbeddingFromThePoolingType()
+    {
+        // A pooling type is what makes a model an embedding model. Guessing from the name would
+        // misclassify every chat model whose repository mentions embeddings.
+        var builder = GgufBuilder.Model("bert");
+        builder.UInt32Value("bert.pooling_type", 1);
+
+        var info = Describe(builder);
+
+        Assert.IsTrue(info.Capabilities.HasFlag(ModelCapabilities.Embedding));
+        Assert.IsFalse(info.Capabilities.HasFlag(ModelCapabilities.Chat));
+    }
+
+    [TestMethod]
+    public void Describe_DetectsVisionAndAudioTowers()
+    {
+        var builder = GgufBuilder.Model("gemma3");
+        builder.UInt32Value("gemma3.vision.block_count", 27);
+        builder.UInt32Value("gemma3.audio.block_count", 12);
+
+        var info = Describe(builder);
+
+        Assert.IsTrue(info.Capabilities.HasFlag(ModelCapabilities.Vision));
+        Assert.IsTrue(info.Capabilities.HasFlag(ModelCapabilities.Audio));
+    }
+
+    [TestMethod]
+    public void Describe_RejectsAModelMissingItsBlockCount()
+    {
+        // Without it there is no KV cache to predict, so failing loudly beats predicting zero.
+        var builder = new GgufBuilder();
+        builder.String("general.architecture", "llama");
+        builder.UInt32Value("llama.embedding_length", 4096);
+
+        var error = Assert.ThrowsExactly<GgufFormatException>(() => Describe(builder));
+
+        StringAssert.Contains(error.Message, "block_count");
+    }
+
+    [TestMethod]
+    public void Inspect_RejectsAShardThatIsNotTheFirst()
+    {
+        // Only the first shard carries the metadata; the rest hold tensor data. Parsing one of them
+        // fails deep inside the header with a message about corruption, which sends the reader
+        // hunting in the wrong place.
+        var directory = Directory.CreateTempSubdirectory("rin-shard");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "model-00003-of-00005.gguf");
+            File.WriteAllBytes(path, GgufBuilder.Model().Build());
+
+            var error = Assert.ThrowsExactly<GgufFormatException>(() => GgufModelInspector.Inspect(path));
+
+            StringAssert.Contains(error.Message, "shard 3");
+            StringAssert.Contains(error.Message, "-00001-of-00005.gguf");
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void Inspect_SumsEveryShardOfASplitModel()
+    {
+        // Charging only the first shard under-counts a split model by most of its weight, which is
+        // the whole quantity the estimate turns on.
+        var directory = Directory.CreateTempSubdirectory("rin-shard");
+        try
+        {
+            var builder = GgufBuilder.Model();
+            builder.UInt32Value("split.count", 3);
+            var head = builder.Build();
+
+            var first = Path.Combine(directory.FullName, "model-00001-of-00003.gguf");
+            File.WriteAllBytes(first, head);
+            File.WriteAllBytes(Path.Combine(directory.FullName, "model-00002-of-00003.gguf"), new byte[5000]);
+            File.WriteAllBytes(Path.Combine(directory.FullName, "model-00003-of-00003.gguf"), new byte[7000]);
+
+            var info = GgufModelInspector.Inspect(first);
+
+            Assert.AreEqual((ulong)head.Length + 5000 + 7000, info.FileSizeBytes);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void Inspect_ReportsAMissingShardRatherThanUnderCounting()
+    {
+        var directory = Directory.CreateTempSubdirectory("rin-shard");
+        try
+        {
+            var builder = GgufBuilder.Model();
+            builder.UInt32Value("split.count", 3);
+
+            var first = Path.Combine(directory.FullName, "model-00001-of-00003.gguf");
+            File.WriteAllBytes(first, builder.Build());
+            File.WriteAllBytes(Path.Combine(directory.FullName, "model-00002-of-00003.gguf"), new byte[10]);
+
+            var error = Assert.ThrowsExactly<GgufFormatException>(() => GgufModelInspector.Inspect(first));
+
+            StringAssert.Contains(error.Message, "model-00003-of-00003.gguf");
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void Inspect_TakesAnUnsplitFileAtItsOwnSize()
+    {
+        var directory = Directory.CreateTempSubdirectory("rin-shard");
+        try
+        {
+            var bytes = GgufBuilder.Model().Build();
+            var path = Path.Combine(directory.FullName, "model.gguf");
+            File.WriteAllBytes(path, bytes);
+
+            var info = GgufModelInspector.Inspect(path);
+
+            Assert.AreEqual((ulong)bytes.Length, info.FileSizeBytes);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+}

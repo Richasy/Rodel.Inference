@@ -12,7 +12,13 @@ namespace Rodel.Inference;
 /// </remarks>
 public sealed record ModelLoadOptions
 {
-    /// <summary>Context length in tokens. Null lets the runtime derive it from the model and free memory.</summary>
+    /// <summary>Context length in tokens. Null lets the runtime derive it from the model.</summary>
+    /// <remarks>
+    /// This is the <em>total</em> cache, matching <c>llama-server --ctx-size</c>, not a per-sequence
+    /// budget. With <see cref="ParallelSequences"/> above one the engine divides it among slots, so
+    /// eight slots at 40960 give each sequence 5120 tokens of one allocation rather than allocating
+    /// eight caches. Reducing concurrency therefore buys per-sequence context, never memory.
+    /// </remarks>
     public int? ContextLength { get; init; }
 
     /// <summary>Number of sequences the worker may decode concurrently.</summary>
@@ -25,6 +31,12 @@ public sealed record ModelLoadOptions
 
     /// <summary>Logical batch size. Null lets the runtime decide.</summary>
     public int? BatchSize { get; init; }
+
+    /// <summary>
+    /// How the key/value cache is stored. Quantizing it is the cheapest way to buy context length
+    /// back on a device that cannot hold the cache at full width.
+    /// </summary>
+    public KvCacheType KvCacheType { get; init; } = KvCacheType.F16;
 
     /// <summary>Devices the model may be placed on. Empty means the scheduler chooses.</summary>
     public IReadOnlyList<string> DeviceIds { get; init; } = [];

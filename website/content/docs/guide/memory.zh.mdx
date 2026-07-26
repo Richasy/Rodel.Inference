@@ -1,0 +1,109 @@
+---
+title: 显存与适配
+description: 加载一个模型到底要多少内存、如何在不加载的前提下预测它，以及装不下时该怎么办。
+---
+
+模型的文件大小并不等于它占用的内存。`Qwen3-0.6B-Q4_0` 在磁盘上是 409 MB，但按它完整的训练上下文加载
+需要 **4.8 GB** —— 因为注意力缓存远比权重本身更大。
+
+`rin fit` 在不真正加载的前提下给出这笔账：
+
+```
+> rin fit hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+
+  Model
+    hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 · qwen3 · Q4_0 · 409 MB
+    28 layers · trained context 40960 · chat, completion, tools, structuredoutput, reasoning
+  Hardware
+    CUDA0 · NVIDIA GeForce RTX 4090 · 22.5 GB free of 24.0 GB
+  Plan
+    ctx 40960 · parallel 1 · KV f16
+    weights 409 MB + KV 4.4 GB + compute 30 MB = 4.8 GB
+    28/28 layers on device · fits
+```
+
+产出这些数字的过程中没有加载任何东西。只读了 GGUF 的文件头 —— 一个可能几十 GB 的文件里的几 KB ——
+设备列表则来自真正会执行分配的那个后端。
+
+## 三笔开销
+
+| 部分 | 随什么增长 | 说明 |
+|---|---|---|
+| **权重 weights** | 模型产物 | 由模型和它的量化方案固定。 |
+| **KV 缓存** | 上下文长度 | 通常是最大的一项，也是最出乎意料的一项。 |
+| **计算缓冲 compute** | 批大小 | 临时激活值；数值不大，但它解释了为什么一个能加载成功的模型仍可能在第一条长提示词上失败。 |
+
+KV 缓存 = `层数 x KV 头数 x (key 宽度 + value 宽度) x 上下文 x 每元素字节数`。对这个模型来说是
+28 x 8 x 256 = 每 token 114688 字节，所以 40960 tokens 需要 4480 MiB。真实加载一次，报告的正是这个数：
+
+```
+llama_kv_cache: size = 4480.00 MiB ( 40960 cells,  28 layers,  1/1 seqs), K (f16): 2240.00 MiB, V (f16): 2240.00 MiB
+```
+
+## 装不下的时候
+
+不是抛一句 out of memory 就结束，而是把可行的方案一并算好：
+
+```
+> rin fit hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --ctx 262144
+
+  Plan
+    ctx 262144 · parallel 1 · KV f16
+    weights 409 MB + KV 28.0 GB + compute 30 MB = 28.4 GB
+    x 21/28 layers fit on device, 7.1 GB would spill to host memory
+  What you can do
+    --ctx 65536               7.4 GB  remembers 65536 tokens instead of 262144
+    --kv-cache q8_0          15.3 GB  halves the attention cache, slight quality loss
+    --gpu-layers 21          21.3 GB  runs 7 of 28 layers on the CPU, much slower
+```
+
+它们按「代价从小到大」排序，每一条都是可以直接执行的命令。缩短上下文只损失历史长度；量化缓存损失
+一点精度；部分 offload 损失的是吞吐，所以排在最后 —— 哪怕只有十分之一的模型落到 CPU 上，生成速度也
+可能损失大半。
+
+只有**真的装得下**的方案才会被列出。如果没有任何单项改动能解决问题，工具会直接说明，而不是给一条
+同样会失败的建议。
+
+<Callout title="上下文长度是总量，不是每轮对话的量">
+`--ctx` 指的是整个缓存，与 `llama-server --ctx-size` 一致。当 `--parallel 8` 时，引擎把这**一份**分配
+切给 8 个 slot，每个拿到 1/8 的 token —— 而不是分配 8 份缓存。这也是为什么「降低并发」从不会被作为
+省显存的方案给出：它买到的是每轮对话的上下文，而不是空闲显存。
+</Callout>
+
+## 为什么估算值不做保守放大
+
+加一个安全余量、让预测永远不会低估，看起来很容易。但这个取舍是错的，而且上游已经量化过它的代价：
+某个估算器把模型多估了 1.2 GiB，刚好越过 24 GB 显卡的边界，于是十分之一的模型被甩到 CPU 上，生成速度
+从 [33.8 tok/s 掉到 4.7 tok/s](https://github.com/ollama/ollama/issues/17099) —— 七倍的损失，完全由
+「谨慎」造成。同一个项目也
+[给自己提过反方向的 bug](https://github.com/ollama/ollama/issues/9987)：估算没跟上一次内存优化，导致
+不必要地溢出到系统内存。
+
+所以这里的数字就是算术本身，不多不少。调度器需要预留余量时，那份余量是显式请求、并且会显示出来的。
+
+## 检查你的硬件
+
+`rin doctor` 会报告后端实际能看到什么，包括此刻真正空闲的显存：
+
+```
+  Backend
+    accelerators Cuda, Vulkan
+    candidates   win-cuda-13.3-x64, win-vulkan-x64, win-cpu-x64
+    llama.cpp b10107
+    installed at C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama\b10107-win-cuda-13.3-x64
+  Devices
+    CUDA0      NVIDIA GeForce RTX 4090 · 22.5 GB free of 24.0 GB
+```
+
+空闲显存每次都重新读取，绝不缓存。两次加载之间，别的程序可能已经占走了显存，一份过期的读数描述的是
+一台不再存在的机器。
+
+<Callout type="warn" title="集成显卡会被如实报告，而不是被排除">
+与 CPU 共享内存的设备会被标注为 `integrated`，但它**仍然计入**预算：在 Apple Silicon 和 AMD APU 上，
+这块共享内存正是快路径；把它排除掉会让这些机器看起来完全没有 GPU。
+</Callout>
+
+## 分片模型
+
+以分片形式发布的模型，通过它的**第一个**分片来解析，大小则是所有分片之和。指向后续分片会被明确拒绝并
+给出说明，因为只有第一片带着元数据 —— 解析其它分片会在文件头深处失败，看起来像文件损坏。

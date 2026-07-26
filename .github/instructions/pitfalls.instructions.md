@@ -113,3 +113,97 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   from inside `MoveFile`, which reads like a path-construction bug rather than a missing `mkdir`.
 - **DON'T** store a mutable model name without the immutable digest it resolved to. A tag can be
   repointed upstream, so a record keeping only the name cannot describe what actually ran.
+
+## Model inspection & memory estimation
+
+- **DON'T** pad a memory estimate with a hidden safety factor. Over-estimation is not the safe
+  direction: ollama [#17099](https://github.com/ollama/ollama/issues/17099) is a 1.2 GiB inflation
+  that pushed a model just past a 24 GB card, spilled a tenth of it to the CPU and cost
+  **33.8 -> 4.7 tokens per second**. ollama
+  [#9987](https://github.com/ollama/ollama/issues/9987) is upstream filing the same failure against
+  itself after sliding-window attention got cheaper and the estimate did not follow. Under-estimating
+  is equally reported (ollama [#7629](https://github.com/ollama/ollama/issues/7629),
+  [#1906](https://github.com/ollama/ollama/issues/1906)), so the margin belongs in an explicit
+  argument the caller sets, not in a constant.
+  (`src/Rodel.Inference.Runtime.LlamaCpp/LlamaCppMemoryEstimator.cs`)
+- **DON'T** derive a default context length from free VRAM. It makes the default unreproducible and
+  machine-dependent: llama.cpp [#18376](https://github.com/ggml-org/llama.cpp/issues/18376) is
+  `-c 0` silently ceasing to mean "the model's maximum", and ollama
+  [#14116](https://github.com/ollama/ollama/issues/14116) and
+  [#14073](https://github.com/ollama/ollama/issues/14073) are VRAM-tiered defaults exhausting the
+  VRAM they were sized against. Default to the model's trained length and let the caller lower it.
+- **DO** multiply the KV cache by the number of concurrent sequences. Each slot holds its own cache,
+  so `--parallel 4` costs four times the memory of one; llama.cpp's own multi-GPU troubleshooting
+  table reaches for `-np` before `-ngl` for exactly this reason.
+- **DON'T** treat a quantized KV cache as an exact fraction of `f16`. A `q8_0` cache is packed in
+  32-element blocks each carrying a 16-bit scale, so it costs 34/64 of `f16`, not 1/2. It also
+  requires flash attention, and the allocator can hand the saving straight back (ollama
+  [#8181](https://github.com/ollama/ollama/issues/8181), llama.cpp
+  [#22107](https://github.com/ggml-org/llama.cpp/issues/22107)) — so it is offered as a remedy, never
+  assumed as a default.
+- **DO** enumerate devices by parsing `llama-server --list-devices` rather than by calling NVML or
+  DXGI. The numbers then come from `ggml_backend_dev_memory`, which is the same call the loader will
+  make, and it covers every backend at once. DXGI additionally folds WDDM shared system memory into a
+  device's budget, which is the overcounting behind ollama
+  [#12342](https://github.com/ollama/ollama/issues/12342). It also keeps vendor native code out of
+  the control-plane process. (`src/Rodel.Inference.Runtime.LlamaCpp/LlamaServerDeviceList.cs`)
+- **DON'T** exclude integrated GPUs from the memory budget. On Apple Silicon and on an APU the shared
+  memory *is* the fast path, and excluding them makes those machines look GPU-less — the
+  constituency behind ollama [#5426](https://github.com/ollama/ollama/issues/5426) (72 reactions) and
+  [#6282](https://github.com/ollama/ollama/issues/6282) (66 reactions). Report integration as a fact;
+  do not act on it.
+- **DO** re-read free device memory on every probe. Another process takes VRAM between two loads,
+  which is exactly ollama [#3765](https://github.com/ollama/ollama/issues/3765), "other VRAM
+  consumers not detected in available memory".
+- **DO** budget per device, never against the aggregate. Two cards holding 31 GB between them do not
+  fit a 26 GB model if either one is too small; llama.cpp
+  [#5848](https://github.com/ggml-org/llama.cpp/issues/5848) is that failure with `-ts 20,11`.
+  Backend overhead is also charged once *per device*, because two cards create two contexts.
+- **DON'T** parse a GGUF shard other than the first. Only `-00001-of-NNNNN.gguf` carries the metadata;
+  the rest hold tensor data and fail deep inside the header with a message that reads like
+  corruption. Reject them by name, and sum every shard's size — charging only the first under-counts
+  a split model by most of its weight.
+  (`src/Rodel.Inference.Runtime.LlamaCpp/Gguf/GgufModelInspector.cs`)
+- **DON'T** use a GGUF file's byte size as its element count. A quantized tensor packs whole blocks:
+  `Q4_K` stores 256 weights in 144 bytes, so sizing from elements alone overstates a quantized model
+  roughly eightfold. Size every tensor as `elements / blockSize * typeSize`.
+  (`src/Rodel.Inference.Runtime.LlamaCpp/Gguf/GgmlType.cs`)
+- **DO** read GGUF v1's tensor and metadata counts as 32-bit. v2 and v3 widened them to 64-bit;
+  reading a v1 file the v3 way swallows the first key's length as part of the count and produces a
+  plausible-looking but wrong header rather than an error.
+- **DO** bound every length field read from a GGUF header before allocating against it. The counts
+  and string lengths are attacker-influenced for any downloaded model, and one corrupt 64-bit length
+  otherwise requests an unbounded allocation.
+- **DO** take the maximum of a per-layer hyperparameter array, not its first element. Architectures
+  with varying attention declare `head_count_kv` as one value per block, and the first element
+  under-sizes the cache — the shape of ollama
+  [#9987](https://github.com/ollama/ollama/issues/9987).
+- **DON'T** use `RegexOptions.ExplicitCapture` with numbered groups. It suppresses unnamed captures,
+  so `match.Groups[1]` silently becomes empty and every field parses as blank. Name the groups.
+  (`src/Rodel.Inference.Runtime.LlamaCpp/LlamaServerDeviceList.cs`)
+- **DO** size the compute buffer from `n_ubatch`, not `n_batch`. llama.cpp defaults the logical batch
+  to 2048 and the physical batch to 512, and the graph is allocated for the physical one — sizing
+  from the logical default overstates it fourfold. Measured on Qwen3-0.6B (`n_embd` 1024), the buffer
+  is exactly linear in the physical batch: 128 -> 7.50 MiB, 512 -> 30.01 MiB, 2048 -> 120.04 MiB.
+  (`src/Rodel.Inference.Runtime.LlamaCpp/LlamaCppMemoryEstimator.cs`)
+- **DO** measure a coefficient before shipping it. The compute-buffer term began as an invented
+  multiplier that was 2.5x under the real allocation; three loads at different batch sizes replaced
+  a guess with a number, and under-estimating this term is what makes a model load and then fail on
+  its first long prompt.
+- **DON'T** offer a remedy that repeats what the caller already asked for. Reusing the estimator's
+  affordable layer count without comparing it to `options.GpuLayers` suggests `--gpu-layers 19` to
+  someone who just passed `--gpu-layers 19`.
+  (`src/Rodel.Inference.Core/Fit/ModelFitPlanner.cs`)
+- **DO** check host memory before recommending a partial offload. It is the one remedy that never
+  reports a full device fit, so the thing to verify is the other side of the trade: swapping a device
+  OOM for a host OOM is not a remedy.
+- **DO** charge the exact total when every layer is placed. A per-layer share is a division and loses
+  a remainder, so summing it back reports a few bytes spilling on a load that fits entirely — enough
+  to flip a boundary case to "does not fit".
+- **DON'T** order llama.cpp build directories with a string comparison. Tags are `b` plus a decimal,
+  so `b9999` sorts above `b10000` and payload selection silently pins itself to a stale build. Parse
+  the number. (`src/Rodel.Inference.Runtime.LlamaCpp/LlamaCppPayloadStore.cs`)
+- **DO** reject a GGUF hyperparameter that is zero, negative or beyond `int`. Every one of them is
+  multiplied into a memory prediction, so a zero head count silently predicts a model needing no
+  cache at all rather than failing.
+  (`src/Rodel.Inference.Runtime.LlamaCpp/Gguf/GgufModelInspector.cs`)
