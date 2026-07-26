@@ -1,0 +1,182 @@
+---
+title: The server
+description: Running rin as an OpenAI-compatible daemon, and what "compatible" is verified to mean here.
+---
+
+`rin serve` runs a daemon that speaks the OpenAI Chat Completions API. Point any OpenAI client at it
+and it works — no adapter, no shim.
+
+```
+> rin serve
+
+  Control plane
+    listening on http://127.0.0.1:11922
+    no api key: this machine only
+    models C:\Users\zrich\AppData\Local\Rodel.Inference\models
+
+  Endpoints
+    POST /v1/chat/completions   OpenAI chat, streaming and complete
+    GET  /v1/models             models in the store
+    GET  /ps                    what is loaded right now
+    GET  /health                readiness
+```
+
+The daemon holds one [scheduler](/docs/guide/scheduling). That is the difference between `rin serve`
+and `rin run`: a model loaded to answer one request is still loaded for the next, whoever sent it.
+
+```
+> rin ps
+
+  Loaded
+    hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 · 4.8 GB on device · idle since 11:15:51
+      ctx backend default · keep-alive 0:05:00
+```
+
+## Pointing a client at it
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:11922/v1", api_key="unused")
+
+stream = client.chat.completions.create(
+    model="hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0",
+    messages=[{"role": "user", "content": "Say hi in three words."}],
+    stream=True,
+)
+```
+
+The model name is the same reference `rin run` takes. Only models already in the store are served —
+a chat request will not start a multi-gigabyte download, because a mistyped name would become a long
+silent stall.
+
+## What streaming actually looks like
+
+Every frame is `data: ` plus one JSON object, and the stream always ends with `data: [DONE]`:
+
+```
+data: {"id":"chatcmpl-24f2810a...","object":"chat.completion.chunk","created":1785035376,"model":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+
+data: {...,"choices":[{"index":0,"delta":{"reasoning_content":"Okay"},"finish_reason":null}]}
+
+data: {...,"choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}
+
+data: {...,"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}
+
+data: {...,"choices":[],"usage":{"prompt_tokens":14,"completion_tokens":40,"total_tokens":54}}
+
+data: [DONE]
+```
+
+A model's reasoning arrives on `reasoning_content`, separate from the answer on `content`. Merging
+them would make what the model was thinking indistinguishable from what it decided to say.
+
+The `usage` frame appears only when the request asked for it with
+`stream_options: {"include_usage": true}`, and it carries an empty `choices` array, as the
+specification describes.
+
+## Tool calling streams as it is produced
+
+Arguments arrive as fragments, in the order the model generates them:
+
+```
+data: {...,"delta":{"tool_calls":[{"index":0,"id":"Mf9dq98x...","type":"function","function":{"name":"get_weather"}}]}}
+
+data: {...,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{"}}]}}
+data: {...,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\""}}]}}
+data: {...,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"city"}}]}}
+data: {...,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\":"}}]}}
+data: {...,"delta":{"tool_calls":[{"index":0,"function":{"arguments":" \""}}]}}
+data: {...,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"Paris"}}]}}
+data: {...,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"}"}}]}}
+
+data: {...,"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+```
+
+<Callout title="Why this matters">
+Buffering a tool call and sending it in one chunk is a common way to be *almost* compatible: the
+response is valid, and a client that renders arguments as they appear shows nothing until the call
+is complete. Each call also carries its own `index`, so parallel calls stay separate rather than
+collapsing into one.
+</Callout>
+
+## What "compatible" is verified to mean
+
+Registering a route is not compatibility. These are asserted on the literal bytes, so a change that
+breaks one of them fails a test rather than a client:
+
+| Behaviour | What is pinned |
+|---|---|
+| Framing | every frame is `data: {json}\n\n` |
+| Termination | `data: [DONE]` is always the last frame, including after an error |
+| Opening | the first frame carries `role: assistant` and no content |
+| Reasoning | arrives on `reasoning_content`, never merged into `content` |
+| Tool arguments | emitted as incremental fragments, never buffered |
+| Parallel calls | each carries its real `index` |
+| Finish reason | `stop`, `length`, `tool_calls`; a turn with a call always reports `tool_calls` |
+| Usage | its own frame with `choices: []`, only when asked for |
+| Errors mid-stream | delivered in the stream, and the stream is still terminated |
+| Text | non-ASCII is written verbatim, not as `\uXXXX` escapes |
+
+That last row is not cosmetic. Escaping every non-ASCII character roughly triples a Chinese or
+Japanese token stream on the wire:
+
+```
+data: {...,"choices":[{"index":0,"delta":{"content":"你好"},"finish_reason":null}]}
+data: {...,"choices":[{"index":0,"delta":{"content":"，"},"finish_reason":null}]}
+data: {...,"choices":[{"index":0,"delta":{"content":"世界"},"finish_reason":null}]}
+```
+
+## Listening beyond this machine
+
+By default the daemon binds `127.0.0.1` and requires no token: nothing outside the machine can reach
+it. Binding anywhere else requires an API key, and `rin` refuses rather than warns:
+
+```
+> rin serve --host 0.0.0.0
+
+  x refusing to listen beyond this machine without an API key.
+    binding 0.0.0.0 exposes every stored model to the network
+    pass --api-key <token>, or bind 127.0.0.1 instead
+```
+
+```
+> rin serve --host 0.0.0.0 --api-key s3cret
+```
+
+Callers then present `Authorization: Bearer s3cret`.
+
+<Callout type="warn" title="A refusal, not a warning">
+An open inference endpoint on a network is somebody else's GPU. A warning printed at startup scrolls
+past and is never seen again, so this is an error and a non-zero exit code.
+</Callout>
+
+## The port
+
+The default is **11922**, not 11434. Answering on another tool's port would make a client that found
+this daemon believe it had found that one, and the first difference would surface as a parse error
+with nothing pointing at the cause.
+
+## Errors
+
+Failures use the OpenAI error envelope, with the status code the condition deserves:
+
+```
+> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{"model":"nope:latest","messages":[{"role":"user","content":"hi"}]}'
+
+{"error":{"message":"'nope:latest' is not in the store. Pull it first with: rin run nope:latest","type":"not_found_error","param":null,"code":null}}
+```
+
+| Condition | Status | `type` |
+|---|---|---|
+| Malformed request | 400 | `invalid_request_error` |
+| Model not in the store | 404 | `not_found_error` |
+| Missing or wrong API key | 401 | `authentication_error` |
+| Model would not load | 503 | `api_error` |
+| Worker crashed | 502 | `api_error` |
+
+## What is not here yet
+
+Embeddings, and the Ollama-native `/api/*` routes. Both are planned. Neither is half-implemented:
+a route that partially matches a protocol is worse than one that plainly does not, because a client
+discovers the gap at the point it breaks rather than at the point it connects.

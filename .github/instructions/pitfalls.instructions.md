@@ -122,7 +122,53 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   **NDJSON** framing; a client that hardcodes Ollama will not parse `data: `-prefixed frames.
 - **DO** stream tool-call arguments as incremental fragments. OpenAI-compatible clients expect
   successive `function.arguments` deltas; buffering the whole call and emitting it once is a common
-  source of silent incompatibility.
+  source of silent incompatibility. ollama does exactly this — its parser waits for the complete
+  call and `ToToolCalls` marshals the arguments in one go — which is
+  [#9092](https://github.com/ollama/ollama/issues/9092), "enabling tools breaks stream=True".
+  `llama-server` streams them correctly via `common_chat_msg_diff::compute_diffs`, so the work is to
+  avoid destroying that on the way out.
+  (`src/Rodel.Inference.Server/Protocols/OpenAiChatTranslator.cs`)
+- **DO** give every tool call its real `index`. ollama emitted `0` for all of them
+  ([#15457](https://github.com/ollama/ollama/issues/15457)), which collapses parallel calls into one
+  on the client and silently loses all but the last.
+- **DO** report `tool_calls` as the finish reason whenever the turn produced a call, whatever
+  stopped generation. Clients branch on it to decide whether to run the tool, so `stop` makes the
+  call silently ignored.
+- **DO** send the caller's tool definitions to the worker. They were accepted by the contract and
+  parsed correctly on the way back while never being serialized onto the wire, so tools were
+  silently unavailable to the model with nothing reporting it.
+  (`src/Rodel.Inference.Runtime.LlamaCpp/LlamaServerWorker.cs`)
+- **DO** carry an assistant turn's own tool calls in conversation history, not just the tool result.
+  A client replays both halves; dropping the half that says what was called stops every tool
+  conversation after the first call. (`src/Rodel.Inference.Abstractions/InferenceRequest.cs`)
+- **DO** serialize wire frames with `JavaScriptEncoder.UnsafeRelaxedJsonEscaping`. .NET's default
+  escapes every non-ASCII character as `\uXXXX`, which roughly triples a Chinese or Japanese token
+  stream one short token at a time, and writes `\u0022` where llama.cpp, ollama and the
+  specification all write `\"`. "Unsafe" only means HTML-significant characters are not escaped,
+  which matters when JSON is interpolated into markup and not when it is read by an API client.
+  (`src/Rodel.Inference.Server/Protocols/OpenAiDtos.cs`)
+- **DON'T** declare static members that read `Default.Options` inside a `JsonSerializerContext`'s
+  own partial. They initialize before the generated `Default` does, and the failure is a
+  `TypeInitializationException` wrapping a `NullReferenceException`, which reads like a serializer
+  fault rather than an ordering mistake. Put them in a separate static type.
+- **DON'T** give a minimal-API handler a signature that is exactly `RequestDelegate`
+  (`async (HttpContext) => Task`). The route source generator cannot intercept it and the build
+  fails with `CS9144` pointing at generated code, which looks unrelated to the handler. Take a
+  `CancellationToken` as well.
+- **DO** flush the response after every SSE frame and set `X-Accel-Buffering: no`. Without both, a
+  proxy or the framework buffers the stream and it arrives in one delivery at the end, which is
+  indistinguishable from the server not streaming.
+- **DO** check the cancellation token inside a protocol renderer, not only in the event source. An
+  async iterator does not observe its own `[EnumeratorCancellation]` token automatically, so a
+  renderer that only forwards it keeps producing frames for a client that has gone away — and a
+  test written against a source that never completes hangs instead of failing, which is how this was
+  found. (`src/Rodel.Inference.Server/Protocols/OpenAiChatTranslator.cs`)
+- **DON'T** answer on another tool's default port. A client that found this daemon on 11434 would
+  believe it had found ollama, and the first protocol difference would surface as a parse error with
+  nothing pointing at the cause.
+- **DO** refuse, not warn, when asked to bind beyond loopback with no API key. An open inference
+  endpoint is somebody else's GPU and every stored model; a startup warning scrolls past and is
+  never seen again. (`src/Rodel.Inference.Server/Commands/ServeCommand.cs`)
 
 ## Model store
 

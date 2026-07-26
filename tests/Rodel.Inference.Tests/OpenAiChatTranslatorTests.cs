@@ -1,0 +1,484 @@
+using Rodel.Inference.Server;
+
+namespace Rodel.Inference.Tests;
+
+/// <summary>
+/// Pins the exact bytes an OpenAI-compatible client receives.
+/// </summary>
+/// <remarks>
+/// "The route is registered" is not the same as "the client works". Every assertion here is on the
+/// literal frame text, because that is what a client parses and every incompatibility this project
+/// can ship is a difference in it.
+/// </remarks>
+[TestClass]
+public sealed class OpenAiChatTranslatorTests
+{
+    private const string Id = "chatcmpl-test";
+    private const string Model = "qwen3:0.6b";
+    private const long Created = 1785035376;
+
+    private static async Task<string[]> StreamAsync(
+        IEnumerable<InferenceEvent> events,
+        bool includeUsage = false)
+    {
+        var frames = new List<string>();
+        await foreach (var frame in OpenAiChatTranslator
+            .ToStream(Script(events), Id, Model, Created, includeUsage)
+            .ConfigureAwait(false))
+        {
+            frames.Add(frame);
+        }
+
+        return [.. frames];
+    }
+
+    private static async IAsyncEnumerable<InferenceEvent> Script(IEnumerable<InferenceEvent> events)
+    {
+        foreach (var evt in events)
+        {
+            yield return evt;
+            await Task.Yield();
+        }
+    }
+
+    private static InferenceEvent.Started Started()
+        => new(Id, new ModelId { Name = Model }, DateTimeOffset.FromUnixTimeSeconds(Created));
+
+    // ---- Framing -----------------------------------------------------------------------------
+
+    [TestMethod]
+    public async Task ToStream_FramesEveryChunkAsAnSseDataEvent()
+    {
+        var frames = await StreamAsync([Started(), new InferenceEvent.TextDelta("hi")]);
+
+        foreach (var frame in frames)
+        {
+            Assert.StartsWith("data: ", frame);
+            Assert.EndsWith("\n\n", frame);
+        }
+    }
+
+    [TestMethod]
+    public async Task ToStream_AlwaysEndsWithTheDoneMarker()
+    {
+        // A client waits for this frame to know the response finished rather than the connection
+        // dropping. Ending the stream without it reports a transport fault instead of an answer.
+        var frames = await StreamAsync([
+            Started(),
+            new InferenceEvent.TextDelta("hi"),
+            new InferenceEvent.Completed(InferenceFinishReason.Stop, null),
+        ]);
+
+        Assert.AreEqual("data: [DONE]\n\n", frames[^1]);
+    }
+
+    [TestMethod]
+    public async Task ToStream_OpensWithARoleOnlyChunk()
+    {
+        var frames = await StreamAsync([Started(), new InferenceEvent.TextDelta("hi")]);
+
+        StringAssert.Contains(frames[0], "\"delta\":{\"role\":\"assistant\"}");
+        StringAssert.Contains(frames[0], "\"finish_reason\":null");
+    }
+
+    [TestMethod]
+    public async Task ToStream_EmitsOneChunkPerTextDelta()
+    {
+        var frames = await StreamAsync([
+            Started(),
+            new InferenceEvent.TextDelta("He"),
+            new InferenceEvent.TextDelta("llo"),
+            new InferenceEvent.Completed(InferenceFinishReason.Stop, null),
+        ]);
+
+        StringAssert.Contains(frames[1], "\"content\":\"He\"");
+        StringAssert.Contains(frames[2], "\"content\":\"llo\"");
+    }
+
+    [TestMethod]
+    public async Task ToStream_KeepsReasoningOnItsOwnField()
+    {
+        // Merged into content, a model's thinking becomes indistinguishable from its answer.
+        var frames = await StreamAsync([Started(), new InferenceEvent.ReasoningDelta("thinking")]);
+
+        StringAssert.Contains(frames[1], "\"reasoning_content\":\"thinking\"");
+        Assert.DoesNotContain("\"content\"", frames[1]);
+    }
+
+    // ---- Tool calls --------------------------------------------------------------------------
+
+    [TestMethod]
+    public async Task ToStream_AnnouncesAToolCallBeforeItsArguments()
+    {
+        var frames = await StreamAsync([
+            Started(),
+            new InferenceEvent.ToolCallStarted("call_a", 0, "get_weather"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_a", "{\"city\""),
+        ]);
+
+        StringAssert.Contains(frames[1], "\"id\":\"call_a\"");
+        StringAssert.Contains(frames[1], "\"type\":\"function\"");
+        StringAssert.Contains(frames[1], "\"name\":\"get_weather\"");
+        Assert.DoesNotContain("\"arguments\"", frames[1]);
+    }
+
+    [TestMethod]
+    public async Task ToStream_SendsArgumentsAsIncrementalFragments()
+    {
+        // The fragments go out as they arrive. Buffering the whole call and emitting it once is
+        // what makes streaming look broken to a client that renders arguments as they are produced
+        // - ollama#9092, "enabling tools breaks stream=True".
+        var frames = await StreamAsync([
+            Started(),
+            new InferenceEvent.ToolCallStarted("call_a", 0, "f"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_a", "{\"city\":"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_a", "\"Paris\"}"),
+            new InferenceEvent.ToolCallCompleted("call_a"),
+            new InferenceEvent.Completed(InferenceFinishReason.ToolCalls, null),
+        ]);
+
+        StringAssert.Contains(frames[2], "\"arguments\":\"{\\\"city\\\":\"");
+        StringAssert.Contains(frames[3], "\"arguments\":\"\\\"Paris\\\"}\"");
+    }
+
+    [TestMethod]
+    public async Task ToStream_GivesEachParallelCallItsOwnIndex()
+    {
+        // ollama#15457: every call carried index 0, which merges parallel calls into one on the
+        // client and silently loses all but the last.
+        var frames = await StreamAsync([
+            Started(),
+            new InferenceEvent.ToolCallStarted("call_a", 0, "first"),
+            new InferenceEvent.ToolCallStarted("call_b", 1, "second"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_b", "{}"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_a", "{}"),
+        ]);
+
+        StringAssert.Contains(frames[1], "\"index\":0");
+        StringAssert.Contains(frames[2], "\"index\":1");
+
+        // The argument fragments must land on the call they belong to, not on the most recent one.
+        StringAssert.Contains(frames[3], "\"index\":1");
+        StringAssert.Contains(frames[4], "\"index\":0");
+    }
+
+    [TestMethod]
+    public async Task ToStream_ReportsToolCallsAsTheFinishReason()
+    {
+        // A client branches on this to decide whether to run a tool. Reporting "stop" for a turn
+        // that asked for one makes the call silently ignored.
+        var frames = await StreamAsync([
+            Started(),
+            new InferenceEvent.ToolCallStarted("call_a", 0, "f"),
+            new InferenceEvent.Completed(InferenceFinishReason.Stop, null),
+        ]);
+
+        StringAssert.Contains(frames[^2], "\"finish_reason\":\"tool_calls\"");
+    }
+
+    // ---- Finish reasons and usage ------------------------------------------------------------
+
+    [TestMethod]
+    [DataRow(InferenceFinishReason.Stop, "stop")]
+    [DataRow(InferenceFinishReason.Length, "length")]
+    [DataRow(InferenceFinishReason.ToolCalls, "tool_calls")]
+    [DataRow(InferenceFinishReason.Cancelled, "stop")]
+    public async Task ToStream_MapsEveryFinishReason(InferenceFinishReason reason, string expected)
+    {
+        var frames = await StreamAsync([Started(), new InferenceEvent.Completed(reason, null)]);
+
+        StringAssert.Contains(frames[^2], $"\"finish_reason\":\"{expected}\"");
+    }
+
+    [TestMethod]
+    public async Task ToStream_PutsUsageInItsOwnChunkWithNoChoices()
+    {
+        var frames = await StreamAsync(
+            [
+                Started(),
+                new InferenceEvent.Completed(InferenceFinishReason.Stop, new InferenceUsage(11, 7)),
+            ],
+            includeUsage: true);
+
+        var usage = frames[^2];
+        StringAssert.Contains(usage, "\"choices\":[]");
+        StringAssert.Contains(usage, "\"prompt_tokens\":11");
+        StringAssert.Contains(usage, "\"completion_tokens\":7");
+        StringAssert.Contains(usage, "\"total_tokens\":18");
+    }
+
+    [TestMethod]
+    public async Task ToStream_OmitsUsageWhenItWasNotAskedFor()
+    {
+        var frames = await StreamAsync([
+            Started(),
+            new InferenceEvent.Completed(InferenceFinishReason.Stop, new InferenceUsage(11, 7)),
+        ]);
+
+        foreach (var frame in frames)
+        {
+            Assert.DoesNotContain("\"usage\"", frame);
+        }
+    }
+
+    [TestMethod]
+    public async Task ToStream_TerminatesProperlyWhenTheStreamFails()
+    {
+        // Once headers are out an error cannot become a status code, so it is delivered in the
+        // stream - and the stream is still closed the way a client expects.
+        var frames = await StreamAsync([
+            Started(),
+            new InferenceEvent.TextDelta("partial"),
+            new InferenceEvent.Failed(new InferenceError(InferenceErrorKind.WorkerCrashed, "worker died")),
+        ]);
+
+        StringAssert.Contains(frames[^2], "\"message\":\"worker died\"");
+        Assert.AreEqual("data: [DONE]\n\n", frames[^1]);
+    }
+
+    [TestMethod]
+    public async Task ToStream_ClosesAStreamThatEndedWithoutACompletion()
+    {
+        var frames = await StreamAsync([Started(), new InferenceEvent.TextDelta("hi")]);
+
+        StringAssert.Contains(frames[^2], "\"finish_reason\":\"stop\"");
+        Assert.AreEqual("data: [DONE]\n\n", frames[^1]);
+    }
+
+    // ---- Non-streaming -----------------------------------------------------------------------
+
+    [TestMethod]
+    public void ToCompletion_JoinsDeltasIntoOneMessage()
+    {
+        var (response, error) = OpenAiChatTranslator.ToCompletion(
+            [
+                Started(),
+                new InferenceEvent.TextDelta("Hel"),
+                new InferenceEvent.TextDelta("lo"),
+                new InferenceEvent.Completed(InferenceFinishReason.Stop, new InferenceUsage(3, 2)),
+            ],
+            Id,
+            Model,
+            Created);
+
+        Assert.IsNull(error);
+        Assert.IsNotNull(response);
+        Assert.AreEqual("chat.completion", response.Object);
+        Assert.AreEqual("Hello", response.Choices[0].Message.Content);
+        Assert.AreEqual("assistant", response.Choices[0].Message.Role);
+        Assert.AreEqual(5, response.Usage!.TotalTokens);
+    }
+
+    [TestMethod]
+    public void ToCompletion_ReassemblesEachToolCallsArguments()
+    {
+        var (response, _) = OpenAiChatTranslator.ToCompletion(
+            [
+                Started(),
+                new InferenceEvent.ToolCallStarted("call_a", 0, "first"),
+                new InferenceEvent.ToolCallStarted("call_b", 1, "second"),
+                new InferenceEvent.ToolCallArgumentsDelta("call_a", "{\"x\":"),
+                new InferenceEvent.ToolCallArgumentsDelta("call_b", "{\"y\":2}"),
+                new InferenceEvent.ToolCallArgumentsDelta("call_a", "1}"),
+                new InferenceEvent.Completed(InferenceFinishReason.ToolCalls, null),
+            ],
+            Id,
+            Model,
+            Created);
+
+        var calls = response!.Choices[0].Message.ToolCalls!;
+        Assert.HasCount(2, calls);
+        Assert.AreEqual("{\"x\":1}", calls[0].Function.Arguments);
+        Assert.AreEqual("{\"y\":2}", calls[1].Function.Arguments);
+        Assert.AreEqual("tool_calls", response.Choices[0].FinishReason);
+    }
+
+    // ---- Encoding ----------------------------------------------------------------------------
+
+    [TestMethod]
+    public async Task ToStream_WritesNonAsciiTextVerbatim()
+    {
+        // The default .NET encoder escapes every non-ASCII character as \uXXXX, which roughly
+        // triples a Chinese token stream on the wire and makes a frame unreadable while debugging.
+        var frames = await StreamAsync([Started(), new InferenceEvent.TextDelta("你好，世界")]);
+
+        StringAssert.Contains(frames[1], "\"content\":\"你好，世界\"");
+        Assert.DoesNotContain("\\u4f60", frames[1]);
+    }
+
+    [TestMethod]
+    public async Task ToStream_EscapesQuotesTheWayEveryOtherImplementationDoes()
+    {
+        // Tool arguments are JSON inside a JSON string, so this is the most quote-dense field on
+        // the wire. \u0022 is valid but is what nothing else emits.
+        var frames = await StreamAsync([
+            Started(),
+            new InferenceEvent.ToolCallStarted("call_a", 0, "f"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_a", "{\"city\":\"Paris\"}"),
+        ]);
+
+        StringAssert.Contains(frames[2], "\"arguments\":\"{\\\"city\\\":\\\"Paris\\\"}\"");
+        Assert.DoesNotContain("\\u0022", frames[2]);
+    }
+
+    // ---- Reading requests --------------------------------------------------------------------
+
+    [TestMethod]
+    public void ToInferenceRequest_RefusesARequestWithNoMessages()
+    {
+        var (request, rejection) = OpenAiChatTranslator.ToInferenceRequest(new ChatCompletionRequestDto());
+
+        Assert.IsNull(request);
+        StringAssert.Contains(rejection!, "messages");
+    }
+
+    [TestMethod]
+    public void ToInferenceRequest_AcceptsBothSpellingsOfTheTokenLimit()
+    {
+        // Clients send whichever their SDK version knows about; the newer one wins when both are.
+        var older = OpenAiChatTranslator.ToInferenceRequest(Simple(request => request.MaxTokens = 64));
+        var newer = OpenAiChatTranslator.ToInferenceRequest(Simple(request =>
+        {
+            request.MaxTokens = 64;
+            request.MaxCompletionTokens = 128;
+        }));
+
+        Assert.AreEqual(64, older.Request!.Sampling!.MaxTokens);
+        Assert.AreEqual(128, newer.Request!.Sampling!.MaxTokens);
+    }
+
+    [TestMethod]
+    public void ToInferenceRequest_TreatsDeveloperAsASystemMessage()
+    {
+        var (request, _) = OpenAiChatTranslator.ToInferenceRequest(
+            Simple(dto => dto.Messages![0].Role = "developer"));
+
+        Assert.AreEqual(ChatRole.System, request!.Messages[0].Role);
+    }
+
+    [TestMethod]
+    public void ToInferenceRequest_CarriesAnAssistantsEarlierToolCalls()
+    {
+        // Without this a tool conversation cannot continue past the first call: the turn that
+        // requested the tool would be dropped from the history the model sees.
+        var dto = Simple(request => request.Messages!.Add(new RequestMessageDto
+        {
+            Role = "assistant",
+            ToolCalls =
+            [
+                new ResponseToolCallDto
+                {
+                    Index = 0,
+                    Id = "call_a",
+                    Type = "function",
+                    Function = new ResponseFunctionDto { Name = "get_weather", Arguments = "{\"city\":\"Paris\"}" },
+                },
+            ],
+        }));
+
+        var (request, _) = OpenAiChatTranslator.ToInferenceRequest(dto);
+        var calls = request!.Messages[1].ToolCalls!;
+
+        Assert.HasCount(1, calls);
+        Assert.AreEqual("call_a", calls[0].Id);
+        Assert.AreEqual("get_weather", calls[0].ToolName);
+        Assert.AreEqual("{\"city\":\"Paris\"}", calls[0].ArgumentsJson);
+    }
+
+    [TestMethod]
+    public void ToInferenceRequest_ReadsAStopSequenceGivenEitherWay()
+    {
+        var single = OpenAiChatTranslator.ToInferenceRequest(
+            Simple(request => request.Stop = System.Text.Json.JsonDocument.Parse("\"END\"").RootElement));
+
+        var many = OpenAiChatTranslator.ToInferenceRequest(
+            Simple(request => request.Stop = System.Text.Json.JsonDocument.Parse("[\"A\",\"B\"]").RootElement));
+
+        CollectionAssert.AreEqual(new[] { "END" }, single.Request!.Sampling!.StopSequences.ToArray());
+        CollectionAssert.AreEqual(new[] { "A", "B" }, many.Request!.Sampling!.StopSequences.ToArray());
+    }
+
+    [TestMethod]
+    public void ToInferenceRequest_MapsResponseFormatToAnOutputConstraint()
+    {
+        var json = OpenAiChatTranslator.ToInferenceRequest(
+            Simple(request => request.ResponseFormat = new RequestResponseFormatDto { Type = "json_object" }));
+
+        var schema = OpenAiChatTranslator.ToInferenceRequest(Simple(request =>
+            request.ResponseFormat = new RequestResponseFormatDto
+            {
+                Type = "json_schema",
+                JsonSchema = new RequestJsonSchemaDto
+                {
+                    Schema = System.Text.Json.JsonDocument.Parse("{\"type\":\"object\"}").RootElement,
+                },
+            }));
+
+        Assert.IsInstanceOfType<OutputConstraint.Json>(json.Request!.Constraint);
+        Assert.IsInstanceOfType<OutputConstraint.JsonSchema>(schema.Request!.Constraint);
+    }
+
+    // ---- Cancellation ------------------------------------------------------------------------
+
+    [TestMethod]
+    public async Task ToStream_StopsProducingFramesWhenTheCallerDisconnects()
+    {
+        // A client that has gone away is not waiting for a terminal frame, and continuing to render
+        // would keep a worker slot busy producing tokens nobody receives.
+        using var cancellation = new CancellationTokenSource();
+        var frames = new List<string>();
+
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var frame in OpenAiChatTranslator.ToStream(
+                Endless(cancellation),
+                Id,
+                Model,
+                Created,
+                includeUsage: false,
+                cancellation.Token).ConfigureAwait(false))
+            {
+                frames.Add(frame);
+            }
+        });
+
+        // It stopped where the cancellation happened rather than draining the source first.
+        Assert.IsLessThan(6, frames.Count);
+        Assert.DoesNotContain("data: [DONE]\n\n", frames);
+    }
+
+    private static async IAsyncEnumerable<InferenceEvent> Endless(CancellationTokenSource cancellation)
+    {
+        yield return Started();
+
+        for (var i = 0; ; i++)
+        {
+            if (i == 3)
+            {
+                await cancellation.CancelAsync();
+            }
+
+            yield return new InferenceEvent.TextDelta("token");
+            await Task.Yield();
+        }
+    }
+
+    private static ChatCompletionRequestDto Simple(Action<ChatCompletionRequestDto>? configure = null)
+    {
+        var request = new ChatCompletionRequestDto
+        {
+            Model = Model,
+            Messages =
+            [
+                new RequestMessageDto
+                {
+                    Role = "user",
+                    Content = System.Text.Json.JsonDocument.Parse("\"hello\"").RootElement,
+                },
+            ],
+        };
+
+        configure?.Invoke(request);
+        return request;
+    }
+}

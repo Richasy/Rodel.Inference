@@ -162,6 +162,11 @@ llama-b10107-bin-win-cpu-arm64.zip        11.5 MB
   不设隐藏阈值且驱逐只在能改变结果时发生；忙的 worker 不是驱逐候选而是等它；驱逐顺序是全序；
   一个旋钮都不加；复用逐字段比较且排除 keep-alive；只在用户钉死参数时降一档重试一次；
   卸载即进程退出所以不轮询显存回收；崩溃重启有上限退避
+- [ADR 0005 — The OpenAI surface is rendered, not proxied](docs/decisions/0005-openai-surface.md)：
+  从规范事件流渲染而非透传 worker 的 SSE；翻译是序列上的函数所以字节可被快照钉死；
+  tool-call 参数按片段转发且每个调用带真实 index；tools 必须真的下发且历史要能带 assistant 的 tool_calls；
+  兼容性逐条按字面字节断言；用 relaxed JSON 编码器（默认编码器会把中文膨胀三倍）；
+  默认只绑 loopback 且暴露时是拒绝而非警告；端口 11922 且不做半个 Ollama 面；daemon 只服务仓库里已有的模型
 
 产品规划见 [`docs/roadmap.md`](docs/roadmap.md)（能力分层、体验主张、M1–M6 里程碑）。
 

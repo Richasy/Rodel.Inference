@@ -44,6 +44,31 @@ internal sealed class ChatRequestDto
 
     [JsonPropertyName("grammar")]
     public string? Grammar { get; set; }
+
+    [JsonPropertyName("tools")]
+    public List<ToolSpecDto>? Tools { get; set; }
+}
+
+/// <summary>A tool offered to the worker, in the shape `llama-server` expects.</summary>
+internal sealed class ToolSpecDto
+{
+    [JsonPropertyName("type")]
+    public string Type { get; set; } = "function";
+
+    [JsonPropertyName("function")]
+    public ToolFunctionSpecDto Function { get; set; } = new();
+}
+
+internal sealed class ToolFunctionSpecDto
+{
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+
+    [JsonPropertyName("description")]
+    public string Description { get; set; } = string.Empty;
+
+    [JsonPropertyName("parameters")]
+    public JsonElement Parameters { get; set; }
 }
 
 internal sealed class StreamOptionsDto
@@ -61,6 +86,34 @@ internal sealed class ChatMessageDto
 
     [JsonPropertyName("content")]
     public string Content { get; set; } = string.Empty;
+
+    [JsonPropertyName("tool_call_id")]
+    public string? ToolCallId { get; set; }
+
+    [JsonPropertyName("tool_calls")]
+    public List<HistoryToolCallDto>? ToolCalls { get; set; }
+}
+
+/// <summary>An assistant's earlier tool call, replayed as conversation history.</summary>
+internal sealed class HistoryToolCallDto
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    [JsonPropertyName("type")]
+    public string Type { get; set; } = "function";
+
+    [JsonPropertyName("function")]
+    public HistoryFunctionDto Function { get; set; } = new();
+}
+
+internal sealed class HistoryFunctionDto
+{
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+
+    [JsonPropertyName("arguments")]
+    public string Arguments { get; set; } = string.Empty;
 }
 
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
@@ -291,7 +344,7 @@ public sealed class LlamaServerWorker : IInferenceWorker
 
         foreach (var message in request.Messages)
         {
-            payload.Messages.Add(new ChatMessageDto
+            var dto = new ChatMessageDto
             {
                 Role = message.Role switch
                 {
@@ -301,7 +354,27 @@ public sealed class LlamaServerWorker : IInferenceWorker
                     _ => "user",
                 },
                 Content = string.Concat(message.Content.OfType<ContentPart.Text>().Select(t => t.Value)),
-            });
+                ToolCallId = message.ToolCallId,
+            };
+
+            if (message.ToolCalls is { Count: > 0 } calls)
+            {
+                dto.ToolCalls = [];
+                foreach (var call in calls)
+                {
+                    dto.ToolCalls.Add(new HistoryToolCallDto
+                    {
+                        Id = call.Id,
+                        Function = new HistoryFunctionDto
+                        {
+                            Name = call.ToolName,
+                            Arguments = call.ArgumentsJson,
+                        },
+                    });
+                }
+            }
+
+            payload.Messages.Add(dto);
         }
 
         if (request.Sampling is { } sampling)
@@ -324,6 +397,27 @@ public sealed class LlamaServerWorker : IInferenceWorker
             case OutputConstraint.Grammar grammar:
                 payload.Grammar = grammar.Gbnf;
                 break;
+        }
+
+        // Without this the worker has no tools to choose from and will answer in prose, so the
+        // caller's tool definitions would be silently ignored rather than refused. llama-server
+        // parses the call out of the model's output and streams the arguments back as incremental
+        // deltas, which is why nothing here has to reassemble them.
+        if (request.Tools is { Count: > 0 } tools)
+        {
+            payload.Tools = [];
+            foreach (var tool in tools)
+            {
+                payload.Tools.Add(new ToolSpecDto
+                {
+                    Function = new ToolFunctionSpecDto
+                    {
+                        Name = tool.Name,
+                        Description = tool.Description,
+                        Parameters = JsonDocument.Parse(tool.ParametersSchema).RootElement.Clone(),
+                    },
+                });
+            }
         }
 
         return payload;
