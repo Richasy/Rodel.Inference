@@ -39,6 +39,11 @@ internal static class Program
         root.Subcommands.Add(BuildServeCommand(cancellation.Token));
         root.Subcommands.Add(BuildPsCommand(cancellation.Token));
 
+        if (OperatingSystem.IsWindows())
+        {
+            root.Subcommands.Add(BuildServiceCommand(cancellation.Token));
+        }
+
         try
         {
             return await root.Parse(args).InvokeAsync().ConfigureAwait(false);
@@ -191,6 +196,57 @@ internal static class Program
         return command;
     }
 
+    /// <summary>
+    /// Builds the <c>service</c> command.
+    /// </summary>
+    /// <remarks>
+    /// Install and uninstall only. <c>Start-Service</c> and <c>Stop-Service</c> already exist and
+    /// already work on this service, so wrapping them would add two commands to maintain in
+    /// exchange for one line of typing; installation prints them instead. Service state is reported
+    /// by <c>rin doctor</c>, which already answers "what is the state of this machine".
+    /// </remarks>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static Command BuildServiceCommand(CancellationToken cancellationToken)
+    {
+        var host = new Option<string?>("--host")
+        {
+            Description = "Interface the service binds. Defaults to 127.0.0.1, this machine only.",
+        };
+
+        var port = new Option<int>("--port")
+        {
+            Description = "TCP port the service listens on.",
+            DefaultValueFactory = _ => DefaultPort,
+        };
+
+        var apiKey = new Option<string?>("--api-key")
+        {
+            Description = "Token callers must present. Required when binding beyond loopback.",
+        };
+
+        var install = new Command("install", "Register the control plane as a Windows service.")
+        {
+            host,
+            port,
+            apiKey,
+        };
+
+        install.SetAction((result, _) => ServiceCommand.InstallAsync(
+            result.GetValue(host),
+            result.GetValue(port),
+            result.GetValue(apiKey),
+            cancellationToken));
+
+        var uninstall = new Command("uninstall", "Stop and remove the Windows service.");
+        uninstall.SetAction((_, _) => ServiceCommand.UninstallAsync(cancellationToken));
+
+        return new Command("service", "Install or remove the daemon as a Windows service.")
+        {
+            install,
+            uninstall,
+        };
+    }
+
     private static Command BuildServeCommand(CancellationToken cancellationToken)
     {
         var host = new Option<string?>("--host")
@@ -214,12 +270,18 @@ internal static class Program
             Description = "Where models are stored, overriding the environment and config file.",
         };
 
+        var runtimesDirectory = new Option<string?>("--runtimes-dir")
+        {
+            Description = "Where backend payloads are installed, overriding the environment and config file.",
+        };
+
         var command = new Command("serve", "Run the OpenAI-compatible control plane in the foreground.")
         {
             host,
             port,
             apiKey,
             modelsDirectory,
+            runtimesDirectory,
         };
 
         command.SetAction((result, _) => ServeCommand.ExecuteAsync(
@@ -227,6 +289,7 @@ internal static class Program
             result.GetValue(port),
             result.GetValue(apiKey),
             result.GetValue(modelsDirectory),
+            result.GetValue(runtimesDirectory),
             cancellationToken));
 
         return command;

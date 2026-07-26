@@ -20,6 +20,7 @@ internal static class ServeCommand
         int port,
         string? apiKey,
         string? modelsDirectory,
+        string? runtimesDirectory,
         CancellationToken cancellationToken)
     {
         var reporter = new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
@@ -45,16 +46,22 @@ internal static class ServeCommand
         }
 
         using var context = await CommandContext
-            .CreateAsync(modelsDirectory, cancellationToken: cancellationToken)
+            .CreateAsync(modelsDirectory, runtimesDirectory, cancellationToken)
             .ConfigureAwait(false);
 
-        if (StorePaths.CheckWritable(context.Paths.Models.Path) is { } problem)
+        // Readable, not writable. The daemon serves what is already in the store and never pulls
+        // into it, so writability is a different question — and demanding it breaks exactly the
+        // least-privilege service account that was deliberately granted read and nothing more.
+        if (StorePaths.CheckReadable(context.Paths.Models.Path) is { } problem)
         {
             reporter.Failure($"models directory is not usable: {problem}");
             reporter.Detail(context.Paths.Models.ToString());
             return 1;
         }
 
+        // Printed the same way whether this is a terminal or a service. Behaviour that differs by
+        // host is behaviour nobody can reproduce from the other side, and the banner costs a
+        // service nothing but a few lines nothing reads.
         reporter.Section("Control plane");
         reporter.Detail($"listening on {options.Url}");
         reporter.Detail(options.ApiKey is { Length: > 0 } ? "api key required" : "no api key: this machine only");

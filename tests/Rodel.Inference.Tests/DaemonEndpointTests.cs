@@ -241,9 +241,24 @@ public sealed class DaemonRegistrationTests
         Assert.AreEqual(new Uri("http://127.0.0.1:11922"), await DaemonRegistration.ReadAsync(Path));
     }
 
+    /// <summary>
+    /// Machine-wide, not per-user. The daemon and its clients are not necessarily the same account:
+    /// a service logs on as <c>LocalService</c>, whose <c>%LOCALAPPDATA%</c> lives under
+    /// <c>C:\Windows\ServiceProfiles</c>, and a note left there is invisible to every application
+    /// that would want to read it.
+    /// </summary>
     [TestMethod]
-    public void DefaultPath_SitsBesideTheConfigurationFile()
-        => Assert.AreEqual(
-            System.IO.Path.GetDirectoryName(StorePaths.DefaultConfigurationPath),
-            System.IO.Path.GetDirectoryName(DaemonRegistration.DefaultPath));
+    public void DefaultPath_IsMachineWideRatherThanPerUser()
+    {
+        var directory = System.IO.Path.GetDirectoryName(DaemonRegistration.DefaultPath)!;
+        var userLocal = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+
+        Assert.AreEqual(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            System.IO.Path.GetDirectoryName(directory));
+
+        Assert.IsFalse(
+            directory.StartsWith(userLocal, StringComparison.OrdinalIgnoreCase),
+            "A per-user discovery note cannot be read by clients running as another account.");
+    }
 }

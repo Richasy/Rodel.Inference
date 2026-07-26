@@ -287,6 +287,62 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   for a condition known to be always true, which is easy to write when pinning a documented value —
   assert it through something computed instead.
 
+## Windows service hosting
+
+- **DO** measure whether a session-0 service can reach the GPU before believing it cannot. The
+  received wisdom is that a WDDM device is unreachable from session 0, and it is why ollama ships no
+  service installer ([#4658](https://github.com/ollama/ollama/issues/4658): "we do not currently
+  offer an installer that registers a system service… you can use NSSM") and why Foundry Local runs
+  in the user's context. Measured here on an RTX 4090 with `llama-bench`, session 0 reached CUDA at
+  5194 t/s prefill as `SYSTEM` and 4545 t/s as `LocalService`, against 5111 t/s from an interactive
+  session. Twenty minutes of measurement reversed the design.
+- **DO** run the daemon as `NT AUTHORITY\LocalService`, not `LocalSystem`. It executes downloaded
+  native binaries, and least privilege was measured to reach the GPU just as well — so there is no
+  trade to make. (`src/Rodel.Inference.Server/Commands/WindowsServiceHost.cs`)
+- **DO** grant the service account read on the model store and write only on the payload directory.
+  A daemon that cannot write to the model store cannot be talked into filling the system disk with a
+  model nobody asked for, and it never pulls into that store anyway.
+- **DON'T** check that the models directory is *writable* in `serve`. The daemon only reads it, and
+  the probe file that check writes is what stopped the service starting: it failed for an account
+  granted read and deliberately nothing more, `serve` returned before the host started, and the SCM
+  reported a thirty-second timeout pointing at nothing.
+  (`src/Rodel.Inference.Core/Configuration/StorePaths.cs`)
+- **DO** use `builder.Services.AddWindowsService()`, never `builder.Host.UseWindowsService()`. The
+  latter throws under ASP.NET Core minimal hosting, which is
+  [dotnet/runtime#69212](https://github.com/dotnet/runtime/issues/69212). It is a no-op outside the
+  SCM, so the same binary stays usable as a foreground command, and it publishes clean under
+  NativeAOT.
+- **DON'T** do anything slow before the host signals started. The SCM kills a service that has not
+  reported running within thirty seconds, with Error 1053
+  ([dotnet/runtime#77861](https://github.com/dotnet/runtime/issues/77861)). Probe devices after
+  `StartAsync` returns, never before.
+- **DO** pass `sc.exe` each `key=` and its value as **separate** arguments. `"start= auto"` as one
+  argument becomes a single quoted token and `sc` rejects it with 1639, "invalid start= field" —
+  which reads as though the value is wrong rather than the argument boundary.
+  (`src/Rodel.Inference.Server/Commands/ServiceCommand.cs`)
+- **DON'T** register a service whose executable lives inside a user profile. A service account
+  reaches `Program Files` because it belongs to `BUILTIN\Users`, and a profile grants that group
+  nothing; registration succeeds and the service then fails to start with "Access is denied", naming
+  no file. Refuse at install with the remedy.
+- **DON'T** put a file two different accounts must share inside `%LOCALAPPDATA%`. A service's is
+  under `C:\Windows\ServiceProfiles`, so a discovery note written there is invisible to every client
+  — which would leave an installed service undiscoverable by exactly the applications it exists to
+  serve. Use `%ProgramData%` and grant it at install.
+  (`src/Rodel.Inference.Core/Daemon/DaemonRegistration.cs`)
+- **DO** stop a service and wait for it before deleting the registration. A registration removed
+  while the process lives leaves the daemon holding the port and its workers holding device memory,
+  which is Foundry Local [#146](https://github.com/microsoft/Foundry-Local/issues/146).
+- **DO** publish what the *service* can see rather than what the console session can see. They are
+  different questions, and a machine that silently drops to CPU otherwise presents as inference that
+  is mysteriously ten times slower. An empty accelerator list and an absent one mean different
+  things: "asked, found none" and "have not been able to ask".
+- **DO** install the service for real before believing it works. Three defects in this feature — the
+  `sc.exe` argument boundary, the unreadable executable path, and the writability check — were each
+  invisible to unit tests, to the AOT smoke test and to `--help`.
+- **DO** read the SCM's own event log when a service will not start. Event 7000 carries the reason
+  ("Access is denied" versus "did not respond in a timely fashion"), and 7045 prints the exact
+  command line that was registered, which is the fastest way to see a quoting mistake.
+
 ## Model store
 
 - **DON'T** rely on an environment variable alone to locate the store. A daemon runs as a different

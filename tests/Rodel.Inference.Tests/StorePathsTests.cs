@@ -255,6 +255,53 @@ public sealed class StorePathsTests
         Assert.IsNull(StorePaths.CheckNativeSafety(@"D:\ai\models"));
     }
 
+    /// <summary>
+    /// The check a daemon needs. It serves what is already in the store and never pulls into it, so
+    /// demanding writability is a different question — and one a correctly configured
+    /// least-privilege service account, granted read and deliberately nothing more, fails.
+    /// </summary>
+    [TestMethod]
+    public void CheckReadable_AcceptsAnExistingDirectory()
+    {
+        var path = Path.Combine(_root, "models");
+        Directory.CreateDirectory(path);
+
+        Assert.IsNull(StorePaths.CheckReadable(path));
+    }
+
+    [TestMethod]
+    public void CheckReadable_RejectsAMissingDirectory()
+    {
+        var problem = StorePaths.CheckReadable(Path.Combine(_root, "absent"));
+
+        Assert.IsNotNull(problem);
+        StringAssert.Contains(problem, "does not exist");
+    }
+
+    /// <summary>
+    /// Readable is not the same as writable, and a daemon must not be refused for lacking a
+    /// permission it never uses. This is the failure that stopped the Windows service starting:
+    /// the account had read on the store, the writability probe failed, and the process exited
+    /// before it could tell the Service Control Manager it had started.
+    /// </summary>
+    [TestMethod]
+    public void CheckReadable_AcceptsADirectoryThatIsNotWritable()
+    {
+        var path = Path.Combine(_root, "readonly");
+        Directory.CreateDirectory(path);
+        File.WriteAllText(Path.Combine(path, "model.gguf"), "weights");
+
+        var directory = new DirectoryInfo(path) { Attributes = FileAttributes.ReadOnly };
+        try
+        {
+            Assert.IsNull(StorePaths.CheckReadable(path));
+        }
+        finally
+        {
+            directory.Attributes = FileAttributes.Directory;
+        }
+    }
+
     [TestMethod]
     [DataRow(@"D:\模型\models")]
     [DataRow(@"C:\Users\Müller\models")]

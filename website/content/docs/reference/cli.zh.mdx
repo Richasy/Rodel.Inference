@@ -83,7 +83,7 @@ rin config set --home <path>
 在前台运行 OpenAI 兼容的控制平面。参见[服务端](/docs/guide/server)。
 
 ```
-rin serve [--host <ip>] [--port <n>] [--api-key <token>] [--models-dir <path>]
+rin serve [--host <ip>] [--port <n>] [--api-key <token>] [--models-dir <path>] [--runtimes-dir <path>]
 ```
 
 | 选项 | 默认值 | 含义 |
@@ -91,6 +91,20 @@ rin serve [--host <ip>] [--port <n>] [--api-key <token>] [--models-dir <path>]
 | `--host` | `127.0.0.1` | 绑定的接口。非 loopback 的任何地址都必须配 `--api-key`。 |
 | `--port` | `11922` | TCP 端口。 |
 | `--api-key` | 无 | 调用方必须出示的 bearer token。 |
+
+## `rin service`
+
+把 daemon 安装为 Windows 服务，或将其移除。仅限 Windows，且需要管理员终端。参见
+[作为服务运行](/zh/docs/guide/service)。
+
+```
+rin service install [--host <ip>] [--port <n>] [--api-key <token>]
+rin service uninstall
+```
+
+服务以 `NT AUTHORITY\LocalService` 运行，并被钉死在安装时解析出的路径上。没有 `start` / `stop`：
+`Start-Service RodelInference` 与 `Stop-Service RodelInference` 已经能做这件事，安装完成时也会把它们
+打印出来。服务状态由 `rin doctor` 报告。
 
 ## `rin ps`
 
