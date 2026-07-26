@@ -1,0 +1,171 @@
+using System.Globalization;
+using System.Net;
+
+using Rodel.Inference.Core;
+
+namespace Rodel.Inference.Server;
+
+/// <summary>
+/// Runs the control plane in the foreground.
+/// </summary>
+/// <remarks>
+/// One daemon holds one scheduler, which is what makes a model loaded by one client still loaded
+/// for the next. Running the same models through <c>rin run</c> instead gives each invocation its
+/// own scheduler and its own worker, so nothing is shared.
+/// </remarks>
+internal static class ServeCommand
+{
+    public static async Task<int> ExecuteAsync(
+        string? host,
+        int port,
+        string? apiKey,
+        string? modelsDirectory,
+        CancellationToken cancellationToken)
+    {
+        var reporter = new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
+
+        if (!TryParseAddress(host, out var address))
+        {
+            reporter.Failure($"'{host}' is not an IP address to bind.");
+            reporter.Detail("use 127.0.0.1 for this machine only, or 0.0.0.0 for every interface");
+            return 2;
+        }
+
+        var options = new ControlPlaneOptions(address, port, apiKey);
+
+        // A daemon reachable from the network with no token is an open inference endpoint on
+        // whatever the machine can see. Refusing is the only answer that cannot be missed; a
+        // warning in a log scrolls past.
+        if (options.IsExposed && options.ApiKey is not { Length: > 0 })
+        {
+            reporter.Failure("refusing to listen beyond this machine without an API key.");
+            reporter.Detail($"binding {address} exposes every stored model to the network");
+            reporter.Detail("pass --api-key <token>, or bind 127.0.0.1 instead");
+            return 2;
+        }
+
+        using var context = await CommandContext
+            .CreateAsync(modelsDirectory, cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+
+        if (StorePaths.CheckWritable(context.Paths.Models.Path) is { } problem)
+        {
+            reporter.Failure($"models directory is not usable: {problem}");
+            reporter.Detail(context.Paths.Models.ToString());
+            return 1;
+        }
+
+        reporter.Section("Control plane");
+        reporter.Detail($"listening on {options.Url}");
+        reporter.Detail(options.ApiKey is { Length: > 0 } ? "api key required" : "no api key: this machine only");
+        reporter.Detail($"models {context.Paths.Models}");
+
+        Console.WriteLine();
+        reporter.Section("Endpoints");
+        reporter.Detail("POST /v1/chat/completions   OpenAI chat, streaming and complete");
+        reporter.Detail("GET  /v1/models             models in the store");
+        reporter.Detail("GET  /ps                    what is loaded right now");
+        reporter.Detail("GET  /health                readiness");
+        Console.WriteLine();
+
+        try
+        {
+            return await ControlPlane.RunAsync(options, context, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Ctrl+C. The scheduler is disposed on the way out, which reaps every worker process
+            // tree rather than leaving them holding device memory.
+            Console.WriteLine();
+            reporter.Detail("stopped");
+            return 0;
+        }
+        catch (IOException failure)
+        {
+            reporter.Failure($"could not listen on {options.Url}: {failure.Message}");
+            return 1;
+        }
+    }
+
+    private static bool TryParseAddress(string? host, out IPAddress address)
+    {
+        if (host is not { Length: > 0 })
+        {
+            address = IPAddress.Loopback;
+            return true;
+        }
+
+        return IPAddress.TryParse(host, out address!);
+    }
+}
+
+/// <summary>Shows what the running daemon currently holds in memory.</summary>
+internal static class PsCommand
+{
+    public static async Task<int> ExecuteAsync(string? host, int port, string? apiKey, CancellationToken cancellationToken)
+    {
+        var reporter = new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
+        var baseAddress = host is { Length: > 0 } ? host : "127.0.0.1";
+        var url = string.Create(CultureInfo.InvariantCulture, $"http://{baseAddress}:{port}/ps");
+
+        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        if (apiKey is { Length: > 0 })
+        {
+            client.DefaultRequestHeaders.Authorization =
+                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
+        }
+
+        ResidencyDto? residency;
+        try
+        {
+            using var response = await client.GetAsync(new Uri(url), cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                reporter.Failure($"the daemon answered {(int)response.StatusCode}.");
+                return 1;
+            }
+
+            var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            await using (stream.ConfigureAwait(false))
+            {
+                residency = await System.Text.Json.JsonSerializer
+                    .DeserializeAsync(stream, OpenAiJson.Residency, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+        catch (HttpRequestException)
+        {
+            reporter.Failure($"no daemon is listening on {baseAddress}:{port}.");
+            reporter.Detail("start one with: rin serve");
+            return 1;
+        }
+
+        reporter.Section("Loaded");
+        if (residency is not { Models.Count: > 0 })
+        {
+            reporter.Detail("nothing is loaded");
+            return 0;
+        }
+
+        foreach (var model in residency.Models)
+        {
+            var device = model.DeviceMemoryBytes.Values.Aggregate(0UL, (sum, bytes) => sum + bytes);
+            var state = model.ActiveRequests > 0
+                ? $"{model.ActiveRequests} request(s) in flight"
+                : $"idle since {model.LastUsed.ToLocalTime():HH:mm:ss}";
+
+            reporter.Detail($"{model.Model} · {ConsoleReporter.Format((long)device)} on device · {state}");
+            reporter.Detail($"  ctx {model.ContextLength?.ToString(CultureInfo.InvariantCulture) ?? "backend default"}"
+                + $" · keep-alive {Describe(model.KeepAliveSeconds)}");
+        }
+
+        return 0;
+    }
+
+    private static string Describe(double seconds) => seconds switch
+    {
+        < 0 => "until evicted",
+        0 => "none",
+        _ => TimeSpan.FromSeconds(seconds).ToString("g", CultureInfo.InvariantCulture),
+    };
+}

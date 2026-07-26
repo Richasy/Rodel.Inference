@@ -42,16 +42,31 @@ public abstract record ContentPart
     public sealed record Audio(ReadOnlyMemory<byte> Data, string MediaType) : ContentPart;
 }
 
+/// <summary>A tool invocation the model asked for, as it appears in conversation history.</summary>
+/// <remarks>
+/// Needed to send a tool conversation back to the model. After the model calls a tool the client
+/// replays the assistant turn that requested it together with the tool's result, so a message type
+/// that cannot carry the request half makes every conversation stop after the first call.
+/// </remarks>
+/// <param name="Id">Identifier the matching <see cref="ChatRole.Tool"/> message answers.</param>
+/// <param name="ToolName">The tool that was called.</param>
+/// <param name="ArgumentsJson">The complete JSON argument object.</param>
+public sealed record ToolCall(string Id, string ToolName, string ArgumentsJson);
+
 /// <summary>One message in a conversation.</summary>
 /// <param name="Role">Who produced the message.</param>
 /// <param name="Content">The message content, as ordered parts.</param>
 /// <param name="ToolCallId">
 /// For <see cref="ChatRole.Tool"/> messages, the call this message answers.
 /// </param>
+/// <param name="ToolCalls">
+/// For <see cref="ChatRole.Assistant"/> messages, the tool calls this turn requested.
+/// </param>
 public sealed record ChatMessage(
     ChatRole Role,
     IReadOnlyList<ContentPart> Content,
-    string? ToolCallId = null)
+    string? ToolCallId = null,
+    IReadOnlyList<ToolCall>? ToolCalls = null)
 {
     /// <summary>Creates a text-only message.</summary>
     /// <param name="role">Who produced the message.</param>

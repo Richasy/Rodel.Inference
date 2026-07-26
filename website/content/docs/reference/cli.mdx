@@ -82,7 +82,25 @@ with their current free memory.
 
 ## `rin serve`
 
-Run the control plane. Arrives with milestone 2.
+Run the OpenAI-compatible control plane in the foreground. See [the server](/docs/guide/server).
+
+```
+rin serve [--host <ip>] [--port <n>] [--api-key <token>] [--models-dir <path>]
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--host` | `127.0.0.1` | Interface to bind. Anything other than loopback requires `--api-key`. |
+| `--port` | `11922` | TCP port. |
+| `--api-key` | none | Bearer token callers must present. |
+
+## `rin ps`
+
+Show what the running daemon has loaded.
+
+```
+rin ps [--host <ip>] [--port <n>] [--api-key <token>]
+```
 
 ## Environment variables
 

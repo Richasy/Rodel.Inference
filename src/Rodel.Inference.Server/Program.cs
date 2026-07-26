@@ -8,6 +8,16 @@ internal static class Program
     /// <summary>The product name shown in help output; the command itself is <c>rin</c>.</summary>
     private const string ProductName = "Rodel.Inference";
 
+    /// <summary>
+    /// The port the daemon listens on and the CLI looks for.
+    /// </summary>
+    /// <remarks>
+    /// Deliberately not 11434. Answering on a competitor's port would make a client that found
+    /// this daemon believe it had found that one, and the first incompatibility would surface as a
+    /// parse error with no clue where it came from.
+    /// </remarks>
+    private const int DefaultPort = 11922;
+
     private static async Task<int> Main(string[] args)
     {
         using var cancellation = new CancellationTokenSource();
@@ -27,7 +37,8 @@ internal static class Program
         root.Subcommands.Add(BuildRemoveCommand(cancellation.Token));
         root.Subcommands.Add(BuildDoctorCommand(cancellation.Token));
         root.Subcommands.Add(BuildConfigCommand(cancellation.Token));
-        root.Subcommands.Add(BuildServeCommand());
+        root.Subcommands.Add(BuildServeCommand(cancellation.Token));
+        root.Subcommands.Add(BuildPsCommand(cancellation.Token));
 
         try
         {
@@ -181,14 +192,77 @@ internal static class Program
         return command;
     }
 
-    private static Command BuildServeCommand()
+    private static Command BuildServeCommand(CancellationToken cancellationToken)
     {
-        var command = new Command("serve", "Run the inference control plane in the foreground.");
-        command.SetAction(_ =>
+        var host = new Option<string?>("--host")
         {
-            Console.WriteLine("serve: the control plane lands with the scheduler (M2).");
-            return 0;
-        });
+            Description = "Interface to bind. Defaults to 127.0.0.1, this machine only.",
+        };
+
+        var port = new Option<int>("--port")
+        {
+            Description = "TCP port to listen on.",
+            DefaultValueFactory = _ => DefaultPort,
+        };
+
+        var apiKey = new Option<string?>("--api-key")
+        {
+            Description = "Bearer token callers must present. Required when binding beyond loopback.",
+        };
+
+        var modelsDirectory = new Option<string?>("--models-dir")
+        {
+            Description = "Where models are stored, overriding the environment and config file.",
+        };
+
+        var command = new Command("serve", "Run the OpenAI-compatible control plane in the foreground.")
+        {
+            host,
+            port,
+            apiKey,
+            modelsDirectory,
+        };
+
+        command.SetAction((result, _) => ServeCommand.ExecuteAsync(
+            result.GetValue(host),
+            result.GetValue(port),
+            result.GetValue(apiKey),
+            result.GetValue(modelsDirectory),
+            cancellationToken));
+
+        return command;
+    }
+
+    private static Command BuildPsCommand(CancellationToken cancellationToken)
+    {
+        var host = new Option<string?>("--host")
+        {
+            Description = "Where the daemon is listening. Defaults to 127.0.0.1.",
+        };
+
+        var port = new Option<int>("--port")
+        {
+            Description = "The daemon's port.",
+            DefaultValueFactory = _ => DefaultPort,
+        };
+
+        var apiKey = new Option<string?>("--api-key")
+        {
+            Description = "Bearer token, if the daemon requires one.",
+        };
+
+        var command = new Command("ps", "Show what the running daemon has loaded.")
+        {
+            host,
+            port,
+            apiKey,
+        };
+
+        command.SetAction((result, _) => PsCommand.ExecuteAsync(
+            result.GetValue(host),
+            result.GetValue(port),
+            result.GetValue(apiKey),
+            cancellationToken));
 
         return command;
     }

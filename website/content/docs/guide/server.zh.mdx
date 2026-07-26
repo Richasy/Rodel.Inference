@@ -1,0 +1,175 @@
+---
+title: 服务端
+description: 把 rin 作为 OpenAI 兼容的常驻服务运行，以及这里的「兼容」到底被验证到了什么程度。
+---
+
+`rin serve` 启动一个说 OpenAI Chat Completions API 的常驻服务。把任何 OpenAI 客户端指过来就能用 ——
+不需要适配器，也不需要垫片。
+
+```
+> rin serve
+
+  Control plane
+    listening on http://127.0.0.1:11922
+    no api key: this machine only
+    models C:\Users\zrich\AppData\Local\Rodel.Inference\models
+
+  Endpoints
+    POST /v1/chat/completions   OpenAI chat, streaming and complete
+    GET  /v1/models             models in the store
+    GET  /ps                    what is loaded right now
+    GET  /health                readiness
+```
+
+这个服务持有一个[调度器](/docs/guide/scheduling)。这正是 `rin serve` 和 `rin run` 的区别：为一个请求
+加载的模型，对下一个请求仍然是加载着的，不管请求来自谁。
+
+```
+> rin ps
+
+  Loaded
+    hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 · 4.8 GB on device · idle since 11:15:51
+      ctx backend default · keep-alive 0:05:00
+```
+
+## 把客户端指过来
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:11922/v1", api_key="unused")
+
+stream = client.chat.completions.create(
+    model="hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0",
+    messages=[{"role": "user", "content": "Say hi in three words."}],
+    stream=True,
+)
+```
+
+模型名就是 `rin run` 接受的那个引用。只有已经在仓库里的模型才会被服务 —— 聊天请求不会触发一次几个 GB
+的下载，因为一个打错的名字会变成一次漫长而无声的卡住。
+
+## 流式实际长什么样
+
+每一帧都是 `data: ` 加一个 JSON 对象，并且流总是以 `data: [DONE]` 结束：
+
+```
+data: {"id":"chatcmpl-24f2810a...","object":"chat.completion.chunk","created":1785035376,"model":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+
+data: {...,"choices":[{"index":0,"delta":{"reasoning_content":"Okay"},"finish_reason":null}]}
+
+data: {...,"choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}
+
+data: {...,"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}
+
+data: {...,"choices":[],"usage":{"prompt_tokens":14,"completion_tokens":40,"total_tokens":54}}
+
+data: [DONE]
+```
+
+模型的推理过程走 `reasoning_content`，和走 `content` 的答案分开。把两者合并会让「模型在想什么」和
+「模型决定说什么」变得无法区分。
+
+`usage` 帧只在请求用 `stream_options: {"include_usage": true}` 明确要了才会出现，并且它带一个空的
+`choices` 数组 —— 规范就是这么写的。
+
+## 工具调用是边生成边流出的
+
+参数按模型生成的顺序，以片段形式到达：
+
+```
+data: {...,"delta":{"tool_calls":[{"index":0,"id":"Mf9dq98x...","type":"function","function":{"name":"get_weather"}}]}}
+
+data: {...,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{"}}]}}
+data: {...,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\""}}]}}
+data: {...,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"city"}}]}}
+data: {...,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\":"}}]}}
+data: {...,"delta":{"tool_calls":[{"index":0,"function":{"arguments":" \""}}]}}
+data: {...,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"Paris"}}]}}
+data: {...,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"}"}}]}}
+
+data: {...,"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+```
+
+<Callout title="为什么这件事重要">
+把一次工具调用缓冲起来、然后一整块发出去，是一种很常见的「差不多兼容」：响应是合法的，但一个会随参数
+到达而渲染的客户端，在调用完成之前什么都看不到。每次调用还带着自己的 `index`，所以并行调用不会塌缩成
+一个。
+</Callout>
+
+## 「兼容」在这里被验证到了什么程度
+
+注册了路由不等于兼容。以下这些都是对着**字面字节**断言的，所以破坏其中任何一条会挂测试，而不是挂客户端：
+
+| 行为 | 被钉死的内容 |
+|---|---|
+| 分帧 | 每一帧都是 `data: {json}\n\n` |
+| 终止 | `data: [DONE]` 永远是最后一帧，出错时也一样 |
+| 开场 | 第一帧带 `role: assistant` 且没有内容 |
+| 推理 | 走 `reasoning_content`，绝不并进 `content` |
+| 工具参数 | 以增量片段发出，绝不缓冲 |
+| 并行调用 | 每个都带自己真实的 `index` |
+| 结束原因 | `stop` / `length` / `tool_calls`；带调用的轮次总是报 `tool_calls` |
+| 用量 | 单独一帧且 `choices: []`，只在被要求时出现 |
+| 流中出错 | 在流里投递，并且流仍然被正常终止 |
+| 文本 | 非 ASCII 原样写出，不转成 `\uXXXX` |
+
+最后一行不是美观问题。把每个非 ASCII 字符都转义，会让中文或日文的 token 流在传输上大约膨胀三倍：
+
+```
+data: {...,"choices":[{"index":0,"delta":{"content":"你好"},"finish_reason":null}]}
+data: {...,"choices":[{"index":0,"delta":{"content":"，"},"finish_reason":null}]}
+data: {...,"choices":[{"index":0,"delta":{"content":"世界"},"finish_reason":null}]}
+```
+
+## 监听到本机之外
+
+默认只绑 `127.0.0.1` 并且不需要 token：机器之外的任何东西都够不着它。绑到别的地址就必须要 API key，
+而且 `rin` 是**拒绝**而不是警告：
+
+```
+> rin serve --host 0.0.0.0
+
+  x refusing to listen beyond this machine without an API key.
+    binding 0.0.0.0 exposes every stored model to the network
+    pass --api-key <token>, or bind 127.0.0.1 instead
+```
+
+```
+> rin serve --host 0.0.0.0 --api-key s3cret
+```
+
+调用方之后需要带上 `Authorization: Bearer s3cret`。
+
+<Callout type="warn" title="是拒绝，不是警告">
+网络上一个不设防的推理端点，就是别人的 GPU。启动时打一行警告会滚过去、再也不会被看见，所以这里是错误 +
+非零退出码。
+</Callout>
+
+## 端口
+
+默认是 **11922**，不是 11434。占用另一个工具的端口，会让一个发现了本服务的客户端以为自己找到的是那一个，
+而第一处差异会以一个解析错误的形式冒出来，没有任何线索指向原因。
+
+## 错误
+
+失败使用 OpenAI 的错误信封，并配上这个状况应得的状态码：
+
+```
+> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{"model":"nope:latest","messages":[{"role":"user","content":"hi"}]}'
+
+{"error":{"message":"'nope:latest' is not in the store. Pull it first with: rin run nope:latest","type":"not_found_error","param":null,"code":null}}
+```
+
+| 状况 | 状态码 | `type` |
+|---|---|---|
+| 请求格式有误 | 400 | `invalid_request_error` |
+| 模型不在仓库里 | 404 | `not_found_error` |
+| 缺少或错误的 API key | 401 | `authentication_error` |
+| 模型加载不起来 | 503 | `api_error` |
+| worker 崩溃 | 502 | `api_error` |
+
+## 目前还没有的
+
+Embeddings，以及 Ollama 原生的 `/api/*` 路由。两者都在计划中。但都不会做成半成品：一个只部分匹配某协议
+的路由，比一个干脆没有的更糟 —— 客户端会在它出问题的那一刻才发现缺口，而不是在连上的那一刻。

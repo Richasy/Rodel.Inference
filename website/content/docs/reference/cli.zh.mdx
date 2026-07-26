@@ -80,7 +80,25 @@ rin config set --home <path>
 
 ## `rin serve`
 
-运行控制平面。里程碑 2 提供。
+在前台运行 OpenAI 兼容的控制平面。参见[服务端](/docs/guide/server)。
+
+```
+rin serve [--host <ip>] [--port <n>] [--api-key <token>] [--models-dir <path>]
+```
+
+| 选项 | 默认值 | 含义 |
+|---|---|---|
+| `--host` | `127.0.0.1` | 绑定的接口。非 loopback 的任何地址都必须配 `--api-key`。 |
+| `--port` | `11922` | TCP 端口。 |
+| `--api-key` | 无 | 调用方必须出示的 bearer token。 |
+
+## `rin ps`
+
+显示正在运行的常驻服务当前加载了什么。
+
+```
+rin ps [--host <ip>] [--port <n>] [--api-key <token>]
+```
 
 ## 环境变量
 
