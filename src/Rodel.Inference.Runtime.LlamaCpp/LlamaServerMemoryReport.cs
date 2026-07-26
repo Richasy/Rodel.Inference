@@ -1,0 +1,254 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+
+namespace Rodel.Inference.Runtime.LlamaCpp;
+
+/// <summary>
+/// Accumulates what a worker reports about the memory it actually allocated.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The estimate this project computes before a load is a prediction; this is the measurement that
+/// corrects it. `llama-server` announces every buffer it allocates, per device, as it loads, which
+/// is ground truth available for the cost of reading a stream this host already drains.
+/// </para>
+/// <para>
+/// The lines are only emitted at log verbosity 4, which is why the worker is launched with it. Their
+/// shapes come from `llama.cpp/src`, for example
+/// <c>"%s: %10s KV buffer size = %8.2f MiB\n"</c>, and are matched without anchoring to the start of
+/// a line so that a log prefix or timestamp cannot silently break parsing.
+/// </para>
+/// <para>
+/// Instances are safe for concurrent use: a worker's two output streams are drained by separate
+/// tasks, and the scheduler reads the totals while they are still arriving.
+/// </para>
+/// </remarks>
+public sealed partial class LlamaServerMemoryReport
+{
+    private readonly Lock _gate = new();
+    private readonly Dictionary<BufferKey, ulong> _buffers = [];
+    private readonly Dictionary<string, ulong> _freeAtLoad = new(StringComparer.Ordinal);
+    private int _offloadedLayers;
+    private int _totalLayers;
+
+    /// <summary>Identifies one allocation, so a later report of it replaces the earlier one.</summary>
+    /// <remarks>
+    /// The parameter-fitting pass allocates nothing but announces the same buffers with different
+    /// values before the real load. Keying by what the buffer <em>is</em>, and letting the last
+    /// report win, leaves the final numbers rather than the sum of every attempt.
+    /// </remarks>
+    private readonly record struct BufferKey(string Component, string Backend, string Kind);
+
+    /// <summary>How many layers the worker placed on accelerators.</summary>
+    /// <remarks>
+    /// Compared against the model's block count this is off by one: llama.cpp counts the output
+    /// layer, so a 28-block model reports <c>29/29</c>. Both numbers are kept rather than reconciled,
+    /// because the pair is what the worker said.
+    /// </remarks>
+    public int OffloadedLayers
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _offloadedLayers;
+            }
+        }
+    }
+
+    /// <summary>How many layers the worker counted in total.</summary>
+    public int TotalLayers
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _totalLayers;
+            }
+        }
+    }
+
+    /// <summary>Whether anything has been observed yet.</summary>
+    public bool HasMeasurements
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _buffers.Count > 0;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reads one line of worker output.
+    /// </summary>
+    /// <param name="line">A line from the worker's stdout or stderr.</param>
+    public void Observe(string line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+
+        if (BufferLine().Match(line) is { Success: true } buffer)
+        {
+            var mib = double.Parse(buffer.Groups["mib"].ValueSpan, CultureInfo.InvariantCulture);
+            var key = new BufferKey(
+                buffer.Groups["component"].Value,
+                buffer.Groups["backend"].Value,
+                buffer.Groups["kind"].Value);
+
+            lock (_gate)
+            {
+                _buffers[key] = (ulong)(mib * 1024 * 1024);
+            }
+
+            return;
+        }
+
+        if (DeviceLine().Match(line) is { Success: true } device)
+        {
+            var mib = ulong.Parse(device.Groups["mib"].ValueSpan, CultureInfo.InvariantCulture);
+            lock (_gate)
+            {
+                _freeAtLoad[device.Groups["id"].Value] = mib * 1024 * 1024;
+            }
+
+            return;
+        }
+
+        if (OffloadLine().Match(line) is { Success: true } offload)
+        {
+            lock (_gate)
+            {
+                _offloadedLayers = int.Parse(offload.Groups["placed"].ValueSpan, CultureInfo.InvariantCulture);
+                _totalLayers = int.Parse(offload.Groups["total"].ValueSpan, CultureInfo.InvariantCulture);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Totals the device memory the worker allocated, per device.
+    /// </summary>
+    /// <returns>Bytes per device identifier, for accelerator memory only.</returns>
+    public IReadOnlyDictionary<string, ulong> DeviceMemoryBytes()
+    {
+        var totals = new Dictionary<string, ulong>(StringComparer.Ordinal);
+
+        lock (_gate)
+        {
+            foreach (var (key, bytes) in _buffers)
+            {
+                if (!IsDeviceBuffer(key.Backend))
+                {
+                    continue;
+                }
+
+                var device = DeviceOf(key.Backend);
+                totals[device] = totals.GetValueOrDefault(device) + bytes;
+            }
+        }
+
+        return totals;
+    }
+
+    /// <summary>Totals the memory the worker allocated in host memory.</summary>
+    /// <returns>Bytes.</returns>
+    public ulong HostMemoryBytes()
+    {
+        var total = 0UL;
+
+        lock (_gate)
+        {
+            foreach (var (key, bytes) in _buffers)
+            {
+                if (!IsDeviceBuffer(key.Backend))
+                {
+                    total += bytes;
+                }
+            }
+        }
+
+        return total;
+    }
+
+    /// <summary>Free device memory as the worker saw it at load time, per device.</summary>
+    /// <returns>Bytes per device identifier.</returns>
+    /// <remarks>
+    /// Worth keeping separately from a live probe: this is what the worker actually had to work
+    /// with, so a load that behaved unexpectedly can be explained without re-reading a machine whose
+    /// state has since moved on.
+    /// </remarks>
+    public IReadOnlyDictionary<string, ulong> FreeAtLoadBytes()
+    {
+        lock (_gate)
+        {
+            return new Dictionary<string, ulong>(_freeAtLoad, StringComparer.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// Decides whether a buffer's backend name denotes accelerator memory.
+    /// </summary>
+    /// <param name="backend">The backend name the worker printed, such as <c>CUDA0</c>.</param>
+    /// <returns>True when the buffer occupies device memory.</returns>
+    /// <remarks>
+    /// The distinction is not obvious from the names. <c>CPU_Mapped</c> is host memory holding
+    /// memory-mapped weights, while <c>MTL0_Mapped</c> is device memory doing the same job; and a
+    /// <c>*_Host</c> buffer is host memory pinned by a device backend, so <c>CUDA_Host</c> is not
+    /// VRAM despite the prefix.
+    /// </remarks>
+    public static bool IsDeviceBuffer(string backend)
+    {
+        ArgumentNullException.ThrowIfNull(backend);
+
+        if (backend is "CPU" or "BLAS" || backend.StartsWith("CPU_", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return !backend.EndsWith("_Host", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Reduces a buffer's backend name to the device that owns it.
+    /// </summary>
+    /// <param name="backend">The backend name the worker printed.</param>
+    /// <returns>The device identifier.</returns>
+    /// <remarks>
+    /// A single device reports buffers under several names, so <c>CUDA0_Mapped</c> has to be totalled
+    /// against the same device as <c>CUDA0</c> rather than counted as a second one.
+    /// </remarks>
+    public static string DeviceOf(string backend)
+    {
+        ArgumentNullException.ThrowIfNull(backend);
+
+        foreach (var suffix in (ReadOnlySpan<string>)["_Mapped", "_REPACK", "_Private"])
+        {
+            if (backend.EndsWith(suffix, StringComparison.Ordinal))
+            {
+                return backend[..^suffix.Length];
+            }
+        }
+
+        return backend;
+    }
+
+    // "load_tensors:        CUDA0 model buffer size =   319.96 MiB"
+    // "llama_kv_cache:      CUDA0 KV buffer size =   448.00 MiB"
+    // "sched_reserve:  CUDA_Host compute buffer size =     8.01 MiB"
+    [GeneratedRegex(
+        @"(?<component>[A-Za-z_][A-Za-z0-9_]*):\s+(?<backend>\S+)\s+(?<kind>model|KV|compute|output|RS)\s+buffer size\s*=\s*(?<mib>[\d.]+)\s*MiB",
+        RegexOptions.ExplicitCapture)]
+    private static partial Regex BufferLine();
+
+    // "llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 4090) (0000:01:00.0) - 23036 MiB free"
+    [GeneratedRegex(
+        @"using device (?<id>\S+)\s+\(.*\)\s+-\s+(?<mib>\d+)\s+MiB free",
+        RegexOptions.ExplicitCapture)]
+    private static partial Regex DeviceLine();
+
+    // "load_tensors: offloaded 29/29 layers to GPU"
+    [GeneratedRegex(
+        @"offloaded\s+(?<placed>\d+)/(?<total>\d+)\s+layers to GPU",
+        RegexOptions.ExplicitCapture)]
+    private static partial Regex OffloadLine();
+}

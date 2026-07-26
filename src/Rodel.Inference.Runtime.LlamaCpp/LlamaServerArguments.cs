@@ -53,6 +53,11 @@ public static class LlamaServerArguments
             // Without this the server would apply the GGUF chat template itself. The control plane
             // owns rendering so that one canonical request shape can serve every wire protocol.
             "--jinja",
+
+            // The per-buffer allocation lines the supervisor reconciles its estimate against are
+            // only emitted at this verbosity. Without it the worker loads silently and the estimate
+            // is never checked against what was really allocated.
+            "--log-verbosity", "4",
         };
 
         if (projectorPath is not null)

@@ -81,6 +81,34 @@ llama_kv_cache: size = 4480.00 MiB ( 40960 cells,  28 layers,  1/1 seqs), K (f16
 
 所以这里的数字就是算术本身，不多不少。调度器需要预留余量时，那份余量是显式请求、并且会显示出来的。
 
+## 预测会被现实检验
+
+没人核对的估算一定会漂移。`rin run` 启动 worker 后会读回它**真实**分配了多少，并与预测并排打印：
+
+```
+> rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --ctx 4096 -p "Reply with exactly: ok"
+
+  Plan
+    qwen3 · 28 layers · ctx 4096
+    weights 409 MB + KV 448 MB + compute 30 MB = 887 MB
+    28/28 layers on device
+  Worker
+    ready in 1.2s
+    CUDA0 holds 798 MB
+    predicted 887 MB on device · 89 MB less than predicted
+```
+
+这个差值是真实的，而且有明确解释：全量 offload 时 token embedding 表仍留在主机内存里，所以约 83 MB
+权重从未进入显卡。预测假定所有权重都落到设备上——在这里，这是偏保守的方向。
+
+这个差值被**打印出来**而不是悄悄吸收掉，因为一个「安静地出错」的估算器，正是让十分之一的模型不知不觉
+跑到 CPU 上的原因。
+
+<Callout title="这个测量值从哪来">
+worker 以 log verbosity 4 启动，这是 `llama-server` 逐条报告它分配了哪些 buffer、落在哪个设备上的
+这些行在流过时被解析——用的是**加载器自己报告的数字**，而不是从系统 API 拿来的第二种说法。
+</Callout>
+
 ## 检查你的硬件
 
 `rin doctor` 会报告后端实际能看到什么，包括此刻真正空闲的显存：

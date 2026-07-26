@@ -1,0 +1,172 @@
+using Rodel.Inference.Runtime.LlamaCpp;
+
+namespace Rodel.Inference.Tests;
+
+[TestClass]
+public sealed class LlamaServerMemoryReportTests
+{
+    // Captured verbatim from a real load of Qwen3-0.6B-Q4_0 at --ctx-size 4096 on an RTX 4090,
+    // launched with --log-verbosity 4. Inventing these would defeat the purpose of the parser.
+    private const string RealLoad = """
+        llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 4090) (0000:01:00.0) - 23036 MiB free
+        load_tensors: offloaded 29/29 layers to GPU
+        load_tensors:   CPU_Mapped model buffer size =    83.46 MiB
+        load_tensors:        CUDA0 model buffer size =   319.96 MiB
+        llama_context:  CUDA_Host  output buffer size =     2.32 MiB
+        llama_kv_cache:      CUDA0 KV buffer size =   448.00 MiB
+        llama_kv_cache: size =  448.00 MiB (  4096 cells,  28 layers,  4/1 seqs), K (f16):  224.00 MiB, V (f16):  224.00 MiB
+        sched_reserve:      CUDA0 compute buffer size =    30.01 MiB
+        sched_reserve:  CUDA_Host compute buffer size =     8.01 MiB
+        """;
+
+    private static LlamaServerMemoryReport Observe(string output)
+    {
+        var report = new LlamaServerMemoryReport();
+        foreach (var line in output.Split('\n'))
+        {
+            report.Observe(line.TrimEnd('\r'));
+        }
+
+        return report;
+    }
+
+    /// <summary>Converts a reported figure the way one allocation is converted, then totals.</summary>
+    /// <remarks>
+    /// Each buffer is a separate allocation and is rounded on its own, so the expected total is the
+    /// sum of rounded values rather than the rounding of a summed value.
+    /// </remarks>
+    private static ulong Mib(params double[] values) =>
+        values.Aggregate(0UL, (sum, value) => sum + (ulong)(value * 1024 * 1024));
+
+    [TestMethod]
+    public void Observe_TotalsDeviceBuffersPerDevice()
+    {
+        // 319.96 model + 448.00 KV + 30.01 compute on CUDA0. The host buffers are not in there,
+        // which is the whole point of the GPU/host split.
+        var devices = Observe(RealLoad).DeviceMemoryBytes();
+
+        Assert.AreEqual(1, devices.Count);
+        Assert.AreEqual(Mib(319.96, 448.00, 30.01), devices["CUDA0"]);
+    }
+
+    [TestMethod]
+    public void Observe_KeepsHostBuffersOutOfDeviceTotals()
+    {
+        // 83.46 CPU_Mapped model + 2.32 CUDA_Host output + 8.01 CUDA_Host compute.
+        var report = Observe(RealLoad);
+
+        Assert.AreEqual(Mib(83.46, 2.32, 8.01), report.HostMemoryBytes());
+    }
+
+    [TestMethod]
+    public void Observe_ReadsFreeMemoryAsTheWorkerSawIt()
+    {
+        var free = Observe(RealLoad).FreeAtLoadBytes();
+
+        Assert.AreEqual(23036UL * 1024 * 1024, free["CUDA0"]);
+    }
+
+    [TestMethod]
+    public void Observe_ReadsTheOffloadedLayerCount()
+    {
+        // llama.cpp counts the output layer, so a 28-block model reports 29/29. Both numbers are
+        // kept as reported rather than reconciled against the block count.
+        var report = Observe(RealLoad);
+
+        Assert.AreEqual(29, report.OffloadedLayers);
+        Assert.AreEqual(29, report.TotalLayers);
+    }
+
+    [TestMethod]
+    public void Observe_LetsALaterReportReplaceAnEarlierOne()
+    {
+        // The parameter-fitting pass allocates nothing but announces the same buffers with different
+        // values first. Summing every announcement would roughly double the measurement.
+        var report = Observe("""
+            sched_reserve:      CUDA0 compute buffer size =   120.04 MiB
+            sched_reserve:      CUDA0 compute buffer size =    30.01 MiB
+            """);
+
+        Assert.AreEqual((ulong)(30.01 * 1024 * 1024), report.DeviceMemoryBytes()["CUDA0"]);
+    }
+
+    [TestMethod]
+    public void Observe_KeepsBuffersOfDifferentKindsApart()
+    {
+        var report = Observe("""
+            load_tensors:        CUDA0 model buffer size =   100.00 MiB
+            llama_kv_cache:      CUDA0 KV buffer size =    50.00 MiB
+            """);
+
+        Assert.AreEqual(150UL * 1024 * 1024, report.DeviceMemoryBytes()["CUDA0"]);
+    }
+
+    [TestMethod]
+    public void Observe_TotalsSeveralDevicesSeparately()
+    {
+        // Placement is per device, so the measurement has to be too.
+        var report = Observe("""
+            load_tensors:        CUDA0 model buffer size =   100.00 MiB
+            load_tensors:        CUDA1 model buffer size =   200.00 MiB
+            """);
+
+        var devices = report.DeviceMemoryBytes();
+
+        Assert.AreEqual(100UL * 1024 * 1024, devices["CUDA0"]);
+        Assert.AreEqual(200UL * 1024 * 1024, devices["CUDA1"]);
+    }
+
+    [TestMethod]
+    public void Observe_ToleratesALogPrefix()
+    {
+        // The parser is not anchored to the start of a line, so adding or removing the timestamp and
+        // level flags cannot silently stop it matching.
+        var report = Observe("0.00.318.010 I load_tensors:        CUDA0 model buffer size =   319.96 MiB");
+
+        Assert.AreEqual((ulong)(319.96 * 1024 * 1024), report.DeviceMemoryBytes()["CUDA0"]);
+    }
+
+    [TestMethod]
+    public void Observe_IgnoresUnrelatedOutput()
+    {
+        var report = Observe("""
+            srv    load_model: loading model
+            main: server is listening on http://127.0.0.1:8080
+            """);
+
+        Assert.IsFalse(report.HasMeasurements);
+        Assert.AreEqual(0, report.DeviceMemoryBytes().Count);
+    }
+
+    [TestMethod]
+    [DataRow("CUDA0", true)]
+    [DataRow("CUDA0_Mapped", true)]
+    [DataRow("MTL0_Mapped", true)]
+    [DataRow("ROCm0", true)]
+    [DataRow("Vulkan0", true)]
+    [DataRow("CPU", false)]
+    [DataRow("BLAS", false)]
+    [DataRow("CPU_Mapped", false)]
+    [DataRow("CPU_REPACK", false)]
+    [DataRow("CUDA_Host", false)]
+    public void IsDeviceBuffer_SeparatesDeviceMemoryFromHostMemory(string backend, bool expected)
+    {
+        // The names do not say what they mean: CPU_Mapped is host memory holding mapped weights
+        // while MTL0_Mapped is device memory doing the same job, and CUDA_Host is pinned host memory
+        // despite the vendor prefix.
+        Assert.AreEqual(expected, LlamaServerMemoryReport.IsDeviceBuffer(backend));
+    }
+
+    [TestMethod]
+    [DataRow("CUDA0", "CUDA0")]
+    [DataRow("CUDA0_Mapped", "CUDA0")]
+    [DataRow("MTL0_Mapped", "MTL0")]
+    [DataRow("CUDA0_REPACK", "CUDA0")]
+    [DataRow("CUDA0_Private", "CUDA0")]
+    public void DeviceOf_FoldsAliasesOntoOneDevice(string backend, string expected)
+    {
+        // One device reports buffers under several names; counting them as separate devices would
+        // split a single card's total in two.
+        Assert.AreEqual(expected, LlamaServerMemoryReport.DeviceOf(backend));
+    }
+}

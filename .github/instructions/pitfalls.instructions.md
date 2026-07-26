@@ -132,9 +132,18 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   [#14116](https://github.com/ollama/ollama/issues/14116) and
   [#14073](https://github.com/ollama/ollama/issues/14073) are VRAM-tiered defaults exhausting the
   VRAM they were sized against. Default to the model's trained length and let the caller lower it.
-- **DO** multiply the KV cache by the number of concurrent sequences. Each slot holds its own cache,
-  so `--parallel 4` costs four times the memory of one; llama.cpp's own multi-GPU troubleshooting
-  table reaches for `-np` before `-ngl` for exactly this reason.
+- **DON'T** multiply the KV cache by the number of concurrent sequences. It looks obviously right and
+  is wrong: llama.cpp treats `--ctx-size` as the **total** cache and divides it among slots
+  (`llama-context.cpp`: `n_ctx_seq = kv_unified ? n_ctx : n_ctx / n_seq_max`). Measured at
+  `--ctx-size 40960`: `--parallel 1` reports `n_ctx_seq = 40960` and `--parallel 8` reports `5120`,
+  with the same allocation. Multiplying overstates a `--parallel 8` load eightfold and, worse,
+  produces a "serve fewer requests" remedy that saves nothing. ollama multiplies because *its*
+  `num_ctx` is per-sequence and it multiplies before passing the flag; ours maps to `--ctx-size`
+  directly. (`src/Rodel.Inference.Runtime.LlamaCpp/LlamaCppMemoryEstimator.cs`, ADR 0003 D6)
+- **DO** delete a DO/DON'T the moment a measurement disproves it. This exact entry previously
+  asserted the opposite and survived into `main` alongside the code that contradicted it, because it
+  was written before the measurement and never revisited — the failure this file exists to prevent,
+  committed inside this file.
 - **DON'T** treat a quantized KV cache as an exact fraction of `f16`. A `q8_0` cache is packed in
   32-element blocks each carrying a 16-bit scale, so it costs 34/64 of `f16`, not 1/2. It also
   requires flash attention, and the allocator can hand the saving straight back (ollama
@@ -207,3 +216,26 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   multiplied into a memory prediction, so a zero head count silently predicts a model needing no
   cache at all rather than failing.
   (`src/Rodel.Inference.Runtime.LlamaCpp/Gguf/GgufModelInspector.cs`)
+- **DO** launch a worker with `--log-verbosity 4` if its allocations are to be measured. The
+  per-buffer lines (`CUDA0 model buffer size = …`, `… KV buffer size`, `… compute buffer size`,
+  `offloaded 29/29 layers to GPU`) are emitted at that level and at no lower one, so a worker
+  launched without it loads silently and the estimate is never checked. This is also what ollama
+  passes. (`src/Rodel.Inference.Runtime.LlamaCpp/LlamaServerArguments.cs`)
+- **DON'T** sum every buffer announcement. The parameter-fitting pass allocates nothing but reports
+  the same buffers with different values before the real load, so totalling them roughly doubles the
+  measurement. Key by (component, backend, kind) and let the last report win.
+  (`src/Rodel.Inference.Runtime.LlamaCpp/LlamaServerMemoryReport.cs`)
+- **DON'T** infer device memory from a buffer's vendor prefix. `CPU_Mapped` is host memory holding
+  memory-mapped weights while `MTL0_Mapped` is device memory doing the same job, and `CUDA_Host` is
+  pinned *host* memory despite the prefix. Exclude `CPU`, `BLAS`, `CPU_*` and `*_Host`; fold
+  `_Mapped` / `_REPACK` / `_Private` onto the base device so one card is not counted as two.
+- **DON'T** anchor a worker-log parser to the start of a line. Whether a timestamp and level prefix
+  is present depends on flags that have nothing to do with memory accounting, and an anchored
+  pattern fails silently when they change.
+- **DO** expect the measurement to disagree with the prediction, and print both. At full offload
+  llama.cpp keeps the token embedding table in host memory — about 83 MB of a 409 MB Qwen3-0.6B —
+  so "all weights on device" over-predicts device usage by that tensor. Reconciliation exists to
+  make that visible rather than to be tuned away against one model.
+- **DON'T** compare a summed-then-rounded total against a rounded-then-summed one. Each buffer is a
+  separate allocation converted on its own, so an expected total must be built the same way or the
+  assertion fails by a byte.
