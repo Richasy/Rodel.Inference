@@ -1,0 +1,151 @@
+---
+title: Scheduling
+description: Which models stay loaded, when they are unloaded, who is evicted to make room, and what happens when a load fails.
+---
+
+Loading a model costs seconds and gigabytes. Doing it once per request would make the second
+question slower than the first, so `rin` keeps workers **resident**: a model stays loaded after the
+request that needed it, and the next request for the same model is answered immediately.
+
+Keeping models resident creates four questions, and the scheduler is the answer to all four:
+
+| Question | Answer |
+|---|---|
+| Can this request use a model that is already loaded? | **Reuse** — if it was loaded the same way. |
+| How long does an unused model stay? | **Keep-alive** — five minutes by default. |
+| What happens when the next model does not fit? | **Eviction** — unload as few as possible, oldest intent first. |
+| What if it still does not start? | **One reduced retry**, then a backoff. |
+
+## Residency and reuse
+
+A worker is reused when it serves the same model **and was built the same way**. These are the
+settings a worker is built with, and changing any of them means a restart:
+
+`--ctx` · `--parallel` · `--gpu-layers` · `--batch-size` · `--kv-cache` · device selection
+
+<Callout title="Keep-alive is not one of them">
+How long a model stays resident is a property of the scheduler, not of the worker. Asking for a
+different keep-alive adopts the new value and keeps the running worker. Treating it as a build
+setting is why two clients talking to the same model can end up reloading it on every switch.
+</Callout>
+
+Two workers for the same model under different options are allowed to coexist, as long as both fit.
+That is deliberate: a coding assistant asking for a 4096-token context and a summarizer asking for
+32768 should not evict each other in turn.
+
+## Keep-alive
+
+An idle worker is unloaded once its keep-alive elapses. The clock starts when the **last** request
+using it finishes, and restarts every time it is used again.
+
+| Value | Meaning |
+|---|---|
+| `5m` | The default. |
+| any positive duration | Unload after that much idle time. |
+| `0` | Unload as soon as the last request finishes. |
+| negative | Never unload on a timer. The model stays until something needs its memory. |
+
+A worker that is answering a request is never unloaded by its keep-alive, however long it has been
+running.
+
+## Admission and eviction
+
+Before a model is loaded, the scheduler prices it against the memory that is **free right now** —
+re-read from the devices on every decision, because another program on the machine can take memory
+between two loads.
+
+Resident models are never added into that budget. Free memory already accounts for them. What their
+measured footprint is used for is a single question: *how much would unloading this one give back?*
+
+If the request does not fit, the resident models are ordered and the **smallest number that makes it
+fit** are unloaded. The order is:
+
+1. **Busy models are not candidates at all.** A model answering a request is never evicted.
+2. **Shortest keep-alive first.** It is the only thing you said out loud; a model pinned for a day
+   outlives one that took the five-minute default.
+3. **Longest idle first**, among equal keep-alives.
+4. **Model identifier**, so the choice never depends on the order things happen to be listed in.
+
+<Callout title="Eviction only happens when it changes the answer">
+If unloading *everything* would still not be enough, nothing is unloaded. The load goes ahead
+anyway and the worker places what it can — losing every other loaded model to make room that was
+never going to be enough is pure damage.
+</Callout>
+
+If the only memory large enough is held by a model that is currently answering, the request
+**waits** for it to finish rather than interrupting it.
+
+There is no percentage threshold and no hidden reserve. A model predicted to need exactly the memory
+that is free is admitted. Padding the number is not the safe direction: an inflated estimate pushes
+a model just past a card, spills part of it to the CPU, and costs most of the throughput.
+
+## When a load fails
+
+A worker that fails to start is retried **once**, with a single setting reduced — the same
+least-disruptive change `rin fit` would have suggested. Then it stops and tells you what it tried.
+
+This only applies when you pinned something. `llama-server` fits unset parameters itself and refuses
+to touch one you set explicitly, so:
+
+- **You pinned `--ctx` or `--gpu-layers`** — upstream did no fitting, and the reduced retry is the
+  only fitting there is.
+- **You pinned nothing** — upstream already fitted this load, with a view of the model that `rin`
+  does not have. A second guess from here would be worse, so the failure is reported as it is.
+
+Repeated failures are held off for increasing delays — 1s, 2s, 4s, 8s, 16s, then 30s — reset by the
+first successful start. A model that cannot load is otherwise retried on every request, and each
+attempt costs a process launch and a driver initializing.
+
+## Unloading means the process exits
+
+Evicting a model terminates the worker's **whole process tree** and waits for it to exit. Nothing
+polls for memory to come back, because process exit is what returns it.
+
+<Callout type="warn" title="Why not just ask the model to unload?">
+`llama-server` can release a model's weights in place after an idle timeout, but the process keeps
+its device context — roughly 600 MB per idle worker on a GPU. Terminating the process is what
+actually returns everything, and it is also what makes a crashed worker recoverable instead of
+merely detected.
+</Callout>
+
+## Seeing it
+
+`rin run` reports what the scheduler decided whenever it did something other than an unremarkable
+load:
+
+```
+> rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --ctx 262144 --prompt "Say hello in five words."
+
+  Plan
+    qwen3 · 28 layers · ctx 262144
+    weights 409 MB + KV 28.0 GB + compute 30 MB = 28.4 GB
+    21/28 layers fit on device, 7.1 GB spills to host memory
+  What you can do
+    --ctx 65536               7.4 GB  remembers 65536 tokens instead of 262144
+    --kv-cache q8_0          15.3 GB  halves the attention cache, slight quality loss
+    --gpu-layers 21          21.3 GB  runs 7 of 28 layers on the CPU, much slower
+  Worker
+    ready in 14.5s
+    'hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0' does not fit on this machine even with everything else
+    unloaded; loading anyway and letting the worker place what it can.
+    CUDA0 holds 21.0 GB
+    predicted 21.3 GB on device · 336 MB less than predicted
+```
+
+A load that simply fits says nothing extra — the plan above it already did.
+
+<Callout type="warn" title="On Windows, exceeding VRAM may not fail">
+The same model with `--gpu-layers 28` reports `CUDA0 holds 28.6 GB` on a 24 GB card and takes
+41 seconds instead of 14. Nothing failed: the Windows display driver let the allocation spill into
+system memory. It is slower by a large factor and nothing announces it, which is why `rin` prints
+the measurement next to the prediction rather than trusting either alone.
+</Callout>
+
+## What there is nothing to configure
+
+There is no maximum-loaded-models setting, no concurrency environment variable and no queue bound.
+
+A count limit is the wrong unit — the constraint is bytes, and once admission is measured in bytes a
+count cap can only refuse loads that would have fitted. Concurrency is already `--parallel`, and it
+buys per-conversation context rather than memory. Queueing inside a loaded worker is something
+`llama-server` already does, without a bound to get wrong.

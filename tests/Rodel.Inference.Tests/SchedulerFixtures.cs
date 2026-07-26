@@ -1,0 +1,269 @@
+using Rodel.Inference.Core;
+
+namespace Rodel.Inference.Tests;
+
+/// <summary>
+/// A runtime whose whole memory model is "a model of N bytes fits on a device with N bytes free".
+/// </summary>
+/// <remarks>
+/// Deliberately not the real estimator. Scheduling defects are decision defects — the wrong victim,
+/// an interrupted request, a reload that should have been a reuse — and asserting them against real
+/// KV-cache arithmetic would mean every scheduling test also depended on the estimator's
+/// coefficients. Here a model's size is stated and the fit follows from it, so a failing test names
+/// the scheduler.
+/// </remarks>
+internal sealed class ScriptedRuntime : IInferenceRuntime
+{
+    private readonly Dictionary<string, ModelInfo> _models = new(StringComparer.Ordinal);
+    private readonly List<FakeWorker> _launched = [];
+    private readonly Queue<Exception> _launchFailures = new();
+
+    public string Id => "scripted";
+
+    public HardwareProfile? Hardware { get; set; } = SchedulerFixtures.Gpu(24 * SchedulerFixtures.Gib);
+
+    /// <summary>Every worker this runtime has been asked to start, in order.</summary>
+    public IReadOnlyList<FakeWorker> Launched => _launched;
+
+    /// <summary>Load options each launch was attempted with, failures included.</summary>
+    public List<ModelLoadOptions> Attempts { get; } = [];
+
+    /// <summary>Device bytes a launched worker reports occupying. Defaults to the model's size.</summary>
+    public Func<ModelInfo, ModelLoadOptions, IReadOnlyDictionary<string, ulong>>? Measure { get; set; }
+
+    public void Register(string path, ModelInfo info) => _models[path] = info;
+
+    /// <summary>Makes the next launch throw, once.</summary>
+    public void FailNextLaunch(string message = "out of memory")
+        => _launchFailures.Enqueue(new InvalidOperationException(message));
+
+    public ValueTask<HardwareProfile?> ProbeHardwareAsync(CancellationToken cancellationToken = default)
+        => ValueTask.FromResult(Hardware);
+
+    public ValueTask<ModelInfo> InspectModelAsync(string modelPath, CancellationToken cancellationToken = default)
+        => ValueTask.FromResult(_models[modelPath]);
+
+    public MemoryEstimate EstimateMemory(ModelInfo model, ModelLoadOptions options, HardwareProfile hardware)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(hardware);
+
+        var needed = model.FileSizeBytes;
+        var fits = hardware.Devices.Any(device => device.FreeMemoryBytes >= needed);
+        return new MemoryEstimate(
+            needed,
+            KvCacheBytes: 0,
+            ComputeBufferBytes: 0,
+            DeviceBytes: fits ? needed : 0,
+            HostBytes: fits ? 0 : needed,
+            GpuLayers: fits ? model.BlockCount : 0);
+    }
+
+    public ValueTask<IInferenceWorker> StartWorkerAsync(
+        ModelId model,
+        string modelPath,
+        ModelLoadOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        Attempts.Add(options);
+
+        if (_launchFailures.Count > 0)
+        {
+            throw _launchFailures.Dequeue();
+        }
+
+        var info = _models[modelPath];
+        var firstDevice = Hardware is { Devices.Count: > 0 } profile ? profile.Devices[0].Id : "CUDA0";
+        var measured = Measure?.Invoke(info, options)
+            ?? new Dictionary<string, ulong>(StringComparer.Ordinal)
+            {
+                [firstDevice] = info.FileSizeBytes,
+            };
+
+        var worker = new FakeWorker(model, options, measured);
+        _launched.Add(worker);
+        return ValueTask.FromResult<IInferenceWorker>(worker);
+    }
+}
+
+/// <summary>A worker that serves nothing and records that it was torn down.</summary>
+internal sealed class FakeWorker : IInferenceWorker
+{
+    private readonly TaskCompletionSource _disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly IReadOnlyDictionary<string, ulong> _deviceMemory;
+
+    public FakeWorker(ModelId model, ModelLoadOptions loadOptions, IReadOnlyDictionary<string, ulong> deviceMemory)
+    {
+        Model = model;
+        LoadOptions = loadOptions;
+        _deviceMemory = deviceMemory;
+    }
+
+    public ModelId Model { get; }
+
+    public ModelLoadOptions LoadOptions { get; }
+
+    public bool IsHealthy { get; set; } = true;
+
+    /// <summary>Completes when the scheduler tears this worker down.</summary>
+    public Task Disposed => _disposed.Task;
+
+    public IAsyncEnumerable<InferenceEvent> InferAsync(
+        InferenceRequest request,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException();
+
+    public ValueTask<WorkerMetrics> CollectMetricsAsync(CancellationToken cancellationToken = default)
+        => ValueTask.FromResult(new WorkerMetrics(0, _deviceMemory, 0, DateTimeOffset.UnixEpoch));
+
+    public ValueTask DisposeAsync()
+    {
+        IsHealthy = false;
+        _disposed.TrySetResult();
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>
+/// A clock that only moves when a test moves it.
+/// </summary>
+/// <remarks>
+/// Keep-alive expiry is the one part of the scheduler that is about time, and testing it against a
+/// real clock means sleeping. ollama's scheduler tests contain six <c>time.Sleep</c> calls for
+/// exactly this reason and are flaky under load. Timers fire on the thread pool here, as the system
+/// provider's do, so the code under test cannot accidentally depend on being called back inline.
+/// </remarks>
+internal sealed class TestTimeProvider : TimeProvider
+{
+    private readonly Lock _sync = new();
+    private readonly List<TestTimer> _timers = [];
+    private DateTimeOffset _now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    public override DateTimeOffset GetUtcNow()
+    {
+        lock (_sync)
+        {
+            return _now;
+        }
+    }
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        var timer = new TestTimer(this, callback, state);
+        lock (_sync)
+        {
+            timer.DueAt = _now + (dueTime < TimeSpan.Zero ? TimeSpan.MaxValue : dueTime);
+            _timers.Add(timer);
+        }
+
+        Fire();
+        return timer;
+    }
+
+    /// <summary>Moves the clock and runs anything that has come due.</summary>
+    public void Advance(TimeSpan by)
+    {
+        lock (_sync)
+        {
+            _now += by;
+        }
+
+        Fire();
+    }
+
+    internal void Remove(TestTimer timer)
+    {
+        lock (_sync)
+        {
+            _timers.Remove(timer);
+        }
+    }
+
+    private void Fire()
+    {
+        List<TestTimer> due;
+        lock (_sync)
+        {
+            due = [.. _timers.Where(timer => timer.DueAt <= _now)];
+            foreach (var timer in due)
+            {
+                _timers.Remove(timer);
+            }
+        }
+
+        foreach (var timer in due)
+        {
+            timer.Fire();
+        }
+    }
+
+    internal sealed class TestTimer(TestTimeProvider owner, TimerCallback callback, object? state) : ITimer
+    {
+        public DateTimeOffset DueAt { get; set; }
+
+        public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+
+        public void Fire() => _ = Task.Run(() => callback(state));
+
+        public void Dispose() => owner.Remove(this);
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
+}
+
+/// <summary>Scripted machines and models for scheduling tests.</summary>
+internal static class SchedulerFixtures
+{
+    public const ulong Gib = 1024UL * 1024 * 1024;
+
+    public static ModelInfo Model(ulong sizeBytes) => new(
+        "llama",
+        "Q4_K_M",
+        7_000_000_000,
+        8192,
+        ModelCapabilities.Chat,
+        sizeBytes,
+        32,
+        4096,
+        8,
+        128,
+        128);
+
+    public static HardwareProfile Gpu(ulong freeBytes, ulong totalBytes = 0, string id = "CUDA0") => new(
+        [new DeviceInfo(id, "Test GPU", "cuda", totalBytes == 0 ? freeBytes : totalBytes, freeBytes, false)],
+        64 * Gib,
+        32 * Gib,
+        "win-cuda-13.3-x64");
+
+    public static HardwareProfile TwoGpus(
+        ulong firstFree,
+        ulong secondFree,
+        ulong totalEach = 24 * Gib) => new(
+        [
+            new DeviceInfo("CUDA0", "Test GPU 0", "cuda", totalEach, firstFree, false),
+            new DeviceInfo("CUDA1", "Test GPU 1", "cuda", totalEach, secondFree, false),
+        ],
+        64 * Gib,
+        32 * Gib,
+        "win-cuda-13.3-x64");
+
+    public static ModelId Id(string name) => new() { Name = name, Digest = null };
+
+    /// <summary>A resident model described entirely by the fields the policy orders on.</summary>
+    public static ResidentModel Resident(
+        string name,
+        ulong deviceBytes,
+        TimeSpan? keepAlive = null,
+        int activeLeases = 0,
+        int lastUsedMinute = 0,
+        string device = "CUDA0") => new(
+            Id(name),
+            new ModelLoadOptions { KeepAlive = keepAlive ?? TimeSpan.FromMinutes(5) },
+            new Dictionary<string, ulong>(StringComparer.Ordinal) { [device] = deviceBytes },
+            activeLeases,
+            new DateTimeOffset(2026, 1, 1, 0, lastUsedMinute, 0, TimeSpan.Zero));
+}

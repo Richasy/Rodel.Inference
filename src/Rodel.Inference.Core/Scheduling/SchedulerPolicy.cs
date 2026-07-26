@@ -1,0 +1,293 @@
+using System.Globalization;
+
+namespace Rodel.Inference.Core;
+
+/// <summary>
+/// Decides what happens to a request: reuse, load, evict first, or wait.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Pure and synchronous by design. Every scheduling defect worth catching is a decision defect —
+/// the wrong victim, an interrupted request, a reload that should have been a reuse — and none of
+/// them need a process, a device or a clock to reproduce. Keeping the decision separate from its
+/// execution is also what upstream's own tests fall back to: ollama's channel loop is tested with
+/// six `time.Sleep` calls, while its decision functions are called directly and are deterministic.
+/// </para>
+/// <para>
+/// The policy never sums resident models into a budget. A freshly probed
+/// <see cref="HardwareProfile"/> already reports free memory net of everything loaded, including
+/// consumers this host did not start. A resident's measured footprint is used for one thing only:
+/// how much unloading it would give back.
+/// </para>
+/// </remarks>
+public static class SchedulerPolicy
+{
+    /// <summary>
+    /// Orders resident models from most to least evictable.
+    /// </summary>
+    /// <param name="residents">The models to order.</param>
+    /// <returns>Idle models only, most evictable first.</returns>
+    /// <remarks>
+    /// <para>
+    /// Busy models are excluded rather than ranked last. Ranking them last still allows one to be
+    /// chosen when nothing else is available, which is precisely the llama.cpp router behaviour its
+    /// users reported twice as a bug
+    /// (<see href="https://github.com/ggml-org/llama.cpp/issues/21678">#21678</see>,
+    /// <see href="https://github.com/ggml-org/llama.cpp/pull/23640">#23640</see>).
+    /// </para>
+    /// <para>
+    /// Keep-alive comes before recency because it is the only thing the caller said out loud. A
+    /// model asked to stay for a day should outlive one that took the five-minute default, however
+    /// recently the latter was used. Recency then separates equals, and the model identifier
+    /// separates the rest: without a final total-ordering key the victim depends on enumeration
+    /// order, which is ollama
+    /// <see href="https://github.com/ollama/ollama/pull/10185">#10185</see>.
+    /// </para>
+    /// </remarks>
+    public static IReadOnlyList<ResidentModel> OrderForEviction(IReadOnlyList<ResidentModel> residents)
+    {
+        ArgumentNullException.ThrowIfNull(residents);
+
+        return [.. residents
+            .Where(resident => !resident.IsBusy)
+            .OrderBy(resident => EvictionRank(resident.LoadOptions.KeepAlive))
+            .ThenBy(resident => resident.LastUsed)
+            .ThenBy(resident => resident.Model.ToString(), StringComparer.Ordinal)];
+    }
+
+    /// <summary>
+    /// Decides whether a loaded worker can serve a request without being restarted.
+    /// </summary>
+    /// <param name="resident">Options the worker was started with.</param>
+    /// <param name="requested">Options the request asks for.</param>
+    /// <param name="reason">The first setting that differs, when reuse is refused.</param>
+    /// <returns><see langword="true"/> when the worker can serve the request as it stands.</returns>
+    /// <remarks>
+    /// <para>
+    /// Compared field by field rather than with record equality, for two reasons. Record equality
+    /// compares <see cref="ModelLoadOptions.DeviceIds"/> by reference, so two independently built
+    /// option sets naming the same devices would compare unequal and silently force a reload. And
+    /// record equality would include <see cref="ModelLoadOptions.KeepAlive"/>, which no worker ever
+    /// sees: it is how long the scheduler holds the worker, not how the worker was built. Including
+    /// it would tear down and relaunch a model because a second caller asked to keep it for longer,
+    /// which is the failure in ollama
+    /// <see href="https://github.com/ollama/ollama/issues/8903">#8903</see>.
+    /// </para>
+    /// <para>
+    /// The refusal reason is an output rather than a log line because a reload the caller did not
+    /// ask for is otherwise invisible.
+    /// </para>
+    /// </remarks>
+    public static bool CanReuse(ModelLoadOptions resident, ModelLoadOptions requested, out string reason)
+    {
+        ArgumentNullException.ThrowIfNull(resident);
+        ArgumentNullException.ThrowIfNull(requested);
+
+        if (resident.ContextLength != requested.ContextLength)
+        {
+            reason = Differs("context length", resident.ContextLength, requested.ContextLength);
+            return false;
+        }
+
+        if (resident.ParallelSequences != requested.ParallelSequences)
+        {
+            reason = Differs("parallel sequences", resident.ParallelSequences, requested.ParallelSequences);
+            return false;
+        }
+
+        if (resident.GpuLayers != requested.GpuLayers)
+        {
+            reason = Differs("gpu layers", resident.GpuLayers, requested.GpuLayers);
+            return false;
+        }
+
+        if (resident.BatchSize != requested.BatchSize)
+        {
+            reason = Differs("batch size", resident.BatchSize, requested.BatchSize);
+            return false;
+        }
+
+        if (resident.KvCacheType != requested.KvCacheType)
+        {
+            reason = Differs("kv cache type", resident.KvCacheType, requested.KvCacheType);
+            return false;
+        }
+
+        if (!resident.DeviceIds.SequenceEqual(requested.DeviceIds, StringComparer.Ordinal))
+        {
+            reason = Differs(
+                "devices",
+                string.Join(',', resident.DeviceIds),
+                string.Join(',', requested.DeviceIds));
+            return false;
+        }
+
+        reason = string.Empty;
+        return true;
+    }
+
+    /// <summary>
+    /// Plans a request against a snapshot of the machine.
+    /// </summary>
+    /// <param name="runtime">The backend that prices a configuration.</param>
+    /// <param name="snapshot">Freshly probed hardware and the models currently held.</param>
+    /// <param name="model">Identity of the model being requested.</param>
+    /// <param name="info">The inspected model.</param>
+    /// <param name="options">The load options asked for.</param>
+    /// <returns>The plan.</returns>
+    public static AdmissionPlan Decide(
+        IInferenceRuntime runtime,
+        SchedulerSnapshot snapshot,
+        ModelId model,
+        ModelInfo info,
+        ModelLoadOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(info);
+        ArgumentNullException.ThrowIfNull(options);
+
+        if (FindReusable(snapshot.Residents, model, options) is { } reusable)
+        {
+            return new AdmissionPlan(
+                AdmissionOutcome.Reuse,
+                reusable,
+                [],
+                FitsAfterPlan: true,
+                $"'{model.Name}' is already loaded with these options.");
+        }
+
+        var estimate = runtime.EstimateMemory(info, options, snapshot.Hardware);
+        if (estimate.FitsFullyOnDevices)
+        {
+            return new AdmissionPlan(
+                AdmissionOutcome.Load,
+                Reusable: null,
+                [],
+                FitsAfterPlan: true,
+                $"'{model.Name}' fits in the memory that is free.");
+        }
+
+        // Eviction is only worth doing when it changes the answer. Unloading models to make room
+        // that still is not enough costs the user everything and buys nothing.
+        var candidates = OrderForEviction(snapshot.Residents);
+        for (var count = 1; count <= candidates.Count; count++)
+        {
+            var victims = candidates.Take(count).ToArray();
+            var freed = runtime.EstimateMemory(info, options, Release(snapshot.Hardware, victims));
+            if (!freed.FitsFullyOnDevices)
+            {
+                continue;
+            }
+
+            var names = string.Join(", ", victims.Select(victim => $"'{victim.Model.Name}'"));
+            return new AdmissionPlan(
+                AdmissionOutcome.Evict,
+                Reusable: null,
+                victims,
+                FitsAfterPlan: true,
+                $"'{model.Name}' fits once {names} {(count == 1 ? "is" : "are")} unloaded.");
+        }
+
+        // Nothing idle is enough. If the busy models hold what is missing, the memory exists and
+        // the only thing wrong is the timing, so wait for them instead of interrupting them.
+        var busy = snapshot.Residents.Where(resident => resident.IsBusy).ToArray();
+        if (busy.Length > 0)
+        {
+            var everything = Release(snapshot.Hardware, [.. candidates, .. busy]);
+            if (runtime.EstimateMemory(info, options, everything).FitsFullyOnDevices)
+            {
+                return new AdmissionPlan(
+                    AdmissionOutcome.Wait,
+                    Reusable: null,
+                    [],
+                    FitsAfterPlan: true,
+                    $"'{model.Name}' needs memory held by a model that is still answering; waiting for it.");
+            }
+        }
+
+        return new AdmissionPlan(
+            AdmissionOutcome.Load,
+            Reusable: null,
+            [],
+            FitsAfterPlan: false,
+            $"'{model.Name}' does not fit on this machine even with everything else unloaded; "
+                + "loading anyway and letting the worker place what it can.");
+    }
+
+    /// <summary>
+    /// Produces the hardware profile that would exist if the given models were unloaded.
+    /// </summary>
+    /// <remarks>
+    /// Free memory is credited per device, never pooled. Two cards holding 31 GB between them do
+    /// not take a 26 GB model if either one is too small — llama.cpp
+    /// <see href="https://github.com/ggml-org/llama.cpp/issues/5848">#5848</see>. Total memory is
+    /// left alone: unloading returns memory to a device, it does not give the device more.
+    /// </remarks>
+    private static HardwareProfile Release(HardwareProfile hardware, IReadOnlyList<ResidentModel> victims)
+    {
+        var credits = new Dictionary<string, ulong>(StringComparer.Ordinal);
+        foreach (var victim in victims)
+        {
+            foreach (var (device, bytes) in victim.DeviceMemoryBytes)
+            {
+                credits[device] = credits.TryGetValue(device, out var running) ? running + bytes : bytes;
+            }
+        }
+
+        var devices = new List<DeviceInfo>(hardware.Devices.Count);
+        foreach (var device in hardware.Devices)
+        {
+            var free = credits.TryGetValue(device.Id, out var credit)
+                ? Math.Min(device.TotalMemoryBytes, device.FreeMemoryBytes + credit)
+                : device.FreeMemoryBytes;
+
+            devices.Add(device with { FreeMemoryBytes = free });
+        }
+
+        return hardware with { Devices = devices };
+    }
+
+    private static ResidentModel? FindReusable(
+        IReadOnlyList<ResidentModel> residents,
+        ModelId model,
+        ModelLoadOptions options)
+    {
+        foreach (var resident in residents)
+        {
+            if (resident.Model == model && CanReuse(resident.LoadOptions, options, out _))
+            {
+                return resident;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Maps a keep-alive to a sort key where "keep until evicted" ranks as the most protected.
+    /// </summary>
+    /// <remarks>
+    /// A negative keep-alive means the caller pinned the model, so it must sort behind every finite
+    /// duration rather than in front of them. ollama arrives at the same ordering by casting the
+    /// duration to an unsigned integer and letting it wrap, which works and reads as an accident.
+    /// </remarks>
+    private static TimeSpan EvictionRank(TimeSpan keepAlive)
+        => keepAlive < TimeSpan.Zero ? TimeSpan.MaxValue : keepAlive;
+
+    private static string Differs<T>(string setting, T resident, T requested)
+        => string.Format(
+            CultureInfo.InvariantCulture,
+            "{0} differs: loaded with {1}, requested {2}",
+            setting,
+            Describe(resident),
+            Describe(requested));
+
+    private static string Describe<T>(T value) => value switch
+    {
+        null => "default",
+        string text when text.Length == 0 => "any",
+        _ => string.Format(CultureInfo.InvariantCulture, "{0}", value),
+    };
+}

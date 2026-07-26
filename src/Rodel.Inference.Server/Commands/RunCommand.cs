@@ -72,13 +72,27 @@ internal static class RunCommand
 
         reporter.Section("Worker");
 
-        IInferenceWorker worker;
+        // The scheduler owns the worker's lifetime, and the run holds a lease on it. Even with one
+        // model on the command line this is the path that runs: it is what applies the keep-alive,
+        // and what retries with one setting reduced when a pinned load does not start.
+        await using var scheduler = new ModelScheduler(runtime);
+
+        ModelLease lease;
         var startedAt = DateTimeOffset.UtcNow;
         try
         {
-            worker = await runtime
-                .StartWorkerAsync(model, modelPath, options, cancellationToken)
+            lease = await scheduler.AcquireAsync(model, modelPath, options, cancellationToken)
                 .ConfigureAwait(false);
+        }
+        catch (ModelLoadException ex)
+        {
+            reporter.Failure(ex.Message);
+            if (ex.Error.Detail is { Length: > 0 } detail)
+            {
+                reporter.Detail(detail);
+            }
+
+            return 1;
         }
         catch (Exception ex) when (ex is InvalidOperationException or TimeoutException)
         {
@@ -86,9 +100,17 @@ internal static class RunCommand
             return 1;
         }
 
-        await using (worker.ConfigureAwait(false))
+        using (lease)
         {
+            var worker = lease.Worker;
             reporter.Detail($"ready in {(DateTimeOffset.UtcNow - startedAt).TotalSeconds:F1}s");
+
+            // Only when the scheduler did something worth knowing about. On a plain load that fits,
+            // the line would repeat what the plan above already said.
+            if (lease.Plan.Outcome != AdmissionOutcome.Load || !lease.Plan.FitsAfterPlan)
+            {
+                reporter.Detail(lease.Plan.Explanation);
+            }
 
             // The prediction is only worth as much as its agreement with reality, and the worker has
             // just reported what it really allocated. Showing both is what makes a wrong estimate
