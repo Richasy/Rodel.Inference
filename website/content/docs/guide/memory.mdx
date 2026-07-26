@@ -86,8 +86,38 @@ estimates stopped tracking a memory optimization.
 So the numbers here are the arithmetic and nothing else. Headroom, when the scheduler wants it, is
 requested explicitly and shown.
 
-## Checking your hardware
+## The prediction is checked against reality
 
+An estimate nobody verifies drifts. When `rin run` launches a worker it reads back what the worker
+actually allocated, and prints it next to what was predicted:
+
+```
+> rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --ctx 4096 -p "Reply with exactly: ok"
+
+  Plan
+    qwen3 · 28 layers · ctx 4096
+    weights 409 MB + KV 448 MB + compute 30 MB = 887 MB
+    28/28 layers on device
+  Worker
+    ready in 1.2s
+    CUDA0 holds 798 MB
+    predicted 887 MB on device · 89 MB less than predicted
+```
+
+The gap is real and it is explained: at full offload the token embedding table stays in host memory,
+so about 83 MB of the weights never reach the card. The prediction assumes every weight lands on the
+device, which is the cautious direction here.
+
+That difference is printed rather than quietly absorbed, because an estimator that is wrong in
+silence is exactly how a tenth of a model ends up on the CPU without anyone noticing.
+
+<Callout title="Where the measurement comes from">
+Workers are launched at log verbosity 4, which is the level at which `llama-server` announces every
+buffer it allocates and on which device. Those lines are read as they stream past — the same numbers
+the loader itself reports, not a second opinion from a system API.
+</Callout>
+
+## Checking your hardware
 `rin doctor` reports what the backend can see, including how much memory is actually free right now:
 
 ```

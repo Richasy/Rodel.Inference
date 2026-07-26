@@ -177,9 +177,11 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         job?.Assign(process.Handle);
 
         // Both pipes are drained: llama-server writes progress and diagnostics to stderr, and a
-        // full pipe buffer would block the worker rather than merely losing the output.
-        _ = DrainAsync(process.StandardError);
-        _ = DrainAsync(process.StandardOutput);
+        // full pipe buffer would block the worker rather than merely losing the output. The lines
+        // are parsed on the way past, which is what turns the pre-load estimate into a measurement.
+        var memory = new LlamaServerMemoryReport();
+        _ = DrainAsync(process.StandardError, memory);
+        _ = DrainAsync(process.StandardOutput, memory);
 
         var http = _clientFactory();
         http.BaseAddress = new Uri($"http://127.0.0.1:{port}/");
@@ -212,7 +214,7 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
             throw;
         }
 
-        return new LlamaServerWorker(model, options, process, http, http.BaseAddress, job);
+        return new LlamaServerWorker(model, options, process, http, http.BaseAddress, job, memory);
     }
 
     /// <summary>
@@ -344,13 +346,13 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         throw new TimeoutException($"Worker did not become ready within {_options.ReadyTimeout}.");
     }
 
-    private static async Task DrainAsync(StreamReader reader)
+    private static async Task DrainAsync(StreamReader reader, LlamaServerMemoryReport memory)
     {
         try
         {
-            while (await reader.ReadLineAsync().ConfigureAwait(false) is not null)
+            while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
             {
-                // Discarded for now; the scheduler will parse these lines for memory accounting.
+                memory.Observe(line);
             }
         }
         catch (IOException)

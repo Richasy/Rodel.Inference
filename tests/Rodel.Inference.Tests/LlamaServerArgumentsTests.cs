@@ -27,6 +27,16 @@ public sealed class LlamaServerArgumentsTests
     }
 
     [TestMethod]
+    public void RequestsTheVerbosityThatCarriesTheMemoryReport()
+    {
+        // The per-buffer allocation lines the supervisor reconciles against are only emitted at
+        // verbosity 4. Without this the worker loads silently and the estimate is never checked.
+        var arguments = Join(LlamaServerArguments.Build("m.gguf", 1, "t", new ModelLoadOptions()));
+
+        StringAssert.Contains(arguments, "--log-verbosity 4");
+    }
+
+    [TestMethod]
     public void OmitsDetectionFlagsUnlessTheCallerWasExplicit()
     {
         // llama-server sees the loaded model and the live device state, so its own detection of

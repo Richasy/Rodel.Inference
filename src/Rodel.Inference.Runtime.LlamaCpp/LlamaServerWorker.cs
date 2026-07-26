@@ -81,6 +81,7 @@ public sealed class LlamaServerWorker : IInferenceWorker
     private readonly HttpClient _http;
     private readonly ProcessJob? _job;
     private readonly Uri _baseAddress;
+    private readonly LlamaServerMemoryReport _memory;
     private int _activeRequests;
     private DateTimeOffset? _idleSince = DateTimeOffset.UtcNow;
     private bool _disposed;
@@ -91,7 +92,8 @@ public sealed class LlamaServerWorker : IInferenceWorker
         Process process,
         HttpClient http,
         Uri baseAddress,
-        ProcessJob? job)
+        ProcessJob? job,
+        LlamaServerMemoryReport memory)
     {
         Model = model;
         LoadOptions = loadOptions;
@@ -99,6 +101,7 @@ public sealed class LlamaServerWorker : IInferenceWorker
         _http = http;
         _baseAddress = baseAddress;
         _job = job;
+        _memory = memory;
     }
 
     /// <inheritdoc />
@@ -115,6 +118,12 @@ public sealed class LlamaServerWorker : IInferenceWorker
 
     /// <summary>The loopback address the worker listens on.</summary>
     public Uri BaseAddress => _baseAddress;
+
+    /// <summary>What the worker reported allocating, as it loaded.</summary>
+    /// <remarks>
+    /// This is the measurement the pre-load estimate is reconciled against. See ADR 0003 D3.
+    /// </remarks>
+    public LlamaServerMemoryReport Memory => _memory;
 
     /// <inheritdoc />
     public async IAsyncEnumerable<InferenceEvent> InferAsync(
@@ -170,7 +179,7 @@ public sealed class LlamaServerWorker : IInferenceWorker
 
         return ValueTask.FromResult(new WorkerMetrics(
             resident,
-            new Dictionary<string, ulong>(StringComparer.Ordinal),
+            _memory.DeviceMemoryBytes(),
             Volatile.Read(ref _activeRequests),
             _idleSince));
     }

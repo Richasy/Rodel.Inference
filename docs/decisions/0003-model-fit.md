@@ -103,6 +103,13 @@ linear coefficient — and revealed that the buffer follows `n_ubatch`, not `n_b
 where it lands. Until then the compute term is calibrated against one architecture, which is the
 term least likely to hold across all of them and the smallest of the three.
 
+> **Update.** Reconciliation is now wired up. `LlamaServerMemoryReport` parses the worker's
+> per-buffer announcements as they stream past and `WorkerMetrics.DeviceMemoryBytes` carries them,
+> so a load reports what it actually allocated per device. Workers are launched with
+> `--log-verbosity 4` because those lines exist at no lower level. The first thing it revealed: at
+> full offload llama.cpp keeps the token embedding in host memory, so predicting "all weights on
+> device" over-states device usage by roughly 83 MB on Qwen3-0.6B. That is printed, not tuned away.
+
 ---
 
 ## D8 — Budget per device, and place layers by filling in order

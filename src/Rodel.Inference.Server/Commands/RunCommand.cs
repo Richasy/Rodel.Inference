@@ -60,17 +60,15 @@ internal static class RunCommand
 
         var (manifest, modelPath, projectorPath) = prepared.Value;
 
-        reporter.Section("Plan");
-        reporter.Detail($"context {contextLength?.ToString() ?? "auto"} · "
-            + $"layers {gpuLayers?.ToString() ?? "auto"} · "
-            + $"weights {ConsoleReporter.Format(manifest.TotalSizeBytes)}");
-
         var options = new ModelLoadOptions { ContextLength = contextLength, GpuLayers = gpuLayers };
         var model = new ModelId { Name = reference.ToString(), Digest = manifest.GetModelLayer().Digest };
 
         var runtime = new LlamaCppRuntime(
             context.Payloads,
-            new LlamaCppRuntimeOptions { PayloadRootPath = context.Payloads.GetInstallDirectory(default, "x") });
+            new LlamaCppRuntimeOptions { PayloadRootPath = context.Paths.Runtimes.Path });
+
+        var predicted = await ShowPlanAsync(runtime, reporter, manifest, modelPath, options, cancellationToken)
+            .ConfigureAwait(false);
 
         reporter.Section("Worker");
 
@@ -91,12 +89,121 @@ internal static class RunCommand
         await using (worker.ConfigureAwait(false))
         {
             reporter.Detail($"ready in {(DateTimeOffset.UtcNow - startedAt).TotalSeconds:F1}s");
+
+            // The prediction is only worth as much as its agreement with reality, and the worker has
+            // just reported what it really allocated. Showing both is what makes a wrong estimate
+            // visible instead of it silently costing throughput.
+            var metrics = await worker.CollectMetricsAsync(cancellationToken).ConfigureAwait(false);
+            ShowMeasured(reporter, metrics, predicted);
+
             Console.WriteLine();
 
             return prompt is null
                 ? await ChatLoopAsync(worker, cancellationToken).ConfigureAwait(false)
                 : await SinglePromptAsync(worker, prompt, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Reports what the worker actually allocated, against what was predicted.
+    /// </summary>
+    /// <remarks>
+    /// The difference is printed rather than hidden. An estimator that is quietly wrong is what
+    /// spilled a tenth of a model to the CPU in ollama #17099, and the only way that is ever noticed
+    /// is if the two numbers are shown next to each other.
+    /// </remarks>
+    private static void ShowMeasured(ConsoleReporter reporter, WorkerMetrics metrics, ulong predicted)
+    {
+        if (metrics.DeviceMemoryBytes.Count == 0)
+        {
+            return;
+        }
+
+        var measured = metrics.DeviceMemoryBytes.Values.Aggregate(0UL, (sum, bytes) => sum + bytes);
+
+        foreach (var (device, bytes) in metrics.DeviceMemoryBytes.OrderBy(p => p.Key, StringComparer.Ordinal))
+        {
+            reporter.Detail($"{device} holds {ConsoleReporter.Format((long)bytes)}");
+        }
+
+        if (predicted == 0)
+        {
+            return;
+        }
+
+        var difference = measured > predicted ? measured - predicted : predicted - measured;
+        var direction = measured > predicted ? "more" : "less";
+        reporter.Detail($"predicted {ConsoleReporter.Format((long)predicted)} on device · "
+            + $"{ConsoleReporter.Format((long)difference)} {direction} than predicted");
+    }
+
+    /// <summary>
+    /// Shows what the load is predicted to cost, and what would fit when it does not.
+    /// </summary>
+    /// <remarks>
+    /// The plan is shown but never enforced. `llama-server` fits unset parameters itself and its
+    /// view is better informed than ours, so refusing to launch on our own prediction would block a
+    /// load that would have worked. Advice, not a gate.
+    /// </remarks>
+    /// <returns>The device bytes predicted, or zero when no prediction could be made.</returns>
+    private static async Task<ulong> ShowPlanAsync(
+        LlamaCppRuntime runtime,
+        ConsoleReporter reporter,
+        ModelManifest manifest,
+        string modelPath,
+        ModelLoadOptions options,
+        CancellationToken cancellationToken)
+    {
+        reporter.Section("Plan");
+
+        ModelInfo info;
+        try
+        {
+            info = await runtime.InspectModelAsync(modelPath, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is GgufFormatException or IOException)
+        {
+            // A model this reader cannot describe can still be one the worker loads, so this
+            // degrades to the size we do know rather than failing the run.
+            reporter.Detail($"weights {ConsoleReporter.Format(manifest.TotalSizeBytes)} · "
+                + $"not predictable: {ex.Message}");
+            return 0;
+        }
+
+        var hardware = await runtime.ProbeHardwareAsync(cancellationToken).ConfigureAwait(false)
+            ?? new HardwareProfile([], 0, 0, "unknown");
+
+        var plan = ModelFitPlanner.Plan(runtime, info, options, hardware);
+        var context = LlamaCppMemoryEstimator.ResolveContextLength(info, options);
+
+        reporter.Detail($"{info.Architecture} · {info.BlockCount} layers · ctx {context}");
+        reporter.Detail($"weights {ConsoleReporter.Format((long)plan.Estimate.WeightsBytes)} + "
+            + $"KV {ConsoleReporter.Format((long)plan.Estimate.KvCacheBytes)} + "
+            + $"compute {ConsoleReporter.Format((long)plan.Estimate.ComputeBufferBytes)} = "
+            + $"{ConsoleReporter.Format((long)plan.Estimate.TotalBytes)}");
+
+        if (plan.Fits)
+        {
+            reporter.Detail($"{plan.Estimate.GpuLayers}/{info.BlockCount} layers on device");
+            return plan.Estimate.DeviceBytes;
+        }
+
+        reporter.Detail($"{plan.Estimate.GpuLayers}/{info.BlockCount} layers fit on device, "
+            + $"{ConsoleReporter.Format((long)plan.Estimate.HostBytes)} spills to host memory");
+
+        if (plan.Remedies.Count == 0)
+        {
+            return plan.Estimate.DeviceBytes;
+        }
+
+        reporter.Section("What you can do");
+        foreach (var remedy in plan.Remedies)
+        {
+            reporter.Detail($"{remedy.Summary,-22} {ConsoleReporter.Format((long)remedy.Estimate.DeviceBytes),9}  "
+                + remedy.Cost);
+        }
+
+        return plan.Estimate.DeviceBytes;
     }
 
     private static async Task<(ModelManifest Manifest, string ModelPath, string? ProjectorPath)?> PrepareAsync(
