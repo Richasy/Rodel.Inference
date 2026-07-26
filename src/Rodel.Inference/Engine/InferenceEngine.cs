@@ -89,7 +89,14 @@ public sealed class InferenceEngine : IAsyncDisposable
             : Environment.GetEnvironmentVariable(InferenceEngineOptions.ApiKeyVariable);
 
         var borrowed = options.HttpClient;
-        var http = borrowed ?? CreateHttpClient();
+
+        // Built on the first probe, once the endpoint being tried is known. A daemon on this
+        // machine must not be reached through a proxy — .NET's environment proxy consults NO_PROXY
+        // and nothing else, so HTTP_PROXY or ALL_PROXY would otherwise route a loopback service
+        // through it — while a stated remote endpoint must keep the proxy, because reaching it is
+        // what a proxy is for. Resolution produces exactly one candidate, so this happens once.
+        HttpClient? created = null;
+        HttpClient Client(Uri endpoint) => borrowed ?? (created ??= CreateHttpClient(endpoint));
 
         try
         {
@@ -97,20 +104,22 @@ public sealed class InferenceEngine : IAsyncDisposable
                 options,
                 Environment.GetEnvironmentVariable,
                 token => DaemonRegistration.ReadAsync(cancellationToken: token),
-                (endpoint, token) => ShakeHandsAsync(http, endpoint.Endpoint, apiKey, token),
+                (endpoint, token) => ShakeHandsAsync(Client(endpoint.Endpoint), endpoint.Endpoint, apiKey, token),
                 cancellationToken).ConfigureAwait(false);
 
             if (failure is not null || resolution is null)
             {
+                Cleanup(created, borrowed);
                 throw new InvalidOperationException(failure ?? "The inference mode could not be resolved.");
             }
 
             if (resolution.Mode is InferenceMode.Client)
             {
+                var endpoint = resolution.Endpoint!.Endpoint;
                 var client = ClientSession.Create(
-                    resolution.Endpoint!.Endpoint,
+                    endpoint,
                     apiKey,
-                    http,
+                    Client(endpoint),
                     ownsHttp: borrowed is null);
 
                 return new InferenceEngine(client, resolution);
@@ -122,12 +131,12 @@ public sealed class InferenceEngine : IAsyncDisposable
             // theirs and is left alone.
             if (borrowed is null)
             {
-                http.Dispose();
+                created?.Dispose();
             }
 
             return new InferenceEngine(embedded, resolution);
         }
-        catch when (Cleanup(http, borrowed))
+        catch when (Cleanup(created, borrowed))
         {
             throw;
         }
@@ -193,20 +202,20 @@ public sealed class InferenceEngine : IAsyncDisposable
     /// <inheritdoc />
     public override string ToString() => Resolution.Explanation;
 
-    private static HttpClient CreateHttpClient()
+    private static HttpClient CreateHttpClient(Uri endpoint)
     {
         // No overall timeout: a long generation is not a stuck request, and a client-side deadline
         // would cut off exactly the responses worth waiting for. The handshake bounds itself.
-        var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        var http = LoopbackHttp.For(endpoint, Timeout.InfiniteTimeSpan);
         http.DefaultRequestHeaders.UserAgent.ParseAdd("Rodel.Inference");
         return http;
     }
 
-    private static bool Cleanup(HttpClient http, HttpClient? borrowed)
+    private static bool Cleanup(HttpClient? created, HttpClient? borrowed)
     {
         if (borrowed is null)
         {
-            http.Dispose();
+            created?.Dispose();
         }
 
         // Never handles the exception; this exists only to run cleanup on the way out without

@@ -241,7 +241,7 @@ internal static class DoctorCommand
     {
         try
         {
-            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+            using var client = LoopbackHttp.For(endpoint, TimeSpan.FromSeconds(5));
             var stream = await client
                 .GetStreamAsync(new Uri(endpoint, "health"), cancellationToken)
                 .ConfigureAwait(false);

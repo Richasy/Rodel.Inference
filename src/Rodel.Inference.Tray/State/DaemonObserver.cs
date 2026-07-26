@@ -41,8 +41,9 @@ internal sealed class DaemonObserver : IDisposable
     public DaemonObserver(Func<string, string?>? serviceStatus = null)
     {
         // Short, because it runs on a timer against loopback. A daemon that has not answered in two
-        // seconds is not one the user is about to send a prompt to.
-        _client = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+        // seconds is not one the user is about to send a prompt to. No proxy, because a daemon on
+        // this machine must never be reached through one.
+        _client = LoopbackHttp.Create(TimeSpan.FromSeconds(2));
         _serviceStatus = serviceStatus ?? ServiceStatus;
     }
 

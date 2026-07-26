@@ -48,7 +48,12 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         ArgumentNullException.ThrowIfNull(options);
         _payloads = payloads;
         _options = options;
-        _clientFactory = clientFactory ?? (() => new HttpClient());
+        // No proxy: this client only ever talks to a worker on 127.0.0.1, and .NET's environment
+        // proxy has no implicit loopback exemption — with HTTP_PROXY or ALL_PROXY set it would
+        // route the worker conversation through a corporate proxy and stop inference outright.
+        // Written here rather than taken from Core because this project depends only on
+        // Abstractions; the reasoning lives in LoopbackHttp.
+        _clientFactory = clientFactory ?? (() => new HttpClient(new HttpClientHandler { UseProxy = false }));
         _accelerators = accelerators ?? AcceleratorProbe.Detect;
     }
 

@@ -460,17 +460,30 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 
 ## Proxies, mirrors and restricted networks
 
-- **DON'T** add a proxy setting. Measured on Windows: a plain `HttpClient` already follows the
-  system proxy including PAC, honours `HTTPS_PROXY` **and** `https_proxy`, applies `NO_PROXY`, and
-  bypasses loopback — `DefaultProxy` switches from `HttpWindowsProxy` to `HttpEnvironmentProxy` on
-  its own. A setting of ours would duplicate the framework and give one question two answers, and
-  somebody who set the standard variable would have to discover that ours overrode it.
+- **DON'T** add a proxy setting **for traffic that leaves this machine**. Measured on Windows: a
+  plain `HttpClient` already follows the system proxy including PAC, honours `HTTPS_PROXY` **and**
+  `https_proxy`, and applies `NO_PROXY` — `DefaultProxy` switches from `HttpWindowsProxy` to
+  `HttpEnvironmentProxy` on its own. A setting of ours would duplicate the framework and give one
+  question two answers, and somebody who set the standard variable would have to discover that ours
+  overrode it.
 - **DO** report which proxy is in effect. Configuration was never the gap; *diagnosis* was. A
   download failing behind a corporate proxy otherwise leaves nothing on screen saying whether a
   proxy was even involved. (`src/Rodel.Inference.Core/Sources/RegistryEndpoints.cs`)
-- **DO** check that loopback is bypassed before believing a proxy is harmless here. The daemon
-  talks to its workers over `127.0.0.1`, and a proxy interposed there breaks inference itself while
-  presenting as a network fault.
+- **DO** build every client that talks to loopback with `UseProxy = false`. **.NET does not exempt
+  loopback.** `HttpEnvironmentProxy.IsMatchInBypassList` consults `NO_PROXY` and nothing else, so
+  with `HTTP_PROXY` or `ALL_PROXY` set, `127.0.0.1` measures as `bypassed=False` and every
+  daemon→worker, CLI→daemon and tray→daemon call goes to a corporate proxy. Measured against a real
+  daemon with the proxy pointed at a dead port: a plain `HttpClient` **failed** to reach it, the
+  same request with `UseProxy = false` returned **200**. That is not degraded inference, it is no
+  inference, presenting as a network fault somewhere else. ollama answers the same trap with
+  `Proxy: nil`. Use `LoopbackHttp`, and decide from the **address** so a stated remote endpoint
+  keeps its proxy. (`src/Rodel.Inference.Core/Daemon/LoopbackHttp.cs`)
+- **DON'T** probe a proxy with a variable whose scheme does not match the URL's. Setting
+  `https_proxy` and asking about an `http://127.0.0.1` URL reports `bypassed=True` — that measures
+  the scheme mismatch, not a loopback exemption, and this repository shipped a wrong ADR row and a
+  wrong documentation table on the strength of it. Match the scheme, or set `ALL_PROXY`.
+- **DON'T** answer this with "add `127.0.0.1` to `NO_PROXY`". It is correct and unfollowable: the
+  symptom gives the user no reason to suspect a proxy is involved at all.
 - **DO** name a setting after the variable users already have set. A mirror endpoint is
   `HF_ENDPOINT` because that is what `huggingface_hub` reads — inventing
   `RODEL_INFERENCE_HUGGINGFACE_ENDPOINT` would be a second name for a thing with a standard one,
