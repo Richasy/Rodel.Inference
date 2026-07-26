@@ -1,0 +1,110 @@
+---
+title: The backend, and how it is verified
+description: Where the llama.cpp binary comes from, what is checked before it is executed, and what happens when that check fails.
+---
+
+This project does not build llama.cpp. It downloads the official prebuilt archive for your hardware
+from the upstream release, extracts it, and runs `llama-server` out of it as a separate process.
+
+That last part is why verification matters here more than anywhere else: the file being fetched is
+one that will be **executed**, possibly by a Windows service. Every downloaded archive is checked
+against the digest upstream published before anything is extracted.
+
+## What is checked, and against what
+
+Upstream publishes no `SHA256SUMS` file, no signature, and the Windows binaries are not
+Authenticode-signed. What *is* available is the SHA-256 that GitHub computes for every release
+asset and serves from its release API.
+
+That distinction is the whole point:
+
+- the **archive** arrives from the release CDN
+- the **digest** arrives from `api.github.com`, over a separate connection
+
+A checksum file uploaded next to the archive would be worth much less, because whoever could replace
+the archive could replace the checksum beside it. Verifying a hash the *index* stated is the same
+model NuGet, pip and npm rely on.
+
+<Callout title="No digest means no install">
+  A release that publishes no digest for its asset is refused rather than installed unverified. This
+  is the rule the model store already follows for model files — an unverified download that is about
+  to be executed is worse than a clear failure.
+</Callout>
+
+## Seeing what you are running
+
+```powershell
+rin doctor
+```
+
+```
+  Backend
+    accelerators Cuda, Vulkan
+    candidates   win-cuda-13.3-x64, win-vulkan-x64, win-cpu-x64
+    llama.cpp b10107
+    installed at C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama\b10107-win-cuda-13.3-x64
+    verified  sha256:ee48a48839f07b8ac3b5929783bf0320dc370e7ff6cfa567473c8ca11c9b2336
+```
+
+The digest is read back from a small record written when the payload was installed, not recomputed —
+re-hashing a CUDA payload would be well over a hundred megabytes of reading to restate a decision
+already made.
+
+A payload installed before verification existed reports `verified unknown`. That is deliberately not
+the same as "unverified": it means the answer is not recorded, and re-installing the backend gets you
+one.
+
+## When the check fails
+
+The two failures look identical to a naive hash comparison and have opposite remedies, so they are
+reported separately.
+
+**The connection dropped:**
+
+```
+  x Refusing to install 'llama-b10107-bin-win-cuda-13.3-x64.zip': the transfer ended after
+    41288192 of 144420647 bytes. The connection dropped; running the same command again starts a
+    fresh download and usually succeeds.
+```
+
+**The bytes arrived complete and altered:**
+
+```
+  x Refusing to install 'llama-b10107-bin-win-cpu-x64.zip': expected sha256:aaaa… but the 42 bytes
+    received hash to sha256:83c1…. The bytes arrived complete and altered, so retrying over the same
+    route is unlikely to help. Anti-virus software rewriting or quarantining the archive, or a proxy
+    that inspects downloads, is the usual cause.
+```
+
+Retrying is the right move for the first and a waste of time for the second, which is why the
+message does not tell you to do it in both cases.
+
+Nothing survives a refusal. The archive and its staging directory are removed, and because the check
+runs *before* extraction, a failed download can never disturb a backend that is already installed and
+working.
+
+## Anti-virus
+
+The upstream binaries are unsigned, and Windows security products act on them regularly — Defender
+has [blocked the release archive outright](https://github.com/ggml-org/llama.cpp/issues/15874), and
+the same thing happens to the worker executable
+([1](https://github.com/ollama/ollama/issues/2519),
+[2](https://github.com/ollama/ollama/issues/2648),
+[3](https://github.com/ollama/ollama/issues/3745)).
+
+If extraction succeeds and the executable is then missing, that is what you are told:
+
+```
+  x Payload 'llama-b10107-bin-win-cpu-x64.zip' verified and extracted, but contains no
+    llama-server.exe. Anti-virus software quarantining the extracted binary is the usual cause;
+    check its quarantine before re-downloading.
+```
+
+The archive passed verification by that point, so "corrupt" would be a claim already known to be
+false. Check the quarantine first.
+
+## Where it is stored
+
+Under the runtimes directory, one directory per build and variant, so several can coexist and a
+machine can fall back from an accelerated build to CPU without downloading again. See
+[storage](/docs/guide/storage) for how to move it.

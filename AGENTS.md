@@ -215,6 +215,17 @@ llama-b10107-bin-win-cpu-arm64.zip        11.5 MB
   轮询、`/ps` 只在开菜单时拉；Shell 命令序列抽成 `ITrayShell` seam 用 recording fake 钉死精确 `NIM_*` 序列
   （借自 Sprout：回调窗口必须是顶层而非 `HWND_MESSAGE`，每次 `NIM_ADD` 后必须重选 `NIM_SETVERSION(4)`，稳定 GUID）；
   **真机验证推翻了一条已写好的规则**——「端口被占就禁用 Start」在服务装在别的端口时会给出自信而错误的解释，已删除
+- [ADR 0012 — A backend payload is verified against the index, not against itself](docs/decisions/0012-payload-verification.md)：
+  daemon 下载并**执行**上游预编译的 `llama-server.exe`，此前无任何校验；**实测**上游不发 `SHA256SUMS`、不签名
+  （本机 `Get-AuthenticodeSignature` 报 `NotSigned`），但 GitHub release API 的 per-asset `digest` 字段**已填充**
+  （连四个月前的 b8589 也有），且实测下载字节的 SHA-256 与之完全吻合；因此校验**索引**声明的哈希——归档来自
+  CDN、digest 来自 `api.github.com`，是真正的第二信道，这也是 NuGet/pip/npm 的模型，而同 release 里的 checksum
+  文件是同信道、价值有限；无 digest 则拒绝安装（沿用 `ModelDownloader` 已有规则，不新发明）；**边写边算哈希**
+  而非事后再读一遍（ollama #1736，83 reactions「99% 卡住」）；**短传输与摘要不符是两个不同结论**且短传输优先，
+  因为补救相反（ollama #941，46 reactions 且仍 open，整个提示只有一句 "download it again"）；拒绝后不留任何
+  文件且校验在解压之前；解压后缺可执行文件归因于杀毒软件而非损坏（llama.cpp #15874、ollama #2519/#2648/#3745）；
+  校验结果写入 `rin-payload.json` 并由 `rin doctor` 显示（不可观测的安全检查会静默失效，Foundry Local #906），
+  旧 payload 报 `unknown` 而非 `unverified`；**拒绝**把 digest 钉进自己的二进制（Foundry Local 的做法，但上游日更）
 
 产品规划见 [`docs/roadmap.md`](docs/roadmap.md)（能力分层、体验主张、M1–M6 里程碑）。
 

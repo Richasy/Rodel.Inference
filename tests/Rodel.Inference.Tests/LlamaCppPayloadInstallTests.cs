@@ -1,0 +1,205 @@
+using System.Net;
+using System.Text;
+
+using Rodel.Inference.Runtime.LlamaCpp;
+
+namespace Rodel.Inference.Tests;
+
+/// <summary>
+/// Installing a backend payload, against a release feed that is served rather than reached.
+/// </summary>
+/// <remarks>
+/// The pure check has its own tests; this covers what the store does with the answer, which is the
+/// part that touches the disk. The refusal cases matter most: an archive that failed verification
+/// must leave nothing behind that a later run, or a person, could mistake for an installed backend.
+/// </remarks>
+[TestClass]
+public sealed class LlamaCppPayloadInstallTests
+{
+    private static readonly LlamaCppPayloadId Payload = new("win", "cpu", "x64");
+
+    [TestMethod]
+    public async Task InstallAsync_RefusesContentThatDoesNotMatchThePublishedDigest()
+    {
+        var body = Encoding.UTF8.GetBytes("this is not the archive upstream published");
+        using var http = Serve(Digest(new string('a', 64)), body.Length, body);
+
+        var root = TempRoot();
+        try
+        {
+            var store = new LlamaCppPayloadStore(http, root);
+
+            var failure = await Assert.ThrowsExactlyAsync<InvalidDataException>(
+                async () => await store.InstallAsync(Payload, "b10107"));
+
+            Assert.IsTrue(failure.Message.Contains("Refusing to install", StringComparison.Ordinal));
+            Assert.IsTrue(
+                failure.Message.Contains("hash to", StringComparison.Ordinal),
+                "the message must name what actually arrived, not only that something was wrong.");
+
+            // A rejected download that stays on disk is a cache of bad bytes.
+            Assert.AreEqual(0, Directory.GetDirectories(root).Length, "nothing may survive a refusal.");
+            Assert.IsNull(store.Find(Payload, "b10107"));
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
+    [TestMethod]
+    public async Task InstallAsync_ReportsATruncatedTransferRatherThanCorruption()
+    {
+        var body = Encoding.UTF8.GetBytes("short");
+        using var http = Serve(Digest(new string('b', 64)), declaredSize: 5000, body);
+
+        var root = TempRoot();
+        try
+        {
+            var store = new LlamaCppPayloadStore(http, root);
+
+            var failure = await Assert.ThrowsExactlyAsync<InvalidDataException>(
+                async () => await store.InstallAsync(Payload, "b10107"));
+
+            Assert.IsTrue(
+                failure.Message.Contains("ended after 5 of 5000 bytes", StringComparison.Ordinal),
+                $"expected a short-transfer finding, got: {failure.Message}");
+
+            Assert.IsTrue(
+                failure.Message.Contains("connection dropped", StringComparison.Ordinal),
+                "a dropped connection and a rewritten download need different remedies.");
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
+    [TestMethod]
+    public async Task InstallAsync_RefusesAnAssetTheReleaseDoesNotDescribe()
+    {
+        // The model store already refuses a blob no registry will describe. A backend payload is the
+        // stronger case: it is executed rather than read.
+        var body = Encoding.UTF8.GetBytes("anything");
+        using var http = Serve(digest: null, body.Length, body);
+
+        var root = TempRoot();
+        try
+        {
+            var store = new LlamaCppPayloadStore(http, root);
+
+            var failure = await Assert.ThrowsExactlyAsync<InvalidDataException>(
+                async () => await store.InstallAsync(Payload, "b10107"));
+
+            Assert.IsTrue(failure.Message.Contains("does not publish a digest", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
+    [TestMethod]
+    public async Task InstallAsync_RefusesADigestInAnAlgorithmThisProjectDoesNotAccept()
+    {
+        var body = Encoding.UTF8.GetBytes("anything");
+        using var http = Serve("md5:5d41402abc4b2a76b9719d911017c592", body.Length, body);
+
+        var root = TempRoot();
+        try
+        {
+            var store = new LlamaCppPayloadStore(http, root);
+
+            var failure = await Assert.ThrowsExactlyAsync<InvalidDataException>(
+                async () => await store.InstallAsync(Payload, "b10107"));
+
+            Assert.IsTrue(failure.Message.Contains("not a sha256 digest", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
+    [TestMethod]
+    public void ReadRecord_ReportsAbsenceRatherThanInventingAnAnswer()
+    {
+        var root = TempRoot();
+        try
+        {
+            // A payload installed before verification existed has no record. "Cannot say" and
+            // "not verified" are different answers and only one of them is true.
+            Assert.IsNull(LlamaCppPayloadStore.ReadRecord(root));
+
+            File.WriteAllText(Path.Combine(root, "rin-payload.json"), "{ this is not json");
+            Assert.IsNull(LlamaCppPayloadStore.ReadRecord(root));
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
+    private static string Digest(string hex) => "sha256:" + hex;
+
+    private static string TempRoot()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "rin-payload-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    private static void Cleanup(string root)
+    {
+        try
+        {
+            Directory.Delete(root, recursive: true);
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+        {
+            // A temp directory that outlives a test run is not a test failure.
+        }
+    }
+
+    private static HttpClient Serve(string? digest, long declaredSize, byte[] body) =>
+        new(new ReleaseHandler(digest, declaredSize, body));
+
+    /// <summary>Answers the release feed and the download from memory.</summary>
+    private sealed class ReleaseHandler(string? digest, long declaredSize, byte[] body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var asset = Payload.ToAssetName("b10107");
+
+            if (request.RequestUri!.Host == "api.github.com")
+            {
+                var quoted = digest is null ? "null" : $"\"{digest}\"";
+                var json = $$"""
+                    {
+                      "tag_name": "b10107",
+                      "assets": [
+                        {
+                          "name": "{{asset}}",
+                          "browser_download_url": "https://objects.example/{{asset}}",
+                          "size": {{declaredSize}},
+                          "digest": {{quoted}}
+                        }
+                      ]
+                    }
+                    """;
+
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(json, Encoding.UTF8, "application/json"),
+                });
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(body),
+            });
+        }
+    }
+}
