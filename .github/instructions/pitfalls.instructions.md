@@ -380,6 +380,84 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   and not calling it costs nothing, because the trimmer removes it — the same reference measured
   0.00 MB unused and 3.4 MB once the attached path called into it.
 
+## A tray icon
+
+- **DON'T** use `HWND_MESSAGE` for the window that receives Shell callbacks. `TaskbarCreated` is a
+  **broadcast**, and message-only windows are excluded from broadcasts by design, so the icon
+  vanishes for good the first time Explorer restarts and nothing in the process is aware of it. Use
+  a hidden top-level `WS_POPUP | WS_EX_TOOLWINDOW`.
+  (`src/Rodel.Inference.Tray/Shell/TrayWindow.cs`)
+- **DO** send `NIM_SETVERSION(NOTIFYICON_VERSION_4)` after **every** successful `NIM_ADD`, including
+  the one that recovers from `TaskbarCreated`. The version is not persistent and `NIM_MODIFY` does
+  not carry it; without it the callback carries neither the screen position nor the icon id, so the
+  icon is present and mute. ollama never selects it at all.
+  (`src/Rodel.Inference.Tray/Shell/NotifyIcon.cs`)
+- **DO** identify the icon with a **stable GUID** and delete it defensively before adding. A
+  window-handle-and-id pair changes every run, so Windows treats each run as a new icon and forgets
+  the user's decision to promote it out of the overflow area; the pre-delete costs nothing because
+  the Shell treats deleting a missing icon as a harmless failure, and it keeps the add retryable
+  after an abnormal exit.
+- **DO** `NIM_DELETE` on the way out, including on `WM_ENDSESSION`. Otherwise the Shell keeps a
+  ghost entry that only disappears when the user happens to hover over it — the duplicate-icon class
+  of bug in Jan [#2305](https://github.com/janhq/jan/issues/2305).
+- **DON'T** read a version-4 callback the obvious way. The notification is the **low** word of
+  `lParam` and the icon id is the **high** word of the same parameter, while `wParam` carries the
+  screen point as two signed 16-bit halves. Reading the halves unsigned puts a menu anchored on a
+  monitor left of the primary at roughly x = 65000, on no monitor at all, and a keyboard invocation
+  arrives as `(-1, -1)`, which is a perfectly valid coordinate pair if it is not recognised for what
+  it is. (`src/Rodel.Inference.Tray/Shell/TrayCallbackDecoder.cs`)
+- **DO** call `SetForegroundWindow` on the owner before `TrackPopupMenuEx` and post it a message
+  afterwards. Without the first the menu never dismisses when the user clicks elsewhere; without the
+  second it stays on screen until the next message arrives. Both are KB135788, and a menu written
+  without them "works" until somebody clicks off it.
+  (`src/Rodel.Inference.Tray/Shell/PopupMenu.cs`)
+- **DON'T** expect `TrackPopupMenuEx` to draw anything for a process that does not own the
+  foreground. Posting a synthetic Shell callback from a script creates the menu window and returns
+  immediately, which reads as "the menu did not open" — it is the same foreground restriction, and
+  a real click grants the right. Verify the menu's *contents* through the pure builder instead, and
+  leave the drawing to a real click.
+- **DO** pick the icon image for `SM_CXSMICON` rather than assuming 16. It is 16 at 100 % scaling
+  and 32 at 200 %, and handing the Shell a 16-pixel image on a 200 % display is the blurry tray icon
+  everybody recognises — ollama [#16596](https://github.com/ollama/ollama/issues/16596).
+  (`src/Rodel.Inference.Tray/Shell/IconDirectory.cs`)
+- **DON'T** write icon bytes to a temporary file to call `LoadImage`. That is what ollama does
+  (`app/wintray/tray.go`, `iconBytesToFilePath`) and it leaves a file per icon in the temp directory
+  forever. `CreateIconFromResourceEx` takes the image directly — it wants **one image**, not a whole
+  `.ico`, so the directory has to be parsed.
+- **DON'T** design a tray icon whose state lives in a corner badge. At 16 px a badge is about five
+  pixels across and the states are indistinguishable; the state has to change the whole glyph.
+  Assert it: rasterise the states at 16x16, take the alpha channel alone, and require each pair to
+  differ on at least 20 % of the 256 pixels. Colour is the second, redundant channel — a red/green
+  distinction alone fails for about 8 % of men.
+- **DON'T** let a running tray hold its own executable when publishing. `dotnet publish` fails with
+  `MSB3027`/`MSB3021` naming the process, which reads like a build fault; stop the tray by PID
+  first.
+
+## A GUI-subsystem executable
+
+- **DO** expect no console at all, not merely a hidden one. A `WinExe` starts with no standard
+  handles, so `Console.Out` binds to a writer that discards everything and a diagnostic switch
+  prints into nothing while looking like a hang. `AttachConsole(ATTACH_PARENT_PROCESS)` is only half
+  the fix — the handles are still absent from the framework's point of view, so open `CONOUT$` and
+  install it with `Console.SetOut`.
+  (`src/Rodel.Inference.Tray/Shell/ConsoleAttachment.cs`)
+- **DO** call `SetConsoleOutputCP` directly rather than assigning `Console.OutputEncoding` on that
+  path. The framework decided at start-up that the process has no console, so its setter never
+  reaches the call, and UTF-8 bytes are then read back as the system code page — every non-ASCII
+  character arrives as a question mark. The redirected case is the other half: it needs
+  `Console.OutputEncoding` set, because the default there is the system code page too.
+- **DON'T** expect a shell to wait for a GUI-subsystem process. Neither `cmd.exe` nor PowerShell
+  does, so its output arrives after the prompt returns and a captured run needs redirection. This is
+  inherent, not a defect — it is also why the tray is a separate binary from the console-subsystem
+  `rin.exe`.
+- **DO** use a `static` `[UnmanagedCallersOnly]` method reached as a function pointer for a window
+  procedure. NativeAOT cannot marshal a managed delegate to native code. It follows that the
+  procedure holds no instance state — reach the instance through a static field — and that **no
+  exception may escape it**, because one unwinding into Win32 terminates the process with no
+  diagnostic at all.
+
+
+
 ## Model store
 
 - **DON'T** rely on an environment variable alone to locate the store. A daemon runs as a different

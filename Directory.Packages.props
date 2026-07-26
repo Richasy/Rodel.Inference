@@ -26,6 +26,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Queried by the tray to report the service's state, and by the CLI to stop it before
+         removing the registration. -->
+    <PackageVersion Include="System.ServiceProcess.ServiceController" Version="10.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- CLI parsing for the single `rodel-inference` executable (serve / run / pull / list / ps). -->
     <PackageVersion Include="System.CommandLine" Version="2.0.10" />
   </ItemGroup>

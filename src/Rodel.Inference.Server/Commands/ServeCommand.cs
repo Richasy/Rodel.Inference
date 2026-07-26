@@ -123,7 +123,7 @@ internal static class PsCommand
                 new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
         }
 
-        ResidencyDto? residency;
+        DaemonResidency? residency;
         try
         {
             using var response = await client.GetAsync(new Uri(url), cancellationToken).ConfigureAwait(false);
@@ -137,7 +137,7 @@ internal static class PsCommand
             await using (stream.ConfigureAwait(false))
             {
                 residency = await System.Text.Json.JsonSerializer
-                    .DeserializeAsync(stream, OpenAiJson.Residency, cancellationToken)
+                    .DeserializeAsync(stream, DaemonJson.Residency, cancellationToken)
                     .ConfigureAwait(false);
             }
         }

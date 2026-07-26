@@ -49,6 +49,20 @@ adds no NuGet dependency of its own on net10.
 The `rodel-inference` executable: ASP.NET Core control plane and CLI in one binary, published with
 NativeAOT. This is the only project that composes the object graph for a daemon.
 
+### `src/Rodel.Inference.Tray`
+
+The `rin-tray` executable: a Windows notification-area icon that reports whether a daemon is
+answering and what it is holding, and can start or stop the Windows service.
+
+A **second** executable rather than a `rin tray` subcommand, and the reason is the subsystem.
+`rin.exe` is a console application, so launching it from Explorer or from a logon entry allocates a
+console window; making it a GUI-subsystem binary would remove the flash and break the command line,
+because a GUI process returns the shell prompt immediately.
+
+It depends on `Core` only — daemon discovery, the identity handshake and the residency shape — and
+reaches the notification area through hand-written `[LibraryImport]` declarations. It composes no
+scheduler and hosts no engine: it observes a daemon and never owns one.
+
 ### `tests/Rodel.Inference.Tests`
 
 Headless tests. Anything that needs a real model or a real GPU belongs in a separate integration
@@ -88,4 +102,5 @@ tends to make one protocol's quirk leak into another.
 | knows a backend's command line, HTTP shape or payload naming | that backend's project |
 | is the API a NuGet consumer binds to, or adapts to `Microsoft.Extensions.AI` | `Rodel.Inference/` |
 | composes the object graph or defines an endpoint | `Server/` |
+| decides what the notification area shows, or touches Win32 | `Tray/` |
 | needs a real model or GPU to run | an integration test project, not `tests/Rodel.Inference.Tests` |

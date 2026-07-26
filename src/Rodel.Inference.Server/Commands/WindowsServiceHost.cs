@@ -36,7 +36,11 @@ namespace Rodel.Inference.Server;
 internal static class WindowsServiceHost
 {
     /// <summary>The name the service is registered under.</summary>
-    public const string ServiceName = "RodelInference";
+    /// <remarks>
+    /// Taken from <see cref="DaemonEndpoint"/> rather than spelled here, because the tray has to
+    /// name the same service to query it and two copies would eventually disagree.
+    /// </remarks>
+    public const string ServiceName = DaemonEndpoint.WindowsServiceName;
 
     /// <summary>What Services.msc shows.</summary>
     public const string DisplayName = "Rodel.Inference";

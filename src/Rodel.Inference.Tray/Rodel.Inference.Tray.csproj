@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>rin-tray</AssemblyName>
+    <RootNamespace>Rodel.Inference.Tray</RootNamespace>
+
+    <!-- A second executable rather than a `rin tray` subcommand, for one reason: subsystem. `rin.exe`
+         is a console application, so launching it from Explorer or from the Startup folder allocates
+         a console window, and hiding that window after the fact still flashes. Turning `rin.exe`
+         itself into a WinExe would break the CLI, because a GUI-subsystem process returns the shell
+         prompt immediately and its output interleaves with it. Measured cost of the split: 5.07 MB. -->
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+
+    <!-- The notification area is reached through Shell_NotifyIconW and a window procedure, both of
+         which need pointers and a function pointer to an [UnmanagedCallersOnly] method. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Rodel.Inference.Core\Rodel.Inference.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Queries, starts and stops the Windows service. Reading the status needs no elevation;
+         starting and stopping do, which is why those go through ShellExecuteExW. -->
+    <PackageReference Include="System.ServiceProcess.ServiceController" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The three state icons travel as managed resources and are turned into HICONs with
+         CreateIconFromResourceEx. A Win32 resource would only hold one, and writing them to a
+         temporary file to call LoadImage (which is what ollama does) leaves files behind. -->
+    <EmbeddedResource Include="Assets\*.ico" />
+  </ItemGroup>
+
+</Project>
