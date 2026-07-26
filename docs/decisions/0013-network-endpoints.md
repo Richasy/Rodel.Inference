@@ -21,25 +21,26 @@ On this machine, with `HttpClient.DefaultProxy`:
 | Condition | `DefaultProxy` | Result for `huggingface.co` | Result for `127.0.0.1` |
 |---|---|---|---|
 | no variables | `HttpWindowsProxy` | follows Windows settings (incl. PAC) | bypassed |
-| `HTTPS_PROXY` set | `HttpEnvironmentProxy` | that proxy | bypassed |
-| `https_proxy` set (lowercase only) | `HttpEnvironmentProxy` | that proxy | bypassed |
-| `NO_PROXY` set | — | honoured | bypassed |
+| `HTTPS_PROXY` set | `HttpEnvironmentProxy` | that proxy | **proxied** |
+| `https_proxy` set (lowercase only) | `HttpEnvironmentProxy` | that proxy | **proxied** |
+| `HTTP_PROXY` or `ALL_PROXY` set | `HttpEnvironmentProxy` | that proxy | **proxied** |
+| `NO_PROXY` set | — | honoured | honoured, if listed |
 
-And every `HttpClient` in this project is constructed plainly — there is no `UseProxy = false` and
-no custom handler anywhere in `src/`.
+The last column was originally recorded as "bypassed" in every row. **That was wrong**, and the
+correction is [D9](#d9-correction--loopback-is-never-proxied-and-that-is-our-doing).
+
+And every `HttpClient` in this project was constructed plainly — no `UseProxy = false` and no custom
+handler anywhere in `src/`. D5 changed that for local clients only.
 
 ## Decisions
 
-### D1. No proxy configuration of our own
+### D1. No proxy configuration of our own, for traffic that leaves this machine
 
-The framework already honours the Windows system proxy, `HTTPS_PROXY`/`https_proxy` in both
-casings, `NO_PROXY`, and bypasses loopback. Adding a setting would duplicate it and give one
-question two answers — and a user who set the standard variable would have to discover that ours
-was overriding it.
+The framework already honours the Windows system proxy, `HTTPS_PROXY`/`https_proxy` in both casings
+and `NO_PROXY`. Adding a setting would duplicate it and give one question two answers — and a user
+who set the standard variable would have to discover that ours was overriding it.
 
-That the loopback bypass is automatic matters more than it looks: the daemon talks to its workers
-over `127.0.0.1`, and a corporate proxy interposed there would break inference itself while looking
-like a network problem.
+This holds for registries and release CDNs. It does **not** hold for loopback; see D9.
 
 ### D2. What was missing is diagnosis, so `rin doctor` reports the proxy
 
@@ -103,6 +104,64 @@ A TLS-inspecting proxy's CA lives in the Windows certificate store on a managed 
 trusts it there with no code. Beyond that, downloads are verified by digest at both layers (ADR
 0012 for backends, the model store for models), so the transport is not the only thing between a
 user and a bad file — and an "insecure" switch tends to become permanent.
+
+### D9. Correction — loopback is never proxied, and that is our doing
+
+**Added after this ADR shipped, because the measurement above was wrong.**
+
+The original probe set `https_proxy` and then asked about an `http://127.0.0.1` URL. It reported
+`bypassed=True`, which read as "the framework exempts loopback". It does not. That result came
+entirely from the scheme not matching: an `https` proxy does not apply to an `http` URL. Measured
+again with a matching scheme, against a real daemon on `127.0.0.1:11925` and a proxy pointed at a
+dead port:
+
+```
+HTTP_PROXY = ALL_PROXY = http://127.0.0.1:9
+DefaultProxy = HttpEnvironmentProxy
+  bypassed = False
+  proxy    = http://127.0.0.1:9/
+
+plain HttpClient          -> FAILED: target machine actively refused the connection
+HttpClient UseProxy=false -> 200 OK
+```
+
+The plain client did not reach the daemon sitting on the same machine. It went to the proxy.
+
+`HttpEnvironmentProxy.IsMatchInBypassList` consults `NO_PROXY` and nothing else. There is no
+implicit loopback exemption. So on any machine with `HTTP_PROXY` or `ALL_PROXY` set — normal in the
+corporate networks and behind the GFW-workaround setups that are much of this project's audience —
+every one of these would have been sent to a proxy:
+
+- daemon → `llama-server` worker on `127.0.0.1:{port}`
+- `rin ps`, `rin run --attach`, `rin pull` progress → daemon
+- the tray → daemon
+- the NuGet package's client mode → daemon
+
+None of that is inference degrading. It stops, with an error that looks like a network fault
+somewhere else entirely.
+
+`Rodel.Inference.Core.LoopbackHttp` is the answer: local clients are built with `UseProxy = false`.
+`For(endpoint)` decides from the address, so a stated **remote** endpoint keeps the proxy — turning
+it off everywhere would be the simpler rule and would break the one case a proxy exists for. The
+machine's own hostname is deliberately treated as remote: it resolves through DNS and on a managed
+network may legitimately be proxied.
+
+ollama reaches the same conclusion by the same route — its local client is constructed with
+`Proxy: nil`.
+
+Telling users to add `127.0.0.1` to `NO_PROXY` was considered and rejected: it is a correct
+instruction that nobody can follow, because the symptom gives no reason to suspect a proxy.
+
+`ProxyProbe.Describe` now answers loopback from `LoopbackHttp.IsLocal` before consulting
+`DefaultProxy`, so `rin doctor` reports what this build will actually do rather than what the
+framework would have done.
+
+Two clients deliberately keep the proxy: `EmbeddedSession` (fetches backend payloads from GitHub)
+and `CommandContext`'s registry client. Those leave the machine, which is what a proxy is for.
+
+**The general lesson, recorded in pitfalls:** when probing proxy behaviour, the variable's scheme
+must match the URL's scheme, or the answer is about the mismatch and not about the thing being
+measured.
 
 ## Consequences
 

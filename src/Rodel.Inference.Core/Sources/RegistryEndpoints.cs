@@ -123,13 +123,20 @@ public sealed record ProxyReport(Uri? Proxy, string Source)
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>Nothing here sets a proxy, deliberately.</b> Measured on this machine: with no variables set,
-/// <c>HttpClient.DefaultProxy</c> is <c>HttpWindowsProxy</c> and follows the Windows system settings
-/// including a PAC script; setting <c>HTTPS_PROXY</c> or <c>https_proxy</c> switches it to
-/// <c>HttpEnvironmentProxy</c> and both casings are honoured; <c>NO_PROXY</c> is applied; and
-/// loopback is bypassed either way. Every <see cref="HttpClient"/> in this project is constructed
-/// plainly, so all of that already applies. Adding a proxy setting of our own would duplicate the
-/// framework and introduce a second answer to one question.
+/// <b>Nothing here sets a proxy for registry traffic, deliberately.</b> Measured on this machine:
+/// with no variables set, <c>HttpClient.DefaultProxy</c> is <c>HttpWindowsProxy</c> and follows the
+/// Windows system settings including a PAC script; setting <c>HTTPS_PROXY</c> or <c>https_proxy</c>
+/// switches it to <c>HttpEnvironmentProxy</c> and both casings are honoured; and <c>NO_PROXY</c> is
+/// applied. Every registry <see cref="HttpClient"/> in this project is constructed plainly, so all
+/// of that already applies. Adding a proxy setting of our own would duplicate the framework and
+/// introduce a second answer to one question.
+/// </para>
+/// <para>
+/// Loopback is the exception, and it is not the framework's doing — see
+/// <see cref="Rodel.Inference.Core.LoopbackHttp"/>. There is no implicit loopback exemption, so this
+/// project gives its local clients no proxy at all. That is why a loopback target is reported as
+/// direct here regardless of what the environment says: it describes what this build will actually
+/// do, not what <c>DefaultProxy</c> would have done.
 /// </para>
 /// <para>
 /// What is missing is not configuration but <em>diagnosis</em>. When a download fails there is
@@ -147,6 +154,12 @@ public static class ProxyProbe
     public static ProxyReport Describe(Uri target)
     {
         ArgumentNullException.ThrowIfNull(target);
+
+        // Answered before consulting DefaultProxy, because the answer does not come from it.
+        if (LoopbackHttp.IsLocal(target))
+        {
+            return new ProxyReport(null, "loopback is never proxied");
+        }
 
         var configured =
             Environment.GetEnvironmentVariable("HTTPS_PROXY")

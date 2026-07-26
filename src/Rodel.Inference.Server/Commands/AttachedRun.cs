@@ -97,7 +97,7 @@ internal static class AttachedRun
     {
         try
         {
-            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+            using var client = LoopbackHttp.For(endpoint, TimeSpan.FromSeconds(10));
             var stream = await client
                 .GetStreamAsync(new Uri(endpoint, "ps"), cancellationToken)
                 .ConfigureAwait(false);

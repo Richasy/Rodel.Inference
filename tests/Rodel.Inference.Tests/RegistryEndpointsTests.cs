@@ -147,13 +147,15 @@ public sealed class RegistryEndpointsTests
     }
 
     [TestMethod]
-    public void Describe_ReportsLoopbackAsBypassedRatherThanProxied()
+    public void Describe_ReportsLoopbackAsDirectWhateverTheEnvironmentSays()
     {
-        // The daemon and its workers talk over loopback. A proxy must never be interposed there,
-        // and the report has to say so or it reads as though it would be.
+        // The daemon and its workers talk over loopback, and this build gives those clients no
+        // proxy at all. The report has to say so from the same fact, not from DefaultProxy: with
+        // HTTP_PROXY or ALL_PROXY set, DefaultProxy.IsBypassed("http://127.0.0.1") is false.
         var report = ProxyProbe.Describe(new Uri("http://127.0.0.1:11922/health"));
 
         Assert.IsNull(report.Proxy);
+        Assert.AreEqual("loopback is never proxied", report.Source);
         Assert.IsTrue(report.ToString().StartsWith("direct", StringComparison.Ordinal));
     }
 

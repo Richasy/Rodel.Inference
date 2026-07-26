@@ -7,20 +7,29 @@ Two different problems get confused with each other. A **proxy** relays your con
 a **mirror** replaces the host. If Hugging Face is unreachable where you are, a proxy is one answer
 and a mirror is the other, and only one of them needs configuration here.
 
-## A proxy needs no configuration
+## A proxy needs no configuration — except for loopback
 
-.NET already does this, and this project does nothing to get in its way — every HTTP client it
-creates is a plain one, so all of the following applies without any setting of ours:
+.NET already does this for anything that leaves your machine, and this project does nothing to get
+in its way — those HTTP clients are plain ones, so all of the following applies without any setting
+of ours:
 
 | You set | What happens |
 |---|---|
 | nothing | The Windows system proxy is used, including "automatically detect settings" and a PAC script |
 | `HTTPS_PROXY` or `https_proxy` | That proxy is used. Both spellings work |
 | `NO_PROXY` | Those hosts bypass the proxy |
-| nothing, for `127.0.0.1` | Loopback is bypassed automatically |
 
-That last row matters: the daemon and its workers talk over loopback, and a proxy is never
-interposed there.
+<Callout type="warn" title="Loopback is not exempt, so we exempt it">
+  .NET has **no** implicit bypass for `127.0.0.1` — it consults `NO_PROXY` and nothing else. With
+  `HTTP_PROXY` or `ALL_PROXY` set, a request to `127.0.0.1` really is sent to your proxy, which
+  would break the daemon talking to its own workers and `rin`, the tray and the NuGet package
+  talking to the daemon. So every client here that connects to this machine is built with the proxy
+  switched off. You do not need to add anything to `NO_PROXY`, and `rin doctor` reports loopback as
+  `direct (loopback is never proxied)` to say so.
+
+  An endpoint you state yourself that is *not* on this machine — a daemon on another host — still
+  goes through the proxy, because that is what a proxy is for.
+</Callout>
 
 <Callout title="There is deliberately no proxy setting">
   Adding one would mean two answers to the same question — ours and the framework's — and a user who

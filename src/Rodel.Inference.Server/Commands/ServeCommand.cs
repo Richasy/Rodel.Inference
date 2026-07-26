@@ -116,7 +116,7 @@ internal static class PsCommand
         var baseAddress = host is { Length: > 0 } ? host : "127.0.0.1";
         var url = string.Create(CultureInfo.InvariantCulture, $"http://{baseAddress}:{port}/ps");
 
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        using var client = LoopbackHttp.For(new Uri(url), TimeSpan.FromSeconds(10));
         if (apiKey is { Length: > 0 })
         {
             client.DefaultRequestHeaders.Authorization =

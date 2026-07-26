@@ -228,15 +228,20 @@ llama-b10107-bin-win-cpu-arm64.zip        11.5 MB
   旧 payload 报 `unknown` 而非 `unverified`；**拒绝**把 digest 钉进自己的二进制（Foundry Local 的做法，但上游日更）
 - [ADR 0013 — A mirror is configured; a proxy is not](docs/decisions/0013-network-endpoints.md)：
   **代理和镜像是两个问题**——代理转发连接到某主机，镜像换掉主机；**实测** .NET 的裸 `HttpClient` 已经支持
-  Windows 系统代理（含 PAC）、`HTTPS_PROXY`/`https_proxy` 两种大小写、`NO_PROXY`，且 loopback 自动 bypass
-  （这条关键：daemon 与 worker 走 127.0.0.1，代理插进去会直接毁掉推理），而本仓库所有 `HttpClient` 都是裸的，
-  **所以不加任何代理配置**（加了就是同一个问题两个答案）；真正缺的是**诊断**，`rin doctor` 报告当前生效的代理；
-  **镜像才需要配置**，变量用 `HF_ENDPOINT`——那是 `huggingface_hub` 读的名字、用户机器上早就设好了，自创
-  `RODEL_INFERENCE_*` 等于给已有标准名的东西再起一个名；优先级沿用 `StorePaths` 的有序列表（`HF_ENDPOINT` >
-  `config.json` > 官方 hub，每个有序对都测），配置文件层必须有，因为服务以 `LocalService` 运行、看不到 shell 变量；
-  来源随值一起打印（ollama #14347），且 `doctor` 的延迟**对着实际生效的端点**测；坏值在写入时拒绝、读取时跳过；
-  **不给 ModelScope 做镜像设置**（它本就是 hub 不通时的去处）；**不提供跳过证书校验的开关**（企业 CA 在 Windows
-  证书存储里 .NET 自动信任，且下载两层都有摘要校验）
+  Windows 系统代理（含 PAC）、`HTTPS_PROXY`/`https_proxy` 两种大小写、`NO_PROXY`，而本仓库离开本机的
+  `HttpClient` 都是裸的，**所以不加任何代理配置**（加了就是同一个问题两个答案）；真正缺的是**诊断**，
+  `rin doctor` 报告当前生效的代理；**镜像才需要配置**，变量用 `HF_ENDPOINT`——那是 `huggingface_hub` 读的名字、
+  用户机器上早就设好了，自创 `RODEL_INFERENCE_*` 等于给已有标准名的东西再起一个名；优先级沿用 `StorePaths` 的
+  有序列表（`HF_ENDPOINT` > `config.json` > 官方 hub，每个有序对都测），配置文件层必须有，因为服务以
+  `LocalService` 运行、看不到 shell 变量；来源随值一起打印（ollama #14347），且 `doctor` 的延迟**对着实际生效的
+  端点**测；坏值在写入时拒绝、读取时跳过；**不给 ModelScope 做镜像设置**（它本就是 hub 不通时的去处）；
+  **不提供跳过证书校验的开关**（企业 CA 在 Windows 证书存储里 .NET 自动信任，且下载两层都有摘要校验）；
+  **D9 是发布后的更正**：原文写的「loopback 自动 bypass」是错的——.NET **没有**隐式 loopback 豁免，
+  `HttpEnvironmentProxy` 只看 `NO_PROXY`；当初的实测设了 `https_proxy` 却去探 `http://` URL，量到的是
+  scheme 不匹配而非豁免。设了 `HTTP_PROXY`/`ALL_PROXY` 后 `127.0.0.1` 是 `bypassed=False`，裸 client
+  **连不上同机 daemon**、`UseProxy=false` 返回 200（对着真 daemon + 死端口代理实测）。所以本机客户端一律走
+  `LoopbackHttp`（`UseProxy=false`），并**按地址判断**——用户显式指定的远端 endpoint 仍然走代理；
+  **教训**：探代理行为时变量的 scheme 必须和 URL 的 scheme 一致，否则量到的是不匹配本身
 
 产品规划见 [`docs/roadmap.md`](docs/roadmap.md)（能力分层、体验主张、M1–M6 里程碑）。
 
