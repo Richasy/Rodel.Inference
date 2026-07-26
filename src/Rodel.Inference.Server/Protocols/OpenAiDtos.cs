@@ -298,41 +298,6 @@ internal sealed class ErrorBodyDto
     public string? Code { get; set; }
 }
 
-/// <summary>What the daemon is holding in memory, in this project's own shape.</summary>
-/// <remarks>
-/// Not shaped like ollama's <c>/api/ps</c>. Claiming a competitor's protocol means implementing all
-/// of it, and a route that half-matches is worse than one that plainly does not.
-/// </remarks>
-internal sealed class ResidencyDto
-{
-    [JsonPropertyName("models")]
-    public List<ResidentModelDto> Models { get; set; } = [];
-}
-
-internal sealed class ResidentModelDto
-{
-    [JsonPropertyName("model")]
-    public string Model { get; set; } = string.Empty;
-
-    [JsonPropertyName("digest")]
-    public string? Digest { get; set; }
-
-    [JsonPropertyName("device_memory_bytes")]
-    public Dictionary<string, ulong> DeviceMemoryBytes { get; set; } = [];
-
-    [JsonPropertyName("active_requests")]
-    public int ActiveRequests { get; set; }
-
-    [JsonPropertyName("context_length")]
-    public int? ContextLength { get; set; }
-
-    [JsonPropertyName("keep_alive_seconds")]
-    public double KeepAliveSeconds { get; set; }
-
-    [JsonPropertyName("last_used")]
-    public DateTimeOffset LastUsed { get; set; }
-}
-
 // The relaxed encoder rather than the default. The default escapes every non-ASCII character as
 // \uXXXX, which roughly triples a Chinese or Japanese token stream and makes the frames unreadable
 // while debugging; it also writes \u0022 where every other implementation writes \". "Unsafe" here
@@ -346,7 +311,6 @@ internal sealed class ResidentModelDto
 [JsonSerializable(typeof(ChatCompletionDto))]
 [JsonSerializable(typeof(ModelListDto))]
 [JsonSerializable(typeof(ErrorEnvelopeDto))]
-[JsonSerializable(typeof(ResidencyDto))]
 internal sealed partial class OpenAiJsonContext : JsonSerializerContext;
 
 /// <summary>
@@ -382,9 +346,6 @@ internal static class OpenAiJson
 
     /// <summary>Metadata for an error envelope.</summary>
     public static JsonTypeInfo<ErrorEnvelopeDto> Failure { get; } = Info<ErrorEnvelopeDto>();
-
-    /// <summary>Metadata for the residency view.</summary>
-    public static JsonTypeInfo<ResidencyDto> Residency { get; } = Info<ResidencyDto>();
 
     /// <summary>Metadata for an incoming request.</summary>
     public static JsonTypeInfo<ChatCompletionRequestDto> Request { get; } = Info<ChatCompletionRequestDto>();

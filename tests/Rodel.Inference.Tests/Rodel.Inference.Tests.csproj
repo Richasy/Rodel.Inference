@@ -6,6 +6,10 @@
     <EnableMSTestRunner>true</EnableMSTestRunner>
     <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
 
+    <!-- The tray's Shell record carries fixed-size character buffers, so the recording double that
+         asserts what was sent to the notification area has to read them through a pointer. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+
     <!-- The test host itself is not AOT-published; opting out keeps the analyzer from flagging the
          test framework's reflection. The projects under test keep IsAotCompatible=true. -->
     <IsAotCompatible>false</IsAotCompatible>
@@ -16,6 +20,7 @@
     <ProjectReference Include="..\..\src\Rodel.Inference.Core\Rodel.Inference.Core.csproj" />
     <ProjectReference Include="..\..\src\Rodel.Inference.Runtime.LlamaCpp\Rodel.Inference.Runtime.LlamaCpp.csproj" />
     <ProjectReference Include="..\..\src\Rodel.Inference.Server\Rodel.Inference.Server.csproj" />
+    <ProjectReference Include="..\..\src\Rodel.Inference.Tray\Rodel.Inference.Tray.csproj" />
     <ProjectReference Include="..\..\src\Rodel.Inference\Rodel.Inference.csproj" />
   </ItemGroup>
 

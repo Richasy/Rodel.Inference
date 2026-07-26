@@ -154,6 +154,12 @@ memory.
 
 Models are left alone. Removing a service is not a statement about several gigabytes of weights.
 
+## Seeing it without a terminal
+
+[`rin-tray`](/docs/guide/tray) puts the service's state in the notification area: whether a daemon
+is answering, what it is holding, and a Start/Stop for the service itself. It observes the service
+rather than owning it, so leaving the tray never stops anything.
+
 ## Nothing installs itself
 
 `rin` never registers a service on its own, and neither does the

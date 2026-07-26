@@ -128,6 +128,8 @@ llama-b10107-bin-win-cpu-arm64.zip        11.5 MB
 - `src/Rodel.Inference` —— **面向 NuGet 消费者的门面包**：`InferenceEngine` 的 Embedded/Client 双模式，
   以及 `Microsoft.Extensions.AI` 的 `IChatClient` / `IEmbeddingGenerator` 适配。唯一允许引用具体后端的库。
 - `src/Rodel.Inference.Server` —— ASP.NET Core 控制平面 + CLI 合一可执行文件（NativeAOT）。
+- `src/Rodel.Inference.Tray` —— **第二个可执行文件** `rin-tray`：Windows 通知区域图标（NativeAOT，裸 Win32）。
+  只依赖 `Core`，只观察 daemon、不拥有它。
 - `website/` —— **面向用户的文档站**（fumadocs，中英双语）。与 `docs/` 分工明确：
   `docs/` 是给贡献者的工程记录（ADR / 源码树 / 调研），只用英文；`website/` 是给使用者的，双语。
 - 按**子特征**分文件夹，不按 `Models/Services/Helpers` 这类技术性分类。
@@ -200,6 +202,19 @@ llama-b10107-bin-win-cpu-arm64.zip        11.5 MB
   安装时的库上）；实测显存从 `/ps` 读回而非本地伪造（Jan #8517）；更正 ADR 0008 那条「attach 后拿不到
   plan/measured」的 deferred 注记——前两项是本地计算、第三项由 `/ps` 提供；可执行文件引用自家 NuGet 包，
   代价实测为 16.70 → 20.09 MB（+20%），换取不出现第二份读自家 SSE 的实现
+- [ADR 0011 — The tray watches the daemon, and never owns it](docs/decisions/0011-tray-ownership.md)：
+  托盘是**第二个可执行文件**（`rin.exe` 是 console 子系统，从 Explorer/启动项拉起会闪黑框；改成 WinExe 又会
+  毁掉 CLI），实测 5.54 MB，装机 20.09 → 25.63 MB；UI 技术**实测排除** WinForms（`NETSDK1175` 直接构建失败）、
+  WPF（`NETSDK1168`）、WinUI 3（没有通知区域 API）、Avalonia（约 15 MB，装机翻倍），落到裸 Win32 `LibraryImport`
+  + `[UnmanagedCallersOnly]` WndProc；**托盘只观察和控制，绝不拥有 daemon**——ollama 的托盘拿 `ollama serve` 当
+  子进程还会 `taskkill` 掉别人的（#3623/#2710 与 #14761 两个方向都被投诉），而 ADR 0008/0010 的整个立场是「一份
+  驻留副本多方共享」，由此「daemon 是不是托盘起的」这条轴**整个消失**，退出从条件变成不变量；决策抽成纯函数
+  `TrayStatePolicy`（5×3 全覆盖），图标只跟随 `DaemonPresence`（三值，因为「没人应答」和「有人应答但不是我们」
+  解法不同）；启停服务弹一次 UAC（`ShellExecuteExW("runas", sc.exe)`，不新增 CLI 面）；开机启动默认关且读
+  `StartupApproved` 让 Windows 有最终决定权（ollama #162 120 reactions、#8783→#14237、LM Studio #303）；图标 5 秒
+  轮询、`/ps` 只在开菜单时拉；Shell 命令序列抽成 `ITrayShell` seam 用 recording fake 钉死精确 `NIM_*` 序列
+  （借自 Sprout：回调窗口必须是顶层而非 `HWND_MESSAGE`，每次 `NIM_ADD` 后必须重选 `NIM_SETVERSION(4)`，稳定 GUID）；
+  **真机验证推翻了一条已写好的规则**——「端口被占就禁用 Start」在服务装在别的端口时会给出自信而错误的解释，已删除
 
 产品规划见 [`docs/roadmap.md`](docs/roadmap.md)（能力分层、体验主张、M1–M6 里程碑）。
 

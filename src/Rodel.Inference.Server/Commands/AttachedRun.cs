@@ -102,11 +102,11 @@ internal static class AttachedRun
                 .GetStreamAsync(new Uri(endpoint, "ps"), cancellationToken)
                 .ConfigureAwait(false);
 
-            ResidencyDto? residency;
+            DaemonResidency? residency;
             await using (stream.ConfigureAwait(false))
             {
                 residency = await System.Text.Json.JsonSerializer
-                    .DeserializeAsync(stream, OpenAiJson.Residency, cancellationToken)
+                    .DeserializeAsync(stream, DaemonJson.Residency, cancellationToken)
                     .ConfigureAwait(false);
             }
 

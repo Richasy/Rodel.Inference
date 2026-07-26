@@ -111,6 +111,21 @@ rin service uninstall
 `Start-Service RodelInference` 与 `Stop-Service RodelInference` 已经能做这件事，安装完成时也会把它们
 打印出来。服务状态由 `rin doctor` 报告。
 
+## `rin-tray`
+
+第二个可执行文件：通知区域图标。仅限 Windows。参见[托盘图标](/zh/docs/guide/tray)。
+
+```
+rin-tray
+rin-tray --status
+```
+
+`rin-tray` 显示图标并常驻；第二个实例看到第一个就会退出。它从不启动或停止自己的 daemon，所以离开它不会
+改变任何正在运行的东西。
+
+`--status` 打印托盘当前观察到的状态、以及它会显示的菜单，然后退出。它是 GUI 子系统程序，shell 不会等待
+它——需要捕获输出时请重定向。
+
 ## `rin ps`
 
 显示正在运行的常驻服务当前加载了什么。

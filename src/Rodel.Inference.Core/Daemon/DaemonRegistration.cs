@@ -58,6 +58,7 @@ internal sealed record DaemonRegistrationFile
 
 [JsonSourceGenerationOptions(WriteIndented = true)]
 [JsonSerializable(typeof(DaemonIdentity))]
+[JsonSerializable(typeof(DaemonResidency))]
 [JsonSerializable(typeof(DaemonRegistrationFile))]
 internal sealed partial class DaemonJsonContext : JsonSerializerContext;
 
@@ -84,6 +85,10 @@ public static class DaemonJson
     /// <summary>Metadata for the identity a daemon reports from its health endpoint.</summary>
     public static JsonTypeInfo<DaemonIdentity> Identity { get; } =
         (JsonTypeInfo<DaemonIdentity>)RelaxedOptions.GetTypeInfo(typeof(DaemonIdentity));
+
+    /// <summary>Metadata for what a daemon reports it is holding.</summary>
+    public static JsonTypeInfo<DaemonResidency> Residency { get; } =
+        (JsonTypeInfo<DaemonResidency>)RelaxedOptions.GetTypeInfo(typeof(DaemonResidency));
 
     private static JsonSerializerOptions BuildRelaxed()
     {

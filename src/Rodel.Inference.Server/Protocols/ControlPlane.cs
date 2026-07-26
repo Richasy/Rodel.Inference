@@ -216,10 +216,10 @@ internal static class ControlPlane
         // route source generator, and the failure reads as an unrelated CS9144.
         app.MapGet("/ps", async (HttpContext http, CancellationToken token) =>
         {
-            var residency = new ResidencyDto();
+            var residency = new DaemonResidency();
             foreach (var resident in scheduler.Residents)
             {
-                residency.Models.Add(new ResidentModelDto
+                residency.Models.Add(new ResidentModelReport
                 {
                     Model = resident.Model.Name,
                     Digest = resident.Model.Digest,
@@ -233,7 +233,7 @@ internal static class ControlPlane
                 });
             }
 
-            await WriteJsonAsync(http, residency, OpenAiJson.Residency).ConfigureAwait(false);
+            await WriteJsonAsync(http, residency, DaemonJson.Residency).ConfigureAwait(false);
         });
 
         app.MapPost("/v1/chat/completions", (HttpContext http, CancellationToken token) =>

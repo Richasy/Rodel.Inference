@@ -33,6 +33,14 @@ public static class DaemonEndpoint
     /// <summary>What the daemon calls itself when a client asks who is listening.</summary>
     public const string ServiceName = "rodel-inference";
 
+    /// <summary>The name the daemon is registered under with the Service Control Manager.</summary>
+    /// <remarks>
+    /// Here rather than in the executable that installs it, because a second executable — the tray —
+    /// has to name the same service to query it, and two constants that must agree eventually will
+    /// not.
+    /// </remarks>
+    public const string WindowsServiceName = "RodelInference";
+
     /// <summary>
     /// The port the daemon listens on and clients look for.
     /// </summary>

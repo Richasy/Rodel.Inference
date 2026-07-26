@@ -114,6 +114,23 @@ The service runs as `NT AUTHORITY\LocalService` and is pinned to the paths resol
 There is no `start` or `stop`: `Start-Service RodelInference` and `Stop-Service RodelInference`
 already do that, and installation prints them. Service state is reported by `rin doctor`.
 
+## `rin-tray`
+
+A second executable: the notification-area icon. Windows only. See
+[the tray icon](/docs/guide/tray).
+
+```
+rin-tray
+rin-tray --status
+```
+
+`rin-tray` shows the icon and stays resident; a second instance sees the first and exits. It never
+starts or stops a daemon of its own, so leaving it changes nothing that is running.
+
+`--status` prints what the tray currently observes and the menu it would show, then exits. It is a
+GUI-subsystem program, so a shell does not wait for it — redirect the output when you want to
+capture it.
+
 ## `rin ps`
 
 Show what the running daemon has loaded.
