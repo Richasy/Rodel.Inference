@@ -81,12 +81,18 @@ internal static class Program
             Description = "Where models are stored, overriding the environment and config file.",
         };
 
+        var local = new Option<bool>("--local")
+        {
+            Description = "Run in a private worker even when a service is available.",
+        };
+
         var command = new Command("run", "Prepare a model and talk to it.")
         {
             model,
             context,
             gpuLayers,
             prompt,
+            local,
             modelsDirectory,
         };
 
@@ -95,6 +101,7 @@ internal static class Program
             result.GetValue(context),
             result.GetValue(gpuLayers),
             result.GetValue(prompt),
+            result.GetValue(local),
             result.GetValue(modelsDirectory),
             cancellationToken));
 

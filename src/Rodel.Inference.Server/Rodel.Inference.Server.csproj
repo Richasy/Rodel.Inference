@@ -17,6 +17,7 @@
     <ProjectReference Include="..\Rodel.Inference.Abstractions\Rodel.Inference.Abstractions.csproj" />
     <ProjectReference Include="..\Rodel.Inference.Core\Rodel.Inference.Core.csproj" />
     <ProjectReference Include="..\Rodel.Inference.Runtime.LlamaCpp\Rodel.Inference.Runtime.LlamaCpp.csproj" />
+    <ProjectReference Include="..\Rodel.Inference\Rodel.Inference.csproj" />
   </ItemGroup>
 
   <ItemGroup>

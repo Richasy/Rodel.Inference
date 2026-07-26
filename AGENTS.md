@@ -192,6 +192,14 @@ llama-b10107-bin-win-cpu-arm64.zip        11.5 MB
   路径在安装时烧进服务命令行，复用最高优先级层而不新增机器级 config 层，漂移由 `doctor` 报出；
   发现文件移到 `%ProgramData%`（服务的 `%LOCALAPPDATA%` 在 ServiceProfiles 下，客户端根本读不到）；
   只有 `install`/`uninstall` 两个命令，卸载先停再删；`serve` 检查可读而非可写
+- [ADR 0010 — An interactive run borrows the service, unless it pinned something](docs/decisions/0010-run-attach.md)：
+  `rin run` 在「没钉选项 + 没给 `--local` + 服务通过握手 + 服务确实提供该模型」四条同时成立时 attach，
+  否则走私有 worker，且**每种结果都打印原因**；钉了 `--ctx`/`--gpu-layers` 一律私有，因为其余两种做法
+  分别是静默忽略（LM Studio #1463）和驱逐别人正在用的模型（ollama #8029/#8903），且**不做**「钉的值与
+  驻留值比较」这种只为消歧而存在的规则，也不弹交互式选择；可用性**去问服务**而非比较路径（服务钉死在
+  安装时的库上）；实测显存从 `/ps` 读回而非本地伪造（Jan #8517）；更正 ADR 0008 那条「attach 后拿不到
+  plan/measured」的 deferred 注记——前两项是本地计算、第三项由 `/ps` 提供；可执行文件引用自家 NuGet 包，
+  代价实测为 16.70 → 20.09 MB（+20%），换取不出现第二份读自家 SSE 的实现
 
 产品规划见 [`docs/roadmap.md`](docs/roadmap.md)（能力分层、体验主张、M1–M6 里程碑）。
 

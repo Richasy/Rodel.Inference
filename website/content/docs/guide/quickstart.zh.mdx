@@ -59,6 +59,59 @@ rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --prompt "Reply with exactly: PONG"
 
 完全不走网络。由于采用内容寻址存储，文件存在就意味着它已经通过校验，无需重复检查。
 
+## 当服务正在运行时
+
+如果你装了[服务](/zh/docs/guide/service)，或者只是让 `rin serve` 开着，那么 `rin run` 会直接用它，
+而不是另起一个自己的 worker：
+
+```
+  Worker
+    using the service at http://127.0.0.1:11923/, which keeps the model loaded for every application.
+    CUDA0 holds 4.8 GB in the service
+```
+
+这正是重点：显存里只有**一份**模型，被这个会话、其他终端、以及所有使用 [.NET 包](/zh/docs/guide/dotnet)
+的应用共享。而且你离开对话后它仍然驻留，下一个要用它的东西不必再等。
+
+Worker 段落上方的 plan 依然是你的 —— 它由模型文件和这台机器算出，两者都不需要拥有 worker。但显存占用
+是**从服务读回来的**，而不是在这里预测：一个描述「本进程并未执行的那次加载」的数字，就是在描述本进程并
+不处于的状态。首次消息之前还没有东西可报，它也会直说：
+
+```
+  Worker
+    using the service at http://127.0.0.1:11923/, which keeps the model loaded for every application.
+    not loaded yet; the service loads it on the first message
+```
+
+### 钉住任何加载选项，就会给你自己的 worker
+
+上下文长度和 GPU 层数是在模型**加载时**决定的，因此无法套用到服务已经持有的那份副本上。传了其中任何一个
+都会走私有 worker，并把原因说出来：
+
+```
+> rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --ctx 4096
+
+  Worker
+    running in a private worker: --ctx is decided when a model loads, and a running service holds
+    its own copy for every application on this machine.
+    ready in 1.2s
+    CUDA0 holds 798 MB
+    predicted 887 MB on device · 89 MB less than predicted
+```
+
+<Callout type="warn" title="为什么不干脆重载服务那份？">
+  因为那份不归你重载。别的终端、后台应用或网页客户端可能正在用它，为了满足一条命令就把它驱逐，正是一台
+  机器开始把模型在显存里反复换进换出的原因 —— ollama
+  [#8029](https://github.com/ollama/ollama/issues/8029) 就是两个客户端用不同上下文长度做这件事。而**静默
+  忽略**你的 flag 更糟：LM Studio [#1463](https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/1463)
+  就是保存好的上下文长度被悄悄丢掉。私有 worker 是唯一既诚实又无害的答案。
+</Callout>
+
+不想钉任何选项、但就是要一个私有 worker 时，用 `--local`。
+
+当服务并不提供你要的那个模型时，`rin run` 同样保持私有 —— 这会在服务安装时钉的是另一个存储位置时发生。
+它是**去问服务提供哪些模型**，而不是比较路径，所以这个答案不会过期。
+
 ## 查看这台机器能跑什么
 
 ```powershell

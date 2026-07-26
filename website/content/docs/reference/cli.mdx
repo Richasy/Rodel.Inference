@@ -8,7 +8,7 @@ description: Every command and option.
 Prepare a model and talk to it.
 
 ```powershell
-rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--models-dir <path>]
+rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local] [--models-dir <path>]
 ```
 
 | Option | Meaning |
@@ -17,10 +17,16 @@ rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--models-dir <
 | `--ctx` | Context length in tokens. Omit to let the backend decide. |
 | `--gpu-layers` | Layers to offload. Omit to auto-detect; `0` forces CPU. |
 | `--prompt`, `-p` | Run one prompt and exit instead of starting a session. |
+| `--local` | Use a private worker even when a service is available. |
 | `--models-dir` | Override the models directory for this command. |
 
 Omitting `--ctx` and `--gpu-layers` is usually right: `llama-server` decides after loading the
 model, so it is better informed than a guess made beforehand.
+
+When a service is running and serves this model, `rin run` uses it rather than loading a second copy
+into device memory. Pinning `--ctx` or `--gpu-layers` runs privately instead, because those are
+decided when a model loads and the service's copy belongs to every application on the machine. The
+command says which it did. See [the quickstart](/docs/guide/quickstart).
 
 Inside a session, `/exit` or `/quit` ends it. `Ctrl+C` cancels generation and reaps the worker.
 
