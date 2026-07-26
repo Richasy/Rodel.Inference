@@ -458,6 +458,48 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 
 
 
+## Backend payload integrity
+
+- **DO** verify a downloaded backend archive against the digest the **release API** published, not
+  against anything shipped beside the archive. Upstream publishes no `SHA256SUMS`, no signature, and
+  the Windows binaries are unsigned (measured: `Get-AuthenticodeSignature` on the installed
+  `llama-server.exe` reports `NotSigned`) — but GitHub's per-asset `digest` field is populated, and
+  it arrives from `api.github.com` while the archive arrives from the release CDN. A checksum file
+  uploaded to the same release would be same-channel and worth little; whoever could replace the
+  archive could replace the sums beside it.
+  (`src/Rodel.Inference.Runtime.LlamaCpp/PayloadVerification.cs`)
+- **DO** hash the archive **while writing it**, never by reading the file again afterwards. A CUDA
+  payload is well over a hundred megabytes, and a second full pass reports one hundred per cent and
+  then appears to hang — the shape of ollama
+  [#1736](https://github.com/ollama/ollama/issues/1736), 83 reactions on a download that "slows to a
+  crawl at 99%".
+- **DO** check the transferred byte count against the declared size **before** comparing digests, and
+  report the two as different findings. Their remedies are opposite: a short transfer is a dropped
+  connection and retrying fixes it, while a length-correct mismatch is content that was rewritten and
+  retrying over the same route will not. ollama's entire message for both is `digest mismatch, file
+  must be downloaded again` ([#941](https://github.com/ollama/ollama/issues/941), 46 reactions, still
+  open), which tells somebody behind a rewriting proxy to do the one thing that cannot help.
+- **DON'T** leave a rejected archive on disk. It becomes a cache of bad bytes, and the next run has
+  no way to know it was refused. Verify before extracting, so a refusal cannot touch a payload that
+  is already installed and working.
+- **DO** blame anti-virus, not corruption, when extraction succeeds and the server executable is
+  absent. The archive has already been verified at that point, so "corrupt" is known to be false;
+  the upstream binaries are unsigned and security products act on them constantly — llama.cpp
+  [#15874](https://github.com/ggml-org/llama.cpp/issues/15874) is Defender blocking the release zip
+  outright, and ollama [#2519](https://github.com/ollama/ollama/issues/2519),
+  [#2648](https://github.com/ollama/ollama/issues/2648) and
+  [#3745](https://github.com/ollama/ollama/issues/3745) are the same family against the worker.
+- **DO** record what a payload was verified against and report it. A check that leaves no trace
+  cannot be observed, and one that cannot be observed can stop happening silently — Foundry Local
+  [#906](https://github.com/microsoft/Foundry-Local/issues/906) is a cache with wrong bytes reporting
+  healthy at every step and failing only at load. Read the record back rather than re-hashing:
+  hashing on every `doctor` run costs hundreds of megabytes of reading to restate a decision already
+  made.
+- **DON'T** widen a digest rule for the network because a file name needed it. The model store
+  accepts `sha256-…` with a hyphen because a colon is not a legal Windows path character; that
+  concession belongs to file names, and a value arriving from a remote API gets exactly
+  `sha256:` plus 64 hex characters or is refused.
+
 ## Model store
 
 - **DON'T** rely on an environment variable alone to locate the store. A daemon runs as a different

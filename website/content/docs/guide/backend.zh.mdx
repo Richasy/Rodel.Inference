@@ -1,0 +1,98 @@
+---
+title: 后端及其校验
+description: llama.cpp 二进制从哪来、执行之前校验了什么、校验失败时会发生什么。
+---
+
+这个项目不编译 llama.cpp。它从上游 release 下载匹配你硬件的官方预编译归档，解压，然后把其中的
+`llama-server` 作为独立进程运行。
+
+最后那一步正是校验在这里比任何地方都重要的原因：被下载的这个文件**会被执行**，而且可能是被一个 Windows
+服务执行。所以每一个下载下来的归档，在解压之前都会先对着上游公布的 digest 校验一遍。
+
+## 校验什么，对着什么校验
+
+上游不发布 `SHA256SUMS` 文件，不发布签名，Windows 二进制也没有 Authenticode 签名。真正可用的，是 GitHub
+为每一个 release asset 计算、并由 release API 提供的 SHA-256。
+
+这个区别就是全部要点：
+
+- **归档**来自 release CDN
+- **digest** 来自 `api.github.com`，走的是另一条连接
+
+一个和归档放在一起上传的 checksum 文件价值要小得多——因为能替换归档的人，同样能替换旁边那个 checksum。
+校验**索引**声明的哈希，正是 NuGet、pip、npm 所依赖的同一套模型。
+
+<Callout title="没有 digest 就不安装">
+  某个 release 若不为其 asset 公布 digest，则会被拒绝安装，而不是不加校验地装上。这条规则模型仓库早已在
+  用——一个即将被执行、却未经校验的下载，比一次干脆的失败更糟。
+</Callout>
+
+## 看清你在跑什么
+
+```powershell
+rin doctor
+```
+
+```
+  Backend
+    accelerators Cuda, Vulkan
+    candidates   win-cuda-13.3-x64, win-vulkan-x64, win-cpu-x64
+    llama.cpp b10107
+    installed at C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama\b10107-win-cuda-13.3-x64
+    verified  sha256:ee48a48839f07b8ac3b5929783bf0320dc370e7ff6cfa567473c8ca11c9b2336
+```
+
+这个 digest 是从安装时写下的一小份记录里**读回来**的，而不是重新计算的——重新哈希一个 CUDA payload 要读上
+一百多兆，只为把一个早就做完的判断再说一遍。
+
+在校验功能存在之前安装的 payload 会显示 `verified unknown`。这刻意**不等于**「未校验」：它的含义是「这个答案
+没有被记录」，重新安装一次后端就会有了。
+
+## 校验失败时
+
+以下两种失败，在朴素的哈希比较眼里长得一模一样，而补救方式恰好相反，所以它们被分开报告。
+
+**连接断了：**
+
+```
+  x Refusing to install 'llama-b10107-bin-win-cuda-13.3-x64.zip': the transfer ended after
+    41288192 of 144420647 bytes. The connection dropped; running the same command again starts a
+    fresh download and usually succeeds.
+```
+
+**字节完整抵达但被改过：**
+
+```
+  x Refusing to install 'llama-b10107-bin-win-cpu-x64.zip': expected sha256:aaaa… but the 42 bytes
+    received hash to sha256:83c1…. The bytes arrived complete and altered, so retrying over the same
+    route is unlikely to help. Anti-virus software rewriting or quarantining the archive, or a proxy
+    that inspects downloads, is the usual cause.
+```
+
+重试对第一种是正解，对第二种则是白费时间——所以这条消息不会在两种情况下都叫你重试。
+
+被拒绝的下载不留任何东西。归档和它的暂存目录都会被删除；而且因为校验发生在**解压之前**，一次失败的下载
+永远不可能影响到一个已经装好、正在正常工作的后端。
+
+## 杀毒软件
+
+上游二进制没有签名，Windows 上的安全软件会经常对它们动手——Defender
+[直接拦截过 release 归档](https://github.com/ggml-org/llama.cpp/issues/15874)，worker 可执行文件也遭遇过同样的事
+（[1](https://github.com/ollama/ollama/issues/2519)、
+[2](https://github.com/ollama/ollama/issues/2648)、
+[3](https://github.com/ollama/ollama/issues/3745)）。
+
+如果解压成功、可执行文件却不见了，你会被告知的正是这件事：
+
+```
+  x Payload 'llama-b10107-bin-win-cpu-x64.zip' verified and extracted, but contains no
+    llama-server.exe. Anti-virus software quarantining the extracted binary is the usual cause;
+    check its quarantine before re-downloading.
+```
+
+走到这一步时归档已经通过了校验，所以说「损坏」是一个已知为假的说法。先去看隔离区。
+
+## 存在哪里
+
+在 runtimes 目录下，每个 build 与变体一个目录，因此多个可以共存，机器也能从加速构建回落到 CPU 而不必重新
+下载。如何移动它见[存储位置](/zh/docs/guide/storage)。

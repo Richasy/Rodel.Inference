@@ -114,9 +114,22 @@ internal static class DoctorCommand
             var installed = context.Payloads.FindBest(candidates, build);
 
             Console.WriteLine($"    llama.cpp {build}");
-            Console.WriteLine(installed is null
-                ? "    not installed yet; it is fetched on first run"
-                : $"    installed at {installed.Directory}");
+            if (installed is null)
+            {
+                Console.WriteLine("    not installed yet; it is fetched on first run");
+            }
+            else
+            {
+                Console.WriteLine($"    installed at {installed.Directory}");
+
+                // What it was checked against, read back rather than recomputed: hashing a CUDA
+                // payload on every doctor run would cost several hundred megabytes of reading to
+                // tell the user something that was already decided at install time.
+                var record = Runtime.LlamaCpp.LlamaCppPayloadStore.ReadRecord(installed.Directory);
+                Console.WriteLine(record?.Digest is { Length: > 0 } digest
+                    ? $"    verified  {digest}"
+                    : "    verified  unknown; installed before payloads were verified");
+            }
         }
         catch (HttpRequestException)
         {
