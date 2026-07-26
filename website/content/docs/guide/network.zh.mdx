@@ -1,0 +1,112 @@
+---
+title: 代理、镜像与受限网络
+description: 通过镜像访问 Hugging Face、公司代理下已经能用的部分，以及如何看清当前生效的是哪个。
+---
+
+有两个不同的问题常被混为一谈。**代理**把你的连接转发给某个主机；**镜像**则是换掉那个主机。如果 Hugging Face
+在你这里根本不通，代理是一种解法、镜像是另一种，而这里只有其中一个需要配置。
+
+## 代理不需要任何配置
+
+.NET 已经做好了，而这个项目没有做任何妨碍它的事——它创建的每一个 HTTP 客户端都是裸的，所以下面这些无需我们的
+任何设置就已生效：
+
+| 你设置了 | 会发生什么 |
+|---|---|
+| 什么都没设 | 使用 Windows 系统代理，包括「自动检测设置」和 PAC 脚本 |
+| `HTTPS_PROXY` 或 `https_proxy` | 使用该代理。两种拼写都认 |
+| `NO_PROXY` | 这些主机绕过代理 |
+| 什么都没设，目标是 `127.0.0.1` | loopback 自动绕过 |
+
+最后一行很重要：daemon 和它的 worker 之间走 loopback，那里绝不会被插入代理。
+
+<Callout title="这里刻意没有代理设置项">
+  加一个就意味着同一个问题有两个答案——我们的和框架的——而设置了标准变量的用户还得自己发现它被忽略了。
+  真正缺的不是设置，而是**看清当前哪个代理在生效**的手段，这一点现在由 `rin doctor` 报告。
+</Callout>
+
+## 镜像是一个设置，因为它换掉了主机
+
+```powershell
+# 仅本次会话
+$env:HF_ENDPOINT = "https://hf-mirror.com"
+
+# 持久化，并且以别的账户运行的服务也能看到
+rin config set --hf-endpoint https://hf-mirror.com
+
+# 改回官方 hub
+rin config set --hf-endpoint ""
+```
+
+`HF_ENDPOINT` 不是这个项目自创的名字——它就是 `huggingface_hub` 读取的那个变量。如果你以前按镜像教程配置过，
+它已经设好了，在这里也直接生效。
+
+元数据查询和文件下载**都**走它，所以镜像重定向的是整个传输过程，而不只是搜索。
+
+ModelScope 没有对应设置。它本来就是 hub 不通时人们**转而去用**的那个 registry，给它做镜像设置等于加一个
+没人会去拧的旋钮。
+
+## 看清当前生效的是什么
+
+```powershell
+rin config
+```
+
+```
+  Registry
+    huggingface  https://hf-mirror.com/ (HF_ENDPOINT)
+    modelscope   https://modelscope.cn/ (default)
+```
+
+括号里就是「谁决定的」。在这类工具中，**没人分得清哪个设置生效了**是被报告最多的配置类失败，所以来源会跟着
+值一起被打印出来。
+
+```powershell
+rin doctor
+```
+
+```
+  Registries
+    huggingface  https://hf-mirror.com/ (HF_ENDPOINT)
+    proxy        direct (Windows settings)
+    HuggingFace     229 ms
+    ModelScope      392 ms
+```
+
+延迟是**对着当前实际生效的端点**测的，所以一个比官方还慢的镜像——或者一个根本不存在的镜像——会在这里暴露，
+而不是在之后变成一次莫名其妙失败的下载：
+
+```
+  Registries
+    huggingface  https://this-mirror-does-not-exist.invalid/ (HF_ENDPOINT)
+    proxy        direct (Windows settings)
+    HuggingFace  unreachable
+    ModelScope      237 ms
+```
+
+## 优先级
+
+| 顺序 | 来源 |
+|---|---|
+| 1 | `HF_ENDPOINT` |
+| 2 | `config.json` |
+| 3 | 官方 hub |
+
+配置文件存在的理由和存储路径那边一样：Windows 服务以别的账户运行，永远看不到你在自己 shell 里导出的变量。
+如果你装了服务并希望它走镜像，请用 `rin config set`，而不是环境变量。
+
+不是 `http` / `https` 端点的值会在**设置时**就被拒绝，而不是被悄悄替换成默认值：
+
+```
+  x 'ftp://nope' is not an http or https endpoint.
+    expected something like https://hf-mirror.com
+```
+
+## 自定义证书颁发机构
+
+做 TLS 检查的公司代理会用自己的 CA 重新签名流量。如果那个 CA 已装进 Windows 证书存储——受管理的机器都会这么
+做——.NET 无需这里的任何配置就会信任它。
+
+这里刻意**没有**跳过证书校验的选项。下载本身有摘要校验兜底（[模型](/zh/docs/guide/storage)、
+[后端](/zh/docs/guide/backend)），所以传输层并不是你与一个坏文件之间唯一的防线；而一个 "insecure" 开关一旦加上，
+往往就再也关不掉了。

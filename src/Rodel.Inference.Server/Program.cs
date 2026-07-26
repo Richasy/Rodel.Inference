@@ -160,17 +160,24 @@ internal static class Program
             Description = "Place both under one root. Expanded to two paths when saved.",
         };
 
+        var huggingFace = new Option<string?>("--hf-endpoint")
+        {
+            Description = "Reach Hugging Face through a mirror. Pass an empty value to clear it.",
+        };
+
         var set = new Command("set", "Persist a storage location to the config file.")
         {
             models,
             runtimes,
             home,
+            huggingFace,
         };
 
         set.SetAction((result, _) => ConfigCommand.SetAsync(
             result.GetValue(models),
             result.GetValue(runtimes),
             result.GetValue(home),
+            result.GetValue(huggingFace),
             cancellationToken));
 
         command.Subcommands.Add(set);
