@@ -191,6 +191,69 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   endpoint is somebody else's GPU and every stored model; a startup warning scrolls past and is
   never seen again. (`src/Rodel.Inference.Server/Commands/ServeCommand.cs`)
 
+## The Anthropic Messages surface
+
+- **DO** allocate a content block's `index` from a counter incremented when the block is actually
+  opened, never from a calculation over which kinds of block the response turned out to contain. The
+  SDKs use it as a **direct subscript** into the message they are accumulating
+  (`anthropic/lib/streaming/_messages.py:465`), so a gap raises `IndexError` inside the client. A
+  server that reserved index 1 for a text block it then decided not to emit — going straight from
+  thinking to a tool call — is jundot/omlx
+  [#1353](https://github.com/jundot/omlx/issues/1353), with the same crash reported against the SDK
+  in anthropics/anthropic-sdk-python
+  [#1192](https://github.com/anthropics/anthropic-sdk-python/issues/1192). llama.cpp derives the
+  index (`(has_thinking?1:0) + (has_text?1:0) + tool_call_index`, `server-task.cpp:908`) and the
+  inputs differ between its streaming and final paths — `text_started` in one, `has_text` in the
+  other. (`src/Rodel.Inference.Server/Protocols/AnthropicMessagesTranslator.cs`)
+- **DON'T** build the non-streaming `content` array with a different algorithm from the streamed
+  blocks. The specification defines a streamed block's `index` as "its index in the final Message
+  `content` array", so the two shapes are one fact and computing them twice is how they come to
+  disagree. Drive both from one sequencer and assert they match.
+- **DO** put `"input": {}` on a `tool_use` block's `content_block_start`. The specification's
+  `ToolUseBlock` requires the key and the SDKs merge `input_json_delta` fragments into it; llama.cpp
+  omits it entirely (`server-task.cpp:918`).
+- **DO** report `stop_reason: "tool_use"` whenever the turn produced a tool block, whatever stopped
+  generation. Clients dispatch their agent loop on that exact string, and a proxy returning
+  `end_turn` for a turn holding a `tool_use` block made SDK consumers drop the call silently —
+  maximhq/bifrost [#4065](https://github.com/maximhq/bifrost/issues/4065).
+- **DON'T** map an unrecognised finish reason onto `stop_sequence`. ollama's `mapStopReason` uses it
+  as the `default` branch (`anthropic/anthropic.go:709`), so a **closed connection**
+  (`DoneReasonConnectionClosed`) is reported to the client as a stop sequence having fired — while
+  the accompanying `stop_sequence` field is never assigned and carries `omitempty`, so the string is
+  absent rather than null. Its own documentation lists only three values the code can emit four of.
+- **DON'T** claim `stop_reason: "stop_sequence"` at all unless the backend can actually say one
+  fired. llama-server's OpenAI chat surface reports `"stop"` for an end-of-sequence token and for a
+  matched stop string alike (`server-task.cpp:493`), and its `stop` parameter is documented as
+  "generation stops when one is produced, and the string is **not included in the output**"
+  (`server-schema.cpp:483`) — so neither which sequence fired nor whether one fired reaches the
+  control plane. The only channel that carries it is `"verbose": true`, which attaches the entire
+  detokenized prompt to the response (`server-context.cpp:2096`). llama.cpp fills the
+  `stop_sequence` field and never emits the reason; ollama emits the reason and never fills the
+  field. Emit the field as an explicit `null` and do not guess.
+- **DO** accept `x-api-key` as well as a bearer token. The Anthropic SDKs authenticate with that
+  header and never send `Authorization`, so a daemon reading only the bearer token answers every
+  request from an official client with 401 while the key is correct.
+  (`src/Rodel.Inference.Server/Protocols/ControlPlane.cs`)
+- **DON'T** return the OpenAI error envelope to an Anthropic client. The shapes are nearly identical
+  and the difference is the outer `{"type":"error", ...}` wrapper the SDKs branch on; a proxy that
+  got this wrong delivered `"type":"None"` to Claude Code — BerriAI/litellm
+  [#16679](https://github.com/BerriAI/litellm/issues/16679). Anthropic also has no 502 and no 503:
+  "temporarily cannot serve this" is **529 `overloaded_error`**, which the SDKs retry with backoff.
+- **DO** end every successful stream with `message_stop`, and **DON'T** send one after an `error`
+  event. The SDKs settle their accumulated message on `message_stop` and wait indefinitely without
+  it, and the specification makes the error event itself terminal. This is the opposite of the
+  OpenAI surface, where the error frame is followed by `data: [DONE]` — which is the point of
+  rendering each protocol rather than proxying one.
+- **DO** write already-serialized JSON through a hand-written `JsonConverter` calling
+  `Utf8JsonWriter.WriteRawValue`. A tool call's arguments arrive as a string and have to leave as an
+  object; `JsonSerializer.SerializeToElement` is reflection-based and the AOT gate rejects it, and a
+  `JsonElement?` property is the source-generator's `SYSLIB1030`.
+  (`src/Rodel.Inference.Server/Protocols/AnthropicDtos.cs`)
+- **DO** run the real SDK against the daemon before believing the surface works. `pip install
+  anthropic`, then `stream.get_final_message()` — that call is the accumulator that raises on a bad
+  block index, and a tool call arriving as a parsed `dict` is proof the fragments were framed
+  correctly. Neither is observable from a unit test of one's own renderer.
+
 ## Service discovery & the client package
 
 - **DON'T** reuse a bind address as a connect address. `0.0.0.0` and `::` are valid to listen on and

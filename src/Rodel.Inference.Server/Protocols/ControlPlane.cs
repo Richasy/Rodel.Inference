@@ -70,10 +70,25 @@ internal static class ControlPlane
     /// </remarks>
     private static IReadOnlyList<string>? Accelerators { get; set; }
 
+    /// <summary>
+    /// The wire protocols this build serves, in the order they were added.
+    /// </summary>
+    /// <remarks>
+    /// Named for the specification each one implements rather than for the route that carries it,
+    /// because a client asking this question is asking which client library will work.
+    /// </remarks>
+    private static readonly string[] ProtocolSurfaces =
+    [
+        "openai-chat-completions",
+        "openai-embeddings",
+        "anthropic-messages",
+    ];
+
     private static DaemonIdentity Identity => new()
     {
         Version = Version,
         Accelerators = Accelerators,
+        Protocols = ProtocolSurfaces,
     };
 
     /// <summary>
@@ -115,11 +130,7 @@ internal static class ControlPlane
             {
                 if (!IsAuthorized(http, key))
                 {
-                    await WriteErrorAsync(
-                        http,
-                        InferenceErrorKind.Unauthorized,
-                        "A valid bearer token is required.").ConfigureAwait(false);
-
+                    await WriteUnauthorizedAsync(http).ConfigureAwait(false);
                     return;
                 }
 
@@ -238,6 +249,9 @@ internal static class ControlPlane
 
         app.MapPost("/v1/chat/completions", (HttpContext http, CancellationToken token) =>
             ChatAsync(http, scheduler, context, token));
+
+        app.MapPost("/v1/messages", (HttpContext http, CancellationToken token) =>
+            MessagesAsync(http, scheduler, context, token));
 
         app.MapPost("/v1/embeddings", (HttpContext http, CancellationToken token) =>
             EmbedAsync(http, scheduler, context, token));
@@ -406,8 +420,17 @@ internal static class ControlPlane
 
             if (body.Stream)
             {
-                await StreamAsync(http, lease, request, body, responseId, modelName, created, cancellationToken)
-                    .ConfigureAwait(false);
+                await StreamAsync(
+                    http,
+                    OpenAiChatTranslator.ToStream(
+                        lease.Worker.InferAsync(request, cancellationToken),
+                        responseId,
+                        modelName,
+                        created,
+                        body.StreamOptions?.IncludeUsage ?? false,
+                        cancellationToken),
+                    cancellationToken).ConfigureAwait(false);
+
                 return;
             }
 
@@ -433,14 +456,21 @@ internal static class ControlPlane
         }
     }
 
+    /// <summary>
+    /// Writes an SSE response, one frame at a time.
+    /// </summary>
+    /// <param name="http">The response to write to.</param>
+    /// <param name="frames">Already-terminated frames, produced by a protocol translator.</param>
+    /// <param name="cancellationToken">Stops writing when the client goes away.</param>
+    /// <returns>A task that completes when the stream ends.</returns>
+    /// <remarks>
+    /// Takes a frame sequence rather than a request, so every protocol surface streams through one
+    /// implementation. The parts that are easy to get wrong — flushing per frame, and the buffering
+    /// header — are then got wrong or right once rather than once per protocol.
+    /// </remarks>
     private static async Task StreamAsync(
         HttpContext http,
-        ModelLease lease,
-        InferenceRequest request,
-        ChatCompletionRequestDto body,
-        string responseId,
-        string modelName,
-        long created,
+        IAsyncEnumerable<string> frames,
         CancellationToken cancellationToken)
     {
         http.Response.ContentType = "text/event-stream";
@@ -453,12 +483,7 @@ internal static class ControlPlane
         var writer = new StreamWriter(http.Response.Body, new UTF8Encoding(false));
         await using (writer.ConfigureAwait(false))
         {
-            var events = lease.Worker.InferAsync(request, cancellationToken);
-            var includeUsage = body.StreamOptions?.IncludeUsage ?? false;
-
-            await foreach (var frame in OpenAiChatTranslator
-                .ToStream(events, responseId, modelName, created, includeUsage, cancellationToken)
-                .ConfigureAwait(false))
+            await foreach (var frame in frames.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
                 await writer.WriteAsync(frame).ConfigureAwait(false);
 
@@ -468,13 +493,180 @@ internal static class ControlPlane
         }
     }
 
+    /// <summary>
+    /// Serves the Anthropic Messages surface.
+    /// </summary>
+    /// <remarks>
+    /// Deliberately a sibling of <see cref="ChatAsync"/> rather than a conversion into it.
+    /// llama.cpp rewrites an Anthropic request into an OpenAI one and renders the result back,
+    /// which makes every Anthropic behaviour a function of what survives a round trip through a
+    /// second wire format. Both surfaces here read into the canonical request and render from the
+    /// canonical stream, so neither is defined in terms of the other.
+    /// </remarks>
+    private static async Task MessagesAsync(
+        HttpContext http,
+        ModelScheduler scheduler,
+        CommandContext context,
+        CancellationToken cancellationToken)
+    {
+        AnthropicMessagesRequestDto? body;
+        try
+        {
+            body = await JsonSerializer
+                .DeserializeAsync(http.Request.Body, AnthropicJson.Request, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (JsonException failure)
+        {
+            await WriteMessagesErrorAsync(http, InferenceErrorKind.InvalidRequest, failure.Message)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (body is null)
+        {
+            await WriteMessagesErrorAsync(http, InferenceErrorKind.InvalidRequest, "A request body is required.")
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (body.Model is not { Length: > 0 } modelName)
+        {
+            await WriteMessagesErrorAsync(http, InferenceErrorKind.InvalidRequest, "'model' is required.")
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var (request, rejection) = AnthropicMessagesTranslator.ToInferenceRequest(body);
+        if (rejection is not null || request is null)
+        {
+            await WriteMessagesErrorAsync(http, InferenceErrorKind.InvalidRequest, rejection ?? "Invalid request.")
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var located = await ModelLocator.LocateAsync(context.Store, modelName, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (located is not { } model)
+        {
+            await WriteMessagesErrorAsync(
+                http,
+                InferenceErrorKind.ModelNotFound,
+                $"'{modelName}' is not in the store. Pull it first with: rin pull {modelName}")
+                .ConfigureAwait(false);
+            return;
+        }
+
+        ModelLease lease;
+        try
+        {
+            lease = await scheduler
+                .AcquireAsync(model.Id, model.Path, new ModelLoadOptions(), cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (ModelLoadException failure)
+        {
+            await WriteMessagesErrorAsync(http, failure.Error.Kind, failure.Error.Message).ConfigureAwait(false);
+            return;
+        }
+
+        using (lease)
+        {
+            var responseId = "msg_" + Guid.NewGuid().ToString("N");
+
+            if (body.Stream)
+            {
+                await StreamAsync(
+                    http,
+                    AnthropicMessagesTranslator.ToStream(
+                        lease.Worker.InferAsync(request, cancellationToken),
+                        responseId,
+                        modelName,
+                        cancellationToken),
+                    cancellationToken).ConfigureAwait(false);
+
+                return;
+            }
+
+            var events = new List<InferenceEvent>();
+            await foreach (var evt in lease.Worker.InferAsync(request, cancellationToken).ConfigureAwait(false))
+            {
+                events.Add(evt);
+            }
+
+            var (message, failure) = AnthropicMessagesTranslator.ToMessage(events, responseId, modelName);
+            if (failure is not null || message is null)
+            {
+                await WriteMessagesErrorAsync(
+                    http,
+                    failure ?? new InferenceError(
+                        InferenceErrorKind.Internal,
+                        "The worker produced no response.")).ConfigureAwait(false);
+                return;
+            }
+
+            await WriteJsonAsync(http, message, AnthropicJson.Message).ConfigureAwait(false);
+        }
+    }
+
     private static bool IsAuthorized(HttpContext http, string key)
     {
+        // Two spellings of one secret. The Anthropic SDKs authenticate with x-api-key and never
+        // send an Authorization header, so a daemon that only reads the bearer token would answer
+        // every request from an official client with 401 while the key was correct.
+        if (http.Request.Headers.TryGetValue("x-api-key", out var apiKey)
+            && CryptographicEquals(apiKey.ToString(), key))
+        {
+            return true;
+        }
+
         var header = http.Request.Headers.Authorization.ToString();
         const string Prefix = "Bearer ";
 
         return header.StartsWith(Prefix, StringComparison.Ordinal)
             && CryptographicEquals(header[Prefix.Length..], key);
+    }
+
+    /// <summary>
+    /// Refuses an unauthenticated request in the shape the route it addressed would have used.
+    /// </summary>
+    /// <remarks>
+    /// The envelopes differ, and a rejection is exactly the response a client is least able to
+    /// recover from misparsing: an Anthropic SDK handed the OpenAI shape finds no <c>error.type</c>
+    /// where it looks for one.
+    /// </remarks>
+    private static async Task WriteUnauthorizedAsync(HttpContext http)
+    {
+        const string Message = "A valid API key is required, as 'x-api-key' or a bearer token.";
+
+        if (IsMessagesRoute(http))
+        {
+            await WriteMessagesErrorAsync(http, InferenceErrorKind.Unauthorized, Message).ConfigureAwait(false);
+            return;
+        }
+
+        await WriteErrorAsync(http, InferenceErrorKind.Unauthorized, Message).ConfigureAwait(false);
+    }
+
+    private static bool IsMessagesRoute(HttpContext http)
+        => http.Request.Path.StartsWithSegments("/v1/messages", StringComparison.Ordinal);
+
+    private static async Task WriteMessagesErrorAsync(
+        HttpContext http,
+        InferenceErrorKind kind,
+        string message)
+        => await WriteMessagesErrorAsync(http, new InferenceError(kind, message)).ConfigureAwait(false);
+
+    private static async Task WriteMessagesErrorAsync(HttpContext http, InferenceError error)
+    {
+        http.Response.StatusCode = AnthropicError.StatusOf(error.Kind);
+        http.Response.ContentType = "application/json";
+
+        await JsonSerializer.SerializeAsync(
+            http.Response.Body,
+            AnthropicError.Envelope(error),
+            AnthropicJson.Failure).ConfigureAwait(false);
     }
 
     private static bool CryptographicEquals(string left, string right)

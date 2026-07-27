@@ -43,6 +43,18 @@ public sealed record DaemonIdentity
     [JsonPropertyName("accelerators")]
     public IReadOnlyList<string>? Accelerators { get; init; }
 
+    /// <summary>
+    /// The wire protocols this daemon serves, or null for a build that predates the field.
+    /// </summary>
+    /// <remarks>
+    /// The version alone does not answer the question a client actually has, which is whether this
+    /// daemon can serve the protocol the client speaks. Once the daemon offers more than one
+    /// surface, the alternative is probing a route and reading a 404 as a capability answer — which
+    /// it is not, since a 404 is also what a misconfigured reverse proxy returns.
+    /// </remarks>
+    [JsonPropertyName("protocols")]
+    public IReadOnlyList<string>? Protocols { get; init; }
+
     /// <summary>Whether this identity is the service a client was looking for.</summary>
     [JsonIgnore]
     public bool IsRodelInference =>

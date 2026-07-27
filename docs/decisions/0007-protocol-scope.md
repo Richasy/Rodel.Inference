@@ -76,6 +76,13 @@ distinct stop reason and names which sequence matched, while `InferenceFinishRea
 adapter will need, and ADR 0001 D5 already says a protocol feature with no canonical representation
 must be added to the canonical model first.
 
+> **Update (ADR 0017 D2).** It turned out not to be. When the adapter was built, the backend was
+> measured to report one finish reason for an end-of-sequence token and for a matched stop string
+> alike, and to remove the matched string from the output — so the addition would have been an enum
+> member and a field nothing could ever populate. The canonical model is unchanged and the surface
+> reports `stop_sequence` as an explicit null instead. Left here as written, because it records what
+> was known before the measurement.
+
 **Trade-offs.** None today. The note above is the whole point of writing this down before the
 adapter is built rather than during it.
 
