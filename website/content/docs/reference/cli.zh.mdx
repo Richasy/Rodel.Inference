@@ -29,6 +29,61 @@ rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local] [--mo
 
 会话中输入 `/exit` 或 `/quit` 结束。`Ctrl+C` 取消生成并回收 worker。
 
+## `rin pull`
+
+把模型下载到本地仓库，但不运行它。
+
+```powershell
+rin pull <model> [--models-dir <path>]
+```
+
+```
+> rin pull hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+
+  Model
+    ggml-org/Qwen3-0.6B-GGUF @ b5f37287 · Qwen3-0.6B-Q4_0.gguf
+    409 MB · apache-2.0 · base Qwen/Qwen3-0.6B
+    Qwen3-0.6B-Q4_0.gguf [====================] 100%  409 MB
+    sha256 verified
+  Stored
+    hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+    409 MB · 1 file(s) · ...\blobs\sha256-da2572f16c06133561ce56accaa822216f2391ef4d37fba427801cd6736417d4
+
+  Run it with: rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+```
+
+溯源那一行 —— 仓库、不可变 revision、体积、许可证、base model —— 在**任何字节传输之前**就打印出来，
+这样你能先看清自己将要取的是什么。
+
+拉取一个已经在仓库里的模型不会传输任何数据，并且会明说，所以把它放进每次启动都会跑的脚本里是安全的。
+
+**中断是安全的。** `Ctrl+C` 会保留已经传输的部分，再跑一次同样的命令即可续传。
+
+<Callout type="info" title="先检查空间">
+  在第一个字节传输之前，还需要下载的字节数会与仓库所在卷的可用空间做比较：
+
+```
+  x Needs 227.3 GB free on C:\ and there is 21.5 GB. Free some space, or move the store with:
+    rin config set --models-dir <path>
+```
+
+  只统计**缺失**的部分，所以已经下了一半的模型不会被重复计算。
+</Callout>
+
+### 分片模型
+
+大模型会被拆成多个分片发布（`…-00001-of-00005.gguf`）。它们全都是必需的，也会被全部下载：
+
+```
+  Model
+    unsloth/DeepSeek-R1-GGUF @ 4dab99fd · DeepSeek-R1-Q2_K/DeepSeek-R1-Q2_K-00001-of-00005.gguf
+    227.3 GB · mit · base deepseek-ai/DeepSeek-R1
+    split model · 5 shards, all required
+```
+
+缺少任何一个分片的模型会被报告为「未存储」而不是「已存储」，因为它根本加载不了。
+详见[模型引用](/zh/docs/guide/model-references#分片模型)。
+
 ## `rin fit`
 
 在不加载的前提下预测加载一个已存储模型的开销；装不下时列出哪些方案可行。

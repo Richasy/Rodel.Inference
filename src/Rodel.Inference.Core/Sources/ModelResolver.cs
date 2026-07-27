@@ -148,10 +148,50 @@ public sealed class ModelResolver
             }
 
             var projector = artifact.Files.FirstOrDefault(f => f.IsProjector);
-            return new ModelResolution(source, artifact, file, projector);
+            return new ModelResolution(source, artifact, file, SelectShards(artifact, file), projector);
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Collects every shard of a split model, in order.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A split model is only loadable when all of its shards are present: the first one's header
+    /// declares <c>split.count</c> and the loader rebuilds the rest of the names from it
+    /// (<c>src/llama-model-loader.cpp:82</c>). Fetching the first alone produces a model that
+    /// downloads cleanly, verifies cleanly and then fails at load time — which is the shape of
+    /// ollama <see href="https://github.com/ollama/ollama/issues/5245">#5245</see>, its most
+    /// requested import gap at 206 reactions.
+    /// </para>
+    /// <para>
+    /// The count comes from the file names rather than from the header, so it needs no download.
+    /// A mismatch between the names and the header is caught by the loader itself, which compares
+    /// them and refuses.
+    /// </para>
+    /// </remarks>
+    /// <param name="artifact">The repository.</param>
+    /// <param name="primary">The file chosen for the requested quantization.</param>
+    /// <returns>Every shard in index order, or just <paramref name="primary"/> when not split.</returns>
+    public static IReadOnlyList<ModelFile> SelectShards(ModelArtifact artifact, ModelFile primary)
+    {
+        ArgumentNullException.ThrowIfNull(artifact);
+        ArgumentNullException.ThrowIfNull(primary);
+
+        if (GgufFileName.ReadShard(primary.Path) is not { } shard)
+        {
+            return [primary];
+        }
+
+        return [.. artifact.ModelFiles
+            .Select(file => (File: file, Shard: GgufFileName.ReadShard(file.Path)))
+            .Where(entry => entry.Shard is { } other
+                && string.Equals(other.Group, shard.Group, StringComparison.OrdinalIgnoreCase)
+                && other.Count == shard.Count)
+            .OrderBy(entry => entry.Shard!.Value.Index)
+            .Select(entry => entry.File)];
     }
 
     /// <summary>
@@ -234,10 +274,21 @@ public sealed class ModelResolver
 /// <summary>What a model reference resolved to.</summary>
 /// <param name="Source">The registry it was found in.</param>
 /// <param name="Artifact">The repository.</param>
-/// <param name="File">The weights file to fetch.</param>
+/// <param name="File">The weights file to fetch, or the first shard of a split model.</param>
+/// <param name="Shards">
+/// Every shard of the model, in order. One entry for a single-file model.
+/// </param>
 /// <param name="Projector">The projector to fetch alongside, when the model is multimodal.</param>
 public sealed record ModelResolution(
     IModelSource Source,
     ModelArtifact Artifact,
     ModelFile File,
-    ModelFile? Projector);
+    IReadOnlyList<ModelFile> Shards,
+    ModelFile? Projector)
+{
+    /// <summary>Total size of every file that has to be fetched.</summary>
+    public long TotalSizeBytes => Shards.Sum(s => s.SizeBytes) + (Projector?.SizeBytes ?? 0);
+
+    /// <summary>Whether the weights are published as several shards.</summary>
+    public bool IsSplit => Shards.Count > 1;
+}

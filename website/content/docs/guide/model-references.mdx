@@ -142,6 +142,23 @@ itself so the result is reproducible.
 plain `unsloth/Qwen3.6-27B-GGUF`. Both are the same weights, but somebody typing a model's name means
 the model, not a variant of it.
 
+## Split models
+
+A large model is published as several shards, named `…-00001-of-00005.gguf` and so on. All of them
+are required: the first shard's header declares how many there are, and the loader rebuilds the rest
+of the names from the path it was given.
+
+`rin pull` and `rin run` fetch every shard, and a model missing any of them is reported as **not
+stored** rather than as present — it could not be loaded, and saying otherwise would move the
+failure to load time with nothing pointing at the cause.
+
+<Callout type="info" title="Two names for the same bytes">
+  The store names files after their content, and the loader insists on names that encode shard
+  position. Both are right. Shards are therefore presented a second time under the names the loader
+  expects, using hard links, so nothing is stored twice. On a filesystem without hard links (FAT,
+  exFAT) the bytes are copied instead and the command says so.
+</Callout>
+
 ## Registries
 
 Hugging Face and ModelScope are peers. ModelScope is not a degraded fallback: it serves the same

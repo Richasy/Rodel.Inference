@@ -30,6 +30,65 @@ command says which it did. See [the quickstart](/docs/guide/quickstart).
 
 Inside a session, `/exit` or `/quit` ends it. `Ctrl+C` cancels generation and reaps the worker.
 
+## `rin pull`
+
+Download a model into the store without running it.
+
+```powershell
+rin pull <model> [--models-dir <path>]
+```
+
+```
+> rin pull hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+
+  Model
+    ggml-org/Qwen3-0.6B-GGUF @ b5f37287 · Qwen3-0.6B-Q4_0.gguf
+    409 MB · apache-2.0 · base Qwen/Qwen3-0.6B
+    Qwen3-0.6B-Q4_0.gguf [====================] 100%  409 MB
+    sha256 verified
+  Stored
+    hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+    409 MB · 1 file(s) · ...\blobs\sha256-da2572f16c06133561ce56accaa822216f2391ef4d37fba427801cd6736417d4
+
+  Run it with: rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+```
+
+The provenance line — repository, immutable revision, size, licence and base model — is printed
+**before** anything is transferred, so you can see what you are about to fetch.
+
+Pulling a model that is already stored transfers nothing and says so, which makes it safe in a
+script that runs on every start.
+
+**Interrupting is safe.** `Ctrl+C` keeps everything that was transferred, and running the same
+command again resumes from there.
+
+<Callout type="info" title="Room is checked first">
+  The bytes still needed are compared against the free space on the store's volume before the first
+  byte moves:
+
+```
+  x Needs 227.3 GB free on C:\ and there is 21.5 GB. Free some space, or move the store with:
+    rin config set --models-dir <path>
+```
+
+  Only what is missing is counted, so a partially fetched model is not charged twice.
+</Callout>
+
+### Split models
+
+Large models are published as several shards (`…-00001-of-00005.gguf`). All of them are required,
+and all of them are fetched:
+
+```
+  Model
+    unsloth/DeepSeek-R1-GGUF @ 4dab99fd · DeepSeek-R1-Q2_K/DeepSeek-R1-Q2_K-00001-of-00005.gguf
+    227.3 GB · mit · base deepseek-ai/DeepSeek-R1
+    split model · 5 shards, all required
+```
+
+A model missing any shard is reported as not stored rather than as present, because it could not be
+loaded. See [Model references](/docs/guide/model-references#split-models).
+
 ## `rin fit`
 
 Predict what loading a stored model costs, without loading it, and list what would fit when it does

@@ -48,13 +48,16 @@ public static class ModelLocator
         }
 
         var digest = manifest.GetModelLayer().Digest;
-        if (!store.Blobs.Contains(digest))
+        if (!manifest.Layers.All(layer => store.Blobs.Contains(layer.Digest)))
         {
+            // Every shard, not just the first. A split model missing a later shard cannot load, and
+            // reporting it as present would move the failure to load time with nothing pointing at
+            // the cause.
             return null;
         }
 
         return new LocatedModel(
             new ModelId { Name = reference.ToString(), Digest = digest },
-            store.Blobs.GetPath(digest));
+            SplitModel.GetLoadPath(store.Layout, store.Blobs, manifest));
     }
 }

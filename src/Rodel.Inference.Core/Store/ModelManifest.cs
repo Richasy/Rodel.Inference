@@ -83,6 +83,22 @@ public sealed record ModelManifest
     [JsonIgnore]
     public ModelLayer? ProjectorLayer => Layers.FirstOrDefault(l => l.Role is ModelLayerRole.Projector);
 
+    /// <summary>
+    /// Every weights layer, in the order they were fetched.
+    /// </summary>
+    /// <remarks>
+    /// More than one means the model is published as a split GGUF. All of them have to be present
+    /// before it can load: the first shard's header declares <c>split.count</c>, and the loader
+    /// derives its siblings' names from the path it was given.
+    /// </remarks>
+    [JsonIgnore]
+    public IReadOnlyList<ModelLayer> ModelLayers =>
+        [.. Layers.Where(l => l.Role is ModelLayerRole.Model)];
+
+    /// <summary>Whether the weights are published as several shards.</summary>
+    [JsonIgnore]
+    public bool IsSplit => ModelLayers.Count > 1;
+
     /// <summary>The weights layer.</summary>
     /// <returns>The layer whose role is <see cref="ModelLayerRole.Model"/>.</returns>
     /// <exception cref="InvalidOperationException">The manifest has no weights layer.</exception>

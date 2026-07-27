@@ -17,6 +17,7 @@ internal sealed class ConsoleReporter
     private readonly bool _interactive;
     private string? _currentFile;
     private int _lastPercent = -1;
+    private int _highWaterPercent = -1;
 
     public ConsoleReporter(TextWriter writer, bool interactive)
     {
@@ -32,6 +33,24 @@ internal sealed class ConsoleReporter
 
     public void Failure(string text) => _writer.WriteLine($"  x {text}");
 
+    /// <summary>
+    /// Draws a file's transfer progress.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>The bar never retreats.</b> A transfer can legitimately restart from zero — a server that
+    /// ignores a range request answers with the whole body, and the staged file is begun again — but
+    /// a percentage that falls is read as lost work. ollama
+    /// <see href="https://github.com/ollama/ollama/issues/8484">#8484</see> (32 reactions, 66
+    /// comments) is exactly that: "the progress often reverts, sometimes after 10-12% or even after
+    /// 60%". The counter was right and the display was wrong.
+    /// </para>
+    /// <para>
+    /// Output is throttled to whole percentage points, and on a redirected stream to every tenth,
+    /// so a piped or CI log does not fill with megabytes of redraws.
+    /// </para>
+    /// </remarks>
+    /// <param name="progress">What the transfer has completed.</param>
     public void Report(DownloadProgress progress)
     {
         if (progress.Fraction is not { } fraction)
@@ -45,10 +64,16 @@ internal sealed class ConsoleReporter
         {
             _currentFile = progress.Path;
             _lastPercent = -1;
+            _highWaterPercent = -1;
         }
 
-        // Redrawing on every chunk would flood a redirected stream with megabytes of progress, so
-        // output is throttled to whole percentage points and only animated on a real terminal.
+        if (percent < _highWaterPercent)
+        {
+            return;
+        }
+
+        _highWaterPercent = percent;
+
         if (percent == _lastPercent)
         {
             return;
@@ -82,6 +107,7 @@ internal sealed class ConsoleReporter
 
         _currentFile = null;
         _lastPercent = -1;
+        _highWaterPercent = -1;
     }
 
     public static string Format(long bytes) => bytes switch

@@ -31,6 +31,7 @@ internal static class Program
         var root = new RootCommand($"{ProductName} — local model inference service and CLI.");
 
         root.Subcommands.Add(BuildRunCommand(cancellation.Token));
+        root.Subcommands.Add(BuildPullCommand(cancellation.Token));
         root.Subcommands.Add(BuildFitCommand(cancellation.Token));
         root.Subcommands.Add(BuildListCommand(cancellation.Token));
         root.Subcommands.Add(BuildSearchCommand(cancellation.Token));
@@ -54,6 +55,32 @@ internal static class Program
         {
             return 130;
         }
+    }
+
+    private static Command BuildPullCommand(CancellationToken cancellationToken)
+    {
+        var model = new Argument<string>("model")
+        {
+            Description = "Model reference, for example qwen3.6-27b or hf:owner/repository:Q4_K_M.",
+        };
+
+        var modelsDirectory = new Option<string?>("--models-dir")
+        {
+            Description = "Where models are stored, overriding the environment and config file.",
+        };
+
+        var command = new Command("pull", "Download a model into the store without running it.")
+        {
+            model,
+            modelsDirectory,
+        };
+
+        command.SetAction((result, _) => PullCommand.ExecuteAsync(
+            result.GetValue(model)!,
+            result.GetValue(modelsDirectory),
+            cancellationToken));
+
+        return command;
     }
 
     private static Command BuildRunCommand(CancellationToken cancellationToken)

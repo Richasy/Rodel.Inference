@@ -63,13 +63,16 @@ internal static class RunCommand
 
         Console.WriteLine();
 
-        var prepared = await PrepareAsync(context, reporter, reference, cancellationToken).ConfigureAwait(false);
+        var prepared = await ModelAcquisition
+            .AcquireAsync(context, reporter, reference, cancellationToken)
+            .ConfigureAwait(false);
+
         if (prepared is null)
         {
             return 1;
         }
 
-        var (manifest, modelPath, projectorPath) = prepared.Value;
+        var (manifest, modelPath, projectorPath, _) = prepared;
 
         var options = new ModelLoadOptions { ContextLength = contextLength, GpuLayers = gpuLayers };
         var model = new ModelId { Name = reference.ToString(), Digest = manifest.GetModelLayer().Digest };
@@ -306,109 +309,6 @@ internal static class RunCommand
         return plan.Estimate.DeviceBytes;
     }
 
-    private static async Task<(ModelManifest Manifest, string ModelPath, string? ProjectorPath)?> PrepareAsync(
-        CommandContext context,
-        ConsoleReporter reporter,
-        ModelReference reference,
-        CancellationToken cancellationToken)
-    {
-        // A model already in the store needs no network at all, which is what makes the second run
-        // instant even offline.
-        var stored = await context.Store.ReadAsync(reference, cancellationToken).ConfigureAwait(false);
-        if (stored is not null && context.Store.Blobs.Contains(stored.GetModelLayer().Digest))
-        {
-            reporter.Section("Model");
-            reporter.Detail($"{stored.Repository} @ {Short(stored.Revision)} · "
-                + $"{stored.Quantization ?? "unknown"} · {ConsoleReporter.Format(stored.TotalSizeBytes)} · "
-                + $"{stored.License ?? "licence not declared"}");
-            reporter.Detail("already in the store");
-
-            return (
-                stored,
-                context.Store.Blobs.GetPath(stored.GetModelLayer().Digest),
-                stored.ProjectorLayer is { } layer ? context.Store.Blobs.GetPath(layer.Digest) : null);
-        }
-
-        reporter.Section("Model");
-
-        ModelResolution? resolution;
-        IndexState? index;
-        try
-        {
-            (resolution, index) = await context.ResolveAsync(reference, cancellationToken).ConfigureAwait(false);
-        }
-        catch (InvalidOperationException ex)
-        {
-            reporter.Failure(ex.Message);
-            return null;
-        }
-
-        // Where the short name came from, and how old that answer is. A stale index presented as
-        // current is the failure ADR 0002 D3 forbids, and the age is the only thing that
-        // distinguishes them.
-        if (index is not null)
-        {
-            reporter.Detail($"index · {index}");
-            if (index.Failure is { } failure)
-            {
-                reporter.Detail($"index refresh failed: {failure}");
-            }
-        }
-
-        if (resolution is null)
-        {
-            reporter.Failure($"'{reference}' was not found in any configured registry.");
-            return null;
-        }
-
-        var artifact = resolution.Artifact;
-
-        // Provenance is shown before anything is downloaded: the immutable revision, what it was
-        // quantized from, and the licence, so the user can see what is about to run.
-        reporter.Detail($"{artifact.Repository} @ {Short(artifact.Revision)} · {resolution.File.Path}");
-        reporter.Detail($"{ConsoleReporter.Format(resolution.File.SizeBytes)} · "
-            + $"{artifact.License ?? "licence not declared"} · "
-            + $"base {artifact.BaseModel ?? "none declared"}");
-
-        var layers = new List<(ModelLayerRole, ModelFile)> { (ModelLayerRole.Model, resolution.File) };
-        if (resolution.Projector is { } projector)
-        {
-            layers.Add((ModelLayerRole.Projector, projector));
-        }
-
-        var progress = new Progress<DownloadProgress>(reporter.Report);
-
-        ModelManifest manifest;
-        try
-        {
-            manifest = await context.Downloader
-                .FetchModelAsync(
-                    resolution.Source,
-                    artifact,
-                    layers,
-                    reference.Tag ?? InferQuantization(resolution.File.Path),
-                    progress,
-                    cancellationToken)
-                .ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is InvalidDataException or IOException or InvalidOperationException)
-        {
-            reporter.EndProgress();
-            reporter.Failure(ex.Message);
-            return null;
-        }
-
-        reporter.EndProgress();
-        reporter.Detail("sha256 verified");
-
-        await context.Store.WriteAsync(reference, manifest, cancellationToken).ConfigureAwait(false);
-
-        return (
-            manifest,
-            context.Store.Blobs.GetPath(manifest.GetModelLayer().Digest),
-            manifest.ProjectorLayer is { } stored2 ? context.Store.Blobs.GetPath(stored2.Digest) : null);
-    }
-
     private static async Task<int> SinglePromptAsync(
         ChatExchange exchange,
         string prompt,
@@ -518,15 +418,5 @@ internal static class RunCommand
         }
 
         return false;
-    }
-
-    private static string Short(string revision) =>
-        revision.Length > 8 ? revision[..8] : revision;
-
-    private static string? InferQuantization(string path)
-    {
-        var name = Path.GetFileNameWithoutExtension(path);
-        var separator = name.LastIndexOf('-');
-        return separator > 0 ? name[(separator + 1)..] : null;
     }
 }
