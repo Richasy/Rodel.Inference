@@ -2,6 +2,9 @@
 
 > 定点记录，不随代码更新。所有数据均为当日实测：官方 OpenAPI 规范逐字段抽取、两个上游实现源码阅读、
 > GitHub issue API 检索。**这份快照是为了让下一次会话不必重查，但结论仍应抽查复核。**
+>
+> **实现时的复核结论（2026-07-27 同日，写在原文之上、不改原文）**：抽查发现本快照有三条与规范现状
+> 不符，已在下面对应位置以「⚠️ 更正」标出。三条都是靠复核抓到的，不是靠想出来的。
 
 本次任务：给 Rodel.Inference 加 `POST /v1/responses`（ADR 0007 三个协议面里的最后一个）。
 分支 `richasy/responses`，基线 `main` @ 328661a，绿基线 build 0/0 + test **741**。
@@ -26,14 +29,35 @@
 | `response.reasoning_summary_part.added` / `.done` | `type`, `item_id`, `output_index`, `summary_index`, `part`, `sequence_number` |
 | `response.error` | `type`, `code`, `message`, `param`, `sequence_number` |
 
+> ⚠️ **更正 1**：该事件的 `type` 字面量是 **`"error"`**，不是 `"response.error"`。实测
+> `openai/openai-python` 的 `src/openai/types/responses/response_error_event.py`：
+> `type: Literal["error"]`，openai-node 的 `ResponseErrorEvent` 同样是 `type: 'error'`。
+> 表格里那一列写的是事件名而非 `type` 值，照抄会写错判别字段。
+
 其他要点：
 
 - `Response.status` 枚举：`completed` / `failed` / `in_progress` / `cancelled` / `queued` / `incomplete`。
   **事件联合里没有 `response.cancelled`** —— 取消不能自己编一个事件出来。
 - `CreateModelResponseProperties.required` 只有 `input`（**`model` 不在 required 里**，但本地服务必须要）。
+
+> ⚠️ **更正 2**：现在的规范里 `CreateResponse` **一个 required 字段都没有**，`input` 也不再是必填
+> （`response_create_params.py` 是 `total=False`，`input` 与 `model` 都没有 `Required[...]` 包裹）。
+> 大概是因为 `previous_response_id` / `conversation` / `prompt` 都能替代 `input`。本服务仍然自行要求
+> `model` 与 `input`：三种替代品这里一个都不提供。
+
 - `truncation` 在 `CreateResponse` 里已标 **deprecated**。
 - `instructions` 是顶层字段，规范原话：与 `previous_response_id` 同用时，上一轮的 instructions **不会**被带过来。
 - 流式事件既有 SSE `event:` 名，data 里也有相同的 `type`。
+
+> ⚠️ **更正 3**：`store` **不是 `Response` 对象上的字段**，它只存在于请求侧。所以 §5 分叉 ① 里
+> 「`store` 照收但恒报 `false`」这半句无处落地 —— ollama 是自己发明了这个字段。收下并忽略即可，
+> 什么都不用回显。
+>
+> 另有三条快照没覆盖、但实现时必须知道的（详见 ADR）：两个官方 SDK 的累加器都**硬性要求首个事件是
+> `response.created`**；`response.completed` 的 `output` 为 `null` 会让 openai-python 的
+> `parse_response` 抛 `TypeError`（#3459）；`response.reasoning_text.delta` 之前必须先发一个带
+> `reasoning_text` part 的 `content_part.added`，否则 Node 累加器抛
+> `OpenAIError("missing content at index 0")`。
 
 ---
 
@@ -107,6 +131,15 @@ id 前缀约定（可参考）：reasoning 用 `rs_`、message 用 `msg_`、func
 | ④ | `/v1/responses/input_tokens`、`GET/DELETE /v1/responses/{id}` | **都不做** | 前者没有 tokenizer 面（同 Anthropic 的 `count_tokens`）；后者需要 ① 的会话存储 |
 | ⑤ | `background: true` | **拒绝** | 它承诺「先返回、后台跑、之后来取」，而我们没有「取」的地方 |
 | ⑥ | `Cancelled` 收尾 | 流式：停止渲染、不发终止事件；非流式：`status: "cancelled"` | 规范事件联合里没有 `response.cancelled`，不能编 |
+
+> **拍板结果（实现时）**：六条倾向全部采纳，仅 ① 的后半句按更正 3 调整为「`store` 照收但**不回显**」。
+> 另外补了一条快照没列的分叉：`tool_choice` 接受 `auto` 与 `none`（`none` 靠不下发 tools 精确兑现），
+> `required` 与指定函数一律 400 拒绝 —— 理由与 ③ 同源。
+>
+> 关于 ①，本轮补查了 vLLM 这个唯一真做了 response store 的实现，代价是三个无淘汰的进程内字典
+> （作者自己标了 `HACK`/`FIXME`/"memory leak"）、一个默认关闭的环境变量、没有 `DELETE` 路由、
+> 多进程部署结构性失效，以及 `previous_response_id` 重建上下文时把上一轮**所有 function_call 全丢掉**
+> （[vLLM#43244](https://github.com/vllm-project/vllm/issues/43244)）—— 正好丢掉了想要它的唯一理由。
 
 ---
 
