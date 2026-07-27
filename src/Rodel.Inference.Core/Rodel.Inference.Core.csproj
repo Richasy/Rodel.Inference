@@ -18,4 +18,13 @@
     <PackageReference Include="Microsoft.Extensions.Options" />
   </ItemGroup>
 
+  <!-- The model index snapshot, embedded only when one has been generated. A release builds it with
+       `rin index build` first, so shipped binaries resolve short names with no network at all; a
+       local build simply has none and falls back to fetching. The file is never committed: it is a
+       generated fact, it changes daily, and `rin doctor` reports its absence rather than hiding it. -->
+  <ItemGroup Condition="Exists('$(MSBuildThisFileDirectory)..\..\model-index.json')">
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)..\..\model-index.json"
+                      LogicalName="Rodel.Inference.Core.model-index.json" />
+  </ItemGroup>
+
 </Project>

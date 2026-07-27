@@ -38,6 +38,18 @@ public enum ModelRelation
 /// </param>
 public sealed record ModelFile(string Path, long SizeBytes, string? Sha256)
 {
+    /// <summary>
+    /// Auxiliary GGUF artifacts that are published beside a model but are not one.
+    /// </summary>
+    /// <remarks>
+    /// Upstream's list, from <c>gguf_filename_is_model</c> in <c>common/download.cpp</c>. Each names
+    /// something that loads <em>with</em> a model or was used to build it: a multimodal projector,
+    /// importance-matrix calibration data, and the draft weights for the three speculative-decoding
+    /// schemes.
+    /// </remarks>
+    private static readonly string[] AuxiliaryMarkers =
+        ["mmproj", "imatrix", "mtp-", "eagle3-", "dflash-"];
+
     /// <summary>Whether this file is a GGUF artifact.</summary>
     public bool IsGguf => Path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase);
 
@@ -45,8 +57,29 @@ public sealed record ModelFile(string Path, long SizeBytes, string? Sha256)
     /// Whether this file is a multimodal projector, which loads alongside a text model rather than
     /// being a model in its own right.
     /// </summary>
-    public bool IsProjector =>
-        IsGguf && System.IO.Path.GetFileName(Path).StartsWith("mmproj", StringComparison.OrdinalIgnoreCase);
+    public bool IsProjector => IsGguf && FileName.Contains("mmproj", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Whether this file is a model rather than something published beside one.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Matched on the file name only, after any directory, exactly as upstream does — and a
+    /// <em>contains</em> rather than a prefix, because publishers put these in subdirectories and
+    /// prefix them inconsistently.
+    /// </para>
+    /// <para>
+    /// Measured while first building the index: <c>unsloth/gemma-4-12b-it-GGUF</c> ships
+    /// <c>MTP/mtp-gemma-4-12b-it-Q8_0.gguf</c>, 465 MB of draft weights. Read as a model it becomes
+    /// the repository's <c>Q8_0</c> and hides the real 13 GB file, so asking for that quantization
+    /// would have downloaded something that is not the model at all.
+    /// </para>
+    /// </remarks>
+    public bool IsModel =>
+        IsGguf
+        && !AuxiliaryMarkers.Any(marker => FileName.Contains(marker, StringComparison.OrdinalIgnoreCase));
+
+    private string FileName => System.IO.Path.GetFileName(Path);
 }
 
 /// <summary>
@@ -76,8 +109,8 @@ public sealed record ModelArtifact(
     /// <summary>Whether this repository is terminal, meaning it declares no base of its own.</summary>
     public bool IsTerminal => string.IsNullOrEmpty(BaseModel);
 
-    /// <summary>GGUF files that are models rather than projectors.</summary>
-    public IEnumerable<ModelFile> ModelFiles => Files.Where(f => f.IsGguf && !f.IsProjector);
+    /// <summary>GGUF files that are models rather than something published beside one.</summary>
+    public IEnumerable<ModelFile> ModelFiles => Files.Where(f => f.IsModel);
 }
 
 /// <summary>A repository returned from a registry search.</summary>
@@ -85,3 +118,24 @@ public sealed record ModelArtifact(
 /// <param name="Repository">Repository path, as <c>owner/name</c>.</param>
 /// <param name="Downloads">Download count.</param>
 public sealed record ModelSearchResult(ModelSourceId Source, string Repository, long Downloads);
+
+/// <summary>
+/// A repository as it appears in a registry listing, before its files have been read.
+/// </summary>
+/// <remarks>
+/// Carries exactly what a crawl needs to reject a candidate without a second request. The
+/// structural filter turns on the declared relation and the two names, all three of which a
+/// listing already provides, so paying for a file listing before deciding would multiply the
+/// crawl's request count by the fraction that is rejected — which is most of it.
+/// </remarks>
+/// <param name="Source">The registry.</param>
+/// <param name="Repository">Repository path, as <c>owner/name</c>.</param>
+/// <param name="Downloads">Download count.</param>
+/// <param name="BaseModel">The declared base repository, or null when none is declared.</param>
+/// <param name="Relation">How this repository relates to <paramref name="BaseModel"/>.</param>
+public sealed record ModelListing(
+    ModelSourceId Source,
+    string Repository,
+    long Downloads,
+    string? BaseModel,
+    ModelRelation Relation);

@@ -15,8 +15,11 @@ public enum AdmissionRejection
     /// <summary>Its relation to the base is something other than a quantization.</summary>
     NotAQuantization,
 
-    /// <summary>Its base is itself derived from something else.</summary>
-    BaseIsDerived,
+    /// <summary>
+    /// Its base is derived from a model another publisher owns, so it is a variant rather than an
+    /// original.
+    /// </summary>
+    BaseIsThirdParty,
 
     /// <summary>Its name adds more than quantization vocabulary to the base name.</summary>
     NameNotMinimalExtension,

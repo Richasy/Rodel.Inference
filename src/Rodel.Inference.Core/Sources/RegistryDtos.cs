@@ -77,8 +77,15 @@ internal sealed class ModelScopeModelDto
     [JsonPropertyName("Path")]
     public string? Path { get; set; }
 
+    // The single-model endpoint answers with a string here while the listing endpoint answers with
+    // an array of them, so the shape has to be read rather than declared. Declared non-nullable
+    // because Nullable<JsonElement> has no serialization metadata (SYSLIB1030); an absent value
+    // arrives as JsonValueKind.Undefined.
     [JsonPropertyName("BaseModel")]
-    public string? BaseModel { get; set; }
+    public System.Text.Json.JsonElement BaseModel { get; set; }
+
+    [JsonPropertyName("BaseModelRelation")]
+    public string? BaseModelRelation { get; set; }
 
     [JsonPropertyName("License")]
     public string? License { get; set; }
@@ -136,6 +143,9 @@ internal sealed class ModelScopeSearchRequestDto
 
     [JsonPropertyName("Name")]
     public string? Name { get; set; }
+
+    [JsonPropertyName("SortBy")]
+    public string? SortBy { get; set; }
 }
 
 /// <summary>

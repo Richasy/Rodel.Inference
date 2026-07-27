@@ -130,6 +130,7 @@ internal static class RegistryFixtures
         "Name": "Qwen3.6-27B-GGUF",
         "Path": "unsloth",
         "BaseModel": "Qwen/Qwen3.6-27B",
+        "BaseModelRelation": "quantized",
         "License": "apache-2.0",
         "Downloads": 44295
       }
@@ -171,6 +172,33 @@ internal static class RegistryFixtures
           { "Path": "unsloth", "Name": "Qwen3.6-27B-GGUF", "Downloads": 44295 },
           { "Path": "lmstudio-community", "Name": "Qwen3.6-27B-GGUF", "Downloads": 3096 },
           { "Path": "bottlecapai", "Name": "ThinkingCap-Qwen3.6-27B-GGUF", "Downloads": 453 }
+        ]
+      }
+    }
+    """;
+
+    /// <summary>A record that declares a base without saying how it relates to it.</summary>
+    public const string ModelScopeUndeclaredRelation = """
+    {
+      "Code": 200,
+      "Data": { "Name": "Whatever-GGUF", "Path": "someone", "BaseModel": "Qwen/Qwen3.6-27B",
+                "License": "apache-2.0", "Downloads": 12 }
+    }
+    """;
+
+    /// <summary>
+    /// The listing endpoint, which answers with <c>BaseModel</c> as an array where the single-model
+    /// endpoint answers with a string. Read from the live API.
+    /// </summary>
+    public const string ModelScopeListing = """
+    {
+      "Code": 200,
+      "Data": {
+        "TotalCount": 1,
+        "Models": [
+          { "Path": "unsloth", "Name": "Qwen3.6-27B-GGUF", "Downloads": 44295,
+            "BaseModel": ["Qwen/Qwen3.6-27B"], "BaseModelRelation": "quantized",
+            "License": "apache-2.0" }
         ]
       }
     }

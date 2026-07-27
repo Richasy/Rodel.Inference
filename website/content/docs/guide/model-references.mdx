@@ -19,17 +19,66 @@ A **fully qualified** reference always resolves directly against the registry. I
 a catalogue, an index or a network service of ours — which is what stops any of those from becoming
 a prerequisite for running a model.
 
-## Short aliases
+## Short names
 
-Something like `qwen3.6:27b` is an alias, and aliases need the model index, which is not built yet.
-Until then a short name fails with a message rather than a guess:
+A name without a slash is a **short name**, and it resolves through the model index:
+
+```powershell
+rin run qwen3.6-27b            # the model, quantization chosen for you
+rin run qwen3.6-27b:Q5_K_M     # the model, a quantization you chose
+```
+
+A short name is the model's own name, lowercased. Whatever follows the colon is **always a
+quantization** — the same thing it means on a fully qualified reference. There is no third segment
+and no separate `--quant` option, because one symbol meaning two things is how you end up unable to
+tell what you are about to download.
+
+Find one with `rin search`:
 
 ```
-  x 'qwen3.6' is a short alias. Until the model index ships, use a fully qualified
-    reference such as hf:owner/repository:QUANT.
+> rin search qwen3
+
+  NAME                                    SIZE  QUANTIZATIONS
+  qwen3-14b                             8.4 GB  Q4_K_M, Q5_0, Q5_K_M, Q6_K, Q8_0
+  qwen3-30b-a3b                         8.4 GB  IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M, Q3_K_S
+  qwen3-8b                              4.7 GB  Q4_K_M, Q5_0, Q5_K_M, Q6_K, Q8_0
+  qwen3-coder-30b-a3b-instruct          8.3 GB  BF16, IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M
+  qwen3.6-27b                           8.9 GB  BF16, IQ4_NL, IQ4_XS, Q3_K_M, Q3_K_S, Q4_0
+
+  27 models · cached · 13 minute(s) old
 ```
 
-Guessing at a repository is exactly the behaviour this project avoids — see below.
+A name the index does not hold fails with the near misses rather than a guess:
+
+```
+> rin run qwen3.6
+
+  Model
+  x 'qwen3.6' is not in the model index. Did you mean: qwen3.6-27b, qwen3.6-35b-a3b?
+```
+
+## The index is never a prerequisite
+
+The index makes short names possible. It is never required to run a model:
+
+- a **fully qualified** reference never consults it at all;
+- a short name uses the copy cached on disk, refreshed at most every twelve hours;
+- if that refresh fails, the previous copy is used and the failure is printed;
+- if there is no cached copy, the snapshot built into the release is used;
+- **the age is always shown**, so a stale answer is never presented as a current one.
+
+<Callout type="warn" title="Why this matters">
+  Tools that couple discovery to execution fail hard. During one registry incident, ollama users
+  could not run models **already on their disks**, because every run re-validated over the network
+  ([#8873](https://github.com/ollama/ollama/issues/8873), 78 reactions). Here, losing the network
+  costs you newer recommendations and nothing else.
+</Callout>
+
+Refresh it on demand, and see its age in `rin doctor`:
+
+```powershell
+rin index refresh
+```
 
 ## Choosing a quantization
 
@@ -37,8 +86,18 @@ If you do not name one, the resolver prefers `Q4_K_M`, then `Q4_K_S`, `IQ4_NL`, 
 choice **between files of the same weights**, so a different pick is a different size/quality
 tradeoff, never a different model.
 
+If you *do* name one, it is matched against the quantization the file declares — not as a substring
+of the file name. `Q4_K` does not silently select `Q4_K_M`. When nothing matches, the error names
+what the repository actually publishes.
+
 Multi-part models resolve to the first shard. Handing back a later shard would give you the middle
 of a model and fail at load time with an error that points nowhere useful.
+
+## Once you have pulled it, the name is pinned
+
+A model in your store is read from the store. The index can start recommending a different
+repository tomorrow without changing what a name already on disk means, and nothing re-resolves
+behind your back.
 
 ## Why there is no curated model list
 
@@ -51,20 +110,37 @@ Ranking by popularity does not work either. Measured on Hugging Face, the second
 Qwen3.6 GGUF repository was an "uncensored" derivative with more downloads than the faithful
 quantization.
 
-Instead, admission to any recommendation is **structural**. A repository qualifies when:
+Instead, admission to the index is **structural**. A repository qualifies when:
 
 1. it publishes a GGUF model file,
 2. it declares a base model, and the relation is a *quantization* — not a fine-tune, adapter or merge,
-3. that base is **terminal**, meaning the base declares no base of its own, and
+3. that base is **first party** — following its own base declarations to the root never changes
+   publisher, and
 4. its name is a minimal extension of the base name, adding only quantization vocabulary.
 
-Rule 3 does the work. Grouping every `Qwen3.6-27B` GGUF repository by declared relation admits all
-seventeen faithful quantizations and rejects every derivative — without knowing any of those
-publishers, and without needing an update when the next model appears.
+Rule 3 does the work, and it is deliberately not "the base declares no base of its own". Measured on
+the hub, five of twelve popular base models declare one — `google/gemma-4-12B-it` is a fine-tune of
+`google/gemma-4-12B`, and `Qwen/Qwen3.5-4B` of `Qwen/Qwen3.5-4B-Base`. Those are publishers releasing
+their own instruction-tuned models. What the rule has to exclude is somebody *else's* variant, and
+that is exactly what a change of owner marks: `rinna/llama-3-youko-8b` reaches `meta-llama`, and
+`prithivMLmods/Qwen3-VL-8B-Instruct-abliterated-v1` reaches `Qwen`.
 
-Rule 4 covers the gap: a repository can declare a terminal base and still have modified behaviour.
+Rule 4 covers the gap: a repository can declare a first-party base and still have modified behaviour.
 Subtracting the base name from `Qwen3.6-35B-A3B-Uncensored-…-Aggressive` leaves words that do not
 describe a quantization.
+
+Because none of these rules names a model, a model released tomorrow is admitted tomorrow.
+
+## When several publishers quantize the same model
+
+They all pass, and one has to be named. In order: the model's own publisher, then a short list of
+well-known quantizers, then **the repository whose name adds least**, then downloads, then the name
+itself so the result is reproducible.
+
+"Adds least" is there because of a real result. The first crawl resolved `qwen3.6-27b` to
+`unsloth/Qwen3.6-27B-MTP-GGUF` — a multi-token-prediction build with four times the downloads of the
+plain `unsloth/Qwen3.6-27B-GGUF`. Both are the same weights, but somebody typing a model's name means
+the model, not a variant of it.
 
 ## Registries
 

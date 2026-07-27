@@ -132,6 +132,38 @@ public sealed class ModelSourceTests
     }
 
     [TestMethod]
+    public async Task ModelScope_ReadsAnUndeclaredRelationAsUnknownRatherThanAssumingAQuantization()
+    {
+        // ModelScope does publish BaseModelRelation, using the same vocabulary Hugging Face puts in
+        // its tags, so there is no need to assume. A record that declares a base and no relation is
+        // reporting that it does not know, and admission needs evidence rather than an assumption.
+        using var handler = new StubHttpMessageHandler()
+            .Map("/repo/files", RegistryFixtures.ModelScopeFiles)
+            .Map("api/v1/models/someone/Whatever-GGUF", RegistryFixtures.ModelScopeUndeclaredRelation);
+
+        var artifact = await CreateModelScope(handler).GetArtifactAsync("someone/Whatever-GGUF");
+
+        Assert.IsNotNull(artifact);
+        Assert.AreEqual("Qwen/Qwen3.6-27B", artifact.BaseModel);
+        Assert.AreEqual(ModelRelation.Unknown, artifact.Relation);
+    }
+
+    [TestMethod]
+    public async Task ModelScope_ReadsABaseModelPublishedAsAnArray()
+    {
+        // The listing endpoint answers with an array where the single-model endpoint answers with a
+        // string, so the shape has to be read rather than declared.
+        using var handler = new StubHttpMessageHandler()
+            .Map("api/v1/models", RegistryFixtures.ModelScopeListing);
+
+        var listings = await CreateModelScope(handler).ListAsync(10);
+
+        Assert.AreEqual(1, listings.Count);
+        Assert.AreEqual("Qwen/Qwen3.6-27B", listings[0].BaseModel);
+        Assert.AreEqual(ModelRelation.Quantized, listings[0].Relation);
+    }
+
+    [TestMethod]
     public async Task ModelScope_SearchCombinesPathAndName()
     {
         using var handler = new StubHttpMessageHandler().Map("api/v1/models", RegistryFixtures.ModelScopeSearch);

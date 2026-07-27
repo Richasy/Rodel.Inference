@@ -33,6 +33,8 @@ internal static class Program
         root.Subcommands.Add(BuildRunCommand(cancellation.Token));
         root.Subcommands.Add(BuildFitCommand(cancellation.Token));
         root.Subcommands.Add(BuildListCommand(cancellation.Token));
+        root.Subcommands.Add(BuildSearchCommand(cancellation.Token));
+        root.Subcommands.Add(BuildIndexCommand(cancellation.Token));
         root.Subcommands.Add(BuildRemoveCommand(cancellation.Token));
         root.Subcommands.Add(BuildDoctorCommand(cancellation.Token));
         root.Subcommands.Add(BuildConfigCommand(cancellation.Token));
@@ -165,12 +167,18 @@ internal static class Program
             Description = "Reach Hugging Face through a mirror. Pass an empty value to clear it.",
         };
 
+        var index = new Option<string?>("--index")
+        {
+            Description = "Fetch the model index from elsewhere. Pass an empty value to clear it.",
+        };
+
         var set = new Command("set", "Persist a storage location to the config file.")
         {
             models,
             runtimes,
             home,
             huggingFace,
+            index,
         };
 
         set.SetAction((result, _) => ConfigCommand.SetAsync(
@@ -178,6 +186,7 @@ internal static class Program
             result.GetValue(runtimes),
             result.GetValue(home),
             result.GetValue(huggingFace),
+            result.GetValue(index),
             cancellationToken));
 
         command.Subcommands.Add(set);
@@ -189,6 +198,57 @@ internal static class Program
         var command = new Command("list", "List stored models.");
         command.Aliases.Add("ls");
         command.SetAction((_, _) => ListCommand.ExecuteAsync(cancellationToken));
+        return command;
+    }
+
+    private static Command BuildSearchCommand(CancellationToken cancellationToken)
+    {
+        var query = new Argument<string>("query") { Description = "Text to look for in the index." };
+        var command = new Command("search", "Find models by short name.") { query };
+
+        command.SetAction((result, _) =>
+            SearchCommand.ExecuteAsync(result.GetValue(query)!, cancellationToken));
+
+        return command;
+    }
+
+    /// <summary>
+    /// Builds the <c>index</c> command.
+    /// </summary>
+    /// <remarks>
+    /// There is no <c>index status</c>: the state of the index on this machine is part of the state
+    /// of this machine, which is what <c>doctor</c> reports. That is the same reason there is no
+    /// <c>service status</c>.
+    /// </remarks>
+    /// <param name="cancellationToken">Cancels the command.</param>
+    /// <returns>The command.</returns>
+    private static Command BuildIndexCommand(CancellationToken cancellationToken)
+    {
+        var command = new Command("index", "Refresh or rebuild the model index.");
+
+        var refresh = new Command("refresh", "Fetch the published index now.");
+        refresh.SetAction((_, _) => IndexRefreshCommand.ExecuteAsync(cancellationToken));
+
+        var output = new Option<string>("--out")
+        {
+            Description = "Where to write the index.",
+            DefaultValueFactory = _ => "model-index.json",
+        };
+
+        var top = new Option<int>("--top")
+        {
+            Description = "How many of each registry's most downloaded repositories to consider.",
+            DefaultValueFactory = _ => 500,
+        };
+
+        var build = new Command("build", "Crawl the registries and write an index.") { output, top };
+        build.SetAction((result, _) => IndexBuildCommand.ExecuteAsync(
+            result.GetValue(output)!,
+            result.GetValue(top),
+            cancellationToken));
+
+        command.Subcommands.Add(refresh);
+        command.Subcommands.Add(build);
         return command;
     }
 

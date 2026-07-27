@@ -39,3 +39,7 @@ website/node_modules/
 website/.next/
 website/.source/
 website/out/
+
+## Generated model index snapshot. Built by `rin index build` and embedded at release time;
+## it is a fetched fact that changes daily, so it is never committed.
+model-index.json

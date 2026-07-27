@@ -539,8 +539,63 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   concession belongs to file names, and a value arriving from a remote API gets exactly
   `sha256:` plus 64 hex characters or is refused.
 
+## Model discovery and the index
+
+- **DON'T** require a base model to be *terminal* to admit its quantizations. Measured on the live
+  hub, five of twelve popular bases declare a base of their own, always their own pre-training
+  checkpoint — `Qwen/Qwen3.5-4B` declares `base_model:finetune:Qwen/Qwen3.5-4B-Base`, and
+  `google/gemma-4-12B-it` declares `base_model:finetune:google/gemma-4-12B`. The rule as written
+  rejects almost everything anybody runs. Follow the chain to its root and require the **owner**
+  never to change: that keeps every rejection the terminal test was for, including
+  `rinna/llama-3-youko-8b` (to `meta-llama`) and
+  `prithivMLmods/Qwen3-VL-8B-Instruct-abliterated-v1` (to `Qwen`).
+  (`src/Rodel.Inference.Core/Discovery/ModelAdmissionFilter.cs`)
+- **DO** check the whole chain, not one hop. An organisation's own tune of its own tune of somebody
+  else's model looks first-party until the second hop.
+- **DON'T** match a requested quantization as a substring of a file path. `Q4_K` then silently
+  selects `Q4_K_M`, and a caller who asked for one quantization and received another has no way to
+  tell. llama.cpp is stricter for the same reason — its pattern is `tag + "[.-]"` — and lists the
+  repository's files when nothing matches rather than substituting something.
+- **DON'T** break a quantization name on underscores when tokenizing a repository name.
+  `Q4_K_M` and `IQ4_NL` carry them internally, and splitting reduces every one of them to single
+  letters that mean nothing and would have to be admitted individually.
+- **DO** run the crawl before believing the ranking. Downloads alone resolved `qwen3.6-27b` to
+  `unsloth/Qwen3.6-27B-MTP-GGUF` (3,012,575 downloads) over the plain `unsloth/Qwen3.6-27B-GGUF`
+  (750,162). Both are the same weights, but a person typing a model's name means the model — so
+  prefer the repository whose name adds least, ahead of popularity.
+- **DO** order the cheap tests first in a crawl. Everything decidable from the registry's own
+  listing — the declared relation and the two names — costs no request, and running it first
+  rejects most candidates for free. Walking every candidate's base chain first made a crawl of 300
+  repositories take over twelve minutes; reordering it made the same crawl finish in two and a half.
+- **DON'T** couple running a model to reaching an index. ollama
+  [#8873](https://github.com/ollama/ollama/issues/8873) (78 reactions, 191 comments) is a registry
+  incident during which users could not run models **already on their disks**, because every run
+  re-validated over the network. A qualified reference must never consult the index, and a failed
+  refresh must fall back rather than fail.
+- **DO** print the index's age every time it is used. A stale recommendation presented as current is
+  worse than no recommendation, and nothing else distinguishes them.
+- **DON'T** append a trailing slash to an endpoint that addresses one document. The registry
+  endpoints need it because relative paths are combined against them; the index endpoint names a
+  file, and a slash requests a directory that does not exist.
+- **DON'T** use `JsonSerializer.Serialize(value, options)` to write with a custom encoder. It is
+  reflection-based and the AOT gate rejects it with `IL2026`/`IL3050`. Construct the source-generated
+  context over explicit options instead — `new MyJsonContext(new JsonSerializerOptions { … }).MyType`.
+- **DON'T** declare a `JsonElement?` property in a source-generated context. `Nullable<JsonElement>`
+  has no serialization metadata and fails with `SYSLIB1030` plus a `SYSLIB1031` name collision.
+  Declare it non-nullable and read `JsonValueKind.Undefined` as absent.
+  (`src/Rodel.Inference.Core/Sources/RegistryDtos.cs`)
+
 ## Model store
 
+- **DON'T** treat every GGUF in a repository as a model. Upstream's rule is
+  `gguf_filename_is_model` (`common/download.cpp:633`): a file name containing `mmproj`, `imatrix`,
+  `mtp-`, `eagle3-` or `dflash-` is something published *beside* a model — a projector, calibration
+  data, or draft weights for one of the three speculative-decoding schemes. Measured on
+  `unsloth/gemma-4-12b-it-GGUF`, which ships `MTP/mtp-gemma-4-12b-it-Q8_0.gguf` at 465 MB: read as a
+  model it becomes the repository's `Q8_0` and hides the real 13 GB file, so asking for that
+  quantization downloads something that is not the model. Match on the **file name** after any
+  directory, and as a *contains* rather than a prefix — publishers put these in subdirectories and
+  prefix them inconsistently. (`src/Rodel.Inference.Core/Sources/ModelArtifact.cs`)
 - **DON'T** rely on an environment variable alone to locate the store. A daemon runs as a different
   account and never sees the variable a user exported into their shell — the single most reported
   configuration failure upstream (ollama
@@ -571,8 +626,7 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 - **DO** test every ordered pair of precedence layers, not just adjacent ones. Testing
   command-line > environment and environment > config left one pair unproven, and that untested
   pair is where the bug lived. (`tests/Rodel.Inference.Tests/StorePathsTests.cs`)
-- **DON'T** interpolate a digest into a filesystem path without validating it first. A digest is
-  attacker-influenced input when it comes from a remote manifest; only exactly `sha256` plus 64 hex
+- **DON'T** interpolate a digest into a filesystem path without validating it first. A digest is  attacker-influenced input when it comes from a remote manifest; only exactly `sha256` plus 64 hex
   characters may reach the filesystem. (`src/Rodel.Inference.Core/Store/ModelStoreLayout.cs`)
 - **DO** publish a blob only after its hash is verified, by renaming out of `partial/`. A blob that
   exists must always be a blob whose content matches its name.
