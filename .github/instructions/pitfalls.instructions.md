@@ -541,6 +541,19 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 
 ## Model discovery and the index
 
+- **DO** measure how much of a GGUF file a header parse needs before choosing a prefix size.
+  Measured with this repository's own parser against five real models: 0.25, 1 and **4 MB failed for
+  every one**, and 16 MB succeeded for every one — a 0.6B model needs as much as a 27B one, because
+  the header is dominated by the tokenizer vocabulary rather than by parameter count. Four megabytes
+  is the obvious guess and it is always wrong.
+  (`src/Rodel.Inference.Server/Commands/GgufHeaderReader.cs`)
+- **DON'T** assume `Rodel.Inference.Runtime.LlamaCpp` can see `Rodel.Inference.Core`. It cannot —
+  both reference only `Abstractions`. A format-specific adapter for a Core abstraction belongs in the
+  Server, which references both.
+- **DO** price models against **free host memory** when no accelerator is visible. Measured on the
+  machine this was written on: CUDA and Vulkan payload candidates detected, a CUDA payload installed
+  and verified, and still **zero devices enumerated**. A "what can I run" feature gated on devices
+  prints nothing at all on the most common kind of machine there is.
 - **DON'T** require a base model to be *terminal* to admit its quantizations. Measured on the live
   hub, five of twelve popular bases declare a base of their own, always their own pre-training
   checkpoint — `Qwen/Qwen3.5-4B` declares `base_model:finetune:Qwen/Qwen3.5-4B-Base`, and

@@ -22,7 +22,12 @@ internal static class IndexBuildCommand
 
         Console.WriteLine($"Crawling {context.Sources.Count} registries, top {top} of each.");
 
-        var crawler = new ModelIndexCrawler(context.Sources);
+        var crawler = new ModelIndexCrawler(
+            context.Sources,
+            filter: null,
+            new GgufHeaderReader(),
+            context.Http);
+
         var progress = new Progress<string>(line => Console.WriteLine($"  {line}"));
 
         CrawlReport report;

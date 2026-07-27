@@ -204,12 +204,44 @@ discovered before it could be used. Pass an empty value to clear either endpoint
 
 ## `rin doctor`
 
-Report machine, store, registry reachability, model index age, backend status and the devices the
-backend can see, with their current free memory.
+Report machine, store, registry reachability, model index age, backend status, the devices the
+backend can see, and **what this machine can actually run**.
+
+```
+  Devices
+    none visible; this machine runs models in system memory
+
+  Runs on this machine · in system memory at 8192 context · no accelerator visible
+    NAME                               QUANT     DOWNLOAD    LOADED
+    gemma-4-31b-it                     Q4_K_S     16.2 GB   31.4 GB
+    qwen3-coder-30b-a3b-instruct       Q8_0       30.3 GB   31.1 GB
+    qwen3.6-27b                        Q8_0       26.6 GB   28.8 GB
+    and 19 more · rin search <text>
+    1 more need more memory than this machine has free
+    3 could not be priced; the index has no header for them
+
+    Ordered by size, not by merit: this reports what fits, never what is good.
+    These fit in RAM and run on the CPU, which is far slower than a GPU;
+    the largest will generate a few tokens per second at best.
+```
+
+`DOWNLOAD` is what it costs to fetch; `LOADED` is what it is predicted to occupy once running. Each
+model appears once, at the largest quantization that fits — six quantizations of one model are not
+six answers.
+
+<Callout type="info" title="Nothing is hidden">
+  Models that do not fit are counted, not dropped, and so are models whose shape the index could not
+  read. A catalogue that quietly removes what a machine cannot use leaves you with no way to tell
+  that anything was removed.
+</Callout>
+
+Machines with no accelerator are priced against free system memory rather than skipped. The speed
+caveat is a sentence rather than a filter: refusing to list large models on a CPU would be this tool
+deciding for you which sizes are acceptable.
 
 ```
   Index
-    27 models · cached · 13 minute(s) old
+    33 models · cached · 12 minute(s) old
     from https://github.com/Richasy/Rodel.Inference/releases/download/model-index/model-index.json (default)
 ```
 

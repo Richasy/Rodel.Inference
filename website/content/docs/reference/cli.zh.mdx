@@ -197,11 +197,40 @@ rin config set --index <url>
 
 ## `rin doctor`
 
-报告机器、存储、注册表可达性、模型索引年龄、后端状态，以及后端能看到的设备与它们当前的空闲显存。
+报告机器、存储、注册表可达性、模型索引年龄、后端状态、后端能看到的设备，以及**这台机器实际能跑什么**。
+
+```
+  Devices
+    none visible; this machine runs models in system memory
+
+  Runs on this machine · in system memory at 8192 context · no accelerator visible
+    NAME                               QUANT     DOWNLOAD    LOADED
+    gemma-4-31b-it                     Q4_K_S     16.2 GB   31.4 GB
+    qwen3-coder-30b-a3b-instruct       Q8_0       30.3 GB   31.1 GB
+    qwen3.6-27b                        Q8_0       26.6 GB   28.8 GB
+    and 19 more · rin search <text>
+    1 more need more memory than this machine has free
+    3 could not be priced; the index has no header for them
+
+    Ordered by size, not by merit: this reports what fits, never what is good.
+    These fit in RAM and run on the CPU, which is far slower than a GPU;
+    the largest will generate a few tokens per second at best.
+```
+
+`DOWNLOAD` 是下载体积，`LOADED` 是加载后预计占用。每个模型只出现一次，取能装下的最大量化 ——
+同一个模型的六种量化不是六个答案。
+
+<Callout type="info" title="不会有东西被悄悄拿掉">
+  装不下的模型会被计数而不是丢弃，索引读不到形状的模型同样如此。一个悄悄移除机器用不了的条目的目录，
+  会让你完全无从察觉有东西被移除过。
+</Callout>
+
+没有加速器的机器会按可用系统内存计价，而不是被跳过。速度的提醒是一句话而不是一道过滤：拒绝在 CPU 上列出
+大模型，等于这个工具替你决定哪些尺寸是可接受的。
 
 ```
   Index
-    27 models · cached · 13 minute(s) old
+    33 models · cached · 12 minute(s) old
     from https://github.com/Richasy/Rodel.Inference/releases/download/model-index/model-index.json (default)
 ```
 
