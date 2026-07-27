@@ -157,6 +157,36 @@ public sealed class LlamaCppPayloadStore
     }
 
     /// <summary>
+    /// Finds every installed payload matching the candidates, in preference order.
+    /// </summary>
+    /// <remarks>
+    /// A single best answer is not enough once a payload can be installed and still be blind. A
+    /// CUDA payload loads on any machine with an NVIDIA driver and enumerates nothing when that
+    /// driver is older than the CUDA version it was built for, so the caller has to be able to try
+    /// the next one. See <see cref="LlamaCppRuntime.ProbeHardwareAsync"/>.
+    /// </remarks>
+    /// <param name="candidates">Candidate payloads, best first.</param>
+    /// <param name="build">Upstream build tag, or null to accept whichever build is installed.</param>
+    /// <returns>Installed payloads, best first. Empty when none is installed.</returns>
+    public IReadOnlyList<LlamaCppPayload> FindAllInstalled(
+        IEnumerable<LlamaCppPayloadId> candidates,
+        string? build)
+    {
+        ArgumentNullException.ThrowIfNull(candidates);
+
+        var found = new List<LlamaCppPayload>();
+        foreach (var candidate in candidates)
+        {
+            if (FindBestInstalled([candidate], build) is { } payload)
+            {
+                found.Add(payload);
+            }
+        }
+
+        return found;
+    }
+
+    /// <summary>
     /// Finds the best installed payload, at any build when none is pinned.
     /// </summary>
     /// <param name="candidates">Candidate payloads, best first.</param>

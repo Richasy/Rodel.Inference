@@ -159,7 +159,21 @@ internal static class DoctorCommand
         var hardware = await runtime.ProbeHardwareAsync(cancellationToken).ConfigureAwait(false);
         if (hardware is null || hardware.Devices.Count == 0)
         {
-            Console.WriteLine("    none visible; this machine runs models in system memory");
+            // Detected-but-blind is a different situation from having no accelerator, and the
+            // remedies are opposite: one is a driver problem, the other is simply a CPU machine.
+            // Saying "runs in system memory" to somebody holding a working GPU is confidently wrong.
+            if (accelerators.Count > 0)
+            {
+                Console.WriteLine($"    {string.Join(", ", accelerators)} detected, but the "
+                    + $"{hardware?.BackendId ?? candidates[0].ToString()} payload enumerates none");
+                Console.WriteLine("    usually a driver older than the backend's CUDA version;");
+                Console.WriteLine($"    the next candidate is tried on the next run: "
+                    + $"{string.Join(", ", candidates.Skip(1))}");
+            }
+            else
+            {
+                Console.WriteLine("    none detected; this machine runs models in system memory");
+            }
         }
         else
         {

@@ -72,10 +72,7 @@ removes what it cannot use and leaves the user no way to tell.
 **Decision.** When no device is visible, models are priced against **free host memory** and the
 answer is labelled as such.
 
-**Rationale.** This was found by running it. The machine this was written on detected CUDA and
-Vulkan payload candidates, installed and verified a CUDA payload, and still enumerated **no
-devices** — so the first version of this feature printed nothing at all. That is not an unusual
-machine: llama.cpp runs on the CPU, and most laptops have nothing else. A feature that answers
+**Rationale.** llama.cpp runs on the CPU, and most laptops have nothing else. A feature that answers
 "which model should I choose" only for people who already have a discrete GPU is answering the wrong
 audience.
 
@@ -83,9 +80,7 @@ audience.
   Runs on this machine · in system memory at 8192 context · no accelerator visible
     NAME                               QUANT     DOWNLOAD    LOADED
     gemma-4-31b-it                     Q4_K_S     16.2 GB   31.4 GB
-    qwen3-coder-30b-a3b-instruct       Q8_0       30.3 GB   31.1 GB
     ...
-    and 19 more · rin search <text>
     1 more need more memory than this machine has free
     3 could not be priced; the index has no header for them
 
@@ -97,6 +92,70 @@ audience.
 **The speed caveat is a sentence, not a filter.** Refusing to list large models on a CPU would be a
 hidden threshold, which ADR 0003 D1 forbids by name. Saying that they will be slow is a fact the
 user can act on; deciding for them which sizes are acceptable is not this program's call.
+
+---
+
+## D3a — Correction: the machine that motivated D3 was not CPU-only
+
+This decision was first written citing the development machine as evidence: it detected CUDA and
+Vulkan, installed and verified a CUDA payload, and enumerated **no devices**, so the feature printed
+nothing at all. That was recorded as "CPU-only machines are common".
+
+**The evidence was wrong, and checking it found a real defect.** The machine has an NVIDIA Quadro
+P620. Its driver is 516.40, whose ceiling is **CUDA 11.7**, and the payload chosen for it was
+**CUDA 13.3**. That payload loaded, ran, and printed an empty device list with no error. The Vulkan
+payload — already the second entry in the same candidate list — reported
+`Vulkan0: Quadro P620 (2191 MiB)` on the same machine.
+
+D3 itself stands: genuinely CPU-only machines exist and must be answered. But the machine used as
+its evidence was a GPU machine being told it had none, which is D4 below.
+
+---
+
+## D4 — A payload that enumerates nothing is a rejected candidate, not an answer
+
+**Decision.** When accelerators were detected but the selected payload reports no devices, move to
+the next candidate — installing it if necessary — and accept a blind payload only at the last
+candidate, which is always CPU.
+
+**Rationale.** Accelerator detection is a file-presence test: `nvcuda.dll` exists, so CUDA is offered
+first (`AcceleratorProbe.cs`). It cannot see the driver's version, and therefore cannot see whether
+the driver can run the CUDA version the payload was built against. When it cannot, nothing fails —
+the payload starts and lists no devices — and every layer above concludes the machine has no GPU.
+
+That is precisely Foundry Local
+[#792](https://github.com/microsoft/Foundry-Local/issues/792), cited in this repository's own
+research as the failure to avoid: a component that cannot load quietly removes the accelerator
+variants, and inference is an order of magnitude slower with nothing on screen to explain it. It was
+reproduced here by accident, in this project, on the machine it was being written on.
+
+Measured after the change, on that machine:
+
+```
+  Devices
+    Vulkan0    Quadro P620 · 1.8 GB free of 2.1 GB
+```
+
+and a real run placed weights on it: `Vulkan0 holds 854 MB`. Before the change the same command ran
+entirely on the CPU.
+
+**`doctor` distinguishes the two situations,** because their remedies are opposite — one is a driver
+problem and the other is simply a CPU machine:
+
+```
+  Devices
+    Cuda, Vulkan detected, but the win-cuda-13.3-x64 payload enumerates none
+    usually a driver older than the backend's CUDA version;
+    the next candidate is tried on the next run: win-vulkan-x64, win-cpu-x64
+```
+
+**Rejected: reading the driver version and choosing from it.** It would mean a table mapping driver
+versions to CUDA versions, maintained by hand, for every vendor — a compiled-in fact that goes
+stale, which ADR 0002 D0 rejects. Asking the payload what it can see is the same question answered
+by the component that actually has to answer it.
+
+**Rejected: probing on every launch.** The walk stops at the first candidate that sees a device, and
+a machine with no accelerator detected skips it entirely, so the common paths pay nothing.
 
 ---
 
