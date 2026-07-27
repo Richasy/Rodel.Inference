@@ -41,6 +41,15 @@ public sealed class ModelStoreLayout
     public string PartialPath => Path.Combine(RootPath, "partial");
 
     /// <summary>
+    /// Directory holding split models under the file names their loader expects.
+    /// </summary>
+    /// <remarks>
+    /// Content addressing and split GGUF disagree about names, and the loader wins. See
+    /// <see cref="SplitModel"/>.
+    /// </remarks>
+    public string SplitPath => Path.Combine(RootPath, "split");
+
+    /// <summary>
     /// Resolves the on-disk path for a blob digest.
     /// </summary>
     /// <param name="digest">Digest formatted as <c>sha256:{64 hex chars}</c>.</param>

@@ -587,6 +587,41 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 
 ## Model store
 
+- **DON'T** fetch only the first shard of a split model. `ModelResolution` used to carry one file,
+  so `unsloth/DeepSeek-R1-GGUF:Q2_K` downloaded one of five shards, verified its digest, wrote a
+  manifest and then failed inside llama.cpp looking for a file the user never named — everything
+  reported success. Multi-file GGUF is ollama's most requested acquisition gap
+  ([#5245](https://github.com/ollama/ollama/issues/5245), 206 reactions, still open).
+  (`src/Rodel.Inference.Core/Sources/ModelResolver.cs`)
+- **DON'T** hand a content-addressed path to a split-model loader. `llama_model_loader` reads
+  `split.count` from the first shard's header and calls `llama_split_prefix` to strip exactly
+  `-%05d-of-%05d.gguf` from the path it was given (`src/llama.cpp:552`); anything else is "invalid
+  split file name", and every sibling is then rebuilt as `<prefix>-%05d-of-%05d.gguf` and must exist
+  beside it (`src/llama-model-loader.cpp:82`). Present the shards under those names with **hard
+  links** — copying doubles tens of gigabytes to solve a naming problem, and a symbolic link needs
+  elevation or Developer Mode on Windows. (`src/Rodel.Inference.Core/Store/SplitModel.cs`)
+- **DO** create those presented names when a model is *pulled*, never when one is *loaded*. It is a
+  write, and a Windows service has read-only access to the model store by design (ADR 0009), so a
+  loader that had to create them would fail in exactly the deployment that matters most.
+- **DO** check every layer's blob before reporting a model as stored, not just the first. A manifest
+  whose later shards were removed describes a model that cannot load.
+- **DO** check free disk space before the first byte. ollama has no such check: on `ENOSPC` it
+  returns immediately (`server/download.go`) and leaves a file it had already pre-allocated to the
+  model's full size. Count only what is missing, and name the drive and both numbers.
+- **DON'T** let a progress bar go backwards. A transfer can legitimately restart from zero — a
+  server that ignores a range request answers with the whole body — but a falling percentage reads
+  as lost work. ollama [#8484](https://github.com/ollama/ollama/issues/8484) is 32 reactions and 66
+  comments on exactly that. Keep a high-water mark per file.
+  (`src/Rodel.Inference.Server/Commands/ConsoleReporter.cs`)
+- **DO** say that stopping and restarting resumes. The most useful thing anybody learned about
+  ollama's downloads is a comment with **116 reactions** on
+  [#1736](https://github.com/ollama/ollama/issues/1736) — "stop the download when it slows down and
+  then restart it — this resumes at full speed". Resume had worked all along and nothing said so.
+- **DO** end an acquisition with an outcome, not a percentage. ollama's pull reaches 100 % and
+  exits, and "how do I know it finished" is asked repeatedly.
+- **DO** add `AllowUnsafeBlocks` when introducing a `LibraryImport`. The generator emits unsafe
+  marshalling code and the build otherwise fails with `SYSLIB1062` plus a `CS0227` pointing at
+  generated source, which reads like a problem in the generated file rather than a missing property.
 - **DON'T** treat every GGUF in a repository as a model. Upstream's rule is
   `gguf_filename_is_model` (`common/download.cpp:633`): a file name containing `mmproj`, `imatrix`,
   `mtp-`, `eagle3-` or `dflash-` is something published *beside* a model — a projector, calibration

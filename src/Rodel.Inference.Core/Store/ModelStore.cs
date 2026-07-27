@@ -164,6 +164,14 @@ public sealed class ModelStore
             }
         }
 
+        // The presented directory is removed only once nothing points at the weights any more.
+        // Another name for the same shards shares it, so removing it eagerly would break a model
+        // this command was not asked to touch.
+        if (manifest.IsSplit && !stillReachable.Contains(manifest.GetModelLayer().Digest))
+        {
+            SplitModel.Remove(_layout, manifest);
+        }
+
         return removed;
     }
 

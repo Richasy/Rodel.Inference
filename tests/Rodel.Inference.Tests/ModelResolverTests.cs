@@ -179,6 +179,55 @@ public sealed class ModelResolverTests
         ]);
 
     [TestMethod]
+    public void SelectShards_ReturnsEveryShardInOrder()
+    {
+        // Fetching only the first produces a model that downloads and verifies cleanly and then
+        // fails at load time — ollama #5245, its most requested import gap at 206 reactions.
+        var artifact = Artifact(
+            File("Kimi-K2-IQ1_S-00003-of-00003.gguf"),
+            File("Kimi-K2-IQ1_S-00001-of-00003.gguf"),
+            File("Kimi-K2-IQ1_S-00002-of-00003.gguf"));
+
+        var primary = ModelResolver.SelectFile(artifact, "IQ1_S")!;
+        var shards = ModelResolver.SelectShards(artifact, primary);
+
+        CollectionAssert.AreEqual(
+            new[]
+            {
+                "Kimi-K2-IQ1_S-00001-of-00003.gguf",
+                "Kimi-K2-IQ1_S-00002-of-00003.gguf",
+                "Kimi-K2-IQ1_S-00003-of-00003.gguf",
+            },
+            shards.Select(s => s.Path).ToArray());
+    }
+
+    [TestMethod]
+    public void SelectShards_KeepsOtherQuantizationsOut()
+    {
+        var artifact = Artifact(
+            File("Kimi-K2-IQ1_S-00001-of-00002.gguf"),
+            File("Kimi-K2-IQ1_S-00002-of-00002.gguf"),
+            File("Kimi-K2-Q4_K_M-00001-of-00004.gguf"),
+            File("Kimi-K2-Q4_K_M-00002-of-00004.gguf"));
+
+        var primary = ModelResolver.SelectFile(artifact, "IQ1_S")!;
+
+        Assert.AreEqual(2, ModelResolver.SelectShards(artifact, primary).Count);
+    }
+
+    [TestMethod]
+    public void SelectShards_ReturnsTheOneFileForAnUnsplitModel()
+    {
+        var artifact = Artifact(File("Qwen3.6-27B-Q4_K_M.gguf"));
+        var primary = ModelResolver.SelectFile(artifact, null)!;
+
+        var shards = ModelResolver.SelectShards(artifact, primary);
+
+        Assert.AreEqual(1, shards.Count);
+        Assert.AreSame(primary, shards[0]);
+    }
+
+    [TestMethod]
     public async Task ResolveAsync_ReturnsNullWhenNoRegistryHasIt()
     {
         var resolver = new ModelResolver([]);

@@ -6,6 +6,11 @@
     <IsPackable>true</IsPackable>
     <PackageId>Rodel.Inference.Core</PackageId>
     <Description>Orchestration core for Rodel.Inference: content-addressed model store, memory-aware scheduler and native worker supervision.</Description>
+
+    <!-- One P/Invoke, CreateHardLinkW, which the store uses to present a split model's shards under
+         the names its loader requires. LibraryImport generates marshalling code that needs this;
+         nothing in this assembly is hand-written unsafe. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
