@@ -3,8 +3,8 @@ title: 服务端
 description: 把 rin 作为 OpenAI 兼容的常驻服务运行，以及这里的「兼容」到底被验证到了什么程度。
 ---
 
-`rin serve` 启动一个说 OpenAI Chat Completions API 的常驻服务。把任何 OpenAI 客户端指过来就能用 ——
-不需要适配器，也不需要垫片。
+`rin serve` 启动一个同时说 OpenAI Chat Completions API 和 Anthropic Messages API 的常驻服务。
+把两者中任意一种客户端指过来就能用 —— 不需要适配器，也不需要垫片。
 
 ```
 > rin serve
@@ -16,18 +16,33 @@ description: 把 rin 作为 OpenAI 兼容的常驻服务运行，以及这里的
 
   Endpoints
     POST /v1/chat/completions   OpenAI chat, streaming and complete
+    POST /v1/messages           Anthropic messages, streaming and complete
     POST /v1/embeddings         OpenAI embeddings, float or base64
     GET  /v1/models             models in the store
     GET  /ps                    what is loaded right now
     GET  /health                who is listening, and readiness
 ```
 
-`/health` 会说明自己是谁，而不是返回一个空的 `200`：
+Anthropic 那条路由有[自己的一页](/zh/docs/guide/anthropic)：它是同一条内部事件流的第二次渲染，
+而不是对 OpenAI 那条的翻译。
+
+`/health` 会说明自己是谁，而不是返回一个空的 `200`，并且会报出这个构建提供哪些协议面：
 
 ```
 > curl -s http://127.0.0.1:11922/health
 
-{"service":"rodel-inference","version":"0.1.0-preview.1+7aaaca4"}
+{
+  "service": "rodel-inference",
+  "version": "0.1.0-preview.1+1497792",
+  "accelerators": [
+    "Vulkan0: Quadro P620"
+  ],
+  "protocols": [
+    "openai-chat-completions",
+    "openai-embeddings",
+    "anthropic-messages"
+  ]
+}
 ```
 
 任何进程都可以占住端口并返回 `200`，所以客户端需要一种办法把这个 daemon 和其他可能在监听的东西区分开。

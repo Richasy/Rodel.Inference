@@ -340,6 +340,16 @@ internal static class DoctorCommand
             var found => $"    accelerators {string.Join(", ", found)}",
         });
 
+        // Printed because a check nobody can see is one that can silently stop being true. It also
+        // answers the question a user with a mixed toolchain actually has, which is whether the
+        // service that is running is new enough for the client they want to point at it.
+        Console.WriteLine(identity.Protocols switch
+        {
+            null => "    protocols unknown; this service predates the handshake field",
+            { Count: 0 } => "    protocols none reported",
+            var served => $"    protocols {string.Join(", ", served)}",
+        });
+
         Console.WriteLine();
     }
 

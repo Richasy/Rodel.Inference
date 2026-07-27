@@ -1,0 +1,215 @@
+---
+title: The Anthropic surface
+description: Serving /v1/messages, what an Anthropic client gets, and what this daemon does not claim.
+---
+
+`rin serve` answers `POST /v1/messages` as well as the OpenAI routes. Point the official Anthropic
+SDK at it and it works — the same daemon, the same models, the same scheduler.
+
+```python
+import anthropic
+
+client = anthropic.Anthropic(base_url="http://127.0.0.1:11922", api_key="unused")
+
+message = client.messages.create(
+    model="unsloth/Qwen3-0.6B-GGUF:Q4_K_M",
+    max_tokens=200,
+    system="You are terse.",
+    messages=[{"role": "user", "content": "Say hi in three words."}],
+)
+```
+
+The model name is the same reference `rin run` takes, and as with every route only models already in
+the store are served.
+
+<Callout type="info">
+  This is a second rendering of the same internal event stream, not a translation of the OpenAI
+  route. Both surfaces read into one request shape and render from one event stream, so neither is
+  defined in terms of the other and a fix to one is not silently a change to the other.
+</Callout>
+
+## What the stream looks like
+
+Every event carries an SSE event name and the matching `type` inside its data, which is what the
+specification describes and what non-SDK clients key on:
+
+```
+event: message_start
+data: {"type":"message_start","message":{"id":"msg_d2cf00204da54798b4ad6cf989d0bcab","type":"message","role":"assistant","content":[],"model":"unsloth/Qwen3-0.6B-GGUF:Q4_K_M","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Okay"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"max_tokens","stop_sequence":null},"usage":{"input_tokens":27,"output_tokens":512}}
+
+event: message_stop
+data: {"type":"message_stop"}
+```
+
+`input_tokens` is `0` in `message_start` and carries the real count in `message_delta`. The daemon
+learns the prompt size from the worker when generation ends, and reporting a guess up front would be
+a number that is wrong rather than a number that is late.
+
+## Tool use
+
+Tool arguments stream as `input_json_delta` fragments, exactly as the specification describes: the
+opening block carries `"input": {}` and the client concatenates the `partial_json` strings.
+
+```
+event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"0xZ9uRKusl8T3SP49RUbfwF5iarZ1cHU","name":"get_weather","input":{}}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"\"location"}}
+
+...
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":1}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"input_tokens":170,"output_tokens":111}}
+```
+
+Block indices are consecutive from zero and are assigned when a block is actually opened. The SDKs
+use `index` as a direct subscript into the message they are accumulating, so a gap is not a cosmetic
+problem — it raises `IndexError` inside the client.
+
+A turn that produced a tool call reports `stop_reason: "tool_use"` whatever stopped generation,
+because that string is what an agent loop dispatches on.
+
+Send the call back with its result to continue:
+
+```python
+messages = [
+    {"role": "user", "content": "What is the weather in SF?"},
+    {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "toolu_01", "name": "get_weather",
+         "input": {"location": "San Francisco"}},
+    ]},
+    {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_01", "content": "18C and foggy"},
+    ]},
+]
+```
+
+If a user turn carries both a `tool_result` and text, the result is placed first, so it stays
+adjacent to the call it answers.
+
+## Stop reasons
+
+| Reported | When |
+| --- | --- |
+| `end_turn` | The model stopped on its own. |
+| `max_tokens` | The `max_tokens` budget was reached. |
+| `tool_use` | The turn produced at least one tool call. |
+| `null` | The caller disconnected. |
+
+`stop_sequence` is always present and always `null`.
+
+<Callout type="warn">
+  This daemon never reports `stop_reason: "stop_sequence"`. `stop_sequences` is passed to the backend
+  and does stop generation, but the backend's own API reports one finish reason for an
+  end-of-sequence token and for a matched stop string alike, and removes the matched string from the
+  output — so neither *which* sequence fired nor *whether* one fired reaches this process. Claiming
+  otherwise would mean guessing. If your application branches on a stop sequence, terminate on the
+  text instead, or use a [JSON schema](/docs/guide/server) to constrain the output.
+</Callout>
+
+A cancelled turn reports `null` rather than a value. Anthropic has no word for "the caller went
+away", and every available one asserts something that did not happen.
+
+## Supported
+
+- `messages`, with `content` as a string or as blocks
+- `system`, as a string or as an array of text blocks
+- `max_tokens`, `temperature`, `top_p`, `top_k`, `stop_sequences`
+- `stream`, and the complete response
+- `tools`, with `input_schema`
+- `tool_use` and `tool_result` blocks in conversation history
+- `thinking` blocks on the way out, with an empty `signature`
+- `x-api-key` as well as `Authorization: Bearer`, when `--api-key` is set
+
+## Not supported
+
+| Feature | What happens |
+| --- | --- |
+| `tool_choice` other than `auto` | Refused with `invalid_request_error`. It cannot be honoured, and accepting it while doing something else is worse than saying so. |
+| `image` and `document` blocks | Refused with `invalid_request_error`. Answering about a picture the model never saw is indistinguishable from ignoring it. |
+| `thinking` blocks sent back in history | Accepted and dropped. There is no slot for a previous turn's reasoning, and the OpenAI surface behaves the same way. |
+| `thinking` request config, `metadata` | Accepted and ignored. Neither changes what the model does here. |
+| `stop_reason: "stop_sequence"` | Never reported; see above. |
+| `pause_turn`, `refusal`, `stop_details` | Not reported. They describe server-side tools and safety fallback, which this daemon does not have. |
+| `cache_control`, `citations`, server tools | Ignored. |
+| `usage.cache_read_input_tokens` | Omitted. The backend reports prefix-cache hits and this daemon does not yet read them; reporting a hard zero would claim there were none. |
+| `/v1/messages/count_tokens`, the Batches API | Not routed. |
+| `request_id` | Not returned. It exists to be quoted to support, and this daemon has no ticket queue. |
+| `ping` events | Not sent. They are optional and the SDKs ignore them; emitting them on a timer would make the frame sequence non-deterministic and impossible to pin. |
+
+An `anthropic-version` header is accepted and not used.
+
+## Errors
+
+Errors use the Anthropic envelope, with the outer `type` the SDKs branch on:
+
+```
+> curl -s http://127.0.0.1:11922/v1/messages -d '{"model":"nope","max_tokens":16,...}'
+
+{"type":"error","error":{"type":"not_found_error","message":"'nope' is not in the store. Pull it first with: rin pull nope"}}
+```
+
+| Kind | Status | `error.type` |
+| --- | --- | --- |
+| Malformed request | 400 | `invalid_request_error` |
+| Missing or wrong API key | 401 | `authentication_error` |
+| Model not in the store | 404 | `not_found_error` |
+| Model would not load, or the daemon is at capacity | 529 | `overloaded_error` |
+| Worker crashed, or anything else | 500 | `api_error` |
+
+A load failure answers 529 rather than 503 because 529 is the status the specification assigns to
+"temporarily overloaded", and the official SDKs retry it with backoff.
+
+A failure that happens after the stream has started arrives as an `error` event and ends the stream:
+
+```
+event: error
+data: {"type":"error","error":{"type":"api_error","message":"The worker died."}}
+```
+
+Whatever the worker itself said is folded into `message`, bounded, rather than dropped.
+
+## Verified against the SDK
+
+```
+> python sdk_check.py
+
+--- non-streaming ---
+stop_reason: max_tokens
+stop_sequence: None
+usage: 23 200
+blocks: ['thinking']
+--- streaming, accumulated by the SDK ---
+stop_reason: end_turn
+blocks: ['thinking', 'text']
+--- streaming with tools ---
+stop_reason: tool_use
+block: thinking
+tool_use: get_weather {'location': 'San Francisco'} dict
+--- error typing ---
+raised: NotFoundError | Error code: 404 - {'type': 'error', 'error': {'type': 'not_found_error', ...}}
+raised: BadRequestError | Error code: 400 - {'type': 'error', 'error': {'type': 'invalid_request_error', ...}}
+```
+
+That run is `anthropic` 0.120.0 against this daemon. `get_final_message()` exercises the SDK's own
+accumulator — the code that raises on a bad block index — and a tool call arrives as a parsed `dict`,
+which only happens when the fragments were framed correctly.

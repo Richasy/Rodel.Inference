@@ -3,8 +3,8 @@ title: The server
 description: Running rin as an OpenAI-compatible daemon, and what "compatible" is verified to mean here.
 ---
 
-`rin serve` runs a daemon that speaks the OpenAI Chat Completions API. Point any OpenAI client at it
-and it works — no adapter, no shim.
+`rin serve` runs a daemon that speaks the OpenAI Chat Completions API and the Anthropic Messages API.
+Point a client of either at it and it works — no adapter, no shim.
 
 ```
 > rin serve
@@ -16,18 +16,34 @@ and it works — no adapter, no shim.
 
   Endpoints
     POST /v1/chat/completions   OpenAI chat, streaming and complete
+    POST /v1/messages           Anthropic messages, streaming and complete
     POST /v1/embeddings         OpenAI embeddings, float or base64
     GET  /v1/models             models in the store
     GET  /ps                    what is loaded right now
     GET  /health                who is listening, and readiness
 ```
 
-`/health` names the service rather than answering with an empty `200`:
+The Anthropic route has [a page of its own](/docs/guide/anthropic): it is a second rendering of the
+same internal event stream, not a translation of the OpenAI one.
+
+`/health` names the service rather than answering with an empty `200`, and says which protocols this
+build serves:
 
 ```
 > curl -s http://127.0.0.1:11922/health
 
-{"service":"rodel-inference","version":"0.1.0-preview.1+7aaaca4"}
+{
+  "service": "rodel-inference",
+  "version": "0.1.0-preview.1+1497792",
+  "accelerators": [
+    "Vulkan0: Quadro P620"
+  ],
+  "protocols": [
+    "openai-chat-completions",
+    "openai-embeddings",
+    "anthropic-messages"
+  ]
+}
 ```
 
 Any process can hold a port and return `200`, so a client needs a way to tell this daemon from

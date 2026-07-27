@@ -249,7 +249,8 @@ CUDA 11.7），Vulkan payload 能看到这块卡，模型也真的加载了上�
 
 ## `rin serve`
 
-在前台运行 OpenAI 兼容的控制平面。参见[服务端](/docs/guide/server)。
+在前台运行控制平面。它同时提供 OpenAI 的 Chat Completions 与 Embeddings 路由，以及
+[Anthropic Messages 路由](/zh/docs/guide/anthropic)。参见[服务端](/zh/docs/guide/server)。
 
 ```
 rin serve [--host <ip>] [--port <n>] [--api-key <token>] [--models-dir <path>] [--runtimes-dir <path>]
