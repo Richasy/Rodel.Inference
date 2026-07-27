@@ -197,11 +197,51 @@ rin config set --index <url>
 
 ## `rin doctor`
 
-报告机器、存储、注册表可达性、模型索引年龄、后端状态，以及后端能看到的设备与它们当前的空闲显存。
+报告机器、存储、注册表可达性、模型索引年龄、后端状态、后端能看到的设备，以及**这台机器实际能跑什么**。
+
+```
+  Devices
+    Vulkan0    Quadro P620 · 1.8 GB free of 2.1 GB
+
+  Runs on this machine · fully on device at 8192 context
+    NAME                               QUANT     DOWNLOAD    LOADED
+    deepseek-r1-distill-qwen-1.5b      Q4_K_XL     1.1 GB    1.4 GB
+    embeddinggemma-300m                Q8_0        318 MB    533 MB
+    5 more need more memory than this machine has free
+    2 could not be priced; the index has no header for them
+
+    Ordered by size, not by merit: this reports what fits, never what is good.
+```
+
+`DOWNLOAD` 是下载体积，`LOADED` 是加载后预计占用。每个模型只出现一次，取能装下的最大量化 ——
+同一个模型的六种量化不是六个答案。
+
+<Callout type="info" title="不会有东西被悄悄拿掉">
+  装不下的模型会被计数而不是丢弃，索引读不到形状的模型同样如此。一个悄悄移除机器用不了的条目的目录，
+  会让你完全无从察觉有东西被移除过。
+</Callout>
+
+没有加速器的机器会按可用系统内存计价，而不是被跳过，并且会写明。速度的提醒是一句话而不是一道过滤：
+拒绝在 CPU 上列出大模型，等于这个工具替你决定哪些尺寸是可接受的。
+
+### 有显卡但后端看不到它
+
+后端是根据存在哪些驱动库来选的，而这判断不出驱动是否新到能跑那个构建所针对的 CUDA 版本。当它不够新时，
+payload 会正常启动、然后报告零个设备。`rin doctor` 会说明这件事，并写出接下来会尝试什么：
+
+```
+  Devices
+    Cuda, Vulkan detected, but the win-cuda-13.3-x64 payload enumerates none
+    usually a driver older than the backend's CUDA version;
+    the next candidate is tried on the next run: win-vulkan-x64, win-cpu-x64
+```
+
+下一次运行会安装并尝试那个候选，所以这个问题会自愈 —— 在上面那台机器上（Quadro P620，驱动上限
+CUDA 11.7），Vulkan payload 能看到这块卡，模型也真的加载了上去。更新驱动或让它自动回退，两条路都可行。
 
 ```
   Index
-    27 models · cached · 13 minute(s) old
+    33 models · cached · 12 minute(s) old
     from https://github.com/Richasy/Rodel.Inference/releases/download/model-index/model-index.json (default)
 ```
 

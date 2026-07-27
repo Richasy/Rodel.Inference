@@ -204,12 +204,57 @@ discovered before it could be used. Pass an empty value to clear either endpoint
 
 ## `rin doctor`
 
-Report machine, store, registry reachability, model index age, backend status and the devices the
-backend can see, with their current free memory.
+Report machine, store, registry reachability, model index age, backend status, the devices the
+backend can see, and **what this machine can actually run**.
+
+```
+  Devices
+    Vulkan0    Quadro P620 · 1.8 GB free of 2.1 GB
+
+  Runs on this machine · fully on device at 8192 context
+    NAME                               QUANT     DOWNLOAD    LOADED
+    deepseek-r1-distill-qwen-1.5b      Q4_K_XL     1.1 GB    1.4 GB
+    embeddinggemma-300m                Q8_0        318 MB    533 MB
+    5 more need more memory than this machine has free
+    2 could not be priced; the index has no header for them
+
+    Ordered by size, not by merit: this reports what fits, never what is good.
+```
+
+`DOWNLOAD` is what it costs to fetch; `LOADED` is what it is predicted to occupy once running. Each
+model appears once, at the largest quantization that fits — six quantizations of one model are not
+six answers.
+
+<Callout type="info" title="Nothing is hidden">
+  Models that do not fit are counted, not dropped, and so are models whose shape the index could not
+  read. A catalogue that quietly removes what a machine cannot use leaves you with no way to tell
+  that anything was removed.
+</Callout>
+
+Machines with no accelerator are priced against free system memory rather than skipped, and the
+answer says so. The speed caveat is a sentence rather than a filter: refusing to list large models
+on a CPU would be this tool deciding for you which sizes are acceptable.
+
+### When a GPU is present but the backend cannot see it
+
+The backend is chosen from which driver libraries exist, which cannot tell whether the driver is new
+enough for the CUDA version that build was made against. When it is not, the payload starts and
+reports no devices at all. `rin doctor` says so, and names what will be tried next:
+
+```
+  Devices
+    Cuda, Vulkan detected, but the win-cuda-13.3-x64 payload enumerates none
+    usually a driver older than the backend's CUDA version;
+    the next candidate is tried on the next run: win-vulkan-x64, win-cpu-x64
+```
+
+The next run installs and tries that candidate, so this repairs itself — on the machine above, a
+Quadro P620 with a driver whose ceiling is CUDA 11.7, the Vulkan payload sees the card and the model
+loads onto it. Either update the driver or let it fall back; both work.
 
 ```
   Index
-    27 models · cached · 13 minute(s) old
+    33 models · cached · 12 minute(s) old
     from https://github.com/Richasy/Rodel.Inference/releases/download/model-index/model-index.json (default)
 ```
 

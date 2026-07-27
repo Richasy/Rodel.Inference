@@ -41,6 +41,10 @@ jobs:
           dotnet run --project src/Rodel.Inference.Server/Rodel.Inference.Server.csproj
           -c Release --no-build --
           index build --top ${{ inputs.top || '500' }} --out model-index.json
+        # Each admitted model has 16 MB of its header read over a range request, which is what lets
+        # `rin doctor` say what a machine can run before anything is downloaded. That dominates the
+        # runtime: measured at --top 40, a crawl took 8m24s against 2m28s without it.
+        timeout-minutes: 180
 
       # A crawl that admitted nothing would replace every client's working copy with an empty one.
       # `rin index build` already refuses to write in that case; this guards the publish step

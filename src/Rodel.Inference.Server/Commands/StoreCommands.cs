@@ -159,7 +159,21 @@ internal static class DoctorCommand
         var hardware = await runtime.ProbeHardwareAsync(cancellationToken).ConfigureAwait(false);
         if (hardware is null || hardware.Devices.Count == 0)
         {
-            Console.WriteLine("    none visible; install a backend and re-run to enumerate");
+            // Detected-but-blind is a different situation from having no accelerator, and the
+            // remedies are opposite: one is a driver problem, the other is simply a CPU machine.
+            // Saying "runs in system memory" to somebody holding a working GPU is confidently wrong.
+            if (accelerators.Count > 0)
+            {
+                Console.WriteLine($"    {string.Join(", ", accelerators)} detected, but the "
+                    + $"{hardware?.BackendId ?? candidates[0].ToString()} payload enumerates none");
+                Console.WriteLine("    usually a driver older than the backend's CUDA version;");
+                Console.WriteLine($"    the next candidate is tried on the next run: "
+                    + $"{string.Join(", ", candidates.Skip(1))}");
+            }
+            else
+            {
+                Console.WriteLine("    none detected; this machine runs models in system memory");
+            }
         }
         else
         {
@@ -172,6 +186,11 @@ internal static class DoctorCommand
             }
         }
 
+        if (hardware is not null)
+        {
+            ReportWhatRuns(runtime, index.Index, hardware);
+        }
+
         Console.WriteLine();
 
         if (OperatingSystem.IsWindows())
@@ -180,6 +199,82 @@ internal static class DoctorCommand
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// Reports what this machine can actually run, from the index and the devices present.
+    /// </summary>
+    /// <remarks>
+    /// The hardest question for somebody new is not installation, it is which model to choose. This
+    /// is the one answer this project is in a position to give: not which model is good, but which
+    /// ones fit the hardware in front of them.
+    /// </remarks>
+    /// <param name="runtime">The backend that prices a configuration.</param>
+    /// <param name="index">The model index.</param>
+    /// <param name="hardware">The devices present.</param>
+    private static void ReportWhatRuns(
+        Runtime.LlamaCpp.LlamaCppRuntime runtime,
+        ModelIndex index,
+        HardwareProfile hardware)
+    {
+        if (index.Models.Count == 0)
+        {
+            return;
+        }
+
+        const int Context = 8192;
+        var survey = MachineFitPlanner.Take(runtime, index, hardware, Context);
+
+        var where = survey.Placement is FitPlacement.Device
+            ? $"fully on device at {Context} context"
+            : $"in system memory at {Context} context · no accelerator visible";
+
+        Console.WriteLine();
+        Console.WriteLine($"  Runs on this machine · {where}");
+
+        if (survey.Fits.Count == 0)
+        {
+            Console.WriteLine("    nothing in the index fits on this machine");
+        }
+        else
+        {
+            Console.WriteLine($"    {"NAME",-34} {"QUANT",-8} {"DOWNLOAD",9} {"LOADED",9}");
+
+            foreach (var fit in survey.Fits.Take(10))
+            {
+                Console.WriteLine($"    {fit.Alias,-34} {fit.Quantization,-8} "
+                    + $"{ConsoleReporter.Format(fit.DownloadBytes),9} "
+                    + $"{ConsoleReporter.Format((long)fit.FootprintBytes),9}");
+            }
+
+            if (survey.Fits.Count > 10)
+            {
+                Console.WriteLine($"    and {survey.Fits.Count - 10} more · rin search <text>");
+            }
+        }
+
+        // Said rather than silently dropped. A catalogue that quietly removes what a machine cannot
+        // use leaves the user with no way to tell that anything was removed.
+        if (survey.TooLarge > 0)
+        {
+            Console.WriteLine($"    {survey.TooLarge} more need more memory than this machine has free");
+        }
+
+        if (survey.Unmeasured > 0)
+        {
+            Console.WriteLine($"    {survey.Unmeasured} could not be priced; the index has no header for them");
+        }
+
+        Console.WriteLine();
+        Console.WriteLine("    Ordered by size, not by merit: this reports what fits, never what is good.");
+
+        // Fitting and being pleasant to use are different claims. Saying so is a fact; refusing to
+        // list large models on a CPU would be a hidden threshold, which ADR 0003 D1 forbids.
+        if (survey.Placement is FitPlacement.Host)
+        {
+            Console.WriteLine("    These fit in RAM and run on the CPU, which is far slower than a GPU;");
+            Console.WriteLine("    the largest will generate a few tokens per second at best.");
+        }
     }
 
     /// <summary>

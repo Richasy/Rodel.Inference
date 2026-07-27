@@ -62,10 +62,22 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
 
     /// <inheritdoc />
     /// <remarks>
+    /// <para>
     /// Free memory is read on every call rather than cached. Another process can take VRAM between
     /// two loads, which is the failure in ollama
     /// <see href="https://github.com/ollama/ollama/issues/3765">#3765</see>: a reading kept from an
     /// earlier probe describes a machine that no longer exists.
+    /// </para>
+    /// <para>
+    /// <b>A payload that enumerates nothing is not the answer, it is a rejected candidate.</b>
+    /// Accelerator detection is a file-presence test — <c>nvcuda.dll</c> exists, so CUDA is offered
+    /// first — and it cannot see whether the driver is new enough for the CUDA version the payload
+    /// was built against. Measured on a Quadro P620 with driver 516.40, whose ceiling is CUDA 11.7:
+    /// the CUDA 13.3 payload installed, verified, ran, and printed an empty device list with no
+    /// error, while the Vulkan payload on the same machine reported
+    /// <c>Vulkan0: Quadro P620 (2191 MiB)</c>. Taking the first payload's silence as the truth
+    /// reports a GPU machine as CPU-only.
+    /// </para>
     /// </remarks>
     public async ValueTask<HardwareProfile?> ProbeHardwareAsync(CancellationToken cancellationToken = default)
     {
@@ -74,18 +86,28 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
             accelerators,
             architecture: AcceleratorProbe.ProcessArchitecture);
 
-        var payload = _payloads.FindBestInstalled(candidates, _options.Build);
         var (totalMemory, freeMemory) = ReadSystemMemory();
+        var installed = _payloads.FindAllInstalled(candidates, _options.Build);
 
         // Without an installed payload there is nothing to ask. Reporting the CPU profile is honest:
         // it is what this machine can serve until a backend is fetched.
-        if (payload is null)
+        if (installed.Count == 0)
         {
             return new HardwareProfile([], totalMemory, freeMemory, candidates[^1].ToString());
         }
 
-        var devices = await ListDevicesAsync(payload, cancellationToken).ConfigureAwait(false);
-        return new HardwareProfile(devices, totalMemory, freeMemory, payload.Id.ToString());
+        foreach (var payload in installed)
+        {
+            var devices = await ListDevicesAsync(payload, cancellationToken).ConfigureAwait(false);
+            if (devices.Count > 0)
+            {
+                return new HardwareProfile(devices, totalMemory, freeMemory, payload.Id.ToString());
+            }
+        }
+
+        // Every installed payload is blind. The identifier is the one that was tried first, which is
+        // what a diagnosis has to name.
+        return new HardwareProfile([], totalMemory, freeMemory, installed[0].Id.ToString());
     }
 
     /// <summary>
@@ -145,8 +167,7 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
             _accelerators(),
             architecture: AcceleratorProbe.ProcessArchitecture);
 
-        var payload = _payloads.FindBest(candidates, build)
-            ?? await _payloads.InstallAsync(candidates[0], build, null, cancellationToken).ConfigureAwait(false);
+        var payload = await SelectPayloadAsync(candidates, build, cancellationToken).ConfigureAwait(false);
 
         var port = ReservePort();
 
@@ -301,6 +322,62 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
     /// the operating system pick, then binding immediately, keeps the window small; a fixed port
     /// range would collide between concurrently loading models instead.
     /// </remarks>
+    /// <summary>
+    /// Chooses the payload a worker will actually be launched from.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The candidate list is a preference order over what this machine <em>might</em> support, and
+    /// the first entry is chosen from the presence of a driver file. When that guess is wrong the
+    /// payload is not broken in any way that reports itself: it starts, and enumerates no devices.
+    /// So a candidate that sees nothing while accelerators were detected is passed over, and the
+    /// next one is installed and tried.
+    /// </para>
+    /// <para>
+    /// The walk stops at the last candidate, which is always the CPU payload, and it accepts a
+    /// blind payload there because a CPU payload legitimately enumerates no accelerator. It also
+    /// stops immediately when no accelerator was detected at all, so a genuinely CPU-only machine
+    /// pays for no probing.
+    /// </para>
+    /// </remarks>
+    /// <param name="candidates">Candidate payloads, best first.</param>
+    /// <param name="build">The build to use.</param>
+    /// <param name="cancellationToken">Cancels installation and probing.</param>
+    /// <returns>A payload to launch from.</returns>
+    private async ValueTask<LlamaCppPayload> SelectPayloadAsync(
+        IReadOnlyList<LlamaCppPayloadId> candidates,
+        string build,
+        CancellationToken cancellationToken)
+    {
+        if (_accelerators().Count == 0)
+        {
+            var only = candidates[^1];
+            return _payloads.Find(only, build)
+                ?? await _payloads.InstallAsync(only, build, null, cancellationToken).ConfigureAwait(false);
+        }
+
+        for (var index = 0; index < candidates.Count; index++)
+        {
+            var payload = _payloads.Find(candidates[index], build)
+                ?? await _payloads.InstallAsync(candidates[index], build, null, cancellationToken)
+                    .ConfigureAwait(false);
+
+            if (index == candidates.Count - 1)
+            {
+                return payload;
+            }
+
+            var devices = await ListDevicesAsync(payload, cancellationToken).ConfigureAwait(false);
+            if (devices.Count > 0)
+            {
+                return payload;
+            }
+        }
+
+        // Unreachable: the loop returns at the last candidate.
+        throw new InvalidOperationException("No llama.cpp payload could be selected.");
+    }
+
     private static int ReservePort()
     {
         using var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);

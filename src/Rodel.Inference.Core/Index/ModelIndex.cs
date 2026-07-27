@@ -16,6 +16,37 @@ public sealed record IndexedQuantization(
     [property: JsonPropertyName("file")] string File,
     [property: JsonPropertyName("sizeBytes")] long SizeBytes);
 
+/// <summary>
+/// The static facts about a model that decide what it costs to load.
+/// </summary>
+/// <remarks>
+/// <para>
+/// These are properties of the model, not of a quantization, so one block serves every quantization
+/// in the entry — only the file size differs, and that is already recorded per quantization. That is
+/// also why a crawl reads one GGUF header per model rather than one per file.
+/// </para>
+/// <para>
+/// Carried in the index so a machine can be told what it can run <em>before</em> anything is
+/// downloaded. Predicting a load needs the block count, the embedding width and the key/value head
+/// geometry, and none of that is in a registry's metadata — it is in the GGUF header.
+/// </para>
+/// </remarks>
+/// <param name="Architecture">The architecture identifier from the header.</param>
+/// <param name="BlockCount">Number of transformer blocks.</param>
+/// <param name="EmbeddingLength">Embedding width.</param>
+/// <param name="HeadCountKv">Key/value head count, which is what sizes the cache.</param>
+/// <param name="KeyLength">Per-head key width.</param>
+/// <param name="ValueLength">Per-head value width.</param>
+/// <param name="TrainedContextLength">The context length the model was trained for.</param>
+public sealed record IndexedFit(
+    [property: JsonPropertyName("architecture")] string Architecture,
+    [property: JsonPropertyName("blockCount")] int BlockCount,
+    [property: JsonPropertyName("embeddingLength")] int EmbeddingLength,
+    [property: JsonPropertyName("headCountKv")] int HeadCountKv,
+    [property: JsonPropertyName("keyLength")] int KeyLength,
+    [property: JsonPropertyName("valueLength")] int ValueLength,
+    [property: JsonPropertyName("trainedContextLength")] int TrainedContextLength);
+
 /// <summary>A model the index knows a short name for.</summary>
 /// <param name="Alias">
 /// The short name a caller types. Derived from the base model's own name, so it names the model
@@ -26,13 +57,18 @@ public sealed record IndexedQuantization(
 /// <param name="BaseModel">The model this is a quantization of.</param>
 /// <param name="License">Declared licence identifier, when the registry exposes one.</param>
 /// <param name="Quantizations">Available quantizations, in the order the registry listed them.</param>
+/// <param name="Fit">
+/// What the model costs to load, when the crawl could read its header. Absent means unknown, which
+/// is reported as unknown rather than guessed.
+/// </param>
 public sealed record IndexedModel(
     [property: JsonPropertyName("alias")] string Alias,
     [property: JsonPropertyName("source")] string Source,
     [property: JsonPropertyName("repository")] string Repository,
     [property: JsonPropertyName("baseModel")] string BaseModel,
     [property: JsonPropertyName("license")] string? License,
-    [property: JsonPropertyName("quantizations")] IReadOnlyList<IndexedQuantization> Quantizations);
+    [property: JsonPropertyName("quantizations")] IReadOnlyList<IndexedQuantization> Quantizations,
+    [property: JsonPropertyName("fit")] IndexedFit? Fit = null);
 
 /// <summary>
 /// The published set of short names, and what each one resolves to.

@@ -541,6 +541,31 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 
 ## Model discovery and the index
 
+- **DO** measure how much of a GGUF file a header parse needs before choosing a prefix size.
+  Measured with this repository's own parser against five real models: 0.25, 1 and **4 MB failed for
+  every one**, and 16 MB succeeded for every one — a 0.6B model needs as much as a 27B one, because
+  the header is dominated by the tokenizer vocabulary rather than by parameter count. Four megabytes
+  is the obvious guess and it is always wrong.
+  (`src/Rodel.Inference.Server/Commands/GgufHeaderReader.cs`)
+- **DO** price models against **free host memory** when no accelerator is visible. llama.cpp runs on
+  the CPU and most laptops have nothing else; a "what can I run" feature gated on devices prints
+  nothing at all on the most common kind of machine there is.
+- **DON'T** believe a payload that enumerates no devices when an accelerator was detected. Detection
+  is a file-presence test — `nvcuda.dll` exists, so the CUDA payload is chosen — and it cannot see
+  whether the driver is new enough for the CUDA version that payload was built against. Measured on
+  a Quadro P620 with driver 516.40 (ceiling **CUDA 11.7**) and the **CUDA 13.3** payload: it
+  installed, verified, ran, and printed an empty device list with **no error**, while the Vulkan
+  payload — the next entry in the same candidate list — reported
+  `Vulkan0: Quadro P620 (2191 MiB)`. Move to the next candidate instead, and accept a blind payload
+  only at the last one, which is always CPU. This is Foundry Local
+  [#792](https://github.com/microsoft/Foundry-Local/issues/792) reproduced inside this project.
+  (`src/Rodel.Inference.Runtime.LlamaCpp/LlamaCppRuntime.cs`)
+- **DO** distinguish "no accelerator detected" from "detected but the payload sees none". The
+  remedies are opposite — one is a CPU machine, the other is a driver too old — and telling somebody
+  holding a working GPU that their machine runs models in system memory is confidently wrong.
+- **DON'T** assume `Rodel.Inference.Runtime.LlamaCpp` can see `Rodel.Inference.Core`. It cannot —
+  both reference only `Abstractions`. A format-specific adapter for a Core abstraction belongs in the
+  Server, which references both.
 - **DON'T** require a base model to be *terminal* to admit its quantizations. Measured on the live
   hub, five of twelve popular bases declare a base of their own, always their own pre-training
   checkpoint — `Qwen/Qwen3.5-4B` declares `base_model:finetune:Qwen/Qwen3.5-4B-Base`, and

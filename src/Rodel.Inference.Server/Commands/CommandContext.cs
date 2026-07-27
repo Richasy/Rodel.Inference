@@ -48,6 +48,15 @@ internal sealed class CommandContext : IDisposable
     public ModelIndexCache Index { get; }
 
     /// <summary>
+    /// The shared client, for callers that need to fetch something the services here do not cover.
+    /// </summary>
+    /// <remarks>
+    /// Plain, like every other client that leaves this machine: it already follows the Windows
+    /// system proxy, <c>HTTPS_PROXY</c> and <c>NO_PROXY</c>.
+    /// </remarks>
+    public HttpClient Http => _http;
+
+    /// <summary>
     /// Resolves a reference, consulting the index only when the reference needs it.
     /// </summary>
     /// <remarks>

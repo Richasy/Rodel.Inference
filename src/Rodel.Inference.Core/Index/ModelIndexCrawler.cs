@@ -42,16 +42,29 @@ public sealed class ModelIndexCrawler
 
     private readonly IReadOnlyList<IModelSource> _sources;
     private readonly ModelAdmissionFilter _filter;
+    private readonly IModelHeaderReader? _headers;
+    private readonly HttpClient? _http;
     private readonly Dictionary<string, string?> _bases = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Creates a crawler over the given registries.</summary>
     /// <param name="sources">Registries to crawl.</param>
     /// <param name="filter">Admission rules; the default filter when omitted.</param>
-    public ModelIndexCrawler(IReadOnlyList<IModelSource> sources, ModelAdmissionFilter? filter = null)
+    /// <param name="headers">
+    /// Reads a model's shape out of its header. Omitted, the index carries no fit facts and
+    /// <c>doctor</c> reports them as unknown rather than guessing.
+    /// </param>
+    /// <param name="http">Client used to fetch header prefixes. Required with <paramref name="headers"/>.</param>
+    public ModelIndexCrawler(
+        IReadOnlyList<IModelSource> sources,
+        ModelAdmissionFilter? filter = null,
+        IModelHeaderReader? headers = null,
+        HttpClient? http = null)
     {
         ArgumentNullException.ThrowIfNull(sources);
         _sources = sources;
         _filter = filter ?? new ModelAdmissionFilter();
+        _headers = headers;
+        _http = http;
     }
 
     /// <summary>
@@ -141,6 +154,9 @@ public sealed class ModelIndexCrawler
 
                 progress?.Report($"{alias,-38} {artifact.Repository}");
 
+                var fit = await ReadFitAsync(source, artifact, quantizations, cancellationToken)
+                    .ConfigureAwait(false);
+
                 admitted[alias] = (
                     new IndexedModel(
                         alias,
@@ -148,7 +164,8 @@ public sealed class ModelIndexCrawler
                         artifact.Repository,
                         chain[0],
                         artifact.License,
-                        quantizations),
+                        quantizations,
+                        fit),
                     rank);
             }
         }
@@ -277,6 +294,92 @@ public sealed class ModelIndexCrawler
 
         return quantizations;
     }
+
+    /// <summary>
+    /// Reads the model's shape from the first bytes of one of its files.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// One header per model, not one per quantization: the block count, the embedding width and the
+    /// head geometry are properties of the model, and what each quantization weighs is already known
+    /// from the registry's file listing.
+    /// </para>
+    /// <para>
+    /// The smallest quantization is chosen because the prefix is fetched over a range request and a
+    /// range request against a smaller file is the same cost either way — but a smaller file is more
+    /// likely to be served from cache, and never a shard.
+    /// </para>
+    /// <para>
+    /// A model whose header cannot be read is recorded without fit facts rather than with guessed
+    /// ones. The index says it does not know, and everything downstream says so too.
+    /// </para>
+    /// </remarks>
+    /// <param name="source">The registry to read from.</param>
+    /// <param name="artifact">The repository.</param>
+    /// <param name="quantizations">The quantizations that were indexed.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>The model's shape, or null when it could not be read.</returns>
+    private async Task<IndexedFit?> ReadFitAsync(
+        IModelSource source,
+        ModelArtifact artifact,
+        List<IndexedQuantization> quantizations,
+        CancellationToken cancellationToken)
+    {
+        if (_headers is null || _http is null || quantizations.Count == 0)
+        {
+            return null;
+        }
+
+        var smallest = quantizations.MinBy(q => q.SizeBytes)!;
+        var uri = source.GetDownloadUri(artifact.Repository, artifact.Revision, smallest.File);
+
+        foreach (var length in new[] { HeaderPrefixBytes, LargeHeaderPrefixBytes })
+        {
+            byte[] prefix;
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+                request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, length - 1);
+
+                using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                {
+                    return null;
+                }
+
+                prefix = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception failure) when (failure is HttpRequestException or IOException)
+            {
+                return null;
+            }
+
+            if (_headers.Read(prefix) is { } fit)
+            {
+                return fit;
+            }
+
+            // A prefix shorter than asked for is the whole file, so a second, larger request would
+            // fetch the same bytes and fail the same way.
+            if (prefix.Length < length)
+            {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>How much of a file to fetch when reading its header.</summary>
+    /// <remarks>
+    /// Measured against five real models: 0.25, 1 and 4 MB failed for every one, and 16 MB succeeded
+    /// for every one. The header is dominated by the tokenizer, which barely varies with parameter
+    /// count.
+    /// </remarks>
+    private const int HeaderPrefixBytes = 16 * 1024 * 1024;
+
+    /// <summary>How much to fetch on a second attempt, for an unusually large vocabulary.</summary>
+    private const int LargeHeaderPrefixBytes = 64 * 1024 * 1024;
 
     private static int Compare((int, int, long, string) left, (int, int, long, string) right) =>
         Comparer<(int, int, long, string)>.Default.Compare(left, right);
