@@ -82,6 +82,7 @@ internal static class ControlPlane
         "openai-chat-completions",
         "openai-embeddings",
         "anthropic-messages",
+        "openai-responses",
     ];
 
     private static DaemonIdentity Identity => new()
@@ -252,6 +253,9 @@ internal static class ControlPlane
 
         app.MapPost("/v1/messages", (HttpContext http, CancellationToken token) =>
             MessagesAsync(http, scheduler, context, token));
+
+        app.MapPost("/v1/responses", (HttpContext http, CancellationToken token) =>
+            ResponsesAsync(http, scheduler, context, token));
 
         app.MapPost("/v1/embeddings", (HttpContext http, CancellationToken token) =>
             EmbedAsync(http, scheduler, context, token));
@@ -607,6 +611,127 @@ internal static class ControlPlane
             }
 
             await WriteJsonAsync(http, message, AnthropicJson.Message).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Serves the OpenAI Responses surface.
+    /// </summary>
+    /// <remarks>
+    /// A third sibling of <see cref="ChatAsync"/> and <see cref="MessagesAsync"/>, reading into the
+    /// canonical request and rendering from the canonical stream. llama.cpp implements this surface
+    /// by rewriting the request into a Chat one and rendering the Chat result back
+    /// (<c>server_chat_convert_responses_to_chatcmpl</c>), which is why the four fields the
+    /// specification requires on every streamed event have nowhere to come from.
+    /// </remarks>
+    private static async Task ResponsesAsync(
+        HttpContext http,
+        ModelScheduler scheduler,
+        CommandContext context,
+        CancellationToken cancellationToken)
+    {
+        ResponsesRequestDto? body;
+        try
+        {
+            body = await JsonSerializer
+                .DeserializeAsync(http.Request.Body, ResponsesJson.Request, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (JsonException failure)
+        {
+            await WriteErrorAsync(http, InferenceErrorKind.InvalidRequest, failure.Message).ConfigureAwait(false);
+            return;
+        }
+
+        if (body is null)
+        {
+            await WriteErrorAsync(http, InferenceErrorKind.InvalidRequest, "A request body is required.")
+                .ConfigureAwait(false);
+            return;
+        }
+
+        // Required here even though the specification leaves it optional: the hosted API can infer
+        // a model from a stored conversation, and a local daemon serving whatever is in its store
+        // has nothing to infer from.
+        if (body.Model is not { Length: > 0 } modelName)
+        {
+            await WriteErrorAsync(http, InferenceErrorKind.InvalidRequest, "'model' is required.")
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var responseId = "resp_" + Guid.NewGuid().ToString("N");
+        var createdAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        var (request, envelope, rejection) = ResponsesTranslator
+            .ToInferenceRequest(body, responseId, createdAt);
+
+        if (rejection is not null || request is null || envelope is null)
+        {
+            await WriteErrorAsync(http, InferenceErrorKind.InvalidRequest, rejection ?? "Invalid request.")
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var located = await ModelLocator.LocateAsync(context.Store, modelName, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (located is not { } model)
+        {
+            await WriteErrorAsync(
+                http,
+                InferenceErrorKind.ModelNotFound,
+                $"'{modelName}' is not in the store. Pull it first with: rin pull {modelName}")
+                .ConfigureAwait(false);
+            return;
+        }
+
+        ModelLease lease;
+        try
+        {
+            lease = await scheduler
+                .AcquireAsync(model.Id, model.Path, new ModelLoadOptions(), cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (ModelLoadException failure)
+        {
+            await WriteErrorAsync(http, failure.Error.Kind, failure.Error.Message).ConfigureAwait(false);
+            return;
+        }
+
+        using (lease)
+        {
+            if (body.Stream)
+            {
+                await StreamAsync(
+                    http,
+                    ResponsesTranslator.ToStream(
+                        lease.Worker.InferAsync(request, cancellationToken),
+                        envelope,
+                        cancellationToken),
+                    cancellationToken).ConfigureAwait(false);
+
+                return;
+            }
+
+            var events = new List<InferenceEvent>();
+            await foreach (var evt in lease.Worker.InferAsync(request, cancellationToken).ConfigureAwait(false))
+            {
+                events.Add(evt);
+            }
+
+            var (response, failure) = ResponsesTranslator.ToResponse(events, envelope);
+            if (failure is not null || response is null)
+            {
+                await WriteErrorAsync(
+                    http,
+                    failure ?? new InferenceError(
+                        InferenceErrorKind.Internal,
+                        "The worker produced no response.")).ConfigureAwait(false);
+                return;
+            }
+
+            await WriteJsonAsync(http, response, ResponsesJson.Response).ConfigureAwait(false);
         }
     }
 

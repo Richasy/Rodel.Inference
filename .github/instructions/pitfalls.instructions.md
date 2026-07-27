@@ -254,6 +254,82 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   block index, and a tool call arriving as a parsed `dict` is proof the fragments were framed
   correctly. Neither is observable from a unit test of one's own renderer.
 
+## The OpenAI Responses surface
+
+- **DON'T** send `data: [DONE]` on a Responses stream. It belongs to Chat Completions; here Codex CLI
+  reports `Failed to parse SSE event: expected value at line 1 column 2, data: [DONE]` and then
+  **ends the session claiming success** with `last_agent_message: None`, no output and no tools run —
+  BerriAI/litellm [#14846](https://github.com/BerriAI/litellm/issues/14846). The stream ends with
+  `response.completed`, `response.incomplete` or `response.failed`, and a test asserts no input
+  produces the marker. (`src/Rodel.Inference.Server/Protocols/ResponsesTranslator.cs`)
+- **DO** emit `response.created` before consuming the first canonical event, not in reply to one.
+  Both accumulators refuse to start on anything else — Python raises `RuntimeError("Expected to have
+  received 'response.created' before ...")` and Node throws `OpenAIError` — so a worker that fails
+  immediately would open the stream with `response.failed` and take the client's SDK down with it.
+- **DO** report a truncated response as `status: "incomplete"` with
+  `incomplete_details.reason: "max_output_tokens"`. `completed` makes the Node SDK parse the
+  accumulated text believing the model finished and throw `SyntaxError: Unterminated string in JSON`
+  — openai/openai-node [#1839](https://github.com/openai/openai-node/issues/1839), fixed by
+  [#1852](https://github.com/openai/openai-node/pull/1852). Both llama.cpp (`server-task.cpp:611`)
+  and ollama (`responses.go`, `processCompletion`) hard-code `completed`.
+- **DO** expect the Python SDK's own helper to reject a correctly-reported truncation.
+  `get_final_response()` looks only for `response.completed` and raises `RuntimeError: Didn't receive
+  a 'response.completed' event.`; the word "incomplete" does not occur anywhere in
+  `openai/lib/streaming/responses/_responses.py`. Measured against a real daemon. Document it rather
+  than lying with `completed` — the non-streaming path parses the same response correctly.
+- **DON'T** invent a `response.cancelled` event, and **DON'T** answer cancellation by sending nothing
+  either. The specification's event union has none — `cancelled` is only a `status` value — and the
+  Node accumulator ends its switch in `assertNever`, throwing
+  `OpenAIError("Unhandled response stream event: ...")` for anything unknown. But ending the stream
+  silently leaves a client that is still connected waiting for a terminal event forever, which is the
+  only case the branch could fire in. Send `response.incomplete` — the one lifecycle event whose name
+  does not claim the response finished — and let `status` carry the truth.
+- **DO** allocate `output_index` and `content_index` when an item or a part is actually opened, and
+  drive the streamed events and the final `output` array from one sequencer. Both accumulators use
+  them as direct subscripts: Python raises `IndexError` on
+  `snapshot.output[event.output_index]`, Node throws `OpenAIError("missing output at index N")`.
+- **DO** announce a `content_part.added` carrying a `reasoning_text` part before any
+  `response.reasoning_text.delta`. The delta carries a `content_index` and the Node accumulator
+  subscripts `output.content[content_index]`, throwing `OpenAIError("missing content at index 0")`
+  when nothing opened it. llama.cpp goes straight from `output_item.added` to the delta.
+- **DO** put raw thinking in a reasoning item's `content` and leave `summary` an empty array. ollama
+  routes it through `response.reasoning_summary_text.*` **and** reports it as `encrypted_content`
+  (`responses.go:1150`), which asserts two things about the text that are not true.
+- **DO** send `logprobs` on `response.output_text.delta` and `.done` even when none were requested,
+  and **not** on the reasoning events. SDK 1.97.1 made it required and every third-party server that
+  omitted it began failing validation — openai/openai-python
+  [#2489](https://github.com/openai/openai-python/issues/2489).
+- **DO** carry `name` on `response.function_call_arguments.done`. Sending it as null broke the SDK's
+  discriminated union — openai/openai-python
+  [#2723](https://github.com/openai/openai-python/issues/2723) — and without it a client cannot tell
+  which of several parallel calls was finalized. ollama omits it.
+- **DON'T** report `output: null` on a terminal event. It crashes the Python SDK inside
+  `parse_response` with `TypeError: 'NoneType' object is not iterable` — openai/openai-python
+  [#3459](https://github.com/openai/openai-python/issues/3459). An empty response is `[]`.
+- **DON'T** serialize the response while dropping nulls. The required-but-nullable fields are exactly
+  the ones a `exclude_none` pass removes, and a proxy that did it made Codex CLI fail with
+  `OutputTextDelta without active item` — BerriAI/litellm
+  [#20975](https://github.com/BerriAI/litellm/issues/20975).
+- **DON'T** read a Responses tool definition the Chat Completions way. It is **flat** —
+  `{"type":"function","name":...,"parameters":...}` — and looking under `function` reports
+  `Missing required parameter: 'tools[0].name'`, the second defect in litellm#14846.
+- **DO** keep a `function_call` item's `id` and `call_id` apart. `id` names the output item; `call_id`
+  is the handle a client puts on the `function_call_output` it sends back. There is no `tool` role on
+  this surface — a tool result is an `input` item.
+- **DON'T** echo `store` on the response. It is a request-only field and does not exist on the
+  `Response` object; ollama invents it and reports `false`.
+- **DO** check the `error` event's discriminator before relying on it: it is `"type": "error"`, not
+  `"type": "response.error"` (`openai-python`'s `response_error_event.py`, `type: Literal["error"]`).
+  A mid-stream failure is better reported as `response.failed`, which carries the whole response the
+  accumulators settle on.
+- **DO** derive item identifiers from the response id rather than randomising them. Both upstreams
+  randomise, which makes a stream impossible to pin as bytes and an identifier impossible to trace
+  back to the response that produced it.
+- **DON'T** conclude a surface is broken because a small model did not call a tool. Measured here:
+  the same prompt produced a tool call on the Chat route and none on the Responses route, three runs
+  each later produced none on either, and a firmer prompt produced one three times out of three on
+  Responses. Run the differential before hunting.
+
 ## Service discovery & the client package
 
 - **DON'T** reuse a bind address as a connect address. `0.0.0.0` and `::` are valid to listen on and

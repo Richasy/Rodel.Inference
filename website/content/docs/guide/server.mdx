@@ -3,8 +3,8 @@ title: The server
 description: Running rin as an OpenAI-compatible daemon, and what "compatible" is verified to mean here.
 ---
 
-`rin serve` runs a daemon that speaks the OpenAI Chat Completions API and the Anthropic Messages API.
-Point a client of either at it and it works — no adapter, no shim.
+`rin serve` runs a daemon that speaks the OpenAI Chat Completions API, the OpenAI Responses API and
+the Anthropic Messages API. Point a client of any of them at it and it works — no adapter, no shim.
 
 ```
 > rin serve
@@ -16,6 +16,7 @@ Point a client of either at it and it works — no adapter, no shim.
 
   Endpoints
     POST /v1/chat/completions   OpenAI chat, streaming and complete
+    POST /v1/responses          OpenAI responses, streaming and complete
     POST /v1/messages           Anthropic messages, streaming and complete
     POST /v1/embeddings         OpenAI embeddings, float or base64
     GET  /v1/models             models in the store
@@ -23,8 +24,9 @@ Point a client of either at it and it works — no adapter, no shim.
     GET  /health                who is listening, and readiness
 ```
 
-The Anthropic route has [a page of its own](/docs/guide/anthropic): it is a second rendering of the
-same internal event stream, not a translation of the OpenAI one.
+The [Responses route](/docs/guide/responses) and the [Anthropic route](/docs/guide/anthropic) each
+have a page of their own: they are further renderings of the same internal event stream, not
+translations of the Chat Completions one.
 
 `/health` names the service rather than answering with an empty `200`, and says which protocols this
 build serves:
@@ -41,7 +43,8 @@ build serves:
   "protocols": [
     "openai-chat-completions",
     "openai-embeddings",
-    "anthropic-messages"
+    "anthropic-messages",
+    "openai-responses"
   ]
 }
 ```

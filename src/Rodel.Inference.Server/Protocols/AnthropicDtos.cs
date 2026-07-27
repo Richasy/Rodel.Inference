@@ -323,6 +323,9 @@ internal sealed record RawJson(string Json)
 {
     /// <summary>An empty JSON object.</summary>
     public static RawJson EmptyObject { get; } = new("{}");
+
+    /// <summary>An empty JSON array.</summary>
+    public static RawJson EmptyArray { get; } = new("[]");
 }
 
 /// <summary>Writes a <see cref="RawJson"/> verbatim and reads one back as its raw text.</summary>

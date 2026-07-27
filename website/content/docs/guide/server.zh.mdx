@@ -3,8 +3,8 @@ title: 服务端
 description: 把 rin 作为 OpenAI 兼容的常驻服务运行，以及这里的「兼容」到底被验证到了什么程度。
 ---
 
-`rin serve` 启动一个同时说 OpenAI Chat Completions API 和 Anthropic Messages API 的常驻服务。
-把两者中任意一种客户端指过来就能用 —— 不需要适配器，也不需要垫片。
+`rin serve` 启动一个同时说 OpenAI Chat Completions API、OpenAI Responses API 和 Anthropic Messages API
+的常驻服务。把其中任意一种客户端指过来就能用 —— 不需要适配器，也不需要垫片。
 
 ```
 > rin serve
@@ -16,6 +16,7 @@ description: 把 rin 作为 OpenAI 兼容的常驻服务运行，以及这里的
 
   Endpoints
     POST /v1/chat/completions   OpenAI chat, streaming and complete
+    POST /v1/responses          OpenAI responses, streaming and complete
     POST /v1/messages           Anthropic messages, streaming and complete
     POST /v1/embeddings         OpenAI embeddings, float or base64
     GET  /v1/models             models in the store
@@ -23,8 +24,8 @@ description: 把 rin 作为 OpenAI 兼容的常驻服务运行，以及这里的
     GET  /health                who is listening, and readiness
 ```
 
-Anthropic 那条路由有[自己的一页](/zh/docs/guide/anthropic)：它是同一条内部事件流的第二次渲染，
-而不是对 OpenAI 那条的翻译。
+[Responses 那条路由](/zh/docs/guide/responses)和 [Anthropic 那条路由](/zh/docs/guide/anthropic)
+各有自己的一页：它们是同一条内部事件流的再次渲染，而不是对 Chat Completions 那条的翻译。
 
 `/health` 会说明自己是谁，而不是返回一个空的 `200`，并且会报出这个构建提供哪些协议面：
 
@@ -40,7 +41,8 @@ Anthropic 那条路由有[自己的一页](/zh/docs/guide/anthropic)：它是同
   "protocols": [
     "openai-chat-completions",
     "openai-embeddings",
-    "anthropic-messages"
+    "anthropic-messages",
+    "openai-responses"
   ]
 }
 ```
