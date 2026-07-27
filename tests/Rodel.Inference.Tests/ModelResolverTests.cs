@@ -76,17 +76,107 @@ public sealed class ModelResolverTests
     }
 
     [TestMethod]
-    public async Task ResolveAsync_RefusesAnUnqualifiedAliasClearly()
+    public void SelectFile_MatchesTheDeclaredQuantizationRatherThanASubstring()
+    {
+        // A substring match makes Q4_K silently select Q4_K_M, and a caller who asked for one
+        // quantization and received another has no way to tell.
+        var artifact = Artifact(File("Qwen3.6-27B-Q4_K_M.gguf"), File("Qwen3.6-27B-Q4_K_S.gguf"));
+
+        Assert.IsNull(ModelResolver.SelectFile(artifact, "Q4_K"));
+        Assert.AreEqual("Qwen3.6-27B-Q4_K_S.gguf", ModelResolver.SelectFile(artifact, "Q4_K_S")!.Path);
+    }
+
+    [TestMethod]
+    public void SelectFile_IsCaseInsensitiveAboutTheQuantization()
+    {
+        var artifact = Artifact(File("Qwen3.6-27B-Q4_K_M.gguf"));
+
+        Assert.AreEqual("Qwen3.6-27B-Q4_K_M.gguf", ModelResolver.SelectFile(artifact, "q4_k_m")!.Path);
+    }
+
+    [TestMethod]
+    public void ListQuantizations_NamesWhatTheRepositoryActuallyHas()
+    {
+        var artifact = Artifact(
+            File("Qwen3.6-27B-Q4_K_M.gguf"),
+            File("Qwen3.6-27B-IQ4_NL-00001-of-00002.gguf"),
+            File("Qwen3.6-27B-IQ4_NL-00002-of-00002.gguf"),
+            File("mmproj-F16.gguf"));
+
+        CollectionAssert.AreEquivalent(
+            new[] { "Q4_K_M", "IQ4_NL" },
+            ModelResolver.ListQuantizations(artifact).ToArray());
+    }
+
+    [TestMethod]
+    public async Task ResolveAsync_RefusesAnAliasTheIndexDoesNotHold()
     {
         // Guessing at a repository from a short name would be exactly the curated-catalogue
         // behaviour ADR 0002 rejects, so it fails with an actionable message instead.
         var resolver = new ModelResolver([]);
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await resolver.ResolveAsync(ModelReference.Parse("qwen3.6:27b")));
+            await resolver.ResolveAsync(ModelReference.Parse("qwen3.6-27b")));
 
-        StringAssert.Contains(error.Message, "qualified");
+        StringAssert.Contains(error.Message, "rin index refresh");
     }
+
+    [TestMethod]
+    public void Expand_RewritesAnAliasIntoTheRepositoryItNames()
+    {
+        var resolver = new ModelResolver([], Index());
+
+        Assert.AreEqual(
+            "hf:unsloth/Qwen3.6-27B-GGUF",
+            resolver.Expand(ModelReference.Parse("qwen3.6-27b")).ToString());
+    }
+
+    [TestMethod]
+    public void Expand_CarriesTheQuantizationThrough()
+    {
+        // The tag means the same thing on an alias as on a qualified reference, which is why there
+        // is no third segment and no separate quantization option.
+        var resolver = new ModelResolver([], Index());
+
+        Assert.AreEqual(
+            "hf:unsloth/Qwen3.6-27B-GGUF:Q5_K_M",
+            resolver.Expand(ModelReference.Parse("qwen3.6-27b:Q5_K_M")).ToString());
+    }
+
+    [TestMethod]
+    public void Expand_LeavesAQualifiedReferenceAlone()
+    {
+        // A qualified reference must never depend on the index, so a registry outage cannot stop
+        // somebody who named a repository directly.
+        var resolver = new ModelResolver([], ModelIndex.Empty);
+        var reference = ModelReference.Parse("hf:someone/Whatever-GGUF:Q8_0");
+
+        Assert.AreSame(reference, resolver.Expand(reference));
+    }
+
+    [TestMethod]
+    public void Expand_SuggestsNearbyAliases()
+    {
+        var resolver = new ModelResolver([], Index());
+
+        var error = Assert.ThrowsExactly<InvalidOperationException>(() =>
+            resolver.Expand(ModelReference.Parse("qwen3.6")));
+
+        StringAssert.Contains(error.Message, "qwen3.6-27b");
+    }
+
+    private static ModelIndex Index() => new(
+        ModelIndex.CurrentSchemaVersion,
+        DateTimeOffset.UtcNow,
+        [
+            new IndexedModel(
+                "qwen3.6-27b",
+                "hf",
+                "unsloth/Qwen3.6-27B-GGUF",
+                "Qwen/Qwen3.6-27B",
+                "apache-2.0",
+                [new IndexedQuantization("Q4_K_M", "Qwen3.6-27B-Q4_K_M.gguf", 1024)]),
+        ]);
 
     [TestMethod]
     public async Task ResolveAsync_ReturnsNullWhenNoRegistryHasIt()

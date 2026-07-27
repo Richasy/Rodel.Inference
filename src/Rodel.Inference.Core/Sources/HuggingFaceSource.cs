@@ -101,6 +101,53 @@ public sealed class HuggingFaceSource : IModelSource
     }
 
     /// <inheritdoc />
+    public async ValueTask<string?> GetBaseModelAsync(
+        string repository,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(repository);
+
+        var model = await GetJsonAsync(
+            new Uri(_endpoint, $"api/models/{repository}"),
+            RegistryJsonContext.Default.HuggingFaceModelDto,
+            cancellationToken).ConfigureAwait(false);
+
+        return model is null ? null : ReadBaseModel(model).BaseModel;
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<IReadOnlyList<ModelListing>> ListAsync(
+        int limit,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+
+        // full=true is what carries the tags, and the tags are where the base-model relation lives.
+        var uri = new Uri(
+            _endpoint,
+            $"api/models?filter=gguf&sort=downloads&direction=-1&limit={limit}&full=true");
+
+        var results = await GetJsonAsync(
+            uri,
+            RegistryJsonContext.Default.ListHuggingFaceModelDto,
+            cancellationToken).ConfigureAwait(false);
+
+        var listings = new List<ModelListing>();
+        foreach (var model in results ?? [])
+        {
+            if (model.Id is null)
+            {
+                continue;
+            }
+
+            var (baseModel, relation) = ReadBaseModel(model);
+            listings.Add(new ModelListing(Id, model.Id, model.Downloads, baseModel, relation));
+        }
+
+        return listings;
+    }
+
+    /// <inheritdoc />
     public Uri GetDownloadUri(string repository, string revision, string filePath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(repository);

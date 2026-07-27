@@ -27,13 +27,81 @@ public sealed class ModelResolver
     ];
 
     private readonly IReadOnlyList<IModelSource> _sources;
+    private readonly ModelIndex _index;
 
     /// <summary>Creates a resolver.</summary>
     /// <param name="sources">Registries to resolve against, in preference order.</param>
-    public ModelResolver(IReadOnlyList<IModelSource> sources)
+    /// <param name="index">
+    /// The index used to resolve short aliases. Omitted, only qualified references resolve.
+    /// </param>
+    public ModelResolver(IReadOnlyList<IModelSource> sources, ModelIndex? index = null)
     {
         ArgumentNullException.ThrowIfNull(sources);
         _sources = sources;
+        _index = index ?? ModelIndex.Empty;
+    }
+
+    /// <summary>
+    /// Rewrites an alias into the qualified reference it names.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// An alias names a model, and the tag after it is a quantization — exactly as it is on a
+    /// qualified reference. One meaning for one symbol is why there is no third segment and no
+    /// separate quantization option: ollama's <c>:4b</c> denotes a size variant whose quantization
+    /// its library team chose, which is why a user cannot tell what they are about to download
+    /// without inspecting the result afterwards.
+    /// </para>
+    /// <para>
+    /// Failing names the alternatives. llama.cpp lists a repository's GGUF files when a requested
+    /// quantization is absent (<c>download.cpp</c>, <c>list_available_gguf_files</c>), and that is
+    /// the difference between a dead end and a next step.
+    /// </para>
+    /// </remarks>
+    /// <param name="reference">The reference to expand.</param>
+    /// <returns>The qualified reference, or the original when it was already qualified.</returns>
+    /// <exception cref="InvalidOperationException">The alias is not in the index.</exception>
+    public ModelReference Expand(ModelReference reference)
+    {
+        ArgumentNullException.ThrowIfNull(reference);
+
+        if (reference.IsQualified)
+        {
+            return reference;
+        }
+
+        var model = _index.Find(reference.Name)
+            ?? throw new InvalidOperationException(Explain(reference.Name));
+
+        return ModelReference.Parse(
+            reference.Tag is null
+                ? $"{model.Source}:{model.Repository}"
+                : $"{model.Source}:{model.Repository}:{reference.Tag}");
+    }
+
+    /// <summary>Explains an alias that did not resolve, and what to try instead.</summary>
+    /// <param name="alias">The alias as written.</param>
+    /// <returns>The message.</returns>
+    private string Explain(string alias)
+    {
+        if (_index.Models.Count == 0)
+        {
+            return $"'{alias}' is a short name and no model index is available. Refresh it with "
+                + "'rin index refresh', or name a repository directly, as in "
+                + "hf:owner/repository:QUANT.";
+        }
+
+        var near = _index.Models
+            .Where(m => m.Alias.StartsWith(alias, StringComparison.OrdinalIgnoreCase)
+                || m.Alias.Contains(alias, StringComparison.OrdinalIgnoreCase))
+            .Select(m => m.Alias)
+            .Take(5)
+            .ToList();
+
+        return near.Count > 0
+            ? $"'{alias}' is not in the model index. Did you mean: {string.Join(", ", near)}?"
+            : $"'{alias}' is not in the model index. Search it with 'rin search {alias}', or name a "
+                + "repository directly, as in hf:owner/repository:QUANT.";
     }
 
     /// <summary>
@@ -42,33 +110,40 @@ public sealed class ModelResolver
     /// <param name="reference">The reference to resolve.</param>
     /// <param name="cancellationToken">Cancels resolution.</param>
     /// <returns>The resolution, or null when the repository could not be found.</returns>
-    /// <exception cref="InvalidOperationException">The reference is an unqualified alias.</exception>
+    /// <exception cref="InvalidOperationException">The reference is an alias the index does not hold.</exception>
     public async ValueTask<ModelResolution?> ResolveAsync(
         ModelReference reference,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(reference);
 
-        if (!reference.IsQualified)
-        {
-            // The alias layer needs the model index, which is not built yet. Failing clearly beats
-            // guessing at a repository name on the user's behalf.
-            throw new InvalidOperationException(
-                $"'{reference.Name}' is a short alias. Until the model index ships, use a fully "
-                + $"qualified reference such as hf:owner/repository:QUANT.");
-        }
+        var qualified = Expand(reference);
 
-        foreach (var source in SelectSources(reference.Source))
+        foreach (var source in SelectSources(qualified.Source))
         {
-            var artifact = await source.GetArtifactAsync(reference.Name, cancellationToken).ConfigureAwait(false);
+            var artifact = await source.GetArtifactAsync(qualified.Name, cancellationToken).ConfigureAwait(false);
             if (artifact is null)
             {
                 continue;
             }
 
-            var file = SelectFile(artifact, reference.Tag);
+            var file = SelectFile(artifact, qualified.Tag);
             if (file is null)
             {
+                // The repository exists and the quantization does not. Substituting a different one
+                // would hand back weights the caller did not ask for, so this names what is there
+                // instead — llama.cpp answers the same situation by listing the repository's GGUF
+                // files (common/download.cpp, list_available_gguf_files).
+                if (qualified.Tag is { } requested)
+                {
+                    var available = ListQuantizations(artifact);
+                    throw new InvalidOperationException(
+                        $"'{artifact.Repository}' publishes no '{requested}' quantization. "
+                        + (available.Count > 0
+                            ? $"It has: {string.Join(", ", available)}."
+                            : "It publishes no GGUF model file."));
+                }
+
                 continue;
             }
 
@@ -82,6 +157,15 @@ public sealed class ModelResolver
     /// <summary>
     /// Picks the quantization file to fetch.
     /// </summary>
+    /// <remarks>
+    /// A requested quantization is matched against the one the file name declares, not as a
+    /// substring of the path. A substring match means <c>Q4_K</c> silently selects <c>Q4_K_M</c>,
+    /// and a caller who asked for a specific quantization and got a different one has no way to
+    /// tell. llama.cpp is stricter than a substring for the same reason — its pattern is
+    /// <c>tag + "[.-]"</c>, requiring a separator (<c>common/download.cpp</c>,
+    /// <c>find_best_model</c>) — and when nothing matches it lists what the repository does hold
+    /// rather than substituting something.
+    /// </remarks>
     /// <param name="artifact">The repository.</param>
     /// <param name="requested">The quantization the caller asked for, if any.</param>
     /// <returns>The chosen file, or null when nothing matched.</returns>
@@ -89,7 +173,12 @@ public sealed class ModelResolver
     {
         ArgumentNullException.ThrowIfNull(artifact);
 
-        var candidates = artifact.ModelFiles.ToList();
+        // A multi-part model is published as name-00001-of-00006.gguf; only the first shard carries
+        // the metadata, so handing back any other one gives the caller the middle of a model.
+        var candidates = artifact.ModelFiles
+            .Where(f => !GgufFileName.IsTrailingShard(f.Path))
+            .ToList();
+
         if (candidates.Count == 0)
         {
             return null;
@@ -97,18 +186,18 @@ public sealed class ModelResolver
 
         if (requested is not null)
         {
-            // A multi-part model is published as name-00001-of-00006.gguf; matching the first shard
-            // rather than any shard keeps the caller from being handed the middle of a model.
-            return candidates.FirstOrDefault(f =>
-                f.Path.Contains(requested, StringComparison.OrdinalIgnoreCase)
-                && !IsLaterShard(f.Path));
+            return candidates.FirstOrDefault(f => string.Equals(
+                GgufFileName.ReadQuantization(f.Path),
+                requested,
+                StringComparison.OrdinalIgnoreCase));
         }
 
         foreach (var quantization in PreferredQuantizations)
         {
-            var match = candidates.FirstOrDefault(f =>
-                f.Path.Contains(quantization, StringComparison.OrdinalIgnoreCase)
-                && !IsLaterShard(f.Path));
+            var match = candidates.FirstOrDefault(f => string.Equals(
+                GgufFileName.ReadQuantization(f.Path),
+                quantization,
+                StringComparison.OrdinalIgnoreCase));
 
             if (match is not null)
             {
@@ -116,12 +205,25 @@ public sealed class ModelResolver
             }
         }
 
-        return candidates.Where(f => !IsLaterShard(f.Path)).MinBy(f => f.SizeBytes);
+        return candidates.MinBy(f => f.SizeBytes);
     }
 
-    private static bool IsLaterShard(string path) =>
-        path.Contains("-of-", StringComparison.OrdinalIgnoreCase)
-        && !path.Contains("00001-of-", StringComparison.OrdinalIgnoreCase);
+    /// <summary>
+    /// Lists the quantizations a repository publishes, for an error that names the alternatives.
+    /// </summary>
+    /// <param name="artifact">The repository.</param>
+    /// <returns>Quantization names, in the order the registry listed them.</returns>
+    public static IReadOnlyList<string> ListQuantizations(ModelArtifact artifact)
+    {
+        ArgumentNullException.ThrowIfNull(artifact);
+
+        return artifact.ModelFiles
+            .Where(f => !GgufFileName.IsTrailingShard(f.Path))
+            .Select(f => GgufFileName.ReadQuantization(f.Path))
+            .OfType<string>()
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
 
     private IEnumerable<IModelSource> SelectSources(ModelSourceId requested) =>
         requested is ModelSourceId.Auto

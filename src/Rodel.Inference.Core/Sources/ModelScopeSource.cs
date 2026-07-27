@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 
 namespace Rodel.Inference.Core;
 
@@ -88,20 +89,92 @@ public sealed class ModelScopeSource : IModelSource
             revision ??= file.Revision;
         }
 
-        var baseModel = string.IsNullOrWhiteSpace(model.Data.BaseModel) ? null : model.Data.BaseModel;
+        var (baseModel, relation) = ReadBaseModel(model.Data);
 
         return new ModelArtifact(
             Id,
             repository,
             revision ?? "master",
             baseModel,
-            // ModelScope records the base repository but not the kind of relation. A repository
-            // that declares a base and ships GGUF is treated as a quantization; the structural
-            // filter's terminal-base and name-extension tests do the real separation.
-            baseModel is null ? ModelRelation.None : ModelRelation.Quantized,
+            relation,
             string.IsNullOrWhiteSpace(model.Data.License) ? null : model.Data.License,
             model.Data.Downloads,
             files);
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<string?> GetBaseModelAsync(
+        string repository,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(repository);
+
+        using var response = await _http
+            .GetAsync(new Uri(_endpoint, $"api/v1/models/{repository}"), cancellationToken)
+            .ConfigureAwait(false);
+
+        if (response.StatusCode is HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+
+        response.EnsureSuccessStatusCode();
+
+        var model = await response.Content
+            .ReadFromJsonAsync(RegistryJsonContext.Default.ModelScopeEnvelopeDtoModelScopeModelDto, cancellationToken)
+            .ConfigureAwait(false);
+
+        return model?.Data is null ? null : ReadBaseModel(model.Data).BaseModel;
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<IReadOnlyList<ModelListing>> ListAsync(
+        int limit,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+
+        // "DownloadsCount" is the only sort key this endpoint accepts for popularity; "Downloads"
+        // and "downloads" are both rejected outright.
+        var request = new ModelScopeSearchRequestDto
+        {
+            PageSize = limit,
+            PageNumber = 1,
+            Name = "GGUF",
+            SortBy = "DownloadsCount",
+        };
+
+        using var content = JsonContent.Create(request, RegistryJsonContext.Default.ModelScopeSearchRequestDto);
+        using var message = new HttpRequestMessage(HttpMethod.Put, new Uri(_endpoint, "api/v1/models"))
+        {
+            Content = content,
+        };
+
+        using var response = await _http.SendAsync(message, cancellationToken).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+
+        var payload = await response.Content
+            .ReadFromJsonAsync(RegistryJsonContext.Default.ModelScopeEnvelopeDtoModelScopeSearchDataDto, cancellationToken)
+            .ConfigureAwait(false);
+
+        var listings = new List<ModelListing>();
+        foreach (var model in payload?.Data?.Models ?? [])
+        {
+            if (model.Path is null || model.Name is null)
+            {
+                continue;
+            }
+
+            var (baseModel, relation) = ReadBaseModel(model);
+            listings.Add(new ModelListing(
+                Id,
+                $"{model.Path}/{model.Name}",
+                model.Downloads,
+                baseModel,
+                relation));
+        }
+
+        return listings;
     }
 
     /// <inheritdoc />
@@ -157,6 +230,46 @@ public sealed class ModelScopeSource : IModelSource
     /// <inheritdoc />
     public ValueTask<TimeSpan?> ProbeAsync(CancellationToken cancellationToken = default) =>
         RegistryProbe.MeasureAsync(_http, new Uri(_endpoint, "api/v1/models/Qwen/Qwen3.6-27B"), cancellationToken);
+
+    /// <summary>
+    /// Reads the declared base model and the relation to it.
+    /// </summary>
+    /// <remarks>
+    /// ModelScope does record the kind of relation, in <c>BaseModelRelation</c>, using the same
+    /// vocabulary Hugging Face puts in its tags. The two registries therefore reach the same verdict
+    /// for the same repository, which is what ADR 0002 D4 claims and what makes the structural
+    /// filter registry-neutral.
+    /// </remarks>
+    /// <param name="model">The registry's model record.</param>
+    /// <returns>The declared base, and how this repository relates to it.</returns>
+    private static (string? BaseModel, ModelRelation Relation) ReadBaseModel(ModelScopeModelDto model)
+    {
+        var declared = model.BaseModel;
+
+        var baseModel = declared.ValueKind switch
+        {
+            JsonValueKind.String => declared.GetString(),
+            JsonValueKind.Array when declared.GetArrayLength() == 1 => declared[0].GetString(),
+            _ => null,
+        };
+
+        if (string.IsNullOrWhiteSpace(baseModel))
+        {
+            var declaredMany = declared.ValueKind is JsonValueKind.Array && declared.GetArrayLength() > 1;
+            return (null, declaredMany ? ModelRelation.Merge : ModelRelation.None);
+        }
+
+        var relation = model.BaseModelRelation switch
+        {
+            "quantized" => ModelRelation.Quantized,
+            "finetune" => ModelRelation.FineTune,
+            "adapter" => ModelRelation.Adapter,
+            "merge" => ModelRelation.Merge,
+            _ => ModelRelation.Unknown,
+        };
+
+        return (baseModel, relation);
+    }
 
     private static string? Normalize(string? digest) =>
         string.IsNullOrEmpty(digest) ? null : digest.ToLowerInvariant();

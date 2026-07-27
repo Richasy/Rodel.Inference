@@ -21,6 +21,7 @@ internal static class ConfigCommand
         Console.WriteLine("  Registry");
         Console.WriteLine($"    huggingface  {context.HuggingFace}");
         Console.WriteLine("    modelscope   https://modelscope.cn/ (default)");
+        Console.WriteLine($"    index        {context.ModelIndexEndpoint}");
 
         Console.WriteLine();
         Console.WriteLine("  Precedence");
@@ -34,6 +35,9 @@ internal static class ConfigCommand
         Console.WriteLine();
         Console.WriteLine("    The registry endpoint follows the same order, minus the command line:");
         Console.WriteLine("    HF_ENDPOINT, then config.json, then the public hub.");
+        Console.WriteLine();
+        Console.WriteLine("    The model index endpoint is config.json only: no standard variable");
+        Console.WriteLine("    names it, and a new one would have to be discovered to be used.");
 
         var problems = ReportProblems(context.Paths);
 
@@ -46,11 +50,14 @@ internal static class ConfigCommand
         string? runtimesPath,
         string? homePath,
         string? huggingFaceEndpoint,
+        string? indexEndpoint,
         CancellationToken cancellationToken)
     {
-        if (modelsPath is null && runtimesPath is null && homePath is null && huggingFaceEndpoint is null)
+        if (modelsPath is null && runtimesPath is null && homePath is null
+            && huggingFaceEndpoint is null && indexEndpoint is null)
         {
-            Console.WriteLine("Nothing to set. Pass --models-dir, --runtimes-dir, --home or --hf-endpoint.");
+            Console.WriteLine(
+                "Nothing to set. Pass --models-dir, --runtimes-dir, --home, --hf-endpoint or --index.");
             return 2;
         }
 
@@ -61,6 +68,13 @@ internal static class ConfigCommand
         {
             Console.WriteLine($"  x '{huggingFaceEndpoint}' is not an http or https endpoint.");
             Console.WriteLine("    expected something like https://hf-mirror.com");
+            return 2;
+        }
+
+        if (indexEndpoint is { Length: > 0 } && !IsDocumentEndpoint(indexEndpoint))
+        {
+            Console.WriteLine($"  x '{indexEndpoint}' is not an http or https address.");
+            Console.WriteLine("    expected the address of a model-index.json document");
             return 2;
         }
 
@@ -91,6 +105,13 @@ internal static class ConfigCommand
                 var value => RegistryEndpoints.TryParse(value, out var parsed)
                     ? parsed.ToString()
                     : existing.HuggingFaceEndpoint,
+            },
+
+            ModelIndexEndpoint = indexEndpoint switch
+            {
+                null => existing.ModelIndexEndpoint,
+                "" => null,
+                var value => value.Trim(),
             },
         };
 
@@ -127,6 +148,7 @@ internal static class ConfigCommand
         Console.WriteLine($"  models    {context.Paths.Models}");
         Console.WriteLine($"  runtimes  {context.Paths.Runtimes}");
         Console.WriteLine($"  registry  {context.HuggingFace}");
+        Console.WriteLine($"  index     {context.ModelIndexEndpoint}");
 
         var stored = context.Store.List().Count;
         if (stored == 0)
@@ -140,6 +162,13 @@ internal static class ConfigCommand
         Console.WriteLine();
         return 0;
     }
+
+    /// <summary>Whether a value addresses one document over http or https.</summary>
+    /// <param name="value">The value as written.</param>
+    /// <returns><see langword="true"/> when it is usable.</returns>
+    private static bool IsDocumentEndpoint(string value) =>
+        Uri.TryCreate(value.Trim(), UriKind.Absolute, out var parsed)
+        && parsed.Scheme is "http" or "https";
 
     /// <summary>Reports anything about the resolved paths that will cause trouble later.</summary>
     /// <param name="paths">The resolved paths.</param>

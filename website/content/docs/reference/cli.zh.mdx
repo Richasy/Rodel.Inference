@@ -13,7 +13,7 @@ rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local] [--mo
 
 | 选项 | 含义 |
 |---|---|
-| `<model>` | 模型引用，例如 `hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0`。 |
+| `<model>` | 模型引用：短名字如 `qwen3.6-27b`，或仓库如 `hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0`。 |
 | `--ctx` | 上下文长度（token）。省略则由后端决定。 |
 | `--gpu-layers` | 卸载到 GPU 的层数。省略则自动探测；`0` 表示强制 CPU。 |
 | `--prompt`、`-p` | 执行单次提问后退出，不进入会话。 |
@@ -56,6 +56,62 @@ NAME                                  SIZE  REVISION   LICENCE
 hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0    409 MB  b5f37287   apache-2.0
 ```
 
+## `rin search`
+
+按短名字查找模型，读的是缓存索引。离线可用。
+
+```
+> rin search qwen3
+
+  NAME                                    SIZE  QUANTIZATIONS
+  qwen3-14b                             8.4 GB  Q4_K_M, Q5_0, Q5_K_M, Q6_K, Q8_0
+  qwen3.6-27b                           8.9 GB  BF16, IQ4_NL, IQ4_XS, Q3_K_M, Q3_K_S, Q4_0
+
+  27 models · cached · 13 minute(s) old
+```
+
+SIZE 列是可选量化中最小的那个。最后一行是索引的来源与年龄，每次都会打印 —— 过期的答案绝不会被当成
+最新的呈现。
+
+## `rin index`
+
+```powershell
+rin index refresh                       # 立即拉取已发布的索引
+rin index build --out model-index.json  # 爬取注册表并生成一份
+```
+
+`refresh` 会报告发生了什么、以及当前仍在使用什么。失败不是致命的：
+
+```
+> rin index refresh
+
+Endpoint https://github.com/Richasy/Rodel.Inference/releases/download/model-index/model-index.json (default)
+Refresh failed: Response status code does not indicate success: 404 (Not Found).
+Still using: 27 models · cached · 13 minute(s) old
+```
+
+`build` 是定时任务运行的命令。它随 CLI 一起分发，这样任何人都能重建并 diff 已发布的索引 ——
+一个 CI 之外没人能复现的索引，不过是换了个说法的精选列表。`--top`（默认 500）决定每个注册表取下载量
+最高的多少个仓库作为候选。
+
+```
+> rin index build --top 30 --out model-index.json
+
+Crawling 2 registries, top 30 of each.
+  qwen3.6-27b                            unsloth/Qwen3.6-27B-GGUF
+  gemma-4-12b-it                         unsloth/gemma-4-12b-it-GGUF
+  ...
+Considered 60, admitted 27.
+  rejected    14  NoBaseModel
+  rejected     7  NameNotMinimalExtension
+  rejected     4  NoModelFile
+  rejected     2  BaseIsThirdParty
+  rejected     2  NotAQuantization
+Wrote model-index.json.
+```
+
+如果一个模型都没有入选，它会拒绝写出。
+
 ## `rin rm`
 
 删除已存储的模型。
@@ -75,13 +131,26 @@ rin config
 rin config set --models-dir <path>
 rin config set --runtimes-dir <path>
 rin config set --home <path>
+rin config set --hf-endpoint <url>
+rin config set --index <url>
 ```
 
 `--home` 在保存时展开成两条路径。详见[存储位置](/zh/docs/guide/storage)。
 
+`--index` 更改模型索引的地址，在 GitHub 不通的网络下有用。它**只有** `config.json` 这一层：没有任何
+标准环境变量指代它，自创一个还得先被发现才能用。传空值可以清除任一端点。
+
 ## `rin doctor`
 
-报告机器、存储、注册表可达性、后端状态，以及后端能看到的设备与它们当前的空闲显存。
+报告机器、存储、注册表可达性、模型索引年龄、后端状态，以及后端能看到的设备与它们当前的空闲显存。
+
+```
+  Index
+    27 models · cached · 13 minute(s) old
+    from https://github.com/Richasy/Rodel.Inference/releases/download/model-index/model-index.json (default)
+```
+
+`doctor` 从磁盘读取索引，从不刷新：它报告的是这台机器的状态，而不是一台刚刷新过的机器的状态。
 
 ## `rin serve`
 

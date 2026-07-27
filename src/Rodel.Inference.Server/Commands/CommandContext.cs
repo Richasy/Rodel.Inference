@@ -8,10 +8,11 @@ internal sealed class CommandContext : IDisposable
 {
     private readonly HttpClient _http;
 
-    private CommandContext(StorePaths paths, ResolvedRegistry huggingFace)
+    private CommandContext(StorePaths paths, ResolvedRegistry huggingFace, ResolvedRegistry modelIndex)
     {
         Paths = paths;
         HuggingFace = huggingFace;
+        ModelIndexEndpoint = modelIndex;
 
         // Plain, on purpose. A plain client already follows the Windows system proxy, HTTPS_PROXY
         // and NO_PROXY; configuring one here would duplicate the framework and give one question
@@ -22,9 +23,9 @@ internal sealed class CommandContext : IDisposable
 
         Store = new ModelStore(paths.Models.Path);
         Sources = [new HuggingFaceSource(_http, huggingFace.Endpoint), new ModelScopeSource(_http)];
-        Resolver = new ModelResolver(Sources);
         Downloader = new ModelDownloader(_http, Store.Blobs);
         Payloads = new LlamaCppPayloadStore(_http, paths.Runtimes.Path);
+        Index = new ModelIndexCache(_http, modelIndex.Endpoint, paths.Runtimes.Path);
     }
 
     public StorePaths Paths { get; }
@@ -32,15 +33,49 @@ internal sealed class CommandContext : IDisposable
     /// <summary>Where Hugging Face is reached, and what decided it.</summary>
     public ResolvedRegistry HuggingFace { get; }
 
+    /// <summary>Where the model index is fetched from, and what decided it.</summary>
+    public ResolvedRegistry ModelIndexEndpoint { get; }
+
     public ModelStore Store { get; }
 
     public IReadOnlyList<IModelSource> Sources { get; }
 
-    public ModelResolver Resolver { get; }
-
     public ModelDownloader Downloader { get; }
 
     public LlamaCppPayloadStore Payloads { get; }
+
+    /// <summary>The model index, cached on disk and refreshed when it expires.</summary>
+    public ModelIndexCache Index { get; }
+
+    /// <summary>
+    /// Resolves a reference, consulting the index only when the reference needs it.
+    /// </summary>
+    /// <remarks>
+    /// A qualified reference never touches the index, so a registry outage or a firewall cannot
+    /// stop a user who named a repository directly. An alias does need it, and the refresh there is
+    /// interval-guarded and non-fatal: a failure falls back to the cached copy and then to the
+    /// snapshot built into this release.
+    /// </remarks>
+    /// <param name="reference">The reference to resolve.</param>
+    /// <param name="cancellationToken">Cancels resolution.</param>
+    /// <returns>The resolution, and the index state when one was consulted.</returns>
+    public async Task<(ModelResolution? Resolution, IndexState? Index)> ResolveAsync(
+        ModelReference reference,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(reference);
+
+        if (reference.IsQualified)
+        {
+            var direct = new ModelResolver(Sources);
+            return (await direct.ResolveAsync(reference, cancellationToken).ConfigureAwait(false), null);
+        }
+
+        var state = await Index.GetAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        var resolver = new ModelResolver(Sources, state.Index);
+
+        return (await resolver.ResolveAsync(reference, cancellationToken).ConfigureAwait(false), state);
+    }
 
     /// <summary>
     /// Creates a context with paths resolved from every configured source.
@@ -60,7 +95,8 @@ internal sealed class CommandContext : IDisposable
 
         return new CommandContext(
             StorePaths.Resolve(modelsOverride, runtimesOverride, configuration),
-            RegistryEndpoints.HuggingFace(configuration));
+            RegistryEndpoints.HuggingFace(configuration),
+            RegistryEndpoints.ModelIndex(configuration));
     }
 
     public void Dispose() => _http.Dispose();

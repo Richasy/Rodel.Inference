@@ -332,14 +332,27 @@ internal static class RunCommand
         reporter.Section("Model");
 
         ModelResolution? resolution;
+        IndexState? index;
         try
         {
-            resolution = await context.Resolver.ResolveAsync(reference, cancellationToken).ConfigureAwait(false);
+            (resolution, index) = await context.ResolveAsync(reference, cancellationToken).ConfigureAwait(false);
         }
         catch (InvalidOperationException ex)
         {
             reporter.Failure(ex.Message);
             return null;
+        }
+
+        // Where the short name came from, and how old that answer is. A stale index presented as
+        // current is the failure ADR 0002 D3 forbids, and the age is the only thing that
+        // distinguishes them.
+        if (index is not null)
+        {
+            reporter.Detail($"index · {index}");
+            if (index.Failure is { } failure)
+            {
+                reporter.Detail($"index refresh failed: {failure}");
+            }
         }
 
         if (resolution is null)

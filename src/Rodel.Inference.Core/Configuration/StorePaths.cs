@@ -50,6 +50,17 @@ public sealed record StoreConfiguration
     /// </remarks>
     [JsonPropertyName("huggingFaceEndpoint")]
     public string? HuggingFaceEndpoint { get; init; }
+
+    /// <summary>
+    /// Where the published model index is fetched from, when it is not the default release asset.
+    /// </summary>
+    /// <remarks>
+    /// In the file only. Unlike <c>HF_ENDPOINT</c> there is no variable users already have set for
+    /// this, so an environment tier would be a name that has to be discovered before it can be
+    /// used — and the file is the tier that survives a service running as another account.
+    /// </remarks>
+    [JsonPropertyName("modelIndexEndpoint")]
+    public string? ModelIndexEndpoint { get; init; }
 }
 
 [JsonSourceGenerationOptions(WriteIndented = true)]

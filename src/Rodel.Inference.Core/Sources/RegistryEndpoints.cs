@@ -83,6 +83,31 @@ public static class RegistryEndpoints
     }
 
     /// <summary>
+    /// Resolves where the published model index is fetched from.
+    /// </summary>
+    /// <remarks>
+    /// Configurable for the same reason a hub mirror is: the default is served from GitHub, which
+    /// is unreachable on exactly the networks that need ModelScope. A machine that can reach
+    /// neither still resolves aliases from its cached copy or the built-in snapshot.
+    /// </remarks>
+    /// <param name="configuration">Settings read from disk, if any.</param>
+    /// <returns>The endpoint and what decided it.</returns>
+    public static ResolvedRegistry ModelIndex(StoreConfiguration? configuration = null)
+    {
+        // Parsed without the trailing slash a registry base needs: this addresses one document, and
+        // appending a slash to it would request a directory that does not exist.
+        var value = configuration?.ModelIndexEndpoint;
+        if (!string.IsNullOrWhiteSpace(value)
+            && Uri.TryCreate(value.Trim(), UriKind.Absolute, out var parsed)
+            && parsed.Scheme is "http" or "https")
+        {
+            return new ResolvedRegistry(parsed, PathOrigin.ConfigurationFile, "config.json");
+        }
+
+        return new ResolvedRegistry(ModelIndexCache.DefaultEndpoint, PathOrigin.Default, "default");
+    }
+
+    /// <summary>
     /// Reads an endpoint a user wrote.
     /// </summary>
     /// <param name="value">The value as configured.</param>

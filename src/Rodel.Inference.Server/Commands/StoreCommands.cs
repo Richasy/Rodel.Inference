@@ -101,6 +101,17 @@ internal static class DoctorCommand
                 : $"    {source.Id,-12} unreachable");
         }
 
+        // Read without touching the network: doctor reports the state of this machine, and a
+        // refresh here would report the state of a machine that had just refreshed.
+        Console.WriteLine("  Index");
+        var index = context.Index.GetOffline();
+        Console.WriteLine($"    {index}");
+        Console.WriteLine($"    from {context.ModelIndexEndpoint}");
+        if (index.IsStale || index.Origin is IndexOrigin.Snapshot or IndexOrigin.None)
+        {
+            Console.WriteLine("    refresh it with: rin index refresh");
+        }
+
         Console.WriteLine("  Backend");
         var accelerators = Runtime.LlamaCpp.AcceleratorProbe.Detect();
         var candidates = Runtime.LlamaCpp.LlamaCppPayloadResolver.Resolve(
