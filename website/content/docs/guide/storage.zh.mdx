@@ -5,7 +5,7 @@ description: 模型放在哪里、如何移动，以及位置不可用时会发�
 
 ## 布局
 
-模型与 llama.cpp 产物默认位于 `%LOCALAPPDATA%\Rodel.Inference` —— 用的是本地应用数据目录而非漫游
+模型与后端产物默认位于 `%LOCALAPPDATA%\Rodel.Inference` —— 用的是本地应用数据目录而非漫游
 配置文件，因为这些是 GB 级缓存，跟着漫游在机器间同步只会有害。
 
 ```
@@ -13,7 +13,12 @@ models/blobs/sha256-…      权重，按内容寻址
 models/manifests/hf/…      名字，指向摘要
 models/partial/            未校验完的下载，可续传
 runtimes/llama/b10107-…    llama.cpp 产物
+runtimes/onnx/onnxruntime-1.28.0-win-x64
+                           ONNX Runtime 产物
 ```
+
+`runtimes` 是一个可配置位置，每个后端在它下面占一个目录。两个后端的原生产物是同一类东西、
+受同一套完整性规则约束，为第二个后端再加一个设置项，等于给已有答案的问题再给一个答案。
 
 名字与内容分开存储。两个 tag 共用同一份权重时只存一份，删掉其中一个名字也不会删除另一个仍需要的字节。
 
@@ -66,7 +71,7 @@ rin config
 ```
   Paths
     models    D:\ai\models (from RODEL_INFERENCE_MODELS)
-    runtimes  C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama
+    runtimes  C:\Users\you\AppData\Local\Rodel.Inference\runtimes
     config    C:\Users\you\AppData\Local\Rodel.Inference\config.json
 ```
 

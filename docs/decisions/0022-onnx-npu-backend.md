@@ -1,0 +1,451 @@
+# ADR 0022 — A second backend is proven on hardware nobody has
+
+Status: Accepted
+Date: 2026-07-28
+
+## Context
+
+Three of this project's four differentiating claims are built. The fourth — running models on a
+Windows neural processor, through ONNX Runtime — is the one nothing else in the .NET ecosystem
+offers, and it is the one whose hardware the developer does not own.
+
+That last fact is not an inconvenience to work around. It is the constraint that shapes the design,
+because a decision that can only be exercised on a Snapdragon X Copilot+ PC is a decision that is
+never exercised.
+
+Two premises were checked before anything was built, and both moved.
+
+**"llama.cpp is blank on Windows NPUs" is no longer simply true.** `ggml-openvino` runs GGUF on
+Intel CPUs, GPUs *and* NPUs, and upstream ships `llama-b10155-bin-win-openvino-2026.2.1-x64.zip`
+(76.8 MB) every day. `ggml-hexagon` exists for Qualcomm, but its Windows path needs the Hexagon SDK,
+a from-source build, and the HTP operator libraries placed in a `.cat` signed with a trusted
+certificate or the machine put into test-signing — and there is no prebuilt win-arm64 Hexagon asset.
+AMD XDNA has no ggml backend at all. So the claim narrows and hardens: **ONNX Runtime earns its
+place for Qualcomm and AMD neural processors**, not as a blanket statement about llama.cpp.
+
+**The ONNX artifact ecosystem's centre of mass is not generation.** Measured on the Hugging Face
+API: ONNX-tagged repositories sorted by downloads are overwhelmingly encoders —
+`sentence-transformers/all-MiniLM-L6-v2` at 253 million, `cross-encoder/ms-marco-MiniLM-L6-v2` at
+87 million, `BAAI/bge-m3` at 35 million — while `microsoft/Phi-4-mini-instruct-onnx` has 512.
+Generative NPU repositories barely exist: the most-downloaded QNN repository on the hub has 25
+downloads. Meanwhile the demand is unambiguous on the other side: ollama's NPU requests total
+roughly 500 reactions across [#5186](https://github.com/ollama/ollama/issues/5186) (163),
+[#11199](https://github.com/ollama/ollama/issues/11199) (158),
+[#3004](https://github.com/ollama/ollama/issues/3004) (110) and
+[#5360](https://github.com/ollama/ollama/issues/5360) (81), and none of it is served.
+
+## Decisions
+
+### D1 — Every hardware-dependent decision is a pure function of a capture
+
+`OnnxProbe` is a serializable document describing one machine: its neural processors, the execution
+providers the runtime offers, the device each provider is paired with, the payload that answered,
+and anything that went wrong. `EpSelector.Select` takes that document and returns a choice with a
+reason.
+
+A capture is taken once on real hardware, pasted back as a fixture, and every decision is then
+asserted deterministically on a machine with no NPU. This is the whole reason the type exists; a
+selector that read the machine directly would be reachable only on hardware the tests cannot assume,
+which is indistinguishable from being untested.
+
+It asks everything in one pass, deliberately. Being sent back to borrow a Copilot+ PC a second time
+because a field was missing is the failure this is shaped to avoid.
+
+### D2 — An installed-but-undrivable neural processor is a finding, never a fall back
+
+When a machine has an NPU and the runtime offers no provider for it, the answer is
+`NpuPresentButUnusable` and no provider is chosen. It is not the CPU provider with a note in a log.
+
+The per-vendor provider is a separate component from the runtime, delivered over Windows Update, and
+papering over its absence is Foundry Local
+[#792](https://github.com/microsoft/Foundry-Local/issues/792) — a tracking issue whose own summary
+is that NPU variants are filtered out of the catalog, a run resolves to a CPU build, and it
+"appears to work". This is the same shape as the rule already in this repository: a payload that
+enumerates no devices is a rejected candidate, not proof of a CPU-only machine.
+
+Upstream's own per-provider steering cannot be relied on either — `backend_type` is silently ignored
+for QNN ([onnxruntime-genai #1963](https://github.com/microsoft/onnxruntime-genai/issues/1963),
+[#1728](https://github.com/microsoft/onnxruntime-genai/issues/1728)) — and Qualcomm's own runner
+clamps context to 4096 while ignoring `--nctx` entirely
+([qualcomm/GenieX #1138](https://github.com/qualcomm/GenieX/issues/1138)).
+
+### D2a — And "nobody asked" is a fourth answer, not a variant of the third
+
+An empty provider list is produced by four different situations, and only one of them is a statement
+about the hardware: no payload was installed; a payload was installed and would not load; the child
+that would have asked produced nothing; or the runtime answered and offered nothing. The capture
+carries an explicit `status`, and the selector consults it before saying anything about a neural
+processor.
+
+This was wrong when first written. With only the device list to go on, an uninstalled payload on a
+Copilot+ PC reported `NpuPresentButUnusable` — a confident accusation against a vendor provider on a
+machine nothing had examined, which is the same defect this ADR's D2 exists to prevent, committed
+inside the fix for it.
+
+### D3 — Presence comes from the driver registrations, not from DXCore
+
+Windows registers neural processors under the `ComputeAccelerator` setup class
+(`{f01a9d53-3ff6-48d2-9f97-c8a7004be10c}`, "Neural processors" in Device Manager). Each installed
+device leaves a numbered subkey carrying `DriverDesc`, `ProviderName`, `DriverVersion`, `DriverDate`
+and `MatchingDeviceId`. Reading those loads nothing, cannot fault, and yields the driver version.
+
+DXCore's `DXCORE_ADAPTER_ATTRIBUTE_D3D12_GENERIC_ML` is the answer usually given. It needs
+`dxcore.dll`, which is absent on some Windows SKUs — ONNX Runtime 1.22 took a hard dependency on it
+and broke outright ([onnxruntime #24771](https://github.com/microsoft/onnxruntime/issues/24771)) —
+and it does not report a driver version, which is the first thing #792's own reporting template asks
+for.
+
+Measured on a machine with no NPU: the class key exists and holds no device subkeys. "The class
+exists" is therefore not a presence test; the subkeys are.
+
+**The vendor token is text, not a number.** A PCI device names its vendor in hexadecimal
+(`PCI\VEN_8086&DEV_7D1D`); a block on a system-on-chip is enumerated by ACPI and names it
+symbolically, and the Qualcomm Hexagon NPU on a Snapdragon X Elite is `ACPI\VEN_QCOM&DEV_0D0A`,
+installed by `qcnspmcdm8380.inf`. The first version of this parser read hexadecimal digits only, so
+it stopped at the `Q` and reported no vendor at all — for the single device this backend exists to
+reach — and its test passed because the test invented a numeric Qualcomm identifier. A fixture for
+hardware nobody has seen is worth exactly as much as the identifier it was checked against.
+
+### D4 — Nothing that loads ONNX Runtime runs in a process that has to stay up
+
+ADR 0001 D2's red line was easy for llama.cpp, whose upstream ships a server. ONNX Runtime is an
+in-process library with no out-of-process mode, so the isolation has to be built.
+
+`rin probe` launches this same executable as a short-lived child (`--onnx-probe-worker`) which loads
+the runtime, enumerates, writes the capture to standard output and exits. A child that dies takes
+nothing with it.
+
+The evidence is specific, not analogical. onnxruntime-genai
+[#1830](https://github.com/microsoft/onnxruntime-genai/issues/1830) is an
+`AccessViolationException` inside `OgaTokenizerEncode` terminating a .NET process after an hour of
+QNN inference — and an access violation is not catchable in .NET. onnxruntime
+[#25670](https://github.com/microsoft/onnxruntime/issues/25670) is a provider library faulting in a
+TLS callback during `LoadLibrary`, before any API call is made at all.
+
+Two further facts follow from the same tracker and will shape the inference work: unloading has to
+mean process exit, because `Dispose()` left 0.8 GB of NPU memory behind and the third load threw
+([#1773](https://github.com/microsoft/onnxruntime-genai/issues/1773), with the same family open five
+times over); and an NPU is not reliably available even when idle, because `WorkloadsSessionHost`
+claims it after minutes of inactivity
+([#1806](https://github.com/microsoft/onnxruntime-genai/issues/1806)).
+
+### D5 — A worker binary, not a bundled runtime
+
+Measured, because the received wisdom is that a native ML library cannot be used this way:
+
+| Question | Measurement |
+|---|---|
+| `Microsoft.ML.OnnxRuntimeGenAI` under NativeAOT | publishes clean, **0 IL2026/IL3050**, runs, reaches native |
+| Managed binding packages | `…GenAI.Managed` 0.29 MB, `…OnnxRuntime.Managed` — neither carries a `runtimes/` folder |
+| Native cost on win-x64 | `onnxruntime.dll` 13.45 MB + `onnxruntime-genai.dll` 5.93 MB |
+| Natives from a separate directory | bare AOT binary → `DllNotFoundException`; after `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)` + `AddDllDirectory` → loads, **transitive dependencies included** |
+| `rin.exe` after this change | 20.09 → **23.09 MB** |
+
+So the managed binding is referenced and the native libraries are a downloaded, digest-verified
+payload. Bundling them would add tens of megabytes to every install including machines that will
+never run an ONNX model, and would tie the runtime version to a rebuild of this repository.
+
+The loader search path is used rather than `NativeLibrary.SetDllImportResolver`, because a resolver
+intercepts managed P/Invokes only and the generator library loads the runtime library itself,
+natively.
+
+**Corrected by measurement on real hardware — this payload is not the runtime that reaches a neural
+processor.** See D9. The downloaded release remains the fallback, and the loader mechanism above is
+exactly what makes swapping the runtime possible.
+
+### D6 — Payload acquisition stops being one backend's private business
+
+`Rodel.Inference.Payloads` now owns what is not about any one backend: `PayloadVerification`,
+`ReleaseCatalog`, `PayloadFetcher` and `PayloadRecord`. Two copies of a security check drift, and a
+second release-asset DTO in a second assembly is the `CS0104` this repository has already paid for.
+ADR 0012's rules are unchanged and now apply from one place.
+
+`rin-payload.json` holds a list of assets, because an ONNX Runtime payload will be composed of more
+than one archive. The older single-asset spelling is **not** read: three public properties kept for
+ever on a shared package, to save one reinstall on one pre-release machine, is a permanent cost
+bought with nothing. It was written, defended in a commit message, and deleted on review.
+
+Verified end to end on this machine: `onnxruntime-win-x64-1.28.0.zip` downloaded, its SHA-256
+compared against the `digest` the release API published, extracted, loaded by the child, and the
+digest printed back by `rin probe`.
+
+### D6a — What the review changed
+
+The design was reviewed adversarially before the pull request, and four findings changed the code
+rather than the prose. They are recorded because each is the kind of defect that survives a green
+test suite:
+
+- The Qualcomm vendor token was parsed as hexadecimal, behind a test that invented a numeric
+  Qualcomm identifier (D3).
+- An empty device list was read as a statement about hardware regardless of whether anything had
+  asked (D2a).
+- `rin probe --json --install` wrote download progress to standard output before the document,
+  corrupting the artifact on the one run — the first, on a machine with no payload — where it
+  matters most.
+- The child's two streams were drained sequentially with no timeout and no kill on cancellation,
+  which deadlocks the moment the child fills the pipe nobody is reading.
+
+Three things were deleted outright: a pinned-provider parameter no caller used, host memory fields
+nobody read (and which measured `free == total` on an active machine), and the payload record
+compatibility shim above.
+
+### D7 — `runtimes` is the root; each backend takes a directory under it
+
+The configured runtimes path defaulted to `…\runtimes\llama`, so the second backend's payload would
+have landed inside the first backend's directory. It is now `…\runtimes`, with `llama` and `onnx`
+beneath it — which leaves the llama.cpp payload exactly where it has always been for anyone using
+the default. A configured path relocates one level down and is refetched.
+
+No second setting was added. Two backends' native payloads are the same kind of thing under the same
+integrity rules, and a second configurable location would be a second answer to a question that
+already has one.
+
+### D8 — Deferred, with the reason recorded
+
+**Embeddings and reranking on ONNX Runtime.** The generation library has no embedding API at all —
+its `Embedding` block is the input projection for multimodal models, not an output vector — so this
+is a separate path over the bare runtime, not a variation of the generation one. The ecosystem data
+in the Context argues it is the larger prize; it is not the NPU claim, and it is a second body of
+code. Deferred deliberately, not overlooked.
+
+**Intel NPUs through llama.cpp's OpenVINO backend.** Adding one entry to the existing
+`LlamaCppPayloadResolver` candidate list would very likely reach an Intel NPU with GGUF and no ONNX
+at all. It belongs to the llama.cpp backend, not this one, and mixing two backends' changes into one
+feature would make both harder to review.
+
+**Where the vendor execution providers come from.** Measured: the GitHub release archives contain no
+provider — `onnxruntime-win-arm64-1.28.0.zip` holds `onnxruntime.dll` and headers and nothing named
+`Qnn`. The NuGet package `Microsoft.ML.OnnxRuntime.QNN` (92.1 MB) carries the entire self-contained
+Hexagon stack, including `QnnHtp.dll`, `libQnnHtpV73Skel.so`, `libQnnHtpV81Skel.so` and the signed
+`.cat` files — which would let this project ship the provider itself and structurally avoid #792's
+root cause. But nuget.org exposes no per-package digest through the V3 endpoints that resolve (the
+catalog leaf 404s), only an in-package repository signature, which is same-channel by ADR 0012's own
+test unless signature verification is implemented.
+
+**Answered by the first real machine — see D9.** Neither route was needed: Windows Update had already
+delivered the provider. Shipping it ourselves is therefore not a trade-off worth making, because it
+would replace a Microsoft-signed package the platform keeps current with a copy this repository would
+have to chase. What remains open is what a machine with a neural processor and *no* delivered
+provider should do, and the answer for now is what it already does: say so, and refuse to pretend the
+CPU is the same thing.
+
+### D9 — The vendor provider is delivered by Windows, so it is not downloaded and ADR 0012 does not apply
+
+D8 recorded "where the vendor execution providers come from" as the open question. The first machine
+with a neural processor answered it: **they were already installed.** Windows Update had delivered
+them as Microsoft-signed MSIX packages, each declaring `PackageIntegrity Enforcement="on"` in its own
+manifest:
+
+```
+MicrosoftCorporationII.WinML.AMD.NPU.EP.1.8        1.8.68.0   RyzenAILight + VitisAI
+MicrosoftCorporationII.WinML.NVIDIA.TRT-RTX.EP.1.8 1.8.24.0   NvTensorRTRTX
+WindowsWorkload.EP.AMD.VitisAI.1.8                 1.8.58.0   VitisAI
+WindowsWorkload.WinMLShared.5.2                    1.2607.837.0  ONNX Runtime 1.23.5 + DirectML
+```
+
+ADR 0012 governs bytes this project fetches. Nothing is fetched here, so the rule is not relaxed —
+it does not apply. The platform's own signing and enforcement is a stronger guarantee than a digest
+read from a REST API, and it is enforced by the component that installed the bytes rather than by
+us. What ADR 0012 *does* carry over is its observability rule: `rin probe` names the package and
+version that supplied each provider, and `rin doctor` names the packages Windows delivered, because
+an attribution nobody can see is one that can stop being true silently.
+
+**Which ONNX Runtime answers decides how much of this works**, which is why the capture records it
+separately from the payload. Measured on an AMD Ryzen AI 9 HX 370 with the same three provider
+packages:
+
+| | upstream release 1.28.0 | Windows ML runtime 1.23.5 |
+|---|---|---|
+| execution providers built in | CPU, Azure | CPU, **DirectML** |
+| graphics processors seen before any registration | none | Radeon 890M **and** RTX 5060 |
+| `onnxruntime_providers_ryzenai.dll` | registers, NPU visible | registers, NPU visible |
+| `onnxruntime_providers_vitisai.dll` | **fails**, error 1114 | registers, NPU visible |
+| `onnxruntime_providers_nv_tensorrt_rtx.dll` | **fails**, error 1114 | registers, RTX 5060 visible |
+| process exit | **`STATUS_STACK_BUFFER_OVERRUN`** | **0** |
+
+The vendor providers are built against the runtime Windows ships with them. So the Windows ML
+runtime is preferred when it is present, the downloaded payload is the fallback, and the capture
+says which answered — a machine that quietly ran on a CPU because the wrong runtime was loaded is
+the failure this whole backend exists to avoid.
+
+A provider's own directory must be added to the loader search path before registering it. Without
+it the NVIDIA provider fails naming `tensorrt_rtx_1_3.dll`, a file sitting beside it in the same
+package folder.
+
+### D10 — Packages are found through the package repository, never by listing a directory
+
+`C:\Program Files\WindowsApps` **denies enumeration** to an ordinary process while permitting a known
+file inside a package to be opened — measured both ways. So the paths have to come from somewhere
+else. They come from the per-user package repository under `HKCU`, which lists every installed
+package with its root folder, and each candidate's own `AppxManifest.xml` then declares what it
+publishes: the provider's name, its public folder and its library file.
+
+**Reading the declaration rather than recognising vendor libraries by name is what keeps this free of
+vendor knowledge.** Measured across 443 installed packages: the extension test matched exactly the
+three execution provider packages, while the obvious structural alternative — "a package containing
+an `onnxruntime.dll`" — matched thirty-six, including Teams, Photos and eleven copies of the Windows
+App SDK. The scan costs 360–500 ms and loads nothing, so `rin doctor` can report it.
+
+The one thing that cannot be discovered structurally is the shared runtime package, which declares
+only `Framework`. It is matched by identity name, the result is verified by loading, and the capture
+reports it — so a name that stops matching degrades to the downloaded payload visibly.
+
+### D11 — A registration that kills the process is attributed to the provider that caused it
+
+Registering `onnxruntime_vitisai_ep.dll` — a Microsoft-signed library Windows Update installed —
+**terminates the process with `STATUS_STACK_BUFFER_OVERRUN`**. Not an exception: .NET cannot catch it,
+and a `try`/`catch` around the call is decoration. This is ADR 0001 D2's red line demonstrated by the
+platform itself rather than argued from upstream issues.
+
+Because the probe already runs in a child, the fault is survivable — but only if it can be
+*attributed*, or the machine with the neural processor is precisely the machine that gets no capture
+at all. The child therefore prints a marker naming each provider and flushes it **before** attempting
+the registration; the parent reads the markers, and when the child dies without answering it excludes
+the provider named by the last marker and runs the child again. Bounded by the number of providers,
+one retry in practice, and the excluded provider is recorded in the capture with the reason.
+
+The distinction is kept sharp: on this machine one provider ends the process and another refuses with
+`Access is denied`. Reporting the second as the first was an actual defect during development, caused
+by a `catch` filter that did not name `OnnxRuntimeException` — the exception then went unhandled, and
+an unhandled exception is indistinguishable from a native fault when all you have is an exit code.
+
+**No deduplication rule was added.** Three packages made five declarations of which three named
+`VitisAIExecutionProvider`; the runtime offered that provider exactly once and reported the redundant
+registration as an ordinary error. A rule for choosing between them would exist only to disambiguate
+something the runtime already decides.
+
+### D12 — A model runs, and the runtime that carries the provider is not always the one that loads it
+The point of the probe is to predict whether a model can run, so a model was run. Measured on the AMD
+machine: `amd/Qwen2.5-Coder-7B-Instruct_rai_1.8.0_npu_16K` (9.32 GB, 43 files) loads in **9.7 s** and
+generates at **≈9.8 tokens per second** on the neural processor, confirmed against Task Manager's NPU
+utilisation. Enumeration is not execution, and until this ran the claim was that ONNX Runtime
+*reported* a neural processor.
+
+Two facts fell out of it that the enumeration could not have shown.
+
+**There is no silent CPU fallback here, and that is a property of the model.** Its `genai_config.json`
+carries `provider_options: [{"RyzenAI": {…}}]`, so without that provider registered the load fails
+outright with `Error 126` rather than quietly running somewhere slower. The failure mode ADR D2 was
+written against does not arise for this class of model; D2 still stands for the case it was written
+for, which is a model that *has* a CPU variant.
+
+**The ONNX IR version is a second, independent axis.** The model declares IR 13, and:
+
+| runtime | version | max IR accepted | loads this model |
+|---|---|---|---|
+| bundled with onnxruntime-genai 0.14.1 | 1.23 (built 2025-09) | 11 | no |
+| delivered by Windows ML | 1.23.5 (built 2026-03) | **11** | no |
+| upstream release | **1.28.0** | **13** | **yes** |
+
+So the runtime that carries the execution provider a model needs can be the runtime that refuses to
+load it. D9 preferred the Windows ML runtime on the evidence of which providers would *register*;
+that evidence was real and incomplete, because registering a provider and loading a model are
+different questions and this repository had only asked the first.
+
+**The ceiling is measured, not tabulated.** It is `ONNX_NAMESPACE::Version::IR_VERSION`, a constant
+compiled into the runtime (`onnxruntime/core/graph/model.cc`), and no C API reports it —
+`Graph_GetOnnxIRVersion` reports what a *model* declares. A version-to-ceiling table would be a
+second source of truth that upstream can invalidate without telling anyone, so `rin probe` offers the
+runtime a hand-built eighty-byte model at each IR version and reports the highest it accepts. The
+other half is free: `ir_version` is field 1 of `ModelProto`, so a model's requirement is the first two
+bytes of the file and needs neither a protobuf library nor a read of a multi-gigabyte artifact.
+
+What this does **not** yet do is choose a runtime using both axes. The comparison is now reportable —
+`accepts models up to ONNX IR 11` against a model declaring 13 — and acting on it belongs with the
+inference path, where a model is actually being loaded.
+
+The ceiling also turns out to be a published chain rather than a quirk, which is worth recording
+because it means a machine's answer is predictable before it is measured:
+
+| ORT | pins ONNX | `IR_VERSION` | ships as |
+|---|---|---|---|
+| 1.23.x | v1.18.0 | **11** | Windows ML 1.8.x |
+| 1.24.x | v1.20.1 | **13** | Windows ML 2.x |
+| 1.28.x | v1.22.0 | **13** | upstream release |
+
+Verified from `cmake/deps.txt` on each release branch and `onnx/onnx.proto` at each tag. The
+measurement is kept anyway: a table is a second source of truth that upstream can invalidate without
+telling anyone, and the measurement costs milliseconds.
+
+### D13 — One discovery mechanism covers every vendor, and one thing it cannot see
+
+The question the AMD machine could not answer alone is whether Intel and Qualcomm need code of their
+own. Checked against Microsoft's own documentation and the `winml-cli` sources:
+
+| | AMD | Intel | Qualcomm |
+|---|---|---|---|
+| catalog package | `…WinML.AMD.NPU.EP.1.8` | `…WinML.Intel.OpenVINO.EP.1.8` | `…WinML.Qualcomm.QNN.EP.1.8` / `.QNN.EP.2` |
+| OEM package | `WindowsWorkload.EP.AMD.VitisAI.1.8` | `WindowsWorkload.EP.Intel.OpenVINO.1.8` | — |
+| provider name | `VitisAIExecutionProvider` | `OpenVINOExecutionProvider` | `QNNExecutionProvider` |
+| same manifest contract | yes | yes | yes |
+
+**So discovery needs nothing per vendor**, which is the payoff for reading each package's own
+declaration rather than recognising libraries by name. It also confirms a decision that looked
+arbitrary: the scan does not filter package names at all, and Intel is delivered through *two*
+families — an implementation that filtered on the `MicrosoftCorporationII.WinML.` prefix would find
+Intel's NPU on some machines and not others. This repository already sees both families on the AMD
+machine, because `WindowsWorkload.EP.AMD.VitisAI.1.8` is the same OEM channel.
+
+**Model acquisition needs per-vendor knowledge and there is no way around it.** The three are
+different artifacts in different repositories: AMD ships pre-compiled `dd_metastate_*` state with
+`provider_options: [{"RyzenAI": …}]`; Qualcomm ships an EPContext model plus a context binary
+compiled for a specific Snapdragon SKU, keyed `"QNN"`; Intel ships an ordinary `model.onnx` keyed
+`"OpenVINO"` with `device_type: "NPU"`, which is the only one of the three where one artifact also
+runs on that vendor's CPU and GPU. No single artifact runs on all three, so "which variant does this
+machine need" is a real question the model layer has to answer — and it is exactly what the
+`EpSelection` outcome is for.
+
+**Execution needs nothing per vendor.** `onnxruntime-genai` dispatches on the provider key inside the
+model's own `genai_config.json`, and the model and its config are inseparable.
+
+**What the scan cannot do is see an execution provider that has never been installed.** Windows ML's
+`ExecutionProviderCatalog` enumerates providers whose hardware is present but whose package has not
+arrived, and `EnsureReadyAsync` can trigger the download. Reading the package repository is blind to
+that state, which is likely the *normal* state for a new Qualcomm or Intel machine that has never run
+an AI workload — and this repository would report it as `NpuPresentButUnusable`, correctly and with
+no remedy.
+
+Not closed here, deliberately. The download path is unreliable in its own right — WindowsAppSDK
+[#6072](https://github.com/microsoft/WindowsAppSDK/issues/6072) is `EnsureAndRegisterCertifiedAsync`
+returning `NotPresent` on hardware it recognises — and Qualcomm additionally needs a Hexagon driver
+that Windows Update does not deliver at all (Foundry Local
+[#67](https://github.com/microsoft/Foundry-Local/issues/67)). Reaching it means taking a WinRT
+dependency this backend has so far avoided. It is recorded as the next question, with a machine
+required to answer it.
+
+## Consequences
+
+`rin probe` reports what a machine can do and prints why, and on the first machine with a neural
+processor it now reports the neural processor.
+
+**The prediction below was written before any NPU hardware existed for this project, and the hardware
+confirmed it exactly, then went further.** It is left standing because it is the record of what was
+guessed against what was measured.
+
+> The first Snapdragon capture is expected to change something. Known in advance: only the plain
+> runtime is fetched today, and it carries no vendor execution provider (D8), so a machine whose
+> provider has not been separately delivered will report `NpuPresentButUnusable` — correctly, and
+> without yet being able to do anything about it. Only a `win-x64` AOT publish is gated, so a
+> `win-arm64` build has never been produced; that is the next thing to add.
+
+The machine was an AMD Ryzen AI 9 HX 370 rather than a Snapdragon, and it reported exactly
+`NpuPresentButUnusable`. What was not anticipated is that the remedy was already on the machine: the
+providers had been delivered by Windows Update and needed only to be found and registered (D9, D10).
+Registering them moved the same machine from one usable device to seven — including both graphics
+processors, which the downloaded runtime could not see either.
+
+Three things the hardware changed rather than confirmed:
+
+- The downloaded, digest-verified payload is the *fallback* runtime, not the primary one (D9). This
+  reverses part of D5, which was reasoned correctly from what could be measured without an NPU.
+- A signed, platform-delivered execution provider can terminate the process on registration (D11).
+  Process isolation stopped being an argument from upstream issue trackers and became the thing that
+  produced a capture at all.
+- `System.Text.Json` leaves an absent collection null rather than at its property initializer, so a
+  capture written by an older build broke the first reader that expected a list. Every list on the
+  capture is now guarded where it is assigned — which is what makes "taken once, pasted back,
+  asserted for ever after" true rather than aspirational.
+
+Still open: `win-arm64` has never been published, and no model has run. The AMD generative models are
+pre-compiled per Ryzen AI version and there are three of them at the version this machine's provider
+reports, so the inference work has a narrow target to aim at and should not assume a wide one.

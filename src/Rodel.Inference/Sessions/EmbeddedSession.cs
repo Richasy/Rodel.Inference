@@ -63,8 +63,8 @@ internal sealed class EmbeddedSession : IInferenceSession
         http.DefaultRequestHeaders.UserAgent.ParseAdd("Rodel.Inference");
 
         var runtime = new LlamaCppRuntime(
-            new LlamaCppPayloadStore(http, paths.Runtimes.Path),
-            new LlamaCppRuntimeOptions { PayloadRootPath = paths.Runtimes.Path });
+            new LlamaCppPayloadStore(http, paths.LlamaCppPayloads),
+            new LlamaCppRuntimeOptions { PayloadRootPath = paths.LlamaCppPayloads });
 
         return new EmbeddedSession(http, new ModelStore(paths.Models.Path), new ModelScheduler(runtime));
     }

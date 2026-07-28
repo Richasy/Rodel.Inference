@@ -25,7 +25,7 @@ public sealed class WindowsServiceHostTests
 
     private static ServiceSettings Settings(
         string models = @"D:\models",
-        string runtimes = @"D:\runtimes\llama",
+        string runtimes = @"D:\runtimes",
         string? apiKey = null,
         int port = 11922,
         string host = "127.0.0.1")
@@ -49,7 +49,7 @@ public sealed class WindowsServiceHostTests
         var line = WindowsServiceHost.BuildCommandLine(Exe, Settings());
 
         StringAssert.Contains(line, "--models-dir \"D:\\models\"");
-        StringAssert.Contains(line, "--runtimes-dir \"D:\\runtimes\\llama\"");
+        StringAssert.Contains(line, "--runtimes-dir \"D:\\runtimes\"");
     }
 
     [TestMethod]

@@ -131,7 +131,22 @@ public sealed class StorePathsTests
         var expanded = StorePaths.ExpandHome(Path.Combine(_root, "ai"));
 
         Assert.AreEqual(Path.Combine(_root, "ai", "models"), expanded.ModelsPath);
-        Assert.AreEqual(Path.Combine(_root, "ai", "runtimes", "llama"), expanded.RuntimesPath);
+
+        // The runtimes root, not a backend's own directory: a second backend takes a second
+        // subdirectory of it rather than a second configurable location.
+        Assert.AreEqual(Path.Combine(_root, "ai", "runtimes"), expanded.RuntimesPath);
+    }
+
+    [TestMethod]
+    public void BackendPayloadPaths_AreSubdirectoriesOfTheRuntimesRoot()
+    {
+        // Composed in one place so no call site can disagree, and arranged so that the default
+        // resolves to the directory llama.cpp payloads have always used - an existing installation
+        // is found unchanged rather than silently re-downloaded.
+        var paths = StorePaths.Resolve(runtimesOverride: Path.Combine(_root, "rt"));
+
+        Assert.AreEqual(Path.Combine(_root, "rt", "llama"), paths.LlamaCppPayloads);
+        Assert.AreEqual(Path.Combine(_root, "rt", "onnx"), paths.OnnxPayloads);
     }
 
     [TestMethod]

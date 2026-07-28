@@ -148,8 +148,9 @@ internal static class DoctorCommand
                 // What it was checked against, read back rather than recomputed: hashing a CUDA
                 // payload on every doctor run would cost several hundred megabytes of reading to
                 // tell the user something that was already decided at install time.
-                var record = Runtime.LlamaCpp.LlamaCppPayloadStore.ReadRecord(installed.Directory);
-                Console.WriteLine(record?.Digest is { Length: > 0 } digest
+                var record = Payloads.PayloadRecord.Read(installed.Directory);
+                var digest = record?.Assets.FirstOrDefault()?.Digest;
+                Console.WriteLine(digest is { Length: > 0 }
                     ? $"    verified  {digest}"
                     : "    verified  unknown; installed before payloads were verified");
             }
@@ -164,7 +165,7 @@ internal static class DoctorCommand
         Console.WriteLine("  Devices");
         var runtime = new Runtime.LlamaCpp.LlamaCppRuntime(
             context.Payloads,
-            new Runtime.LlamaCpp.LlamaCppRuntimeOptions { PayloadRootPath = context.Paths.Runtimes.Path });
+            new Runtime.LlamaCpp.LlamaCppRuntimeOptions { PayloadRootPath = context.Paths.LlamaCppPayloads });
 
         var hardware = await runtime.ProbeHardwareAsync(cancellationToken).ConfigureAwait(false);
         if (hardware is null || hardware.Devices.Count == 0)
@@ -201,6 +202,8 @@ internal static class DoctorCommand
             ReportWhatRuns(runtime, index.Index, hardware);
         }
 
+        ReportNeuralProcessors();
+
         Console.WriteLine();
 
         if (OperatingSystem.IsWindows())
@@ -211,8 +214,61 @@ internal static class DoctorCommand
         return 0;
     }
 
-    /// <summary>Describes a log file: where it is, and whether there is anything in it yet.</summary>
-    /// <param name="path">The file to describe.</param>
+    /// <summary>
+    /// Names any neural processor this machine has, and points at the command that explains it.
+    /// </summary>
+    /// <remarks>
+    /// One line, not a second report. <c>rin probe</c> already answers this properly and loads a
+    /// runtime in a child process to do it; repeating that here would duplicate the answer and make
+    /// <c>doctor</c> slow. What <c>doctor</c> owes the user is knowing the question exists — a
+    /// Copilot+ PC whose neural processor is never mentioned anywhere is a machine whose owner has
+    /// no reason to look.
+    /// </remarks>
+    private static void ReportNeuralProcessors()
+    {
+        var processors = Runtime.Onnx.NpuDetection.FromRegistrations(
+            Runtime.Onnx.NpuRegistry.ReadRegistrations());
+
+        Console.WriteLine("  Neural processors");
+
+        if (processors.Count == 0)
+        {
+            Console.WriteLine("    none installed");
+            return;
+        }
+
+        foreach (var processor in processors)
+        {
+            Console.WriteLine($"    {processor.Description} · driver {processor.DriverVersion ?? "unknown"}");
+        }
+
+        // Whether Windows has delivered an execution provider for it is a registry read and a few
+        // file reads, so it costs nothing and loads nothing - and it is the single most useful thing
+        // to know next to the hardware. An installed neural processor with no provider delivered is
+        // Foundry Local #792, where the model quietly runs on the CPU instead.
+        var delivered = Runtime.Onnx.WindowsMlCatalog.Read(
+            System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture);
+
+        if (delivered.Providers.Count == 0)
+        {
+            Console.WriteLine("    no execution provider delivered by Windows for it yet");
+        }
+        else
+        {
+            var packages = delivered.Providers
+                .Select(provider => provider.Package)
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal);
+
+            Console.WriteLine($"    Windows delivered {string.Join(", ", packages)}");
+        }
+
+        // Delivered is still not usable. Whether one actually loads and drives the hardware needs
+        // the runtime, which doctor does not load.
+        Console.WriteLine("    whether one can be used: rin probe");
+    }
+
+    /// <summary>Describes a log file: where it is, and whether there is anything in it yet.</summary>    /// <param name="path">The file to describe.</param>
     /// <returns>The path, with its size when it exists.</returns>
     private static string Describe(string path)
     {

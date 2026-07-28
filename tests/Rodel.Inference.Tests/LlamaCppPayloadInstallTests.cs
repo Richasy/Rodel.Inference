@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 
+using Rodel.Inference.Payloads;
 using Rodel.Inference.Runtime.LlamaCpp;
 
 namespace Rodel.Inference.Tests;
@@ -129,10 +130,10 @@ public sealed class LlamaCppPayloadInstallTests
         {
             // A payload installed before verification existed has no record. "Cannot say" and
             // "not verified" are different answers and only one of them is true.
-            Assert.IsNull(LlamaCppPayloadStore.ReadRecord(root));
+            Assert.IsNull(PayloadRecord.Read(root));
 
             File.WriteAllText(Path.Combine(root, "rin-payload.json"), "{ this is not json");
-            Assert.IsNull(LlamaCppPayloadStore.ReadRecord(root));
+            Assert.IsNull(PayloadRecord.Read(root));
         }
         finally
         {

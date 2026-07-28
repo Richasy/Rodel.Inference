@@ -15,7 +15,7 @@ Ask, rather than guess — `rin doctor` prints both locations and how large each
 
   Store
     models    C:\Users\zrich\AppData\Local\Rodel.Inference\models
-    runtimes  C:\Users\zrich\AppData\Local\Rodel.Inference\runtimes\llama
+    runtimes  C:\Users\zrich\AppData\Local\Rodel.Inference\runtimes
     2 model(s), 2 blob(s)
   Logs
     service   C:\ProgramData\Rodel.Inference\logs\rin.log (not written yet)
@@ -36,7 +36,7 @@ foreground `rin serve` logs into your own profile, where it needs no privilege.
 
 ```
 2026-07-28 01:34:17.733Z  info  Rodel.Inference[1000]  Rodel.Inference 0.1.0-preview.1+5adc9b5 starting as a foreground process on http://127.0.0.1:11936.
-2026-07-28 01:34:17.733Z  info  Rodel.Inference[1001]  Models C:\Users\zrich\AppData\Local\Rodel.Inference\models; runtimes C:\Users\zrich\AppData\Local\Rodel.Inference\runtimes\llama; log C:\Users\zrich\AppData\Local\Rodel.Inference\logs\rin.log.
+2026-07-28 01:34:17.733Z  info  Rodel.Inference[1001]  Models C:\Users\zrich\AppData\Local\Rodel.Inference\models; runtimes C:\Users\zrich\AppData\Local\Rodel.Inference\runtimes; log C:\Users\zrich\AppData\Local\Rodel.Inference\logs\rin.log.
 2026-07-28 01:34:17.740Z  info  Microsoft.Hosting.Lifetime[14]  Now listening on: http://127.0.0.1:11936
 2026-07-28 01:34:17.954Z  info  Rodel.Inference[1002]  Backend reports accelerators: CUDA0: NVIDIA GeForce RTX 4090.
 2026-07-28 01:34:38.587Z  warn  Rodel.Inference[1010]  /v1/chat/completions for nope failed: ModelNotFound — 'nope' is not in the store. Pull it first with: rin run nope

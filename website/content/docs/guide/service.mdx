@@ -19,11 +19,11 @@ Start-Service RodelInference
     account   NT AUTHORITY\LocalService
     endpoint  http://127.0.0.1:11922/
     models    C:\Users\zrich\AppData\Local\Rodel.Inference\models
-    runtimes  C:\Users\zrich\AppData\Local\Rodel.Inference\runtimes\llama
+    runtimes  C:\Users\zrich\AppData\Local\Rodel.Inference\runtimes
 
   Access
     granted read on C:\Users\zrich\AppData\Local\Rodel.Inference\models
-    granted write on C:\Users\zrich\AppData\Local\Rodel.Inference\runtimes\llama
+    granted write on C:\Users\zrich\AppData\Local\Rodel.Inference\runtimes
     granted write on C:\ProgramData\Rodel.Inference
 
   Installed
@@ -135,6 +135,13 @@ is actually using:
 ```
 
 Re-run `rin service install` after moving the store.
+
+<Callout type="warn" title="Reinstall after upgrading from a build before the ONNX backend">
+The runtimes directory used to be `…\runtimes\llama`; it is now `…\runtimes`, with a directory per
+backend beneath it. A service installed by an older build has the old path written into its command
+line, so it would look for llama.cpp payloads one level too deep. `rin doctor` reports the mismatch;
+`rin service install` fixes it.
+</Callout>
 
 ## Removing it
 

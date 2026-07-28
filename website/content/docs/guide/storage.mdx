@@ -5,7 +5,7 @@ description: Where models live, how to move them, and what to do when a location
 
 ## Layout
 
-Models and llama.cpp payloads default to `%LOCALAPPDATA%\Rodel.Inference` — local application data
+Models and backend payloads default to `%LOCALAPPDATA%\Rodel.Inference` — local application data
 rather than the roaming profile, because these are caches measured in gigabytes and roaming them
 between machines would be actively harmful.
 
@@ -14,7 +14,13 @@ models/blobs/sha256-…      weights, addressed by content
 models/manifests/hf/…      names, pointing at digests
 models/partial/            unverified downloads, resumable
 runtimes/llama/b10107-…    the llama.cpp payload
+runtimes/onnx/onnxruntime-1.28.0-win-x64
+                           the ONNX Runtime payload
 ```
+
+`runtimes` is one configurable location holding a directory per backend. Two backends' native
+payloads are the same kind of thing under the same integrity rules, and a second setting for the
+second one would be a second answer to a question that already has one.
 
 Names and content are stored separately. Two tags sharing a weights file store it once, and deleting
 one name cannot delete bytes another still needs.
@@ -72,7 +78,7 @@ rin config
 ```
   Paths
     models    D:\ai\models (from RODEL_INFERENCE_MODELS)
-    runtimes  C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama
+    runtimes  C:\Users\you\AppData\Local\Rodel.Inference\runtimes
     config    C:\Users\you\AppData\Local\Rodel.Inference\config.json
 ```
 

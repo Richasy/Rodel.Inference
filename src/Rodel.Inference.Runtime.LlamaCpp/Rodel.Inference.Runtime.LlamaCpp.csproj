@@ -17,6 +17,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Rodel.Inference.Abstractions\Rodel.Inference.Abstractions.csproj" />
+    <!-- Payload acquisition and integrity. Shared with the ONNX Runtime backend because a
+         verification that differs between two backends is a verification one of them gets wrong. -->
+    <ProjectReference Include="..\Rodel.Inference.Payloads\Rodel.Inference.Payloads.csproj" />
   </ItemGroup>
 
   <ItemGroup>

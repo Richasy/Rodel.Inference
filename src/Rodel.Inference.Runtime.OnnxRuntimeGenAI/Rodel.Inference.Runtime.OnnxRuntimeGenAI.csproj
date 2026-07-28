@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- The ONNX Runtime backend. Unlike llama.cpp, whose upstream ships a server, ONNX Runtime
+         ships a library that is loaded in-process - so this project must never be called from the
+         control plane. It drives a worker child process instead, and ADR 0001 D2 is the reason:
+         onnxruntime-genai #1830 is an AccessViolationException inside OgaTokenizerEncode taking a
+         .NET process down after an hour of QNN inference, and onnxruntime #25670 is an access
+         violation during a TLS callback before any API call is made at all. -->
+    <IsPackable>true</IsPackable>
+    <PackageId>Rodel.Inference.Runtime.OnnxRuntimeGenAI</PackageId>
+    <RootNamespace>Rodel.Inference.Runtime.Onnx</RootNamespace>
+    <Description>ONNX Runtime backend for Rodel.Inference: detects NPUs, resolves per-RID native payloads and supervises ONNX Runtime GenAI worker processes.</Description>
+    <PackageTags>ai;llm;local;inference;onnx;onnxruntime;npu;qnn;directml</PackageTags>
+
+    <!-- Two P/Invokes, SetDefaultDllDirectories and AddDllDirectory, which point the loader at a
+         downloaded payload's native libraries. LibraryImport generates marshalling code that needs
+         this; nothing in this assembly is hand-written unsafe. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Rodel.Inference.Payloads\Rodel.Inference.Payloads.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Managed binding only. Loading this assembly does not load a native library; the first
+         P/Invoke does, which is why nothing in the control plane may touch the types that make
+         one. -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" />
+  </ItemGroup>
+
+</Project>

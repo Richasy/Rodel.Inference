@@ -1,0 +1,290 @@
+---
+title: NPU
+description: 这台机器能用什么跑 ONNX 模型、执行提供程序从哪里来，以及为什么神经处理器有时装着却用不上。
+---
+
+Windows 设备越来越多地带有**神经处理器（NPU）**——Snapdragon X Copilot+ PC 上的 Qualcomm Hexagon、
+Core Ultra 上的 Intel AI Boost、Ryzen AI 笔记本上的 AMD XDNA。`rin probe` 会报告这台机器有没有、
+有没有东西真的能驱动它，以及它做了什么判断。
+
+```powershell
+rin probe
+```
+
+```
+ONNX Runtime
+  Machine   Microsoft Windows 10.0.26310
+  Process   X64 on X64, 24 logical processors
+  Neural processors
+    NPU Compute Accelerator Device (Amd)
+      driver 32.0.203.314 (10-10-2025) from AMD
+  Runtime
+    ONNX Runtime 1.23.5, delivered by Windows (WindowsWorkload.WinMLShared.5.2)
+    at C:\Program Files\WindowsApps\WindowsWorkload.WinMLShared.5.2_1.2607.837.0_x64__8wekyb3d8bbwe
+  Payload
+    none needed; Windows delivers the runtime
+  Provider packages
+    RyzenAILightExecutionProvider    MicrosoftCorporationII.WinML.AMD.NPU.EP.1.8 1.8.68.0
+    VitisAIExecutionProvider         MicrosoftCorporationII.WinML.AMD.NPU.EP.1.8 1.8.68.0
+    NvTensorRTRTXExecutionProvider   MicrosoftCorporationII.WinML.NVIDIA.TRT-RTX.EP.1.8 1.8.24.0
+  Execution providers
+    CPUExecutionProvider             CPU  AMD Ryzen AI 9 HX 370 w/ Radeon 890M
+    DmlExecutionProvider             GPU  AMD Radeon(TM) 890M Graphics
+    DmlExecutionProvider             GPU  NVIDIA GeForce RTX 5060 Laptop GPU
+    RyzenAILightExecutionProvider    NPU  NPU Compute Accelerator Device
+    RyzenAILightExecutionProvider    GPU  AMD Radeon(TM) 890M Graphics
+    VitisAIExecutionProvider         NPU  NPU Compute Accelerator Device
+    NvTensorRTRTXExecutionProvider   GPU  NVIDIA GeForce RTX 5060 Laptop GPU
+  Selection
+    Npu
+    RyzenAILightExecutionProvider drives NPU Compute Accelerator Device (NPU), the fastest processor offered.
+
+Captured 2026-07-28 14:15:54Z. Run with --json to capture this machine as a test fixture.
+```
+
+## 执行提供程序从哪里来
+
+执行提供程序（execution provider）是让 ONNX Runtime 用上某一块特定硬件的东西，它**和运行时是两个独立
+组件**。在 Windows 上，各家厂商通过 Windows Update 以签名包的形式分发自己的提供程序，`rin probe` 会找到
+并注册已经送达的那些。
+
+这个过程不下载任何东西。这些包本来就在机器上，由 Microsoft 签名、由系统强制校验完整性；`rin probe` 读取
+已安装包列表，问每个包自己的清单它发布了什么，然后注册。报告里的 **Provider packages** 会列出是谁应答的，
+以及它的版本。
+
+<Callout type="info" title="为什么要报出运行时那一行">
+厂商的提供程序是对着 Windows 随它一起分发的那份 ONNX Runtime 编译的。在上面这台机器上实测，同样这三个
+提供程序包：加载到那份运行时上，三个全部注册成功，两块显卡也都出现了；加载到单独下载的 ONNX Runtime
+发行版上，只有一个注册成功——而且进程在退出时直接崩了。所以 `rin probe` 优先用 Windows 送来的运行时，
+退回到下载的那份，并且始终说清楚是哪一份应答的。
+</Callout>
+
+当 Windows 没有送来运行时，就改为下载一份：
+
+```powershell
+rin probe --install
+```
+
+这份运行时会在其中任何东西被加载之前，先与发行 API 公布的摘要校验——和 llama.cpp 后端遵循同一条规则——
+并且 `rin probe` 会把它校验所对照的值打印出来。
+
+```
+  Runtime
+    ONNX Runtime 1.23.5, delivered by Windows (WindowsWorkload.WinMLShared.5.2)
+    at C:\Program Files\WindowsApps\WindowsWorkload.WinMLShared.5.2_1.2607.837.0_x64__8wekyb3d8bbwe
+    accepts models up to ONNX IR 11
+```
+
+<Callout type="warn" title="运行时带着提供程序，也仍然可能拒绝加载模型">
+ONNX IR 版本是第二条限制，和一个运行时提供哪些执行提供程序互相独立。在上面这台机器上实测：
+`amd/Qwen2.5-Coder-7B-Instruct_rai_1.8.0_npu_16K` 声明 IR 13，Windows 送来的运行时最高只接受 IR 11、
+因此拒绝它，而上游 1.28.0 接受 IR 13 并成功加载——加载耗时 9.7 秒，在神经处理器上约 9.8 tokens/秒。
+
+所以 `rin probe` 会报出这个上限。没有任何 API 能问出它：那是一个编译进运行时的常量，因此上限是通过
+给运行时递一个各 IR 版本的最小模型试出来的。而模型自己的要求就在它 `.onnx` 文件的头两个字节里，
+这让这个比较可以在任何东西被加载之前就完成。
+</Callout>
+
+## 其他厂商
+
+这套发现机制不是为某一家写的：`rin probe` 读取每一个已安装的包，问它自己的清单发布了什么。Windows 对所有
+厂商使用同一份契约。
+
+| 厂商 | 它声明的提供程序 | 以什么形式送达 |
+|---|---|---|
+| AMD | `VitisAIExecutionProvider`、`RyzenAILightExecutionProvider` | `…WinML.AMD.NPU.EP.*`、`WindowsWorkload.EP.AMD.VitisAI.*` |
+| Intel | `OpenVINOExecutionProvider` | `…WinML.Intel.OpenVINO.EP.*`、`WindowsWorkload.EP.Intel.OpenVINO.*` |
+| Qualcomm | `QNNExecutionProvider` | `…WinML.Qualcomm.QNN.EP.*` |
+| NVIDIA | `NvTensorRTRTXExecutionProvider` | `…WinML.NVIDIA.TRT-RTX.EP.*` |
+
+注意 Intel 是通过**两个**包族送达的——一个来自目录，另一个由硬件厂商预置。这正是这里不按包名做任何
+过滤的原因。
+
+<Callout type="warn" title="模型不能在不同神经处理器之间通用">
+发现机制与厂商无关，模型不是。每家都需要自己的构建：AMD 提供预编译状态、在配置里写 `RyzenAI`；
+Qualcomm 提供为某个具体 Snapdragon 型号编译的上下文二进制、写 `QNN`；Intel 提供普通的 ONNX 模型、
+写 `OpenVINO`。三者之中只有 Intel 那份同时还能跑在该厂商的 CPU 与 GPU 上。所以「用哪个模型」取决于
+`rin probe` 选中了什么。
+</Callout>
+
+<Callout type="info" title="从未安装过的提供程序在这里是看不见的">
+`rin probe` 找到的是 Windows 已经送达的提供程序。一台其提供程序从未被安装过的机器——很可能就是一台
+从未跑过 AI 负载的新 Intel 或 Qualcomm 机器——会报 `NpuPresentButUnusable`，这是准确的，但目前还没有
+附带补救办法。Qualcomm 的机器还可能需要一个 Windows Update 并不分发的 Hexagon 驱动
+（[Foundry-Local #67](https://github.com/microsoft/Foundry-Local/issues/67)）。
+</Callout>
+
+## 「装着」不等于「能用」
+
+报告把两个从外面看一模一样、但补救方式完全相反的问题分开了。
+
+**Neural processors** 来自 Windows 为「神经处理器」设备类保留的驱动注册项。它只说明硬件装上了，并给出
+驱动版本。
+
+**Execution providers** 来自 ONNX Runtime 自己，是在 Windows 送来的一切都注册完之后问出来的。在提供程序
+到位之前，神经处理器什么也跑不了。
+
+当第一个列表有内容而第二个没有时，`rin probe` 会直说。上面那台机器在它已送达的提供程序被注册之前，报的
+正是这个：
+
+```
+  Selection
+    NpuPresentButUnusable
+    NPU Compute Accelerator Device is installed, but the runtime offers no execution provider for it.
+    The per-vendor provider is a separate component from the runtime; until it is present
+    this machine cannot run a model on its neural processor.
+```
+
+<Callout type="warn">
+这是最要紧的一种失败，也是它被报出来、而不是被绕过去的原因。微软自家的 Foundry Local 同样通过 Windows
+Update 分发各厂商的提供程序；当这条通道被堵住时——待重启、更新被暂停、或者企业策略——NPU 变体会被从它的
+目录里过滤掉，一次运行悄悄落到 CPU 构建上，而且*看起来是正常工作的*
+（[Foundry-Local #792](https://github.com/microsoft/Foundry-Local/issues/792)）。悄悄回落就是在原样复现
+它：一台握着可用 NPU 硬件的机器，什么都没被告知，以远低于它主人所付出代价的速度运行。
+</Callout>
+
+一台完全没有神经处理器的机器是另一种报告，得到的也是另一种答案：
+
+```
+  Neural processors
+    none installed
+```
+
+而一台还没有被问过的机器是第三种：
+
+```
+  Selection
+    NotProbed
+    No ONNX Runtime is available, so nothing has been asked what this machine offers.
+    Install one with: rin probe --install
+```
+
+<Callout type="info" title="三个空列表，三种不同的含义">
+「没有可用的运行时」「运行时加载不起来」「运行时应答了但什么也没提供」都会产生一个空的提供程序列表，
+而其中只有最后一种说明了硬件的情况。capture 带一个 `status` 字段正是为了让它们不会被混为一谈——把前两种
+报成第三种，就是对一台从未被检查过的机器下了一个自信的诊断。
+</Callout>
+
+## 当一个提供程序用不了
+
+送达的提供程序不一定是能用的，而它失败的两种方式并不是一回事。两者都会带着原因出现在 **Provider
+packages** 下：
+
+```
+  Provider packages
+    VitisAIExecutionProvider         MicrosoftCorporationII.WinML.AMD.NPU.EP.1.8 1.8.68.0
+      not registered: Registering this provider terminated the probe process, so it was
+      excluded. The provider cannot be used on this machine.
+    VitisAIExecutionProvider         WindowsWorkload.EP.AMD.VitisAI.1.8 1.8.58.0
+      not registered: OnnxRuntimeException: [ErrorCode:Fail] Error loading
+      "onnxruntime_providers_vitisai.dll" which is missing. (Error 5: "Access is denied.")
+```
+
+第一个直接终结了进程。那不是程序能捕获的错误，这正是 `rin probe` 把运行时加载在一个短命子进程里的原因：
+子进程死掉时，父进程知道它当时正在注册哪一个，把它排除掉，再跑一次子进程。没有这一步，有神经处理器的那台
+机器恰恰就是什么报告都产生不出来的那台。
+
+报告的其余部分不受影响——上面那台机器仍然通过同一个包里的另一个提供程序够到了它的 NPU。
+
+## `doctor` 给的一行答案
+
+`rin doctor` 会说出任何神经处理器，以及 Windows 有没有为它送来东西。它不加载任何运行时，所以是一个摘要，
+而不是第二份报告：
+
+```
+  Neural processors
+    NPU Compute Accelerator Device · driver 32.0.203.314
+    Windows delivered MicrosoftCorporationII.WinML.AMD.NPU.EP.1.8, MicrosoftCorporationII.WinML.NVIDIA.TRT-RTX.EP.1.8, WindowsWorkload.EP.AMD.VitisAI.1.8
+    whether one can be used: rin probe
+```
+
+## 把一台机器抓下来
+
+`--json` 会写出完整的 capture，它就是每一个判断所依据的那份文档：
+
+```powershell
+rin probe --json
+```
+
+```json
+{
+  "schema_version": 1,
+  "captured_at": "2026-07-28T14:16:39.1453925+00:00",
+  "machine": {
+    "operating_system": "Microsoft Windows 10.0.26310",
+    "os_architecture": "X64",
+    "process_architecture": "X64",
+    "processor_count": 24
+  },
+  "status": "Enumerated",
+  "neural_processors": [
+    {
+      "description": "NPU Compute Accelerator Device",
+      "vendor": "Amd",
+      "vendor_id": 4130,
+      "provider": "AMD",
+      "driver_version": "32.0.203.314",
+      "driver_date": "10-10-2025",
+      "hardware_id": "PCI\\VEN_1022&DEV_17F0"
+    }
+  ],
+  "runtime": {
+    "source": "WindowsMl",
+    "version": "1.23.5",
+    "directory": "C:\\Program Files\\WindowsApps\\WindowsWorkload.WinMLShared.5.2_1.2607.837.0_x64__8wekyb3d8bbwe",
+    "package": "WindowsWorkload.WinMLShared.5.2"
+  },
+  "execution_provider_packages": [
+    {
+      "provider": "RyzenAILightExecutionProvider",
+      "package": "MicrosoftCorporationII.WinML.AMD.NPU.EP.1.8",
+      "package_version": "1.8.68.0",
+      "library_path": "C:\\Program Files\\WindowsApps\\MicrosoftCorporationII.WinML.AMD.NPU.EP.1.8_1.8.68.0_x64__8wekyb3d8bbwe\\ExecutionProvider\\onnxruntime_providers_ryzenai.dll"
+    }
+  ],
+  "available_providers": [
+    "DmlExecutionProvider",
+    "CPUExecutionProvider"
+  ],
+  "devices": [
+    {
+      "execution_provider": "RyzenAILightExecutionProvider",
+      "execution_provider_vendor": "AMD",
+      "device_type": "Npu",
+      "device_vendor": "AMD",
+      "device_vendor_id": 4130,
+      "device_id": 6128,
+      "description": "NPU Compute Accelerator Device",
+      "metadata": {
+        "Description": "NPU Compute Accelerator Device",
+        "LUID": "104292"
+      },
+      "provider_metadata": {
+        "version": "1.6.0"
+      }
+    }
+  ],
+  "problems": []
+}
+```
+
+上面这个例子是节选；真实的 capture 会列出每一个提供程序包和每一个设备。它刻意在一趟里把所有问题都问完：
+把一份 capture 附在缺陷报告里，比任何对症状的描述都说明问题，而同一份文档也正是让一台机器的行为能在它
+并不存在的地方被复现的东西。
+
+## 为什么探测要另起一个进程
+
+`rin probe` 会启动一个短命的子进程去加载 ONNX Runtime，绝不把它加载进一个必须一直活着的进程。ONNX
+Runtime 是一个进程内库，它的原生崩溃不是理论上的：
+[onnxruntime-genai #1830](https://github.com/microsoft/onnxruntime-genai/issues/1830) 是一次 NPU 推理跑了
+一小时之后、在 `OgaTokenizerEncode` 里终结整个 .NET 进程的 `AccessViolationException`；
+[onnxruntime #25670](https://github.com/microsoft/onnxruntime/issues/25670) 则是一个提供程序库在加载过程中
+就崩溃，此时任何 API 都还没被调用过。
+
+这一点在它第一次跑在一台带神经处理器的机器上时，就不再只是论证了：Windows Update 装上的其中一个提供程序，
+在被注册时会终结进程。子进程死掉不会带走任何别的东西，而上面那份报告就是那台机器最终照样产出的结果。
+
+## 目前还没有的部分
+
+在神经处理器上真正跑模型还没有实现；这里报告的是一台机器能做什么、以及会选用哪一个提供程序。ONNX Runtime
+上的嵌入与重排序是刻意推迟的——生成库根本没有嵌入 API，所以那是另一条路径，而不是这条路径的一个变体。
