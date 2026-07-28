@@ -108,3 +108,25 @@ false. Check the quarantine first.
 Under the runtimes directory, one directory per build and variant, so several can coexist and a
 machine can fall back from an accelerated build to CPU without downloading again. See
 [storage](/docs/guide/storage) for how to move it.
+
+## When the newest build cannot be fetched
+
+The daemon prefers the newest upstream build, and falls back to the newest one already installed when
+it cannot get that. The fallback is reported in [the log](/docs/guide/logs):
+
+```
+warn  Rodel.Inference.Backend[1107]  Using the installed backend b10145 because b10156 could not be
+      obtained: Release b10156 publishes no asset named 'llama-b10156-bin-win-cuda-13.3-x64.zip'.
+```
+
+<Callout type="warn">
+  This is not a hypothetical. Upstream tags a release as soon as the commit lands and uploads the
+  binaries afterwards, so for a window of minutes to hours "the newest build" is a release with **no
+  assets at all** — measured on `b10156`, which had zero. Treating that as fatal meant a machine with
+  two complete, verified payloads on disk could not run a single model. A backend one build behind is
+  a far better answer than no inference.
+</Callout>
+
+A candidate that cannot be fetched also no longer stops the search: the next candidate is tried,
+exactly as one that installs and then turns out to see no devices already was.
+

@@ -129,3 +129,12 @@ pins exactly that.
 - Payloads installed before this change keep working and report `verified unknown`.
 - The `cudart-*` assets published beside the CUDA archives are still not downloaded — unchanged by
   this work, and noted here because they are the obvious next question when reading the asset list.
+
+> **Update (2026-07-28).** A verified payload is not the same as an *obtainable* one. Upstream tags a
+> release when the commit lands and uploads the binaries afterwards, so "the newest build" is
+> periodically a release with **no assets at all** — measured on `b10156`, which had zero. Treating
+> that as fatal made a machine holding two complete, verified payloads unable to load any model,
+> reporting only `'…' failed to start.` The resolver now moves to the next candidate when one cannot
+> be fetched, and falls back to the newest already-installed build when none can, saying which and
+> why. Verification is unchanged: a payload that was never verified is still never run — the fallback
+> can only select something that already passed.

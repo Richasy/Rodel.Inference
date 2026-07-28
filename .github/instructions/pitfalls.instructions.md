@@ -749,6 +749,16 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   concession belongs to file names, and a value arriving from a remote API gets exactly
   `sha256:` plus 64 hex characters or is refused.
 
+- **DON'T** treat "the newest upstream build" as a build that necessarily has binaries. Measured on
+  the live feed: release `b10156` was tagged with **zero assets** — upstream tags when the commit
+  lands and uploads afterwards. Before the fallback existed, that window made a machine with two
+  complete, verified payloads on disk unable to load any model at all, reporting only
+  `'…' failed to start.` Fall back to the newest installed build and say which and why.
+  (`src/Rodel.Inference.Runtime.LlamaCpp/LlamaCppRuntime.cs`)
+- **DO** move to the next candidate when one cannot be *fetched*, not only when it installs and then
+  enumerates no devices. The loop already had the second behaviour; an install failure aborted the
+  whole search, so a missing CUDA asset was never allowed to become a Vulkan or CPU run.
+
 ## Model discovery and the index
 
 - **DO** measure how much of a GGUF file a header parse needs before choosing a prefix size.
