@@ -120,6 +120,12 @@ public sealed class StorePaths
     private const string ModelsVariable = "RODEL_INFERENCE_MODELS";
     private const string RuntimesVariable = "RODEL_INFERENCE_RUNTIMES";
 
+    /// <summary>The subdirectory llama.cpp payloads live in, under the runtimes root.</summary>
+    private const string LlamaCppDirectory = "llama";
+
+    /// <summary>The subdirectory ONNX Runtime payloads live in, under the runtimes root.</summary>
+    private const string OnnxDirectory = "onnx";
+
     private StorePaths(ResolvedPath models, ResolvedPath runtimes, string configurationPath)
     {
         Models = models;
@@ -130,8 +136,24 @@ public sealed class StorePaths
     /// <summary>Where models are stored.</summary>
     public ResolvedPath Models { get; }
 
-    /// <summary>Where llama.cpp payloads are installed.</summary>
+    /// <summary>Where backend payloads are installed.</summary>
+    /// <remarks>
+    /// The root, not a backend's own directory. Each backend takes a named subdirectory of it — see
+    /// <see cref="LlamaCppPayloads"/> and <see cref="OnnxPayloads"/> — so two backends' native
+    /// payloads can coexist without a second configurable location, which would be a second answer
+    /// to a question that already has one.
+    /// </remarks>
     public ResolvedPath Runtimes { get; }
+
+    /// <summary>Where llama.cpp payloads are installed.</summary>
+    /// <remarks>
+    /// Composed here rather than at each call site. The default resolves to the same directory this
+    /// has always used, so an existing installation is found unchanged.
+    /// </remarks>
+    public string LlamaCppPayloads => Path.Combine(Runtimes.Path, LlamaCppDirectory);
+
+    /// <summary>Where ONNX Runtime payloads are installed.</summary>
+    public string OnnxPayloads => Path.Combine(Runtimes.Path, OnnxDirectory);
 
     /// <summary>Where the configuration file is read from and written to.</summary>
     public string ConfigurationPath { get; }
@@ -188,7 +210,7 @@ public sealed class StorePaths
             (runtimesOverride, PathOrigin.CommandLine, "--runtimes-dir"),
             (lookup(RuntimesVariable), PathOrigin.Environment, RuntimesVariable),
             (configuration?.RuntimesPath, PathOrigin.ConfigurationFile, "config.json"),
-            (Path.Combine(DefaultRoot, "runtimes", "llama"), PathOrigin.Default, "default"));
+            (Path.Combine(DefaultRoot, "runtimes"), PathOrigin.Default, "default"));
 
         return new StorePaths(models, runtimes, DefaultConfigurationPath);
     }
@@ -211,7 +233,7 @@ public sealed class StorePaths
         return new StoreConfiguration
         {
             ModelsPath = Path.Combine(full, "models"),
-            RuntimesPath = Path.Combine(full, "runtimes", "llama"),
+            RuntimesPath = Path.Combine(full, "runtimes"),
         };
     }
 

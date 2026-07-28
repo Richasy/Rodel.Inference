@@ -12,6 +12,11 @@
     <RootNamespace>Rodel.Inference.Runtime.Onnx</RootNamespace>
     <Description>ONNX Runtime backend for Rodel.Inference: detects NPUs, resolves per-RID native payloads and supervises ONNX Runtime GenAI worker processes.</Description>
     <PackageTags>ai;llm;local;inference;onnx;onnxruntime;npu;qnn;directml</PackageTags>
+
+    <!-- Two P/Invokes, SetDefaultDllDirectories and AddDllDirectory, which point the loader at a
+         downloaded payload's native libraries. LibraryImport generates marshalling code that needs
+         this; nothing in this assembly is hand-written unsafe. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

@@ -19,6 +19,18 @@ internal static class Program
 
     private static async Task<int> Main(string[] args)
     {
+        // Handled before anything else is built, and deliberately not a subcommand. This is the
+        // process that loads ONNX Runtime, which ADR 0001 D2 forbids anywhere that has to stay up;
+        // making it an ordinary command would put it one typo away from being run inside a session
+        // that matters, and it takes positional arguments no person is meant to type.
+        if (args.Length > 0 && args[0] == ProbeCommand.WorkerArgument)
+        {
+            return ProbeCommand.RunWorker(
+                args.Length > 1 ? args[1] : null,
+                args.Length > 2 ? args[2] : null,
+                args.Length > 3 ? args[3] : null);
+        }
+
         using var cancellation = new CancellationTokenSource();
 
         // Ctrl+C must stop generation and reap the worker, not abandon a process holding VRAM.
@@ -38,6 +50,7 @@ internal static class Program
         root.Subcommands.Add(BuildIndexCommand(cancellation.Token));
         root.Subcommands.Add(BuildRemoveCommand(cancellation.Token));
         root.Subcommands.Add(BuildDoctorCommand(cancellation.Token));
+        root.Subcommands.Add(BuildProbeCommand(cancellation.Token));
         root.Subcommands.Add(BuildConfigCommand(cancellation.Token));
         root.Subcommands.Add(BuildServeCommand(cancellation.Token));
         root.Subcommands.Add(BuildPsCommand(cancellation.Token));
@@ -55,6 +68,42 @@ internal static class Program
         {
             return 130;
         }
+    }
+
+    /// <summary>
+    /// Builds the command that asks this machine what it can run ONNX models on.
+    /// </summary>
+    /// <remarks>
+    /// Separate from <c>doctor</c>, which reports the machine a user is on. This one exists to be
+    /// run on a machine the developer does not have and to hand its answer back as a document, so
+    /// it is shaped around producing that artifact rather than around reading a summary.
+    /// </remarks>
+    /// <param name="cancellationToken">Cancels the probe.</param>
+    /// <returns>The command.</returns>
+    private static Command BuildProbeCommand(CancellationToken cancellationToken)
+    {
+        var asJson = new Option<bool>("--json")
+        {
+            Description = "Print the capture as JSON, for use as a test fixture.",
+        };
+
+        var install = new Option<bool>("--install")
+        {
+            Description = "Fetch an ONNX Runtime payload when none is installed.",
+        };
+
+        var command = new Command("probe", "Report what this machine can run ONNX models on.")
+        {
+            asJson,
+            install,
+        };
+
+        command.SetAction((result, _) => ProbeCommand.ExecuteAsync(
+            result.GetValue(asJson),
+            result.GetValue(install),
+            cancellationToken));
+
+        return command;
     }
 
     private static Command BuildPullCommand(CancellationToken cancellationToken)

@@ -749,6 +749,90 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 
 
 
+## A second backend, and hardware nobody testing owns
+
+- **DON'T** let a hardware-dependent decision live anywhere but a pure function of probe data. The
+  machines the ONNX backend must be right on — Snapdragon X, Core Ultra, Ryzen AI — are not the
+  machine it is developed on, so "which provider, does it fit, is it admitted" are functions of an
+  `OnnxProbe` that can be captured once and pasted back as a fixture. A selector that read the
+  machine directly would be reachable only on hardware the tests cannot assume, which is the same as
+  being untested. (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/EpSelector.cs`)
+- **DO** report an installed-but-undrivable neural processor as its own outcome, never as a fall
+  back to the CPU. The per-vendor execution provider is a separate component delivered over Windows
+  Update, and Foundry Local
+  [#792](https://github.com/microsoft/Foundry-Local/issues/792) (9 reactions, open, a tracking
+  issue) is what happens when that is papered over: the NPU variants are filtered out of the
+  catalog, a run resolves to a CPU build, and in its own words it "appears to work". Same shape as
+  the existing rule that a payload enumerating no devices is a rejected candidate rather than proof
+  of a CPU-only machine.
+- **DO** detect a neural processor through the `ComputeAccelerator` setup class
+  (`{f01a9d53-3ff6-48d2-9f97-c8a7004be10c}`, "Neural processors" in Device Manager), whose numbered
+  subkeys carry `DriverDesc`, `ProviderName`, `DriverVersion`, `DriverDate` and `MatchingDeviceId`.
+  **DON'T** reach for DXCore's `DXCORE_ADAPTER_ATTRIBUTE_D3D12_GENERIC_ML`
+  (`{b71b0d41-1088-422f-a27c-0250b7d3a988}`, verified in the local SDK header): it needs
+  `dxcore.dll`, which is absent on some Windows SKUs and broke ONNX Runtime 1.22 outright
+  (onnxruntime [#24771](https://github.com/microsoft/onnxruntime/issues/24771), 25 comments), and it
+  does not report a driver version — the first thing #792's own reporting template asks for.
+- **DON'T** treat the presence of the class key as presence of a device. Measured on a machine with
+  no NPU: the class key exists and holds no numbered subkeys at all. The subkeys are the test.
+- **DO** parse `ven_` from both the `pci\` and the `acpi\` form. A block on a system-on-chip is
+  enumerated by ACPI, which is the Qualcomm case — the whole reason this backend exists — and a
+  PCI-only reader reports it as an unknown vendor.
+- **DON'T** ask ONNX Runtime anything from a process that has to stay up. It is an in-process
+  library with no out-of-process mode, and the faults are real: onnxruntime-genai
+  [#1830](https://github.com/microsoft/onnxruntime-genai/issues/1830) is an
+  `AccessViolationException` inside `OgaTokenizerEncode` terminating a .NET process after an hour of
+  QNN inference, and onnxruntime
+  [#25670](https://github.com/microsoft/onnxruntime/issues/25670) is a provider library faulting in
+  a TLS callback during `LoadLibrary`, before any API call is made. An `AccessViolationException` is
+  not catchable in .NET; the process simply ends.
+- **DO** plan for unload to mean process exit here too. `Dispose()` on an ONNX GenAI client left
+  0.8 GB of NPU memory behind, the second load took 6.6 GB against the first load's 3.3 GB, and the
+  third threw — onnxruntime-genai
+  [#1773](https://github.com/microsoft/onnxruntime-genai/issues/1773). The same family is open five
+  times over ([#590](https://github.com/microsoft/onnxruntime-genai/issues/590) 6 reactions,
+  [#526](https://github.com/microsoft/onnxruntime-genai/issues/526),
+  [#1131](https://github.com/microsoft/onnxruntime-genai/issues/1131),
+  [#446](https://github.com/microsoft/onnxruntime-genai/issues/446),
+  [#1620](https://github.com/microsoft/onnxruntime-genai/issues/1620)). Exactly the conclusion the
+  llama.cpp `--sleep-idle-seconds` measurement already forced.
+- **DON'T** assume an NPU is yours to take. A Windows system process, `WorkloadsSessionHost`, claims
+  the NPU after roughly five minutes idle and a load then fails with QNN error 5005 —
+  onnxruntime-genai [#1806](https://github.com/microsoft/onnxruntime-genai/issues/1806). Nothing
+  like it happens on a GPU.
+- **DON'T** trust a per-provider steering option to be honoured. `backend_type` is silently ignored
+  for QNN — onnxruntime-genai
+  [#1963](https://github.com/microsoft/onnxruntime-genai/issues/1963) and
+  [#1728](https://github.com/microsoft/onnxruntime-genai/issues/1728) — and Qualcomm's own runner
+  clamps context to 4096 while ignoring `--nctx` entirely
+  ([qualcomm/GenieX #1138](https://github.com/qualcomm/GenieX/issues/1138), and
+  [#680](https://github.com/qualcomm/GenieX/issues/680)). Name the device explicitly and verify what
+  actually answered.
+- **DO** remember that `session.disable_cpu_ep_fallback` exists. Setting it to `"1"` makes ONNX
+  Runtime return an error rather than assign graph nodes to the CPU EP
+  (`onnxruntime/core/session/inference_session.cc`, around the
+  `kOrtSessionOptionsDisableCPUEPFallback` check). Silent partial fallback is otherwise the norm and
+  is only observable through a debug build — onnxruntime
+  [#26932](https://github.com/microsoft/onnxruntime/issues/26932) asks for exactly that visibility,
+  and [#18571](https://github.com/microsoft/onnxruntime/issues/18571) is a user who discovered every
+  node had gone to the CPU by measuring latency.
+- **DO** relaunch through the shared host when running framework-dependent. `Environment.ProcessPath`
+  is `dotnet.exe` for every development and test run, so starting it with the worker's own arguments
+  makes it look for a command called `--onnx-probe-worker`. Published as NativeAOT it is the
+  application binary and the managed assembly must *not* be passed. Getting this wrong fails only
+  outside the published layout, which is exactly where nobody looks — found by running the command,
+  not by a test. (`src/Rodel.Inference.Server/Commands/ProbeCommand.cs`)
+- **DON'T** reconstruct a rendered payload identifier by treating the whole string as one field.
+  `OnnxPayloadId.Plain("win-x64")` renders `win-win-x64`, which is wrong in the one place a person
+  reads it and nowhere the code notices. Also found by running the command.
+- **DO** name a shared configurable location after what it holds, not after its first occupant. The
+  runtimes path defaulted to `…\runtimes\llama`, so the second backend's payload would have landed
+  inside the first backend's directory. It is now the root, with a directory per backend under it,
+  and the default still resolves to the same place llama.cpp payloads have always been.
+- **DO** use the generic `JsonStringEnumConverter<TEnum>` when constructing a source-generated
+  context over explicit options. The non-generic one is `IL3050` and the AOT gate rejects it at the
+  point it is introduced, which is what that gate is for.
+
 ## Proxies, mirrors and restricted networks
 
 - **DON'T** add a proxy setting **for traffic that leaves this machine**. Measured on Windows: a

@@ -29,6 +29,11 @@ public static class OnnxProbeDocument
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
 
+        // One spelling throughout. The document is meant to be read and pasted by a person, and a
+        // capture whose top level is snake_case while its nested records are PascalCase reads as a
+        // bug in the thing that produced it.
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+
         // The generic converters, one per enum. The non-generic JsonStringEnumConverter cannot be
         // statically analysed and the AOT gate rejects it at the point it is introduced, which is
         // the whole reason that gate is on from the first commit.

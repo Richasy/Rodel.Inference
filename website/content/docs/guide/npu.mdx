@@ -1,0 +1,155 @@
+---
+title: NPU
+description: What this machine can run ONNX models on, and why a neural processor is sometimes present but unusable.
+---
+
+Windows machines increasingly ship a **neural processor** — Qualcomm Hexagon on a Snapdragon X
+Copilot+ PC, Intel AI Boost on a Core Ultra, AMD XDNA on a Ryzen AI laptop. `rin probe` reports
+whether this machine has one, whether anything can actually drive it, and what it decided.
+
+```powershell
+rin probe
+```
+
+```
+ONNX Runtime
+  Machine   Microsoft Windows 10.0.26200
+  Process   X64, 24 logical processors
+  Neural processors
+    none installed
+  Payload
+    ONNX Runtime 1.28.0 (win-x64)
+    at C:\Users\you\AppData\Local\Rodel.Inference\runtimes\onnx\onnxruntime-1.28.0-win-x64
+    verified  sha256:abef733dacbe2f571547a7150b479b5cb9cc0df22f96c24983a42cadb1b4f8bc
+  Execution providers
+    CPUExecutionProvider         CPU  13th Gen Intel(R) Core(TM) i7-13700K
+  Selection
+    Cpu
+    CPUExecutionProvider is the only provider offered; this machine runs models on 13th Gen Intel(R) Core(TM) i7-13700K (CPU).
+
+Captured 2026-07-28 08:35:46Z. Run with --json to capture this machine as a test fixture.
+```
+
+The first run needs a runtime to ask, and fetches one with `--install`:
+
+```powershell
+rin probe --install
+```
+
+## Present is not the same as usable
+
+The report separates two questions that look identical from the outside and have opposite remedies.
+
+**Neural processors** comes from the driver registrations Windows keeps for the *Neural processors*
+device class. It says the hardware is installed and names its driver version.
+
+**Execution providers** comes from ONNX Runtime itself. A provider is a separate component from the
+runtime, delivered per vendor, and until it is present the neural processor cannot run anything.
+
+When the first list has an entry and the second does not, `rin probe` says so:
+
+```
+  Selection
+    NpuPresentButUnusable
+    Intel(R) AI Boost is installed, but the runtime offers no execution provider for it.
+    The per-vendor provider is a separate component from the runtime; until it is present
+    this machine cannot run a model on its neural processor.
+```
+
+<Callout type="warn">
+This is the failure that matters most, and the reason it is reported rather than worked around.
+Microsoft's own Foundry Local delivers per-vendor providers over Windows Update; when that channel
+is blocked — a pending reboot, paused updates, or an enterprise policy — the NPU variants are
+filtered out of its catalog and a run resolves quietly to a CPU build that *appears to work*
+([Foundry-Local #792](https://github.com/microsoft/Foundry-Local/issues/792)). Falling back
+silently would reproduce that exactly: a machine holding working NPU hardware, told nothing, and
+running at a fraction of the speed its owner paid for.
+</Callout>
+
+A machine with no neural processor at all is a different report, and gets a different answer:
+
+```
+  Neural processors
+    none installed
+```
+
+## Capturing a machine
+
+`--json` writes the whole capture, which is the same document every decision is made from:
+
+```powershell
+rin probe --json
+```
+
+```json
+{
+  "schema_version": 1,
+  "captured_at": "2026-07-28T08:34:32.5842967+00:00",
+  "machine": {
+    "operating_system": "Microsoft Windows 10.0.26200",
+    "process_architecture": "X64",
+    "processor_count": 24,
+    "total_memory_bytes": 68446437376,
+    "free_memory_bytes": 68446437376
+  },
+  "neural_processors": [],
+  "payload": {
+    "id": "win-x64",
+    "version": "1.28.0",
+    "directory": "C:\\Users\\you\\AppData\\Local\\Rodel.Inference\\runtimes\\onnx\\onnxruntime-1.28.0-win-x64",
+    "assets": [
+      {
+        "name": "onnxruntime-win-x64-1.28.0.zip",
+        "digest": "sha256:abef733dacbe2f571547a7150b479b5cb9cc0df22f96c24983a42cadb1b4f8bc",
+        "size_bytes": 78796801
+      }
+    ]
+  },
+  "available_providers": [
+    "AzureExecutionProvider",
+    "CPUExecutionProvider"
+  ],
+  "devices": [
+    {
+      "execution_provider": "CPUExecutionProvider",
+      "execution_provider_vendor": "Microsoft",
+      "device_type": "Cpu",
+      "device_vendor": "Intel",
+      "device_vendor_id": 32902,
+      "device_id": 7,
+      "description": "13th Gen Intel(R) Core(TM) i7-13700K",
+      "metadata": {
+        "Description": "13th Gen Intel(R) Core(TM) i7-13700K"
+      },
+      "provider_metadata": {
+        "version": "1.28.0"
+      }
+    }
+  ],
+  "problems": []
+}
+```
+
+It asks everything in one pass on purpose. Attaching a capture to a bug report says more than any
+description of the symptom, and the same document is what makes a machine's behaviour reproducible
+somewhere it does not exist.
+
+## Why the probe is a separate process
+
+`rin probe` launches a short-lived child to load ONNX Runtime and never loads it into a process that
+has to stay up. ONNX Runtime is an in-process library, and native faults in it are not theoretical:
+[onnxruntime-genai #1830](https://github.com/microsoft/onnxruntime-genai/issues/1830) is an
+`AccessViolationException` that terminates a .NET process after an hour of NPU inference, and
+[onnxruntime #25670](https://github.com/microsoft/onnxruntime/issues/25670) is a provider library
+faulting while it loads, before any call is made. A child that dies takes nothing with it.
+
+The payload is verified against the digest the release API published before anything in it is
+loaded, the same rule the llama.cpp backend follows. `rin probe` prints what it was checked against,
+because a check nobody can see is one that can stop happening silently.
+
+## What is not here yet
+
+Running a model on the neural processor is not implemented; this reports what a machine can do and
+decides which provider would be used. Embeddings and reranking on ONNX Runtime are deliberately
+deferred — the generation library has no embedding API at all, so they are a separate path rather
+than a variation of this one.

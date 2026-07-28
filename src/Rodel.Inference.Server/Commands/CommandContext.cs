@@ -1,5 +1,6 @@
 using Rodel.Inference.Core;
 using Rodel.Inference.Runtime.LlamaCpp;
+using Rodel.Inference.Runtime.Onnx;
 
 namespace Rodel.Inference.Server;
 
@@ -24,7 +25,8 @@ internal sealed class CommandContext : IDisposable
         Store = new ModelStore(paths.Models.Path);
         Sources = [new HuggingFaceSource(_http, huggingFace.Endpoint), new ModelScopeSource(_http)];
         Downloader = new ModelDownloader(_http, Store.Blobs);
-        Payloads = new LlamaCppPayloadStore(_http, paths.Runtimes.Path);
+        Payloads = new LlamaCppPayloadStore(_http, paths.LlamaCppPayloads);
+        OnnxPayloads = new OnnxPayloadStore(_http, paths.OnnxPayloads);
         Index = new ModelIndexCache(_http, modelIndex.Endpoint, paths.Runtimes.Path);
     }
 
@@ -43,6 +45,14 @@ internal sealed class CommandContext : IDisposable
     public ModelDownloader Downloader { get; }
 
     public LlamaCppPayloadStore Payloads { get; }
+
+    /// <summary>Where ONNX Runtime payloads are installed.</summary>
+    /// <remarks>
+    /// The same directory as the llama.cpp payloads. Two backends' native payloads are the same
+    /// kind of thing, they are governed by the same integrity rules, and a second configurable
+    /// location would be a second answer to a question that already has one.
+    /// </remarks>
+    public OnnxPayloadStore OnnxPayloads { get; }
 
     /// <summary>The model index, cached on disk and refreshed when it expires.</summary>
     public ModelIndexCache Index { get; }

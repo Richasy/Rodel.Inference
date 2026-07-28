@@ -79,7 +79,7 @@ internal static class RunCommand
 
         var runtime = new LlamaCppRuntime(
             context.Payloads,
-            new LlamaCppRuntimeOptions { PayloadRootPath = context.Paths.Runtimes.Path });
+            new LlamaCppRuntimeOptions { PayloadRootPath = context.Paths.LlamaCppPayloads });
 
         var predicted = await ShowPlanAsync(runtime, reporter, manifest, modelPath, options, cancellationToken)
             .ConfigureAwait(false);

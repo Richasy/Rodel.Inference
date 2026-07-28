@@ -34,6 +34,32 @@ public readonly record struct OnnxPayloadId(string Arch, string Flavour)
     /// <returns>The plain payload identifier.</returns>
     public static OnnxPayloadId Plain(string arch) => new(arch, string.Empty);
 
+    /// <summary>
+    /// Reads back an identifier rendered by <see cref="ToString"/>.
+    /// </summary>
+    /// <param name="value">The rendered identifier, such as <c>win-arm64</c>.</param>
+    /// <returns>The identifier.</returns>
+    /// <remarks>
+    /// Needed because a worker child is told which payload it was given as text. Without it the
+    /// obvious reconstruction — treating the whole string as the architecture — produces
+    /// <c>win-win-x64</c>, which is wrong in exactly the place a person reads it and nowhere the
+    /// code would notice.
+    /// </remarks>
+    public static OnnxPayloadId Parse(string value)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(value);
+
+        const string Prefix = "win-";
+        var rest = value.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase)
+            ? value[Prefix.Length..]
+            : value;
+
+        var separator = rest.IndexOf('-', StringComparison.Ordinal);
+        return separator < 0
+            ? Plain(rest)
+            : new OnnxPayloadId(rest[..separator], rest[(separator + 1)..]);
+    }
+
     /// <summary>Whether this payload targets an accelerator beyond the CPU.</summary>
     public bool IsAccelerated => Flavour.Length > 0;
 

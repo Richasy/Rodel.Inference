@@ -46,7 +46,7 @@ internal static class FitCommand
 
         var runtime = new LlamaCppRuntime(
             context.Payloads,
-            new LlamaCppRuntimeOptions { PayloadRootPath = context.Paths.Runtimes.Path });
+            new LlamaCppRuntimeOptions { PayloadRootPath = context.Paths.LlamaCppPayloads });
 
         ModelInfo model;
         try

@@ -63,6 +63,55 @@ public sealed class OnnxPayloadTests
     }
 
     [TestMethod]
+    public void Parse_RoundTripsWhatToStringRendered()
+    {
+        // A worker child is told which payload it was given as text. The obvious reconstruction -
+        // treating the whole string as the architecture - renders "win-win-x64", which is wrong in
+        // exactly the place a person reads it and nowhere the code would notice. Found by running
+        // the command rather than by a test, which is why there is now a test.
+        foreach (var id in new[]
+        {
+            OnnxPayloadId.Plain("x64"),
+            OnnxPayloadId.Plain("arm64"),
+            new OnnxPayloadId("x64", "gpu_cuda13"),
+        })
+        {
+            Assert.AreEqual(id, OnnxPayloadId.Parse(id.ToString()));
+            Assert.AreEqual(id.ToString(), OnnxPayloadId.Parse(id.ToString()).ToString());
+        }
+    }
+
+    [TestMethod]
+    public void Document_UsesOneSpellingThroughout()
+    {
+        var json = OnnxProbeDocument.Write(new OnnxProbe
+        {
+            CapturedAt = DateTimeOffset.UnixEpoch,
+            Machine = new OnnxProbeMachine("Windows", "Arm64", 1, 0, 0),
+            Devices =
+            [
+                new OnnxEpDevice(
+                    "CPUExecutionProvider",
+                    "Microsoft",
+                    OnnxDeviceType.Cpu,
+                    "Intel",
+                    0x8086,
+                    7,
+                    "some cpu",
+                    new Dictionary<string, string>(),
+                    new Dictionary<string, string>()),
+            ],
+        });
+
+        // A capture whose top level is snake_case while its nested records are PascalCase reads as
+        // a bug in the thing that produced it, and this document is meant to be read by a person.
+        StringAssert.Contains(json, "\"execution_provider\":", StringComparison.Ordinal);
+        StringAssert.Contains(json, "\"device_type\":", StringComparison.Ordinal);
+        StringAssert.Contains(json, "\"process_architecture\":", StringComparison.Ordinal);
+        Assert.IsFalse(json.Contains("\"ExecutionProvider\"", StringComparison.Ordinal), json);
+    }
+
+    [TestMethod]
     public void Document_RoundTripsACapture()
     {
         var probe = new OnnxProbe

@@ -165,7 +165,7 @@ internal static class DoctorCommand
         Console.WriteLine("  Devices");
         var runtime = new Runtime.LlamaCpp.LlamaCppRuntime(
             context.Payloads,
-            new Runtime.LlamaCpp.LlamaCppRuntimeOptions { PayloadRootPath = context.Paths.Runtimes.Path });
+            new Runtime.LlamaCpp.LlamaCppRuntimeOptions { PayloadRootPath = context.Paths.LlamaCppPayloads });
 
         var hardware = await runtime.ProbeHardwareAsync(cancellationToken).ConfigureAwait(false);
         if (hardware is null || hardware.Devices.Count == 0)

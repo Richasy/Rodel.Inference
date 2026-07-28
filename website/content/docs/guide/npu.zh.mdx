@@ -1,0 +1,150 @@
+---
+title: NPU
+description: 这台机器能用什么跑 ONNX 模型，以及为什么神经处理器有时"装着却用不了"。
+---
+
+Windows 机器越来越多地带**神经处理器**（NPU）—— Snapdragon X Copilot+ PC 上的 Qualcomm Hexagon、
+Core Ultra 上的 Intel AI Boost、Ryzen AI 笔记本上的 AMD XDNA。`rin probe` 报告这台机器有没有、
+有没有东西真的能驱动它，以及它据此做了什么决定。
+
+```powershell
+rin probe
+```
+
+```
+ONNX Runtime
+  Machine   Microsoft Windows 10.0.26200
+  Process   X64, 24 logical processors
+  Neural processors
+    none installed
+  Payload
+    ONNX Runtime 1.28.0 (win-x64)
+    at C:\Users\you\AppData\Local\Rodel.Inference\runtimes\onnx\onnxruntime-1.28.0-win-x64
+    verified  sha256:abef733dacbe2f571547a7150b479b5cb9cc0df22f96c24983a42cadb1b4f8bc
+  Execution providers
+    CPUExecutionProvider         CPU  13th Gen Intel(R) Core(TM) i7-13700K
+  Selection
+    Cpu
+    CPUExecutionProvider is the only provider offered; this machine runs models on 13th Gen Intel(R) Core(TM) i7-13700K (CPU).
+
+Captured 2026-07-28 08:35:46Z. Run with --json to capture this machine as a test fixture.
+```
+
+首次运行需要一个运行时才能发问，用 `--install` 取一个：
+
+```powershell
+rin probe --install
+```
+
+## "装着"和"能用"不是一回事
+
+报告把两个从外面看一模一样、但补救方式完全相反的问题分开。
+
+**Neural processors** 来自 Windows 为"神经处理器"设备类保留的驱动注册信息。它只说明硬件装着，
+并给出驱动版本。
+
+**Execution providers** 来自 ONNX Runtime 自己。provider 是与运行时分开交付的、按厂商划分的组件；
+在它到位之前，神经处理器跑不了任何东西。
+
+当第一份列表有条目、第二份没有时，`rin probe` 会直说：
+
+```
+  Selection
+    NpuPresentButUnusable
+    Intel(R) AI Boost is installed, but the runtime offers no execution provider for it.
+    The per-vendor provider is a separate component from the runtime; until it is present
+    this machine cannot run a model on its neural processor.
+```
+
+<Callout type="warn">
+这是最要紧的失败模式，也正是我们选择报告而不是绕过它的原因。微软自家的 Foundry Local 通过
+Windows Update 交付各厂商的 provider；当那条通道被挡住——待重启、更新被暂停、或企业策略——NPU
+变体就会被从它的 catalog 里过滤掉，运行时**悄悄落到 CPU 构建上、看起来一切正常**
+（[Foundry-Local #792](https://github.com/microsoft/Foundry-Local/issues/792)）。静默回落等于
+原样复刻它：一台握着可用 NPU 硬件的机器，什么都没被告知，却只跑出它所付出价格的一小部分性能。
+</Callout>
+
+一台根本没有神经处理器的机器是另一种报告，答案也不同：
+
+```
+  Neural processors
+    none installed
+```
+
+## 捕获一台机器
+
+`--json` 输出完整的 capture，也就是所有决策所依据的那份文档：
+
+```powershell
+rin probe --json
+```
+
+```json
+{
+  "schema_version": 1,
+  "captured_at": "2026-07-28T08:34:32.5842967+00:00",
+  "machine": {
+    "operating_system": "Microsoft Windows 10.0.26200",
+    "process_architecture": "X64",
+    "processor_count": 24,
+    "total_memory_bytes": 68446437376,
+    "free_memory_bytes": 68446437376
+  },
+  "neural_processors": [],
+  "payload": {
+    "id": "win-x64",
+    "version": "1.28.0",
+    "directory": "C:\\Users\\you\\AppData\\Local\\Rodel.Inference\\runtimes\\onnx\\onnxruntime-1.28.0-win-x64",
+    "assets": [
+      {
+        "name": "onnxruntime-win-x64-1.28.0.zip",
+        "digest": "sha256:abef733dacbe2f571547a7150b479b5cb9cc0df22f96c24983a42cadb1b4f8bc",
+        "size_bytes": 78796801
+      }
+    ]
+  },
+  "available_providers": [
+    "AzureExecutionProvider",
+    "CPUExecutionProvider"
+  ],
+  "devices": [
+    {
+      "execution_provider": "CPUExecutionProvider",
+      "execution_provider_vendor": "Microsoft",
+      "device_type": "Cpu",
+      "device_vendor": "Intel",
+      "device_vendor_id": 32902,
+      "device_id": 7,
+      "description": "13th Gen Intel(R) Core(TM) i7-13700K",
+      "metadata": {
+        "Description": "13th Gen Intel(R) Core(TM) i7-13700K"
+      },
+      "provider_metadata": {
+        "version": "1.28.0"
+      }
+    }
+  ],
+  "problems": []
+}
+```
+
+它刻意一次问全。把一份 capture 附在 issue 里，比任何对症状的描述都说明问题；而同一份文档，
+也正是让一台机器的行为能在它并不存在的地方被复现的东西。
+
+## 为什么探测要开子进程
+
+`rin probe` 启动一个短命的子进程去加载 ONNX Runtime，绝不把它加载进任何需要长期存活的进程。
+ONNX Runtime 是进程内库，而它的原生崩溃不是理论问题：
+[onnxruntime-genai #1830](https://github.com/microsoft/onnxruntime-genai/issues/1830) 是 NPU 连续
+推理一小时后 `AccessViolationException` 直接终止 .NET 进程；
+[onnxruntime #25670](https://github.com/microsoft/onnxruntime/issues/25670) 是 provider 库在加载
+过程中就崩溃，任何调用都还没发生。子进程死掉不会带走任何东西。
+
+产物在其中任何内容被加载之前，先对着 release API 公布的摘要校验，与 llama.cpp 后端同一条规则。
+`rin probe` 会把校验对象打印出来——没人看得见的检查，是可以悄悄停止发生的检查。
+
+## 目前还没有的
+
+在神经处理器上真正运行模型尚未实现；本页描述的是报告一台机器能做什么、以及会选用哪个 provider。
+ONNX Runtime 上的 embedding 与 rerank 是**有意推迟**的——生成库根本没有 embedding API，所以那是
+另一条路径，而不是这条路径的一个变体。
