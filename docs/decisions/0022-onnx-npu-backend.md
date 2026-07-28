@@ -1,4 +1,4 @@
-# ADR NNNN — A second backend is proven on hardware nobody has
+# ADR 0022 — A second backend is proven on hardware nobody has
 
 Status: Accepted
 Date: 2026-07-28
@@ -152,6 +152,82 @@ natively.
 **Corrected by measurement on real hardware — this payload is not the runtime that reaches a neural
 processor.** See D9. The downloaded release remains the fallback, and the loader mechanism above is
 exactly what makes swapping the runtime possible.
+
+### D6 — Payload acquisition stops being one backend's private business
+
+`Rodel.Inference.Payloads` now owns what is not about any one backend: `PayloadVerification`,
+`ReleaseCatalog`, `PayloadFetcher` and `PayloadRecord`. Two copies of a security check drift, and a
+second release-asset DTO in a second assembly is the `CS0104` this repository has already paid for.
+ADR 0012's rules are unchanged and now apply from one place.
+
+`rin-payload.json` holds a list of assets, because an ONNX Runtime payload will be composed of more
+than one archive. The older single-asset spelling is **not** read: three public properties kept for
+ever on a shared package, to save one reinstall on one pre-release machine, is a permanent cost
+bought with nothing. It was written, defended in a commit message, and deleted on review.
+
+Verified end to end on this machine: `onnxruntime-win-x64-1.28.0.zip` downloaded, its SHA-256
+compared against the `digest` the release API published, extracted, loaded by the child, and the
+digest printed back by `rin probe`.
+
+### D6a — What the review changed
+
+The design was reviewed adversarially before the pull request, and four findings changed the code
+rather than the prose. They are recorded because each is the kind of defect that survives a green
+test suite:
+
+- The Qualcomm vendor token was parsed as hexadecimal, behind a test that invented a numeric
+  Qualcomm identifier (D3).
+- An empty device list was read as a statement about hardware regardless of whether anything had
+  asked (D2a).
+- `rin probe --json --install` wrote download progress to standard output before the document,
+  corrupting the artifact on the one run — the first, on a machine with no payload — where it
+  matters most.
+- The child's two streams were drained sequentially with no timeout and no kill on cancellation,
+  which deadlocks the moment the child fills the pipe nobody is reading.
+
+Three things were deleted outright: a pinned-provider parameter no caller used, host memory fields
+nobody read (and which measured `free == total` on an active machine), and the payload record
+compatibility shim above.
+
+### D7 — `runtimes` is the root; each backend takes a directory under it
+
+The configured runtimes path defaulted to `…\runtimes\llama`, so the second backend's payload would
+have landed inside the first backend's directory. It is now `…\runtimes`, with `llama` and `onnx`
+beneath it — which leaves the llama.cpp payload exactly where it has always been for anyone using
+the default. A configured path relocates one level down and is refetched.
+
+No second setting was added. Two backends' native payloads are the same kind of thing under the same
+integrity rules, and a second configurable location would be a second answer to a question that
+already has one.
+
+### D8 — Deferred, with the reason recorded
+
+**Embeddings and reranking on ONNX Runtime.** The generation library has no embedding API at all —
+its `Embedding` block is the input projection for multimodal models, not an output vector — so this
+is a separate path over the bare runtime, not a variation of the generation one. The ecosystem data
+in the Context argues it is the larger prize; it is not the NPU claim, and it is a second body of
+code. Deferred deliberately, not overlooked.
+
+**Intel NPUs through llama.cpp's OpenVINO backend.** Adding one entry to the existing
+`LlamaCppPayloadResolver` candidate list would very likely reach an Intel NPU with GGUF and no ONNX
+at all. It belongs to the llama.cpp backend, not this one, and mixing two backends' changes into one
+feature would make both harder to review.
+
+**Where the vendor execution providers come from.** Measured: the GitHub release archives contain no
+provider — `onnxruntime-win-arm64-1.28.0.zip` holds `onnxruntime.dll` and headers and nothing named
+`Qnn`. The NuGet package `Microsoft.ML.OnnxRuntime.QNN` (92.1 MB) carries the entire self-contained
+Hexagon stack, including `QnnHtp.dll`, `libQnnHtpV73Skel.so`, `libQnnHtpV81Skel.so` and the signed
+`.cat` files — which would let this project ship the provider itself and structurally avoid #792's
+root cause. But nuget.org exposes no per-package digest through the V3 endpoints that resolve (the
+catalog leaf 404s), only an in-package repository signature, which is same-channel by ADR 0012's own
+test unless signature verification is implemented.
+
+**Answered by the first real machine — see D9.** Neither route was needed: Windows Update had already
+delivered the provider. Shipping it ourselves is therefore not a trade-off worth making, because it
+would replace a Microsoft-signed package the platform keeps current with a copy this repository would
+have to chase. What remains open is what a machine with a neural processor and *no* delivered
+provider should do, and the answer for now is what it already does: say so, and refuse to pretend the
+CPU is the same thing.
 
 ### D9 — The vendor provider is delivered by Windows, so it is not downloaded and ADR 0012 does not apply
 
@@ -336,82 +412,6 @@ that Windows Update does not deliver at all (Foundry Local
 [#67](https://github.com/microsoft/Foundry-Local/issues/67)). Reaching it means taking a WinRT
 dependency this backend has so far avoided. It is recorded as the next question, with a machine
 required to answer it.
-
-### D6 — Payload acquisition stops being one backend's private business
-
-`Rodel.Inference.Payloads` now owns what is not about any one backend: `PayloadVerification`,
-`ReleaseCatalog`, `PayloadFetcher` and `PayloadRecord`. Two copies of a security check drift, and a
-second release-asset DTO in a second assembly is the `CS0104` this repository has already paid for.
-ADR 0012's rules are unchanged and now apply from one place.
-
-`rin-payload.json` holds a list of assets, because an ONNX Runtime payload will be composed of more
-than one archive. The older single-asset spelling is **not** read: three public properties kept for
-ever on a shared package, to save one reinstall on one pre-release machine, is a permanent cost
-bought with nothing. It was written, defended in a commit message, and deleted on review.
-
-Verified end to end on this machine: `onnxruntime-win-x64-1.28.0.zip` downloaded, its SHA-256
-compared against the `digest` the release API published, extracted, loaded by the child, and the
-digest printed back by `rin probe`.
-
-### D6a — What the review changed
-
-The design was reviewed adversarially before the pull request, and four findings changed the code
-rather than the prose. They are recorded because each is the kind of defect that survives a green
-test suite:
-
-- The Qualcomm vendor token was parsed as hexadecimal, behind a test that invented a numeric
-  Qualcomm identifier (D3).
-- An empty device list was read as a statement about hardware regardless of whether anything had
-  asked (D2a).
-- `rin probe --json --install` wrote download progress to standard output before the document,
-  corrupting the artifact on the one run — the first, on a machine with no payload — where it
-  matters most.
-- The child's two streams were drained sequentially with no timeout and no kill on cancellation,
-  which deadlocks the moment the child fills the pipe nobody is reading.
-
-Three things were deleted outright: a pinned-provider parameter no caller used, host memory fields
-nobody read (and which measured `free == total` on an active machine), and the payload record
-compatibility shim above.
-
-### D7 — `runtimes` is the root; each backend takes a directory under it
-
-The configured runtimes path defaulted to `…\runtimes\llama`, so the second backend's payload would
-have landed inside the first backend's directory. It is now `…\runtimes`, with `llama` and `onnx`
-beneath it — which leaves the llama.cpp payload exactly where it has always been for anyone using
-the default. A configured path relocates one level down and is refetched.
-
-No second setting was added. Two backends' native payloads are the same kind of thing under the same
-integrity rules, and a second configurable location would be a second answer to a question that
-already has one.
-
-### D8 — Deferred, with the reason recorded
-
-**Embeddings and reranking on ONNX Runtime.** The generation library has no embedding API at all —
-its `Embedding` block is the input projection for multimodal models, not an output vector — so this
-is a separate path over the bare runtime, not a variation of the generation one. The ecosystem data
-in the Context argues it is the larger prize; it is not the NPU claim, and it is a second body of
-code. Deferred deliberately, not overlooked.
-
-**Intel NPUs through llama.cpp's OpenVINO backend.** Adding one entry to the existing
-`LlamaCppPayloadResolver` candidate list would very likely reach an Intel NPU with GGUF and no ONNX
-at all. It belongs to the llama.cpp backend, not this one, and mixing two backends' changes into one
-feature would make both harder to review.
-
-**Where the vendor execution providers come from.** Measured: the GitHub release archives contain no
-provider — `onnxruntime-win-arm64-1.28.0.zip` holds `onnxruntime.dll` and headers and nothing named
-`Qnn`. The NuGet package `Microsoft.ML.OnnxRuntime.QNN` (92.1 MB) carries the entire self-contained
-Hexagon stack, including `QnnHtp.dll`, `libQnnHtpV73Skel.so`, `libQnnHtpV81Skel.so` and the signed
-`.cat` files — which would let this project ship the provider itself and structurally avoid #792's
-root cause. But nuget.org exposes no per-package digest through the V3 endpoints that resolve (the
-catalog leaf 404s), only an in-package repository signature, which is same-channel by ADR 0012's own
-test unless signature verification is implemented.
-
-**Answered by the first real machine — see D9.** Neither route was needed: Windows Update had already
-delivered the provider. Shipping it ourselves is therefore not a trade-off worth making, because it
-would replace a Microsoft-signed package the platform keeps current with a copy this repository would
-have to chase. What remains open is what a machine with a neural processor and *no* delivered
-provider should do, and the answer for now is what it already does: say so, and refuse to pretend the
-CPU is the same thing.
 
 ## Consequences
 
