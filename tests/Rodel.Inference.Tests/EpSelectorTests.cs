@@ -85,14 +85,14 @@ public sealed class EpSelectorTests
     [TestMethod]
     public void Select_RefusesToDiagnoseHardwareNothingAsked()
     {
-        // The defect this outcome exists for. "No payload installed", "the payload would not load"
+        // The defect this outcome exists for. "No runtime available", "the runtime would not load"
         // and "the runtime answered and offered nothing" all produce an empty device list, and only
         // the last says anything about the machine. Reading the first two as the third would report
         // a confident diagnosis of hardware that was never examined - and with a neural processor
         // present it would specifically accuse the vendor provider of being missing.
         foreach (var status in new[]
         {
-            OnnxProbeStatus.NoPayload,
+            OnnxProbeStatus.NoRuntime,
             OnnxProbeStatus.LoadFailed,
             OnnxProbeStatus.WorkerFailed,
         })

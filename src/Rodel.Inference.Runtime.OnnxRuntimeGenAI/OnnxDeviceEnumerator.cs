@@ -45,13 +45,48 @@ public static class OnnxDeviceEnumerator
                 hardware.Vendor,
                 (int)hardware.VendorId,
                 (int)hardware.DeviceId,
-                metadata.TryGetValue("Description", out var description) ? description : null,
+                metadata.TryGetValue("Description", out var description) ? description.Trim() : null,
                 metadata,
                 ReadPairs(device.EpMetadata)));
         }
 
         return devices;
     }
+
+    /// <summary>
+    /// Registers an execution provider library so the runtime can offer it.
+    /// </summary>
+    /// <param name="registrationName">A handle unique within this process.</param>
+    /// <param name="libraryPath">The absolute path to the provider library.</param>
+    /// <remarks>
+    /// <para>
+    /// The registration name is only a handle; the provider's real name comes back from
+    /// <see cref="ListDevices"/>. Two packages can publish the same provider, so the handle is built
+    /// from the package identity rather than from the provider name, which would collide.
+    /// </para>
+    /// <para>
+    /// <b>The library's own directory must be on the search path first.</b> Measured on an AMD Ryzen
+    /// AI 9 HX 370: registering the NVIDIA provider without it fails naming
+    /// <c>tensorrt_rtx_1_3.dll</c> — a file sitting beside it in the same package folder — because
+    /// the loader has no reason to look there.
+    /// </para>
+    /// </remarks>
+    public static void RegisterProvider(string registrationName, string libraryPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(registrationName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(libraryPath);
+
+        OrtEnv.Instance().RegisterExecutionProviderLibrary(registrationName, libraryPath);
+    }
+
+    /// <summary>The version the loaded runtime reports about itself.</summary>
+    /// <returns>The version string, such as <c>1.23.5</c>.</returns>
+    /// <remarks>
+    /// Read from the runtime rather than taken from the directory it was found in, because which
+    /// ONNX Runtime answered is exactly the fact that decides whether a vendor provider will load —
+    /// and a path can be right while the library in it is not the one that was expected.
+    /// </remarks>
+    public static string GetVersion() => OrtEnv.Instance().GetVersionString();
 
     /// <summary>
     /// Lists the execution providers the loaded runtime was built with.

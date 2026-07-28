@@ -107,11 +107,11 @@ public static class EpSelector
                 Device: null,
                 probe.Status switch
                 {
-                    OnnxProbeStatus.NoPayload =>
-                        "No ONNX Runtime payload is installed, so nothing has been asked what this "
+                    OnnxProbeStatus.NoRuntime =>
+                        "No ONNX Runtime is available, so nothing has been asked what this "
                         + "machine offers. Install one with: rin probe --install",
                     OnnxProbeStatus.LoadFailed =>
-                        "An ONNX Runtime payload is installed and could not be loaded, so what this "
+                        "An ONNX Runtime is available and could not be loaded, so what this "
                         + "machine offers is unknown rather than absent.",
                     _ =>
                         "The child process that asks the runtime produced no answer, so what this "

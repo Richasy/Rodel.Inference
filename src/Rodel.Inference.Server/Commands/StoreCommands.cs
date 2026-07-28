@@ -242,8 +242,29 @@ internal static class DoctorCommand
             Console.WriteLine($"    {processor.Description} · driver {processor.DriverVersion ?? "unknown"}");
         }
 
-        // Present is not usable. Whether anything can drive it needs the runtime loaded, which
-        // doctor does not do.
+        // Whether Windows has delivered an execution provider for it is a registry read and a few
+        // file reads, so it costs nothing and loads nothing - and it is the single most useful thing
+        // to know next to the hardware. An installed neural processor with no provider delivered is
+        // Foundry Local #792, where the model quietly runs on the CPU instead.
+        var delivered = Runtime.Onnx.WindowsMlCatalog.Read(
+            System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture);
+
+        if (delivered.Providers.Count == 0)
+        {
+            Console.WriteLine("    no execution provider delivered by Windows for it yet");
+        }
+        else
+        {
+            var packages = delivered.Providers
+                .Select(provider => provider.Package)
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal);
+
+            Console.WriteLine($"    Windows delivered {string.Join(", ", packages)}");
+        }
+
+        // Delivered is still not usable. Whether one actually loads and drives the hardware needs
+        // the runtime, which doctor does not load.
         Console.WriteLine("    whether one can be used: rin probe");
     }
 

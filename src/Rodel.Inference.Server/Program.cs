@@ -25,10 +25,7 @@ internal static class Program
         // that matters, and it takes positional arguments no person is meant to type.
         if (args.Length > 0 && args[0] == ProbeCommand.WorkerArgument)
         {
-            return ProbeCommand.RunWorker(
-                args.Length > 1 ? args[1] : null,
-                args.Length > 2 ? args[2] : null,
-                args.Length > 3 ? args[3] : null);
+            return ProbeCommand.RunWorker(args);
         }
 
         using var cancellation = new CancellationTokenSource();

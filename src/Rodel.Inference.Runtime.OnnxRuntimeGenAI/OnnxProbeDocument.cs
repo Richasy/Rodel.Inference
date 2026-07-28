@@ -44,6 +44,7 @@ public static class OnnxProbeDocument
         {
             new JsonStringEnumConverter<OnnxDeviceType>(),
             new JsonStringEnumConverter<NpuVendor>(),
+            new JsonStringEnumConverter<OnnxRuntimeSource>(),
         },
     });
 

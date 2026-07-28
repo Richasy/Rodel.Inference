@@ -26,12 +26,57 @@ namespace Rodel.Inference.Runtime.Onnx;
 public static class OnnxProbeRunner
 {
     /// <summary>
-    /// Probes this machine.
+    /// The marker a worker prints before attempting a registration, so a fatal one can be named.
+    /// </summary>
+    /// <remarks>
+    /// Written to standard error and flushed <em>before</em> the attempt, because the failure this
+    /// exists for does not return: registering one of the providers this machine was delivered
+    /// terminates the process with <c>STATUS_STACK_BUFFER_OVERRUN</c>, which .NET cannot catch.
+    /// The last marker on the stream is therefore the only evidence of which one it was.
+    /// </remarks>
+    public const string RegistrationMarker = "rin-probe-registering:";
+
+    /// <summary>
+    /// Describes this machine without loading anything.
+    /// </summary>
+    /// <param name="timeProvider">Clock, so a capture's timestamp is testable.</param>
+    /// <returns>The half of a capture that needs no runtime.</returns>
+    /// <remarks>
+    /// Safe in the control plane, and the reason this is a separate entry point: the neural
+    /// processor registrations and the delivered package list are registry and file reads, while
+    /// <see cref="RunInWorker"/> loads a native inference library and may only ever run in a child.
+    /// A single method with a flag would put that distinction in an argument, where it is one
+    /// mistaken call away from taking the daemon down.
+    /// </remarks>
+    public static OnnxProbe DescribeMachine(TimeProvider? timeProvider = null)
+    {
+        var delivered = WindowsMlCatalog.Read(RuntimeInformation.ProcessArchitecture);
+
+        return Compose(
+            timeProvider ?? TimeProvider.System,
+            ReadMachine(),
+            NpuDetection.FromRegistrations(NpuRegistry.ReadRegistrations()),
+            OnnxProbeStatus.NoRuntime,
+            payload: null,
+            runtime: null,
+            registrations: [],
+            providers: [],
+            devices: [],
+            problems: [.. delivered.Problems]);
+    }
+
+    /// <summary>
+    /// Probes this machine, loading the runtime.
     /// </summary>
     /// <param name="payload">The installed payload to load, or null when none could be installed.</param>
+    /// <param name="skip">Registration names a previous attempt proved fatal.</param>
     /// <param name="timeProvider">Clock, so a capture's timestamp is testable.</param>
     /// <returns>Everything the machine could say about itself.</returns>
-    public static OnnxProbe Run(OnnxPayload? payload, TimeProvider? timeProvider = null)
+    /// <remarks><b>Loads ONNX Runtime, so it may only be called in a worker child process.</b></remarks>
+    public static OnnxProbe RunInWorker(
+        OnnxPayload? payload,
+        IReadOnlyCollection<string>? skip = null,
+        TimeProvider? timeProvider = null)
     {
         var time = timeProvider ?? TimeProvider.System;
         var problems = new List<string>();
@@ -40,24 +85,45 @@ public static class OnnxProbeRunner
         // neural processor" from "a neural processor no provider can reach".
         var processors = NpuDetection.FromRegistrations(NpuRegistry.ReadRegistrations());
 
+        var delivered = WindowsMlCatalog.Read(RuntimeInformation.ProcessArchitecture);
+        problems.AddRange(delivered.Problems);
+
         var providers = Array.Empty<string>() as IReadOnlyList<string>;
         var devices = Array.Empty<OnnxEpDevice>() as IReadOnlyList<OnnxEpDevice>;
-        var status = OnnxProbeStatus.NoPayload;
+        var registrations = Array.Empty<OnnxProbeProviderPackage>() as IReadOnlyList<OnnxProbeProviderPackage>;
+        OnnxProbeRuntime? runtime = null;
 
-        if (payload is null)
+        // Windows ML's runtime first when it is present. The vendor providers are built against it,
+        // and mixing them with an upstream release is not merely unsupported but measurably worse:
+        // on an AMD Ryzen AI 9 HX 370 the upstream 1.28.0 release loaded one of three providers and
+        // then terminated the process with STATUS_STACK_BUFFER_OVERRUN on the way out, while the
+        // Windows ML runtime loaded all three and exited cleanly.
+        var source = delivered.Runtime is { } shared
+            ? (Directory: shared.Directory, Source: OnnxRuntimeSource.WindowsMl, Package: (string?)shared.Package)
+            : payload is null
+                ? default((string Directory, OnnxRuntimeSource Source, string? Package)?)
+                : (payload.NativeDirectory, OnnxRuntimeSource.Payload, null);
+
+        var status = OnnxProbeStatus.NoRuntime;
+
+        if (source is null)
         {
             problems.Add(
-                "No ONNX Runtime payload is installed, so nothing could be asked which execution "
-                + "providers this machine offers. The neural processors listed above come from the "
-                + "driver registrations and say only that the hardware is present.");
+                "No ONNX Runtime is available, so nothing could be asked which execution providers "
+                + "this machine offers. The neural processors listed above come from the driver "
+                + "registrations and say only that the hardware is present.");
         }
         else
         {
+            var (directory, kind, package) = source.Value;
+
             try
             {
-                OnnxNativeLoader.AddSearchDirectory(payload.NativeDirectory);
+                OnnxNativeLoader.AddSearchDirectory(directory);
+                registrations = RegisterDelivered(delivered.Providers, skip ?? []);
                 providers = OnnxDeviceEnumerator.ListAvailableProviders();
                 devices = OnnxDeviceEnumerator.ListDevices();
+                runtime = new OnnxProbeRuntime(kind, OnnxDeviceEnumerator.GetVersion(), directory, package);
                 status = OnnxProbeStatus.Enumerated;
             }
             catch (Exception failure) when (failure is DllNotFoundException
@@ -72,7 +138,7 @@ public static class OnnxProbeRunner
                 // problem from a missing one and would otherwise read as "no providers".
                 status = OnnxProbeStatus.LoadFailed;
                 problems.Add(
-                    $"The ONNX Runtime payload at '{payload.NativeDirectory}' could not be loaded: "
+                    $"The ONNX Runtime at '{directory}' could not be loaded: "
                     + $"{failure.GetType().Name}: {failure.Message}");
             }
         }
@@ -92,17 +158,127 @@ public static class OnnxProbeRunner
                 + $"{machine.OsArchitecture} build to reach it.");
         }
 
-        return new OnnxProbe
+        return Compose(
+            time,
+            machine,
+            processors,
+            status,
+            payload,
+            runtime,
+            registrations,
+            providers,
+            devices,
+            problems);
+    }
+
+    private static OnnxProbe Compose(
+        TimeProvider time,
+        OnnxProbeMachine machine,
+        IReadOnlyList<NpuDevice> processors,
+        OnnxProbeStatus status,
+        OnnxPayload? payload,
+        OnnxProbeRuntime? runtime,
+        IReadOnlyList<OnnxProbeProviderPackage> registrations,
+        IReadOnlyList<string> providers,
+        IReadOnlyList<OnnxEpDevice> devices,
+        IReadOnlyList<string> problems) =>
+        new()
         {
             CapturedAt = time.GetUtcNow(),
             Machine = machine,
             Status = status,
             NeuralProcessors = processors,
             Payload = Describe(payload),
+            Runtime = runtime,
+            ExecutionProviderPackages = registrations,
             AvailableProviders = providers,
             Devices = devices,
             Problems = problems,
         };
+
+    /// <summary>
+    /// Registers every execution provider Windows delivered, and records what happened to each.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Every declaration is registered and every outcome recorded, rather than a subset being
+    /// chosen by a rule of ours. Two packages publishing the same provider is not a conflict to
+    /// resolve — measured on an AMD Ryzen AI 9 HX 370, three packages made five declarations of
+    /// which three named <c>VitisAIExecutionProvider</c>, and the runtime offered that provider
+    /// exactly once while reporting the redundant registration as an ordinary error. A rule for
+    /// picking between them would be a rule invented to disambiguate something the runtime already
+    /// decides.
+    /// </para>
+    /// <para>
+    /// <b>Not every failure arrives as an exception.</b> Measured on the same machine, registering
+    /// <c>onnxruntime_vitisai_ep.dll</c> terminates the process with
+    /// <c>STATUS_STACK_BUFFER_OVERRUN</c> — which .NET cannot catch, so the <c>catch</c> below is
+    /// not what protects the capture. The marker printed before each attempt is: it survives on the
+    /// error stream, names the provider that did not return, and lets the parent run the probe again
+    /// without it. That is the whole argument for process isolation, demonstrated by a
+    /// Microsoft-signed provider Windows Update installed.
+    /// </para>
+    /// </remarks>
+    private static List<OnnxProbeProviderPackage> RegisterDelivered(
+        IReadOnlyList<WindowsMlProvider> providers,
+        IReadOnlyCollection<string> skip)
+    {
+        var registered = new List<OnnxProbeProviderPackage>(providers.Count);
+
+        foreach (var provider in providers)
+        {
+            string? problem = null;
+
+            if (skip.Contains(provider.RegistrationName))
+            {
+                registered.Add(new OnnxProbeProviderPackage(
+                    provider.ProviderName,
+                    provider.Package,
+                    provider.PackageVersion,
+                    provider.LibraryPath,
+                    "Registering this provider terminated the probe process, so it was excluded. "
+                    + "The provider cannot be used on this machine."));
+                continue;
+            }
+
+            Console.Error.WriteLine($"{RegistrationMarker} {provider.RegistrationName}");
+            Console.Error.Flush();
+
+            try
+            {
+                // The library's own folder holds its private dependencies, and nothing else puts
+                // that folder on the search path.
+                OnnxNativeLoader.AddSearchDirectory(provider.LibraryDirectory);
+                OnnxDeviceEnumerator.RegisterProvider(provider.RegistrationName, provider.LibraryPath);
+            }
+            catch (Microsoft.ML.OnnxRuntime.OnnxRuntimeException failure)
+            {
+                // The runtime's own refusal, and the one that carries a usable reason. Measured on
+                // an AMD Ryzen AI 9 HX 370: one delivered package's library answers "Access is
+                // denied", which is a fact about that package rather than about this machine's
+                // hardware. Leaving it out of the filter cost a wrong diagnosis here — the provider
+                // was reported as having terminated the process, which is what an uncaught
+                // exception looks like from the outside.
+                problem = $"{failure.GetType().Name}: {failure.Message.ReplaceLineEndings(" ")}";
+            }
+            catch (Exception failure) when (failure is DllNotFoundException
+                or EntryPointNotFoundException
+                or BadImageFormatException
+                or DirectoryNotFoundException
+                or InvalidOperationException)
+            {
+                problem = $"{failure.GetType().Name}: {failure.Message.ReplaceLineEndings(" ")}";
+            }
+
+            registered.Add(new OnnxProbeProviderPackage(
+                provider.ProviderName,
+                provider.Package,
+                provider.PackageVersion,
+                provider.LibraryPath,
+                problem));
+        }
+
+        return registered;
     }
 
     private static OnnxProbeMachine ReadMachine() =>

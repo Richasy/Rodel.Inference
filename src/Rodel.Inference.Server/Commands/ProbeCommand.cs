@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 
@@ -33,6 +34,9 @@ internal static class ProbeCommand
 {
     /// <summary>The switch that turns this executable into the probing child.</summary>
     internal const string WorkerArgument = "--onnx-probe-worker";
+
+    /// <summary>The switch that excludes one provider a previous attempt proved fatal.</summary>
+    internal const string SkipArgument = "--skip-provider";
 
     /// <summary>How long the probing child may take before it is stopped.</summary>
     /// <remarks>
@@ -70,7 +74,13 @@ internal static class ProbeCommand
         var payload = context.OnnxPayloads.FindBestInstalled(candidates, version: null);
         string? installFailure = null;
 
-        if (payload is null && install)
+        // Reading what Windows delivered loads nothing - it is a registry read and a few file reads
+        // - so it is safe in this process, and it answers whether a payload is needed at all. A
+        // machine whose runtime arrived through Windows Update should not be made to download a
+        // second one it will not use.
+        var delivered = WindowsMlCatalog.Read(RuntimeInformation.ProcessArchitecture);
+
+        if (payload is null && install && delivered.Runtime is null)
         {
             (payload, installFailure) = await InstallAsync(context, reporter, candidates, cancellationToken)
                 .ConfigureAwait(false);
@@ -98,30 +108,48 @@ internal static class ProbeCommand
     /// <summary>
     /// Probes this machine in-process and writes the capture to standard output.
     /// </summary>
-    /// <param name="payloadDirectory">The payload directory to load, or null to skip loading.</param>
-    /// <param name="version">The payload's version, for the record.</param>
-    /// <param name="identifier">The payload's identifier, for the record.</param>
+    /// <param name="args">The process arguments, starting with <see cref="WorkerArgument"/>.</param>
     /// <returns>The process exit code.</returns>
     /// <remarks>
     /// The whole reason this executable can be its own worker: the child is short-lived, it does
-    /// one thing, and if the runtime faults while loading, only the child dies.
+    /// one thing, and if the runtime faults while loading, only the child dies. Arguments are
+    /// parsed here rather than by the caller so that the one place that knows this private calling
+    /// convention is the one place that defines it.
     /// </remarks>
-    public static int RunWorker(string? payloadDirectory, string? version, string? identifier)
+    public static int RunWorker(string[] args)
     {
+        ArgumentNullException.ThrowIfNull(args);
+
+        var positional = new List<string>();
+        var skip = new List<string>();
+
+        for (var index = 1; index < args.Length; index++)
+        {
+            if (string.Equals(args[index], SkipArgument, StringComparison.Ordinal) && index + 1 < args.Length)
+            {
+                skip.Add(args[++index]);
+            }
+            else
+            {
+                positional.Add(args[index]);
+            }
+        }
+
         OnnxPayload? payload = null;
 
-        if (payloadDirectory is { Length: > 0 }
+        if (positional.Count > 0
+            && positional[0] is { Length: > 0 } payloadDirectory
             && OnnxPayloadStore.FindNativeDirectory(payloadDirectory) is { } native)
         {
             payload = new OnnxPayload(
-                OnnxPayloadId.Parse(identifier ?? "unknown"),
-                version ?? "unknown",
+                OnnxPayloadId.Parse(positional.Count > 2 ? positional[2] : "unknown"),
+                positional.Count > 1 ? positional[1] : "unknown",
                 payloadDirectory,
                 native);
         }
 
         Console.OutputEncoding = Encoding.UTF8;
-        Console.Out.Write(OnnxProbeDocument.Write(OnnxProbeRunner.Run(payload)));
+        Console.Out.Write(OnnxProbeDocument.Write(OnnxProbeRunner.RunInWorker(payload, skip)));
         return 0;
     }
 
@@ -173,13 +201,56 @@ internal static class ProbeCommand
         var executable = Environment.ProcessPath;
         if (executable is null)
         {
-            return OnnxProbeRunner.Run(payload: null) with
+            return OnnxProbeRunner.DescribeMachine() with
             {
                 Status = OnnxProbeStatus.WorkerFailed,
                 Problems = ["This process could not locate its own executable, so no child could be launched."],
             };
         }
 
+        // A registration that terminates the child is excluded and the child run again. This is
+        // what process isolation buys, and it is not hypothetical: on an AMD Ryzen AI 9 HX 370 the
+        // provider Windows Update installed as onnxruntime_vitisai_ep.dll ends the process with
+        // STATUS_STACK_BUFFER_OVERRUN, so without this the machine with the neural processor is
+        // exactly the machine that gets no capture at all. Bounded by the number of providers,
+        // and in practice one retry.
+        var fatal = new List<string>();
+
+        while (true)
+        {
+            var attempt = await LaunchAsync(executable, payload, fatal, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (attempt.Capture is { } capture)
+            {
+                return capture;
+            }
+
+            if (attempt.DiedRegistering is { } provider && !fatal.Contains(provider))
+            {
+                fatal.Add(provider);
+                continue;
+            }
+
+            return Failed(payload, attempt.Problem);
+        }
+    }
+
+    /// <summary>What one run of the probing child produced.</summary>
+    /// <param name="Capture">The capture, when the child produced one.</param>
+    /// <param name="DiedRegistering">The provider it was registering when it died, when it died.</param>
+    /// <param name="Problem">Why there is no capture, when there is none.</param>
+    private readonly record struct WorkerAttempt(
+        OnnxProbe? Capture,
+        string? DiedRegistering,
+        string Problem);
+
+    private static async ValueTask<WorkerAttempt> LaunchAsync(
+        string executable,
+        OnnxPayload? payload,
+        IReadOnlyList<string> skip,
+        CancellationToken cancellationToken)
+    {
         var startInfo = new ProcessStartInfo
         {
             FileName = executable,
@@ -209,32 +280,47 @@ internal static class ProbeCommand
             startInfo.ArgumentList.Add(payload.Id.ToString());
         }
 
+        foreach (var provider in skip)
+        {
+            startInfo.ArgumentList.Add(SkipArgument);
+            startInfo.ArgumentList.Add(provider);
+        }
+
         using var process = Process.Start(startInfo);
         if (process is null)
         {
-            return Failed(payload, "The probing child process could not be started.");
+            return new WorkerAttempt(null, null, "The probing child process could not be started.");
         }
 
-        // Bounded, and both streams drained at once. A wedged execution provider is a documented
-        // failure - onnxruntime #18353 is QNN graph finalisation taking minutes and exhausting
-        // memory - and reading one stream to the end before starting the other deadlocks the moment
-        // the child fills the pipe it is not being read from.
+        // Standard error is drained line by line into a buffer rather than read to the end. Both
+        // failures this exists to attribute — a provider that terminates the process and one that
+        // never returns — leave no complete stream to read, so what matters is that whatever the
+        // child managed to print is already in hand when it stops.
+        var errorLines = new StringBuilder();
+        process.ErrorDataReceived += (_, received) =>
+        {
+            if (received.Data is not null)
+            {
+                lock (errorLines)
+                {
+                    errorLines.AppendLine(received.Data);
+                }
+            }
+        };
+
+        process.BeginErrorReadLine();
+
+        // Bounded. A wedged execution provider is a documented failure - onnxruntime #18353 is QNN
+        // graph finalisation taking minutes and exhausting memory - so the wait cannot be open ended.
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(WorkerTimeout);
 
         string output;
-        string error;
 
         try
         {
-            var readOutput = process.StandardOutput.ReadToEndAsync(deadline.Token);
-            var readError = process.StandardError.ReadToEndAsync(deadline.Token);
-
-            await Task.WhenAll(readOutput, readError).ConfigureAwait(false);
+            output = await process.StandardOutput.ReadToEndAsync(deadline.Token).ConfigureAwait(false);
             await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
-
-            output = readOutput.Result;
-            error = readError.Result;
         }
         catch (OperationCanceledException)
         {
@@ -247,11 +333,18 @@ internal static class ProbeCommand
                 throw;
             }
 
-            return Failed(
-                payload,
+            var stalled = ReadErrors(errorLines);
+            var hung = LastRegistration(stalled);
+
+            return new WorkerAttempt(
+                null,
+                hung,
                 $"The probing child did not answer within {WorkerTimeout.TotalSeconds:F0} seconds "
-                + "and was stopped. A provider that hangs while it initialises is the usual cause.");
+                + "and was stopped"
+                + (hung is not null ? $" while registering {hung}." : "."));
         }
+
+        var error = ReadErrors(errorLines);
 
         try
         {
@@ -260,25 +353,66 @@ internal static class ProbeCommand
             // A child that printed a capture and then died on the way out has still told the truth
             // about the machine, but not saying so would hide a native fault - which is the one
             // thing this arrangement exists to catch.
-            return process.ExitCode == 0
-                ? capture
-                : capture with
-                {
-                    Problems =
-                    [
-                        .. capture.Problems,
-                        $"The probing child exited with code {process.ExitCode} after answering"
-                            + (error.Length > 0 ? $": {Bound(error)}" : "."),
-                    ],
-                };
+            return new WorkerAttempt(
+                process.ExitCode == 0
+                    ? capture
+                    : capture with
+                    {
+                        Problems =
+                        [
+                            .. capture.Problems,
+                            $"The probing child exited with code {process.ExitCode} after answering"
+                                + (error.Length > 0 ? $": {Bound(error)}" : "."),
+                        ],
+                    },
+                null,
+                string.Empty);
         }
         catch (Exception failure) when (failure is JsonException or ArgumentException)
         {
             // A child that died taking the runtime with it is exactly the outcome process isolation
             // exists for, and it has to be reported as itself rather than as "no providers".
-            var detail = error.Length > 0 ? Bound(error) : $"exit code {process.ExitCode}";
-            return Failed(payload, $"The probing child produced no usable capture: {detail}");
+            var culprit = LastRegistration(error);
+            var detail = culprit is not null
+                ? $"registering {culprit} terminated it (exit code {process.ExitCode})"
+                : error.Length > 0 ? Bound(error) : $"exit code {process.ExitCode}";
+
+            return new WorkerAttempt(null, culprit, $"The probing child produced no usable capture: {detail}");
         }
+    }
+
+    private static string ReadErrors(StringBuilder errorLines)
+    {
+        lock (errorLines)
+        {
+            return errorLines.ToString();
+        }
+    }
+
+    /// <summary>
+    /// Reads the provider the child was registering when it stopped producing output.
+    /// </summary>
+    /// <param name="error">Everything the child wrote to standard error.</param>
+    /// <returns>The provider's registration name, or null when the child named none.</returns>
+    /// <remarks>
+    /// The marker is written and flushed <em>before</em> each attempt precisely because the failure
+    /// it identifies does not return. A native termination leaves no exception, no exit path and no
+    /// capture — the last line on the error stream is the only thing that survives it.
+    /// </remarks>
+    private static string? LastRegistration(string error)
+    {
+        string? last = null;
+
+        foreach (var line in error.Split('\n'))
+        {
+            var trimmed = line.Trim();
+            if (trimmed.StartsWith(OnnxProbeRunner.RegistrationMarker, StringComparison.Ordinal))
+            {
+                last = trimmed[OnnxProbeRunner.RegistrationMarker.Length..].Trim();
+            }
+        }
+
+        return last is { Length: > 0 } ? last : null;
     }
 
     private static void Kill(Process process)
@@ -311,7 +445,7 @@ internal static class ProbeCommand
 
     private static OnnxProbe Failed(OnnxPayload? payload, string problem)
     {
-        var local = OnnxProbeRunner.Run(payload: null);
+        var local = OnnxProbeRunner.DescribeMachine();
         return local with
         {
             Status = OnnxProbeStatus.WorkerFailed,
@@ -343,10 +477,26 @@ internal static class ProbeCommand
             }
         }
 
+        Console.WriteLine("  Runtime");
+        if (probe.Runtime is null)
+        {
+            Console.WriteLine("    none loaded");
+        }
+        else
+        {
+            var origin = probe.Runtime.Source is OnnxRuntimeSource.WindowsMl
+                ? $"delivered by Windows ({probe.Runtime.Package})"
+                : "downloaded and verified";
+            Console.WriteLine($"    ONNX Runtime {probe.Runtime.Version}, {origin}");
+            Console.WriteLine($"    at {probe.Runtime.Directory}");
+        }
+
         Console.WriteLine("  Payload");
         if (probe.Payload is null)
         {
-            Console.WriteLine("    not installed; run with --install to fetch one");
+            Console.WriteLine(probe.Runtime?.Source is OnnxRuntimeSource.WindowsMl
+                ? "    none needed; Windows delivers the runtime"
+                : "    not installed; run with --install to fetch one");
         }
         else
         {
@@ -363,6 +513,23 @@ internal static class ProbeCommand
             }
         }
 
+        Console.WriteLine("  Provider packages");
+        if (probe.ExecutionProviderPackages.Count == 0)
+        {
+            Console.WriteLine("    none delivered by Windows");
+        }
+        else
+        {
+            foreach (var package in probe.ExecutionProviderPackages)
+            {
+                Console.WriteLine($"    {package.Provider,-32} {package.Package} {package.PackageVersion}");
+                if (package.Problem is not null)
+                {
+                    Console.WriteLine($"      not registered: {package.Problem}");
+                }
+            }
+        }
+
         Console.WriteLine("  Execution providers");
         if (probe.Devices.Count == 0)
         {
@@ -373,7 +540,7 @@ internal static class ProbeCommand
             foreach (var device in probe.Devices)
             {
                 var kind = device.DeviceType.ToString().ToUpperInvariant();
-                Console.WriteLine($"    {device.ExecutionProvider,-28} {kind,-4} {device.Description ?? device.DeviceVendor ?? "unnamed"}");
+                Console.WriteLine($"    {device.ExecutionProvider,-32} {kind,-4} {device.Description ?? device.DeviceVendor ?? "unnamed"}");
             }
         }
 

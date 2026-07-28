@@ -1,6 +1,6 @@
 ---
 title: NPU
-description: What this machine can run ONNX models on, and why a neural processor is sometimes present but unusable.
+description: What this machine can run ONNX models on, where its execution providers come from, and why a neural processor is sometimes present but unusable.
 ---
 
 Windows machines increasingly ship a **neural processor** — Qualcomm Hexagon on a Snapdragon X
@@ -13,28 +13,63 @@ rin probe
 
 ```
 ONNX Runtime
-  Machine   Microsoft Windows 10.0.26200
+  Machine   Microsoft Windows 10.0.26310
   Process   X64 on X64, 24 logical processors
   Neural processors
-    none installed
+    NPU Compute Accelerator Device (Amd)
+      driver 32.0.203.314 (10-10-2025) from AMD
+  Runtime
+    ONNX Runtime 1.23.5, delivered by Windows (WindowsWorkload.WinMLShared.5.2)
+    at C:\Program Files\WindowsApps\WindowsWorkload.WinMLShared.5.2_1.2607.837.0_x64__8wekyb3d8bbwe
   Payload
-    ONNX Runtime 1.28.0 (win-x64)
-    at C:\Users\you\AppData\Local\Rodel.Inference\runtimes\onnx\onnxruntime-1.28.0-win-x64
-    verified  sha256:abef733dacbe2f571547a7150b479b5cb9cc0df22f96c24983a42cadb1b4f8bc
+    none needed; Windows delivers the runtime
+  Provider packages
+    RyzenAILightExecutionProvider    MicrosoftCorporationII.WinML.AMD.NPU.EP.1.8 1.8.68.0
+    VitisAIExecutionProvider         MicrosoftCorporationII.WinML.AMD.NPU.EP.1.8 1.8.68.0
+    NvTensorRTRTXExecutionProvider   MicrosoftCorporationII.WinML.NVIDIA.TRT-RTX.EP.1.8 1.8.24.0
   Execution providers
-    CPUExecutionProvider         CPU  13th Gen Intel(R) Core(TM) i7-13700K
+    CPUExecutionProvider             CPU  AMD Ryzen AI 9 HX 370 w/ Radeon 890M
+    DmlExecutionProvider             GPU  AMD Radeon(TM) 890M Graphics
+    DmlExecutionProvider             GPU  NVIDIA GeForce RTX 5060 Laptop GPU
+    RyzenAILightExecutionProvider    NPU  NPU Compute Accelerator Device
+    RyzenAILightExecutionProvider    GPU  AMD Radeon(TM) 890M Graphics
+    VitisAIExecutionProvider         NPU  NPU Compute Accelerator Device
+    NvTensorRTRTXExecutionProvider   GPU  NVIDIA GeForce RTX 5060 Laptop GPU
   Selection
-    Cpu
-    CPUExecutionProvider is the only provider offered; this machine runs models on 13th Gen Intel(R) Core(TM) i7-13700K (CPU).
+    Npu
+    RyzenAILightExecutionProvider drives NPU Compute Accelerator Device (NPU), the fastest processor offered.
 
-Captured 2026-07-28 09:23:17Z. Run with --json to capture this machine as a test fixture.
+Captured 2026-07-28 14:15:54Z. Run with --json to capture this machine as a test fixture.
 ```
 
-The first run needs a runtime to ask, and fetches one with `--install`:
+## Where the execution providers come from
+
+An execution provider is what lets ONNX Runtime use a particular piece of silicon, and it is a
+**separate component from the runtime**. On Windows, vendors ship theirs through Windows Update as
+signed packages, and `rin probe` finds and registers whatever has been delivered.
+
+Nothing is downloaded for this. The packages are already on the machine, signed by Microsoft and
+integrity-enforced by the platform, so `rin probe` reads the installed-package list, asks each
+package's own manifest what it publishes, and registers it. **Provider packages** in the report names
+what answered, with its version.
+
+<Callout type="info" title="Why the runtime line matters">
+Vendor providers are built against the ONNX Runtime that Windows ships beside them. Measured on the
+machine above with the same three provider packages: loaded against that runtime, all three
+registered and both graphics processors appeared. Loaded against a separately downloaded ONNX Runtime
+release, only one registered — and the process died on the way out. `rin probe` prefers the runtime
+Windows delivered, falls back to a downloaded one, and always says which answered.
+</Callout>
+
+When Windows has delivered no runtime, one is fetched instead:
 
 ```powershell
 rin probe --install
 ```
+
+That runtime is verified against the digest the release API published before anything in it is
+loaded — the same rule the llama.cpp backend follows — and `rin probe` prints what it was checked
+against.
 
 ## Present is not the same as usable
 
@@ -43,15 +78,16 @@ The report separates two questions that look identical from the outside and have
 **Neural processors** comes from the driver registrations Windows keeps for the *Neural processors*
 device class. It says the hardware is installed and names its driver version.
 
-**Execution providers** comes from ONNX Runtime itself. A provider is a separate component from the
-runtime, delivered per vendor, and until it is present the neural processor cannot run anything.
+**Execution providers** comes from ONNX Runtime itself, after everything Windows delivered has been
+registered. Until a provider is present, the neural processor cannot run anything.
 
-When the first list has an entry and the second does not, `rin probe` says so:
+When the first list has an entry and the second does not, `rin probe` says so. That is exactly what
+the machine above reported before its delivered providers were registered:
 
 ```
   Selection
     NpuPresentButUnusable
-    Intel(R) AI Boost is installed, but the runtime offers no execution provider for it.
+    NPU Compute Accelerator Device is installed, but the runtime offers no execution provider for it.
     The per-vendor provider is a separate component from the runtime; until it is present
     this machine cannot run a model on its neural processor.
 ```
@@ -78,16 +114,51 @@ And a machine nothing has asked yet is a third:
 ```
   Selection
     NotProbed
-    No ONNX Runtime payload is installed, so nothing has been asked what this machine offers.
+    No ONNX Runtime is available, so nothing has been asked what this machine offers.
     Install one with: rin probe --install
 ```
 
 <Callout type="info" title="Three empty lists, three different meanings">
-"No payload installed", "the payload would not load" and "the runtime answered and offered nothing"
+"No runtime available", "the runtime would not load" and "the runtime answered and offered nothing"
 all produce an empty provider list, and only the last of them says anything about the hardware. The
 capture carries a `status` field so they cannot be confused — reporting the first two as the third
 would be a confident diagnosis of hardware that was never examined.
 </Callout>
+
+## When a provider cannot be used
+
+A delivered provider is not always a working one, and the two ways it fails are not the same thing.
+Both appear under **Provider packages** with the reason:
+
+```
+  Provider packages
+    VitisAIExecutionProvider         MicrosoftCorporationII.WinML.AMD.NPU.EP.1.8 1.8.68.0
+      not registered: Registering this provider terminated the probe process, so it was
+      excluded. The provider cannot be used on this machine.
+    VitisAIExecutionProvider         WindowsWorkload.EP.AMD.VitisAI.1.8 1.8.58.0
+      not registered: OnnxRuntimeException: [ErrorCode:Fail] Error loading
+      "onnxruntime_providers_vitisai.dll" which is missing. (Error 5: "Access is denied.")
+```
+
+The first ended the process outright. That is not an error a program can catch, which is why `rin
+probe` loads the runtime in a short-lived child: when the child dies, the parent knows which provider
+it was registering, excludes it, and runs the child again. Without that, the machine with the neural
+processor would be exactly the machine that produced no report at all.
+
+The rest of the report is unaffected — the machine above still reached its NPU, through a different
+provider from the same package.
+
+## A one-line answer from `doctor`
+
+`rin doctor` names any neural processor and whether Windows has delivered anything for it. It loads
+no runtime, so it is a summary rather than a second report:
+
+```
+  Neural processors
+    NPU Compute Accelerator Device · driver 32.0.203.314
+    Windows delivered MicrosoftCorporationII.WinML.AMD.NPU.EP.1.8, MicrosoftCorporationII.WinML.NVIDIA.TRT-RTX.EP.1.8, WindowsWorkload.EP.AMD.VitisAI.1.8
+    whether one can be used: rin probe
+```
 
 ## Capturing a machine
 
@@ -100,45 +171,58 @@ rin probe --json
 ```json
 {
   "schema_version": 1,
-  "captured_at": "2026-07-28T09:23:17.3033753+00:00",
+  "captured_at": "2026-07-28T14:16:39.1453925+00:00",
   "machine": {
-    "operating_system": "Microsoft Windows 10.0.26200",
+    "operating_system": "Microsoft Windows 10.0.26310",
     "os_architecture": "X64",
     "process_architecture": "X64",
     "processor_count": 24
   },
   "status": "Enumerated",
-  "neural_processors": [],
-  "payload": {
-    "id": "win-x64",
-    "version": "1.28.0",
-    "directory": "C:\\Users\\you\\AppData\\Local\\Rodel.Inference\\runtimes\\onnx\\onnxruntime-1.28.0-win-x64",
-    "assets": [
-      {
-        "name": "onnxruntime-win-x64-1.28.0.zip",
-        "digest": "sha256:abef733dacbe2f571547a7150b479b5cb9cc0df22f96c24983a42cadb1b4f8bc",
-        "size_bytes": 78796801
-      }
-    ]
+  "neural_processors": [
+    {
+      "description": "NPU Compute Accelerator Device",
+      "vendor": "Amd",
+      "vendor_id": 4130,
+      "provider": "AMD",
+      "driver_version": "32.0.203.314",
+      "driver_date": "10-10-2025",
+      "hardware_id": "PCI\\VEN_1022&DEV_17F0"
+    }
+  ],
+  "runtime": {
+    "source": "WindowsMl",
+    "version": "1.23.5",
+    "directory": "C:\\Program Files\\WindowsApps\\WindowsWorkload.WinMLShared.5.2_1.2607.837.0_x64__8wekyb3d8bbwe",
+    "package": "WindowsWorkload.WinMLShared.5.2"
   },
+  "execution_provider_packages": [
+    {
+      "provider": "RyzenAILightExecutionProvider",
+      "package": "MicrosoftCorporationII.WinML.AMD.NPU.EP.1.8",
+      "package_version": "1.8.68.0",
+      "library_path": "C:\\Program Files\\WindowsApps\\MicrosoftCorporationII.WinML.AMD.NPU.EP.1.8_1.8.68.0_x64__8wekyb3d8bbwe\\ExecutionProvider\\onnxruntime_providers_ryzenai.dll"
+    }
+  ],
   "available_providers": [
-    "AzureExecutionProvider",
+    "DmlExecutionProvider",
     "CPUExecutionProvider"
   ],
   "devices": [
     {
-      "execution_provider": "CPUExecutionProvider",
-      "execution_provider_vendor": "Microsoft",
-      "device_type": "Cpu",
-      "device_vendor": "Intel",
-      "device_vendor_id": 32902,
-      "device_id": 7,
-      "description": "13th Gen Intel(R) Core(TM) i7-13700K",
+      "execution_provider": "RyzenAILightExecutionProvider",
+      "execution_provider_vendor": "AMD",
+      "device_type": "Npu",
+      "device_vendor": "AMD",
+      "device_vendor_id": 4130,
+      "device_id": 6128,
+      "description": "NPU Compute Accelerator Device",
       "metadata": {
-        "Description": "13th Gen Intel(R) Core(TM) i7-13700K"
+        "Description": "NPU Compute Accelerator Device",
+        "LUID": "104292"
       },
       "provider_metadata": {
-        "version": "1.28.0"
+        "version": "1.6.0"
       }
     }
   ],
@@ -146,9 +230,10 @@ rin probe --json
 }
 ```
 
-It asks everything in one pass on purpose. Attaching a capture to a bug report says more than any
-description of the symptom, and the same document is what makes a machine's behaviour reproducible
-somewhere it does not exist.
+The example above is abridged; a real capture lists every provider package and every device. It asks
+everything in one pass on purpose: attaching a capture to a bug report says more than any description
+of the symptom, and the same document is what makes a machine's behaviour reproducible somewhere it
+does not exist.
 
 ## Why the probe is a separate process
 
@@ -157,11 +242,11 @@ has to stay up. ONNX Runtime is an in-process library, and native faults in it a
 [onnxruntime-genai #1830](https://github.com/microsoft/onnxruntime-genai/issues/1830) is an
 `AccessViolationException` that terminates a .NET process after an hour of NPU inference, and
 [onnxruntime #25670](https://github.com/microsoft/onnxruntime/issues/25670) is a provider library
-faulting while it loads, before any call is made. A child that dies takes nothing with it.
+faulting while it loads, before any call is made.
 
-The payload is verified against the digest the release API published before anything in it is
-loaded, the same rule the llama.cpp backend follows. `rin probe` prints what it was checked against,
-because a check nobody can see is one that can stop happening silently.
+It stopped being an argument the first time this ran on a machine with a neural processor: one of the
+providers Windows Update had installed terminates the process when it is registered. A child that
+dies takes nothing with it, and the report above is what that machine produced anyway.
 
 ## What is not here yet
 

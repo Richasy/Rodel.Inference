@@ -4,8 +4,8 @@ namespace Rodel.Inference.Runtime.Onnx;
 
 /// <summary>Whether the runtime was reached, and what stopped it when it was not.</summary>
 /// <remarks>
-/// Structured rather than inferred from an empty device list. "The payload was never installed",
-/// "the payload would not load" and "the runtime answered and offered nothing" all produce no
+/// Structured rather than inferred from an empty device list. "No runtime was available",
+/// "the runtime would not load" and "the runtime answered and offered nothing" all produce no
 /// devices, and only the last of them says anything about the hardware. Reading state out of free
 /// text is how a confident wrong diagnosis gets made.
 /// </remarks>
@@ -14,10 +14,10 @@ public enum OnnxProbeStatus
     /// <summary>The runtime was loaded and answered.</summary>
     Enumerated,
 
-    /// <summary>No payload was installed, so nothing was asked.</summary>
-    NoPayload,
+    /// <summary>No ONNX Runtime was available at all, so nothing was asked.</summary>
+    NoRuntime,
 
-    /// <summary>A payload was installed and could not be loaded.</summary>
+    /// <summary>A runtime was available and could not be loaded.</summary>
     LoadFailed,
 
     /// <summary>The child process that would have asked did not produce an answer.</summary>
@@ -40,9 +40,23 @@ public enum OnnxProbeStatus
 /// reach should visit it once; a probe that answers a third of the question and has to be re-run
 /// with another flag is the worst version of this.
 /// </para>
+/// <para>
+/// <b>Every list is null-guarded in its own setter rather than by a property initializer.</b> A
+/// capture written by an older build simply omits fields a newer one added, and
+/// <see cref="System.Text.Json"/> leaves an absent collection at <see langword="null"/> here rather
+/// than at the initializer's empty list — so the guarantee has to be enforced where the value is
+/// assigned. Reading a capture from a previous build is the entire point of the format, and this is
+/// the difference between that working and a <see cref="NullReferenceException"/>.
+/// </para>
 /// </remarks>
 public sealed record OnnxProbe
 {
+    private readonly IReadOnlyList<NpuDevice> _neuralProcessors = [];
+    private readonly IReadOnlyList<OnnxProbeProviderPackage> _executionProviderPackages = [];
+    private readonly IReadOnlyList<string> _availableProviders = [];
+    private readonly IReadOnlyList<OnnxEpDevice> _devices = [];
+    private readonly IReadOnlyList<string> _problems = [];
+
     /// <summary>Schema version, so an old capture is recognised rather than misread.</summary>
     [JsonPropertyName("schema_version")]
     public int SchemaVersion { get; init; } = OnnxProbeDocument.CurrentSchemaVersion;
@@ -57,7 +71,7 @@ public sealed record OnnxProbe
 
     /// <summary>Whether the runtime was reached, and what stopped it when it was not.</summary>
     [JsonPropertyName("status")]
-    public OnnxProbeStatus Status { get; init; } = OnnxProbeStatus.NoPayload;
+    public OnnxProbeStatus Status { get; init; } = OnnxProbeStatus.NoRuntime;
 
     /// <summary>
     /// Neural processors Windows has a driver installed for.
@@ -71,13 +85,48 @@ public sealed record OnnxProbe
     /// silently presented as the first and the run quietly used a CPU model.
     /// </remarks>
     [JsonPropertyName("neural_processors")]
-    public IReadOnlyList<NpuDevice> NeuralProcessors { get; init; } = [];
+    public IReadOnlyList<NpuDevice> NeuralProcessors
+    {
+        get => _neuralProcessors;
+        init => _neuralProcessors = value ?? [];
+    }
 
     /// <summary>
     /// The payload that answered, or null when none could be installed.
     /// </summary>
     [JsonPropertyName("payload")]
     public OnnxProbePayload? Payload { get; init; }
+
+    /// <summary>
+    /// The ONNX Runtime that actually answered, and where it came from.
+    /// </summary>
+    /// <remarks>
+    /// Separate from <see cref="Payload"/>, which describes what is installed on disk. Which
+    /// runtime answered is the single fact that decides whether a vendor execution provider will
+    /// load — measured on an AMD Ryzen AI 9 HX 370, the same providers registered against the
+    /// upstream 1.28.0 release and against the Windows ML runtime gave one usable provider and a
+    /// native crash at process exit in the first case, and every provider and a clean exit in the
+    /// second.
+    /// </remarks>
+    [JsonPropertyName("runtime")]
+    public OnnxProbeRuntime? Runtime { get; init; }
+
+    /// <summary>
+    /// Every execution provider Windows delivered, and what registering it did.
+    /// </summary>
+    /// <remarks>
+    /// Carried in the capture because a provider that failed to register is invisible in
+    /// <see cref="Devices"/> and indistinguishable there from one that was never delivered. An
+    /// integrity or attribution step nobody can observe is one that can stop happening silently,
+    /// which is Foundry Local
+    /// <see href="https://github.com/microsoft/Foundry-Local/issues/906">#906</see>.
+    /// </remarks>
+    [JsonPropertyName("execution_provider_packages")]
+    public IReadOnlyList<OnnxProbeProviderPackage> ExecutionProviderPackages
+    {
+        get => _executionProviderPackages;
+        init => _executionProviderPackages = value ?? [];
+    }
 
     /// <summary>
     /// The execution providers the installed runtime offers, verbatim.
@@ -87,7 +136,11 @@ public sealed record OnnxProbe
     /// asking for anything absent from it is the request that silently runs on the CPU instead.
     /// </remarks>
     [JsonPropertyName("available_providers")]
-    public IReadOnlyList<string> AvailableProviders { get; init; } = [];
+    public IReadOnlyList<string> AvailableProviders
+    {
+        get => _availableProviders;
+        init => _availableProviders = value ?? [];
+    }
 
     /// <summary>
     /// Every execution-provider-and-device pairing the runtime enumerated.
@@ -99,7 +152,11 @@ public sealed record OnnxProbe
     /// <see cref="NeuralProcessors"/> is the diagnosis, not an absence of one.
     /// </remarks>
     [JsonPropertyName("devices")]
-    public IReadOnlyList<OnnxEpDevice> Devices { get; init; } = [];
+    public IReadOnlyList<OnnxEpDevice> Devices
+    {
+        get => _devices;
+        init => _devices = value ?? [];
+    }
 
     /// <summary>
     /// Why the probe could not answer part of the question, when it could not.
@@ -109,7 +166,11 @@ public sealed record OnnxProbe
     /// omits the half that failed would make the failure untestable.
     /// </remarks>
     [JsonPropertyName("problems")]
-    public IReadOnlyList<string> Problems { get; init; } = [];
+    public IReadOnlyList<string> Problems
+    {
+        get => _problems;
+        init => _problems = value ?? [];
+    }
 }
 
 /// <summary>What machine a probe was taken on.</summary>
@@ -146,6 +207,40 @@ public sealed record OnnxProbePayload(
 /// <param name="Digest">The digest it was verified against, or null when there is no record.</param>
 /// <param name="SizeBytes">Its size.</param>
 public sealed record OnnxProbeAsset(string Name, string? Digest, long SizeBytes);
+
+/// <summary>Where the ONNX Runtime that answered came from.</summary>
+public enum OnnxRuntimeSource
+{
+    /// <summary>An upstream release this project downloaded and verified against its digest.</summary>
+    Payload,
+
+    /// <summary>The shared runtime Windows ML delivers as a signed package.</summary>
+    WindowsMl,
+}
+
+/// <summary>The ONNX Runtime that answered a probe.</summary>
+/// <param name="Source">Where it came from.</param>
+/// <param name="Version">The version the runtime reports about itself.</param>
+/// <param name="Directory">The directory it was loaded from.</param>
+/// <param name="Package">The delivering package, when Windows delivered it.</param>
+public sealed record OnnxProbeRuntime(
+    OnnxRuntimeSource Source,
+    string Version,
+    string Directory,
+    string? Package);
+
+/// <summary>One execution provider Windows delivered, and what registering it did.</summary>
+/// <param name="Provider">The provider's name, as its package declares it.</param>
+/// <param name="Package">The package that published it.</param>
+/// <param name="PackageVersion">That package's version.</param>
+/// <param name="LibraryPath">The library that was registered.</param>
+/// <param name="Problem">Why registration failed, or null when it succeeded.</param>
+public sealed record OnnxProbeProviderPackage(
+    string Provider,
+    string Package,
+    string PackageVersion,
+    string LibraryPath,
+    string? Problem);
 
 /// <summary>What kind of processor an execution provider was offered.</summary>
 /// <remarks>

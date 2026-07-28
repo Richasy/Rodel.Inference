@@ -149,6 +149,95 @@ The loader search path is used rather than `NativeLibrary.SetDllImportResolver`,
 intercepts managed P/Invokes only and the generator library loads the runtime library itself,
 natively.
 
+**Corrected by measurement on real hardware — this payload is not the runtime that reaches a neural
+processor.** See D9. The downloaded release remains the fallback, and the loader mechanism above is
+exactly what makes swapping the runtime possible.
+
+### D9 — The vendor provider is delivered by Windows, so it is not downloaded and ADR 0012 does not apply
+
+D8 recorded "where the vendor execution providers come from" as the open question. The first machine
+with a neural processor answered it: **they were already installed.** Windows Update had delivered
+them as Microsoft-signed MSIX packages, each declaring `PackageIntegrity Enforcement="on"` in its own
+manifest:
+
+```
+MicrosoftCorporationII.WinML.AMD.NPU.EP.1.8        1.8.68.0   RyzenAILight + VitisAI
+MicrosoftCorporationII.WinML.NVIDIA.TRT-RTX.EP.1.8 1.8.24.0   NvTensorRTRTX
+WindowsWorkload.EP.AMD.VitisAI.1.8                 1.8.58.0   VitisAI
+WindowsWorkload.WinMLShared.5.2                    1.2607.837.0  ONNX Runtime 1.23.5 + DirectML
+```
+
+ADR 0012 governs bytes this project fetches. Nothing is fetched here, so the rule is not relaxed —
+it does not apply. The platform's own signing and enforcement is a stronger guarantee than a digest
+read from a REST API, and it is enforced by the component that installed the bytes rather than by
+us. What ADR 0012 *does* carry over is its observability rule: `rin probe` names the package and
+version that supplied each provider, and `rin doctor` names the packages Windows delivered, because
+an attribution nobody can see is one that can stop being true silently.
+
+**Which ONNX Runtime answers decides how much of this works**, which is why the capture records it
+separately from the payload. Measured on an AMD Ryzen AI 9 HX 370 with the same three provider
+packages:
+
+| | upstream release 1.28.0 | Windows ML runtime 1.23.5 |
+|---|---|---|
+| execution providers built in | CPU, Azure | CPU, **DirectML** |
+| graphics processors seen before any registration | none | Radeon 890M **and** RTX 5060 |
+| `onnxruntime_providers_ryzenai.dll` | registers, NPU visible | registers, NPU visible |
+| `onnxruntime_providers_vitisai.dll` | **fails**, error 1114 | registers, NPU visible |
+| `onnxruntime_providers_nv_tensorrt_rtx.dll` | **fails**, error 1114 | registers, RTX 5060 visible |
+| process exit | **`STATUS_STACK_BUFFER_OVERRUN`** | **0** |
+
+The vendor providers are built against the runtime Windows ships with them. So the Windows ML
+runtime is preferred when it is present, the downloaded payload is the fallback, and the capture
+says which answered — a machine that quietly ran on a CPU because the wrong runtime was loaded is
+the failure this whole backend exists to avoid.
+
+A provider's own directory must be added to the loader search path before registering it. Without
+it the NVIDIA provider fails naming `tensorrt_rtx_1_3.dll`, a file sitting beside it in the same
+package folder.
+
+### D10 — Packages are found through the package repository, never by listing a directory
+
+`C:\Program Files\WindowsApps` **denies enumeration** to an ordinary process while permitting a known
+file inside a package to be opened — measured both ways. So the paths have to come from somewhere
+else. They come from the per-user package repository under `HKCU`, which lists every installed
+package with its root folder, and each candidate's own `AppxManifest.xml` then declares what it
+publishes: the provider's name, its public folder and its library file.
+
+**Reading the declaration rather than recognising vendor libraries by name is what keeps this free of
+vendor knowledge.** Measured across 443 installed packages: the extension test matched exactly the
+three execution provider packages, while the obvious structural alternative — "a package containing
+an `onnxruntime.dll`" — matched thirty-six, including Teams, Photos and eleven copies of the Windows
+App SDK. The scan costs 360–500 ms and loads nothing, so `rin doctor` can report it.
+
+The one thing that cannot be discovered structurally is the shared runtime package, which declares
+only `Framework`. It is matched by identity name, the result is verified by loading, and the capture
+reports it — so a name that stops matching degrades to the downloaded payload visibly.
+
+### D11 — A registration that kills the process is attributed to the provider that caused it
+
+Registering `onnxruntime_vitisai_ep.dll` — a Microsoft-signed library Windows Update installed —
+**terminates the process with `STATUS_STACK_BUFFER_OVERRUN`**. Not an exception: .NET cannot catch it,
+and a `try`/`catch` around the call is decoration. This is ADR 0001 D2's red line demonstrated by the
+platform itself rather than argued from upstream issues.
+
+Because the probe already runs in a child, the fault is survivable — but only if it can be
+*attributed*, or the machine with the neural processor is precisely the machine that gets no capture
+at all. The child therefore prints a marker naming each provider and flushes it **before** attempting
+the registration; the parent reads the markers, and when the child dies without answering it excludes
+the provider named by the last marker and runs the child again. Bounded by the number of providers,
+one retry in practice, and the excluded provider is recorded in the capture with the reason.
+
+The distinction is kept sharp: on this machine one provider ends the process and another refuses with
+`Access is denied`. Reporting the second as the first was an actual defect during development, caused
+by a `catch` filter that did not name `OnnxRuntimeException` — the exception then went unhandled, and
+an unhandled exception is indistinguishable from a native fault when all you have is an exit code.
+
+**No deduplication rule was added.** Three packages made five declarations of which three named
+`VitisAIExecutionProvider`; the runtime offered that provider exactly once and reported the redundant
+registration as an ordinary error. A rule for choosing between them would exist only to disambiguate
+something the runtime already decides.
+
 ### D6 — Payload acquisition stops being one backend's private business
 
 `Rodel.Inference.Payloads` now owns what is not about any one backend: `PayloadVerification`,
@@ -216,19 +305,48 @@ Hexagon stack, including `QnnHtp.dll`, `libQnnHtpV73Skel.so`, `libQnnHtpV81Skel.
 `.cat` files — which would let this project ship the provider itself and structurally avoid #792's
 root cause. But nuget.org exposes no per-package digest through the V3 endpoints that resolve (the
 catalog leaf 404s), only an in-package repository signature, which is same-channel by ADR 0012's own
-test unless signature verification is implemented. Recorded here as the open question it is, to be
-answered when a model actually has to run on an NPU.
+test unless signature verification is implemented.
+
+**Answered by the first real machine — see D9.** Neither route was needed: Windows Update had already
+delivered the provider. Shipping it ourselves is therefore not a trade-off worth making, because it
+would replace a Microsoft-signed package the platform keeps current with a copy this repository would
+have to chase. What remains open is what a machine with a neural processor and *no* delivered
+provider should do, and the answer for now is what it already does: say so, and refuse to pretend the
+CPU is the same thing.
 
 ## Consequences
 
-`rin probe` reports what a machine can do and prints why. Until a capture arrives from real NPU
-hardware, every NPU code path in this repository is exercised by constructed fixtures — which is a
-statement about coverage, not a claim of correctness. The review that produced D6a found the first
-such fixture to be *wrong*, which is the clearest possible argument for treating a real capture as
-the next required input rather than as a confirmation.
+`rin probe` reports what a machine can do and prints why, and on the first machine with a neural
+processor it now reports the neural processor.
 
-The first Snapdragon capture is expected to change something. Known in advance: only the plain
-runtime is fetched today, and it carries no vendor execution provider (D8), so a machine whose
-provider has not been separately delivered will report `NpuPresentButUnusable` — correctly, and
-without yet being able to do anything about it. Only a `win-x64` AOT publish is gated, so a
-`win-arm64` build has never been produced; that is the next thing to add.
+**The prediction below was written before any NPU hardware existed for this project, and the hardware
+confirmed it exactly, then went further.** It is left standing because it is the record of what was
+guessed against what was measured.
+
+> The first Snapdragon capture is expected to change something. Known in advance: only the plain
+> runtime is fetched today, and it carries no vendor execution provider (D8), so a machine whose
+> provider has not been separately delivered will report `NpuPresentButUnusable` — correctly, and
+> without yet being able to do anything about it. Only a `win-x64` AOT publish is gated, so a
+> `win-arm64` build has never been produced; that is the next thing to add.
+
+The machine was an AMD Ryzen AI 9 HX 370 rather than a Snapdragon, and it reported exactly
+`NpuPresentButUnusable`. What was not anticipated is that the remedy was already on the machine: the
+providers had been delivered by Windows Update and needed only to be found and registered (D9, D10).
+Registering them moved the same machine from one usable device to seven — including both graphics
+processors, which the downloaded runtime could not see either.
+
+Three things the hardware changed rather than confirmed:
+
+- The downloaded, digest-verified payload is the *fallback* runtime, not the primary one (D9). This
+  reverses part of D5, which was reasoned correctly from what could be measured without an NPU.
+- A signed, platform-delivered execution provider can terminate the process on registration (D11).
+  Process isolation stopped being an argument from upstream issue trackers and became the thing that
+  produced a capture at all.
+- `System.Text.Json` leaves an absent collection null rather than at its property initializer, so a
+  capture written by an older build broke the first reader that expected a list. Every list on the
+  capture is now guarded where it is assigned — which is what makes "taken once, pasted back,
+  asserted for ever after" true rather than aspirational.
+
+Still open: `win-arm64` has never been published, and no model has run. The AMD generative models are
+pre-compiled per Ryzen AI version and there are three of them at the version this machine's provider
+reports, so the inference work has a narrow target to aim at and should not assume a wide one.

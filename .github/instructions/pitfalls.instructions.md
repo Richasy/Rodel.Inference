@@ -867,6 +867,59 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   runtimes path defaulted to `…\runtimes\llama`, so the second backend's payload would have landed
   inside the first backend's directory. It is now the root, with a directory per backend under it,
   and the default still resolves to the same place llama.cpp payloads have always been.
+- **DON'T** assume the execution provider a neural processor needs has to be acquired. Measured on an
+  AMD Ryzen AI 9 HX 370 (Windows 11 build 26310): Windows Update had **already installed** it, as
+  Microsoft-signed MSIX packages declaring `PackageIntegrity Enforcement="on"` —
+  `MicrosoftCorporationII.WinML.AMD.NPU.EP.1.8`, `…WinML.NVIDIA.TRT-RTX.EP.1.8`,
+  `WindowsWorkload.EP.AMD.VitisAI.1.8`, alongside `WindowsWorkload.WinMLShared.5.2` carrying ONNX
+  Runtime and DirectML. Registering them turned one usable device into seven. A payload-download
+  design answers a question the platform had already answered.
+- **DON'T** enumerate `C:\Program Files\WindowsApps`. Measured: a directory listing is denied to an
+  ordinary process with `UnauthorizedAccessException`, while a **known file inside a package opens
+  without complaint** — so enumeration is not a slower way to the same answer, it is a way to none.
+  Read the per-user package repository under
+  `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages`,
+  whose subkeys carry `PackageRootFolder`.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/WindowsMlCatalog.cs`)
+- **DO** let the package's own manifest say what it publishes, rather than recognising vendor
+  libraries by name. Measured across 443 installed packages: matching the
+  `com.microsoft.windowsmlruntime.executionprovider` extension found exactly the three provider
+  packages, while "a package containing an `onnxruntime.dll`" found thirty-six — Teams, Photos and
+  eleven copies of the Windows App SDK among them. Match the extension element by **local name**: it
+  lives in a versioned namespace (`uap17` today) that upstream increments, and binding to one would
+  quietly stop finding providers on a newer Windows.
+- **DO** match the vendor execution provider to the ONNX Runtime that ships with it. Measured with
+  the same three packages: against the upstream 1.28.0 release only one of three registered and the
+  process died with `STATUS_STACK_BUFFER_OVERRUN` at exit; against the Windows ML runtime 1.23.5 all
+  three registered, both graphics processors appeared, and the process exited 0. The downloaded
+  payload is the fallback, not the primary.
+- **DO** add an execution provider's own directory to the loader search path before registering it.
+  Its private dependencies sit beside it, and without this the NVIDIA provider fails naming
+  `tensorrt_rtx_1_3.dll` — a file in the very folder being registered from.
+- **DON'T** believe a `try`/`catch` protects a provider registration. Registering
+  `onnxruntime_vitisai_ep.dll` terminates the process with `STATUS_STACK_BUFFER_OVERRUN`, which .NET
+  cannot catch. Print a marker naming the provider to standard error and **flush it before** the
+  attempt, so the parent can name the culprit, exclude it and run the child again — otherwise the
+  machine that has a neural processor is exactly the machine that gets no capture at all.
+- **DO** put `OnnxRuntimeException` in the catch filter, not only the `DllNotFoundException` family.
+  It derives from `Exception` directly, so a filter listing loader exceptions lets it escape — and an
+  unhandled exception and a native fault are indistinguishable from an exit code, which reported a
+  provider that had politely said `Access is denied` as one that had killed the process.
+- **DON'T** deduplicate providers by name. Three packages made five declarations of which three
+  named `VitisAIExecutionProvider`; the runtime offered it once and reported the redundant
+  registration as an ordinary error. Any rule for choosing between them would exist only to
+  disambiguate what the runtime already decides.
+- **DO** guard every collection on a serialized capture where it is **assigned**, not with a property
+  initializer. `System.Text.Json` leaves an absent collection `null`, so the first field added after
+  a capture was taken turned reading that capture into a `NullReferenceException` — in a format whose
+  entire purpose is to be read by a later build.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/OnnxProbe.cs`)
+- **DO** give the control plane a separate entry point that loads nothing. `OnnxProbeRunner.Run` was
+  called on the parent's failure paths back when a null payload meant "load nothing"; the moment it
+  could also find a runtime Windows delivered, those same call sites started loading ONNX Runtime
+  into the process that supervises everything — and the daemon inherited the fatal registration
+  above. A parameter that decides whether a red line is crossed is one mistaken call away from
+  crossing it; two named methods are not.
 
 ## Proxies, mirrors and restricted networks
 
