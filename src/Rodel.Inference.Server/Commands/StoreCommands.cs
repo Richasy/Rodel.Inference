@@ -148,8 +148,9 @@ internal static class DoctorCommand
                 // What it was checked against, read back rather than recomputed: hashing a CUDA
                 // payload on every doctor run would cost several hundred megabytes of reading to
                 // tell the user something that was already decided at install time.
-                var record = Runtime.LlamaCpp.LlamaCppPayloadStore.ReadRecord(installed.Directory);
-                Console.WriteLine(record?.Digest is { Length: > 0 } digest
+                var record = Payloads.PayloadRecord.Read(installed.Directory);
+                var digest = record?.Assets.FirstOrDefault()?.Digest;
+                Console.WriteLine(digest is { Length: > 0 }
                     ? $"    verified  {digest}"
                     : "    verified  unknown; installed before payloads were verified");
             }

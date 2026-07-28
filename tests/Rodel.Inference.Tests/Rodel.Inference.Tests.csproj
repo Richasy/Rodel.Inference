@@ -18,6 +18,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Rodel.Inference.Abstractions\Rodel.Inference.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Rodel.Inference.Core\Rodel.Inference.Core.csproj" />
+    <ProjectReference Include="..\..\src\Rodel.Inference.Payloads\Rodel.Inference.Payloads.csproj" />
     <ProjectReference Include="..\..\src\Rodel.Inference.Runtime.LlamaCpp\Rodel.Inference.Runtime.LlamaCpp.csproj" />
     <ProjectReference Include="..\..\src\Rodel.Inference.Server\Rodel.Inference.Server.csproj" />
     <ProjectReference Include="..\..\src\Rodel.Inference.Tray\Rodel.Inference.Tray.csproj" />

@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/Rodel.Inference.Abstractions/Rodel.Inference.Abstractions.csproj" />
     <Project Path="src/Rodel.Inference.Core/Rodel.Inference.Core.csproj" />
+    <Project Path="src/Rodel.Inference.Payloads/Rodel.Inference.Payloads.csproj" />
     <Project Path="src/Rodel.Inference.Runtime.LlamaCpp/Rodel.Inference.Runtime.LlamaCpp.csproj" />
     <Project Path="src/Rodel.Inference.Server/Rodel.Inference.Server.csproj" />
     <Project Path="src/Rodel.Inference.Tray/Rodel.Inference.Tray.csproj" />

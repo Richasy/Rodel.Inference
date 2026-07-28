@@ -1,4 +1,4 @@
-using Rodel.Inference.Runtime.LlamaCpp;
+using Rodel.Inference.Payloads;
 
 namespace Rodel.Inference.Tests;
 
