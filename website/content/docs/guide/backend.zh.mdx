@@ -96,3 +96,21 @@ rin doctor
 
 在 runtimes 目录下，每个 build 与变体一个目录，因此多个可以共存，机器也能从加速构建回落到 CPU 而不必重新
 下载。如何移动它见[存储位置](/zh/docs/guide/storage)。
+
+## 拿不到最新构建时
+
+守护进程优先使用上游最新的 build；拿不到时，回退到本机已装的最新那个。回退这件事会记进[日志](/zh/docs/guide/logs)：
+
+```
+warn  Rodel.Inference.Backend[1107]  Using the installed backend b10145 because b10156 could not be
+      obtained: Release b10156 publishes no asset named 'llama-b10156-bin-win-cuda-13.3-x64.zip'.
+```
+
+<Callout type="warn">
+  这不是假想情况。上游在提交落地时就打 tag，二进制随后才上传，所以有几分钟到几小时的窗口里，「最新构建」
+  是一个**一个资产都没有**的 release —— 在 `b10156` 上实测到的正是零资产。把它当作致命错误，意味着一台
+  磁盘上躺着两个完整且已校验的 payload 的机器，一个模型都跑不了。落后一个 build 的后端，远好过完全无法推理。
+</Callout>
+
+拿不到的候选也不再中止整个搜索：会继续试下一个候选 —— 和「装好了却看不到任何设备」的候选早就享有的待遇一致。
+

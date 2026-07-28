@@ -378,39 +378,91 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
     /// <param name="build">The build to use.</param>
     /// <param name="cancellationToken">Cancels installation and probing.</param>
     /// <returns>A payload to launch from.</returns>
-    private async ValueTask<LlamaCppPayload> SelectPayloadAsync(
+    /// <remarks>
+    /// Internal rather than private because its fallback decides whether the product works at all on
+    /// a day when upstream tags a release before uploading its binaries, and that is not observable
+    /// from the outside without launching a process.
+    /// </remarks>
+    internal async ValueTask<LlamaCppPayload> SelectPayloadAsync(
         IReadOnlyList<LlamaCppPayloadId> candidates,
         string build,
         CancellationToken cancellationToken)
     {
+        Exception? unobtainable = null;
+
         if (_accelerators().Count == 0)
         {
             var only = candidates[^1];
-            return _payloads.Find(only, build)
-                ?? await _payloads.InstallAsync(only, build, null, cancellationToken).ConfigureAwait(false);
-        }
+            if (_payloads.Find(only, build) is { } installed)
+            {
+                return installed;
+            }
 
-        for (var index = 0; index < candidates.Count; index++)
+            try
+            {
+                return await _payloads.InstallAsync(only, build, null, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception failure) when (failure is not OperationCanceledException)
+            {
+                unobtainable = failure;
+            }
+        }
+        else
         {
-            var payload = _payloads.Find(candidates[index], build)
-                ?? await _payloads.InstallAsync(candidates[index], build, null, cancellationToken)
-                    .ConfigureAwait(false);
-
-            if (index == candidates.Count - 1)
+            for (var index = 0; index < candidates.Count; index++)
             {
-                return payload;
-            }
+                LlamaCppPayload payload;
 
-            var devices = await ListDevicesAsync(payload, cancellationToken).ConfigureAwait(false);
-            if (devices.Count > 0)
-            {
-                return payload;
+                if (_payloads.Find(candidates[index], build) is { } installed)
+                {
+                    payload = installed;
+                }
+                else
+                {
+                    try
+                    {
+                        payload = await _payloads
+                            .InstallAsync(candidates[index], build, null, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception failure) when (failure is not OperationCanceledException)
+                    {
+                        // The next candidate, not the end of the road. A candidate that cannot be
+                        // obtained is the same situation as one that installs and then enumerates
+                        // nothing, and that case already moves on.
+                        unobtainable ??= failure;
+                        continue;
+                    }
+                }
+
+                if (index == candidates.Count - 1)
+                {
+                    return payload;
+                }
+
+                var devices = await ListDevicesAsync(payload, cancellationToken).ConfigureAwait(false);
+                if (devices.Count > 0)
+                {
+                    return payload;
+                }
             }
         }
 
-        // Unreachable: the loop returns at the last candidate.
-        throw new InvalidOperationException("No llama.cpp payload could be selected.");
+        // Nothing could be obtained at the requested build. An older payload that is already on this
+        // machine is a worse answer than the newest one, and an enormously better answer than no
+        // inference at all — which is what an upstream release carrying no assets used to mean, with
+        // two perfectly good payloads sitting on disk.
+        if (_payloads.FindBestInstalled(candidates, build: null) is { } fallback)
+        {
+            RuntimeLog.PayloadFallback(_logger, fallback.Build, build, Describe(unobtainable));
+            return fallback;
+        }
+
+        throw unobtainable
+            ?? new InvalidOperationException("No llama.cpp payload could be selected.");
     }
+
+    private static string Describe(Exception? failure) => failure?.Message ?? "no candidate was available";
 
     private static int ReservePort()
     {

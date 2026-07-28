@@ -71,4 +71,24 @@ internal static partial class RuntimeLog
         Message = "Payload {Payload} enumerated no devices although {Accelerator} was detected; "
             + "trying the next candidate.")]
     public static partial void PayloadSawNoDevices(ILogger logger, string payload, string accelerator);
+
+    /// <summary>
+    /// Reported when an already-installed backend is used because the requested build could not be
+    /// obtained.
+    /// </summary>
+    /// <remarks>
+    /// A warning, not a failure. Upstream tags a release before its binaries finish uploading, so
+    /// "the newest build" is periodically a release with no assets at all — and treating that as
+    /// fatal made a machine with two working payloads on disk unable to run anything.
+    /// </remarks>
+    [LoggerMessage(
+        EventId = 1107,
+        Level = LogLevel.Warning,
+        Message = "Using the installed backend {Installed} because {Requested} could not be "
+            + "obtained: {Reason}")]
+    public static partial void PayloadFallback(
+        ILogger logger,
+        string installed,
+        string requested,
+        string reason);
 }
