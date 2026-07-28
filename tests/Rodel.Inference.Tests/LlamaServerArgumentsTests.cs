@@ -123,12 +123,13 @@ public sealed class ProcessJobTests
     [TestMethod]
     public void CreateReturnsAJobOnWindowsAndNullElsewhere()
     {
-        using var job = ProcessJob.Create();
+        var (job, failure) = ProcessJob.Create();
+        using var scoped = job;
 
         if (OperatingSystem.IsWindows())
         {
             Assert.IsNotNull(job);
-            Assert.IsTrue(ProcessJob.IsSupported);
+            Assert.IsNull(failure);
         }
         else
         {
@@ -139,7 +140,7 @@ public sealed class ProcessJobTests
     [TestMethod]
     public void DisposeIsIdempotent()
     {
-        var job = ProcessJob.Create();
+        var (job, _) = ProcessJob.Create();
 
         job?.Dispose();
         job?.Dispose();
@@ -148,7 +149,7 @@ public sealed class ProcessJobTests
     [TestMethod]
     public void AssignThrowsAfterDispose()
     {
-        var job = ProcessJob.Create();
+        var (job, _) = ProcessJob.Create();
         if (job is null)
         {
             return;
@@ -157,5 +158,25 @@ public sealed class ProcessJobTests
         job.Dispose();
 
         Assert.Throws<ObjectDisposedException>(() => job.Assign(nint.Zero));
+    }
+
+    [TestMethod]
+    public void AssignReportsWhyAProcessWasNotEnrolled()
+    {
+        // The reason is the whole point: an unprotected worker is otherwise indistinguishable from
+        // a protected one, and the guarantee would stop applying without anyone noticing.
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var (job, _) = ProcessJob.Create();
+        using var scoped = job;
+        Assert.IsNotNull(job);
+
+        var failure = job.Assign(nint.Zero);
+
+        Assert.IsNotNull(failure);
+        StringAssert.Contains(failure, "AssignProcessToJobObject");
     }
 }

@@ -2,6 +2,9 @@ using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
 
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
 namespace Rodel.Inference.Runtime.LlamaCpp;
 
 /// <summary>Settings for the llama.cpp backend.</summary>
@@ -29,6 +32,7 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
     private readonly LlamaCppRuntimeOptions _options;
     private readonly Func<HttpClient> _clientFactory;
     private readonly Func<IReadOnlyCollection<AcceleratorKind>> _accelerators;
+    private readonly ILogger _logger;
 
     /// <summary>Creates the runtime.</summary>
     /// <param name="payloads">Where payloads are installed.</param>
@@ -38,11 +42,13 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
     /// Detects accelerator families. Injectable so payload selection can be tested for hardware
     /// nobody running the tests owns.
     /// </param>
+    /// <param name="logger">Where worker lifecycle events are reported.</param>
     public LlamaCppRuntime(
         LlamaCppPayloadStore payloads,
         LlamaCppRuntimeOptions options,
         Func<HttpClient>? clientFactory = null,
-        Func<IReadOnlyCollection<AcceleratorKind>>? accelerators = null)
+        Func<IReadOnlyCollection<AcceleratorKind>>? accelerators = null,
+        ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(payloads);
         ArgumentNullException.ThrowIfNull(options);
@@ -55,6 +61,7 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         // Abstractions; the reasoning lives in LoopbackHttp.
         _clientFactory = clientFactory ?? (() => new HttpClient(new HttpClientHandler { UseProxy = false }));
         _accelerators = accelerators ?? AcceleratorProbe.Detect;
+        _logger = logger ?? NullLogger.Instance;
     }
 
     /// <inheritdoc />
@@ -167,7 +174,19 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
             _accelerators(),
             architecture: AcceleratorProbe.ProcessArchitecture);
 
-        var payload = await SelectPayloadAsync(candidates, build, cancellationToken).ConfigureAwait(false);
+        LlamaCppPayload payload;
+        try
+        {
+            payload = await SelectPayloadAsync(candidates, build, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception failure) when (failure is not OperationCanceledException)
+        {
+            // Logged here as well as reported to the caller. Everything up to this point happens
+            // before there is a process to name, so a failure choosing or fetching the payload would
+            // otherwise leave the backend's own log completely silent about a load that failed.
+            RuntimeLog.WorkerLaunchFailed(_logger, model.Name, failure);
+            throw;
+        }
 
         var port = ReservePort();
 
@@ -196,11 +215,18 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
             startInfo.Environment[key] = value;
         }
 
+        RuntimeLog.WorkerLaunching(_logger, model.Name, payload.Directory, port);
+
         var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException($"Could not start '{payload.ServerPath}'.");
 
-        var job = ProcessJob.Create();
-        job?.Assign(process.Handle);
+        var (job, jobFailure) = ProcessJob.Create();
+        jobFailure ??= job?.Assign(process.Handle);
+
+        if (jobFailure is { Length: > 0 })
+        {
+            RuntimeLog.WorkerNotSupervised(_logger, process.Id, jobFailure);
+        }
 
         // Both pipes are drained: llama-server writes progress and diagnostics to stderr, and a
         // full pipe buffer would block the worker rather than merely losing the output. The lines
@@ -214,12 +240,16 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         http.Timeout = Timeout.InfiniteTimeSpan;
 
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+
         try
         {
             await WaitForReadyAsync(http, process, cancellationToken).ConfigureAwait(false);
         }
-        catch
+        catch (Exception failure)
         {
+            RuntimeLog.WorkerLaunchFailed(_logger, model.Name, failure);
+
             // A worker that never became ready must not be left running; it is holding whatever it
             // managed to allocate.
             try
@@ -239,6 +269,9 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
             job?.Dispose();
             throw;
         }
+
+        var elapsed = (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        RuntimeLog.WorkerReady(_logger, process.Id, model.Name, elapsed);
 
         return new LlamaServerWorker(model, options, process, http, http.BaseAddress, job, memory);
     }
@@ -277,8 +310,9 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
             return [];
         }
 
-        using var job = ProcessJob.Create();
-        job?.Assign(process.Handle);
+        var (job, _) = ProcessJob.Create();
+        using var scopedJob = job;
+        scopedJob?.Assign(process.Handle);
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(ProbeTimeout);

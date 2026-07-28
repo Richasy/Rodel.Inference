@@ -54,6 +54,77 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   inference kernel terminates the whole service. See ADR 0001 D2.
 - **DO** kill a worker as a whole **process tree**. `llama-server` can spawn helpers, and terminating
   only the direct child leaves orphans holding VRAM.
+- **DO** report it when a worker could not be enrolled in its job object. `ProcessJob.Create()` and
+  `Assign()` used to return a null and a bool that both call sites discarded, so a worker with no job
+  holding it was indistinguishable from a protected one — the failure mode ADR 0012 records for the
+  payload digest, in a second place. ollama has no job object on its inference path at all
+  (`llm/llama_server.go` is a bare `cmd.Start()` and `cmd.Process.Kill()`, while
+  `agent/tools/bash_windows.go` uses one correctly), and the symptom is
+  [#7927](https://github.com/ollama/ollama/issues/7927): ghost `ollama_llama_server` processes
+  holding full VRAM allocations after the parent died.
+- **DON'T** add `JOB_OBJECT_LIMIT_BREAKAWAY_OK` just because .NET's own kill-on-parent-exit job sets
+  it. That job supervises whatever a caller chose to start; this one supervises a single known
+  executable that never requests breakaway, so the flag only weakens the guarantee.
+- **DO** remember the enrolment race and the .NET 11 replacement. The child is enrolled after
+  `Process.Start` returns, so a grandchild spawned in that window escapes the job;
+  `PROC_THREAD_ATTRIBUTE_JOB_LIST` closes it but needs a raw `CreateProcess`. .NET 11's
+  `ProcessStartInfo.KillOnParentExit` does both and would delete `ProcessJob` entirely — this project
+  targets `net10.0`, so not yet.
+
+## Diagnostics and logging
+
+- **DO** check what is already wired before adding a logging stack. Measured here: the console
+  provider comes with `WebApplication.CreateSlimBuilder`, and `AddWindowsService()` calls
+  `logging.AddEventLog()` on its own whenever `WindowsServiceHelpers.IsWindowsService()` — see
+  `dotnet/runtime`'s `WindowsServiceLifetimeHostBuilderExtensions`. Both channels existed; the
+  minimum level was `Warning` and **nothing in the repository ever logged**, so both were wired to a
+  silent source.
+- **DON'T** believe that `Microsoft.Extensions.Logging.EventLog` is NativeAOT-fatal. Measured on
+  .NET 10: `AddEventLog()` publishes with zero IL warnings, adds **0 bytes** (it is already pulled in
+  by `AddWindowsService`), and at run time the entry really appears in the Windows Application log.
+- **DO** expect an unregistered event source to be attributed to `.NET Runtime`. The entries are
+  written and readable, so this is cosmetic — but it makes filtering by source impossible, and the
+  fix is a single `HKLM` key written during the one elevated moment the product has.
+- **DO** guard `AddEventLog()` with `OperatingSystem.IsWindows()`. Without it the build fails on
+  CA1416, which reads as a platform-support error rather than a missing guard.
+- **DO** write every log site as a `[LoggerMessage]` source-generated partial. CA1848 is enforced as
+  an **error** in this repository, and the generated delegates are also the allocation-free,
+  reflection-free path under NativeAOT. CA1873 additionally rejects a non-trivial expression as a log
+  argument — hoist it to a local.
+- **DO** get ETW from `AddEventSourceLogger()` rather than a custom `EventSource`. Measured at
+  **+42.5 KB**, not the megabyte the received wisdom predicts, and verified with `dotnet-trace`
+  against the published NativeAOT binary. A bespoke `EventSource` would be a second name for the same
+  events under a GUID nobody knows.
+- **DO** send a service's log to `%ProgramData%` and a foreground run's to `%LOCALAPPDATA%`, and have
+  `doctor` print both. A service's own `%LOCALAPPDATA%` is under `C:\Windows\ServiceProfiles`
+  (ADR 0009), and one shared file is LM Studio
+  [#69](https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/69): the first account to start
+  owns it and every later account's writes fail silently. A `doctor` that printed only its own path
+  would point at the wrong file exactly when the service is what needs diagnosing.
+- **DO** cap the log by size and by generation. ollama rolls only when the server restarts and admits
+  it in its own source (`// TODO consider rotation based on size or time, not just every server
+  invocation`), so a long-lived daemon has one arbitrarily large file; llama.cpp opens with `"w"` at
+  every start (`common/log.cpp`) and throws away the run that just crashed.
+- **DO** write log lines synchronously and flush them. A background drain is faster and loses the
+  last lines before a crash, which is the one moment the file exists for.
+- **DON'T** let a logging failure reach the caller. ollama
+  [#2147](https://github.com/ollama/ollama/issues/2147) is a service that crash-looped 151 times over
+  a directory it could not create; a daemon that will not run because it cannot keep a diary is worse
+  than one that runs and says so.
+- **DON'T** log prompts, completions or request bodies, and don't add a switch that would. ollama's
+  `OLLAMA_DEBUG_LOG_REQUESTS` writes full request bodies to temp files; the artefact outlives the
+  debugging session that wanted it.
+- **DO** put the launch-failure log around the *whole* of a worker start, not just readiness. A load
+  that failed while resolving the payload produced nothing at all from the backend, because the only
+  failure event sat after `Process.Start`.
+- **DO** pass the whole `InferenceError` to an error writer, never `(error.Kind, error.Message)`. Four
+  call sites took the two-argument overload and rebuilt the error without its `Detail`, so a real
+  failure told the client `'…' failed to start.` while the backend had already said which release
+  asset was missing. This repository already had a pitfall entry for exactly this on the embeddings
+  surface; the overload let it recur.
+- **DO** read the raw response bytes before "fixing" an encoder. PowerShell's
+  `$_.ErrorDetails.Message` renders `'` as `\u0027`, which looks exactly like the default JSON
+  encoder leaking through; the wire was correct.
 
 ## Scheduling
 

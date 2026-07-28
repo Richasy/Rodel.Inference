@@ -8,7 +8,9 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 using Rodel.Inference.Core;
 using Rodel.Inference.Runtime.LlamaCpp;
@@ -71,6 +73,17 @@ internal static class ControlPlane
     private static IReadOnlyList<string>? Accelerators { get; set; }
 
     /// <summary>
+    /// Where this daemon reports what it is doing.
+    /// </summary>
+    /// <remarks>
+    /// Static for the same reason <see cref="Accelerators"/> is: there is one control plane per
+    /// process. It is what lets every failure be reported from the one place they all funnel
+    /// through, rather than by threading a logger through eight handlers that would each have to
+    /// remember to use it.
+    /// </remarks>
+    private static ILogger Log { get; set; } = NullLogger.Instance;
+
+    /// <summary>
     /// The wire protocols this build serves, in the order they were added.
     /// </summary>
     /// <remarks>
@@ -104,26 +117,64 @@ internal static class ControlPlane
         CommandContext context,
         CancellationToken cancellationToken)
     {
-        var runtime = new LlamaCppRuntime(
-            context.Payloads,
-            new LlamaCppRuntimeOptions { PayloadRootPath = context.Paths.Runtimes.Path });
-
-        await using var scheduler = new ModelScheduler(runtime);
-
         // Slim rather than the default builder: the daemon needs Kestrel, routing and logging and
         // none of the MVC, Razor or configuration providers the default host wires up, which cost
         // startup time and drag reflection into a NativeAOT publish.
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(options.Address, options.Port));
-        builder.Logging.SetMinimumLevel(LogLevel.Warning);
+
+        // Information, not Warning. Everything below was already wired to a source that never spoke:
+        // the console provider comes with the slim builder, and AddWindowsService brings the Windows
+        // event log in service mode. What was missing was anything to say and a file to say it in.
+        builder.Logging.SetMinimumLevel(LogLevel.Information);
+
+        // Kestrel is deliberately quieter than the daemon. Its per-request information events say
+        // nothing a support ticket needs and would push the interesting lines out of a capped file.
+        builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+
+        var isService = WindowsServiceHelpers.IsWindowsService();
+        var fileLog = new FileLoggerProvider(new FileLogOptions { Path = LogPaths.FileFor(isService) });
+        builder.Logging.AddProvider(fileLog);
+
+        // ETW, measured at 42.5 KB of the published binary and verified to carry these messages out
+        // of a NativeAOT build under dotnet-trace. No custom EventSource: the built-in provider
+        // already carries every ILogger message, so a second one would be a second name for the
+        // same events.
+        builder.Logging.AddEventSourceLogger();
 
         // Services, not Host: builder.Host.UseWindowsService() throws under minimal hosting, which
         // is dotnet/runtime#69212, and the supported replacement landed in .NET 8. It is a no-op
         // when the process was not launched by the Service Control Manager, so the same binary is
-        // still the foreground `rin serve`.
+        // still the foreground `rin serve`. It also brings the Windows event log with it, which is
+        // why there is no AddEventLog call here.
         builder.Services.AddWindowsService(service => service.ServiceName = WindowsServiceHost.ServiceName);
 
         var app = builder.Build();
+        var factory = app.Services.GetRequiredService<ILoggerFactory>();
+        var log = factory.CreateLogger("Rodel.Inference");
+        Log = log;
+
+        if (fileLog.Failure is { Length: > 0 } logFailure)
+        {
+            ServerLog.LogFileUnavailable(log, fileLog.Path, logFailure);
+        }
+
+        ServerLog.Starting(
+            log,
+            Version ?? "unknown",
+            isService ? "a Windows service" : "a foreground process",
+            options.Url);
+
+        var models = context.Paths.Models.ToString();
+        var runtimes = context.Paths.Runtimes.ToString();
+        ServerLog.Paths(log, models, runtimes, fileLog.Path);
+
+        var runtime = new LlamaCppRuntime(
+            context.Payloads,
+            new LlamaCppRuntimeOptions { PayloadRootPath = context.Paths.Runtimes.Path },
+            logger: factory.CreateLogger("Rodel.Inference.Backend"));
+
+        await using var scheduler = new ModelScheduler(runtime);
 
         if (options.ApiKey is { Length: > 0 } key)
         {
@@ -146,7 +197,7 @@ internal static class ControlPlane
         // and probing devices launches a child process.
         await app.StartAsync(cancellationToken).ConfigureAwait(false);
 
-        var probe = ProbeAcceleratorsAsync(runtime, cancellationToken);
+        var probe = ProbeAcceleratorsAsync(runtime, log, cancellationToken);
 
         // The note is written after the routes exist and removed on the way out, so a client that
         // finds it is looking at something that was at least intended to answer. Liveness is still
@@ -160,6 +211,7 @@ internal static class ControlPlane
         }
         finally
         {
+            ServerLog.Stopping(log);
             DaemonRegistration.Delete();
             await probe.ConfigureAwait(false);
         }
@@ -177,7 +229,10 @@ internal static class ControlPlane
     /// where nobody is logged on cannot be measured, and a machine that silently drops to the CPU
     /// would otherwise present as an unexplained tenfold slowdown.
     /// </remarks>
-    private static async Task ProbeAcceleratorsAsync(LlamaCppRuntime runtime, CancellationToken cancellationToken)
+    private static async Task ProbeAcceleratorsAsync(
+        LlamaCppRuntime runtime,
+        ILogger log,
+        CancellationToken cancellationToken)
     {
         // Yielded so the caller reaches its wait immediately: this probe must never be between the
         // host starting and the SCM being told the service is running.
@@ -189,12 +244,15 @@ internal static class ControlPlane
             Accelerators = hardware is { Devices.Count: > 0 }
                 ? [.. hardware.Devices.Select(device => $"{device.Id}: {device.Name}")]
                 : [];
+
+            ServerLog.Accelerators(log, Accelerators.Count == 0 ? "none" : string.Join(", ", Accelerators));
         }
         catch (Exception failure) when (failure is not OperationCanceledException)
         {
             // A probe that cannot run is not a reason to refuse to serve; it is a reason to say the
             // accelerator is unknown rather than to claim there is none.
             Accelerators = null;
+            ServerLog.AcceleratorProbeFailed(log, failure);
         }
     }
 
@@ -295,6 +353,8 @@ internal static class ControlPlane
             return;
         }
 
+        http.Items[ModelKey] = modelName;
+
         var located = await ModelLocator.LocateAsync(context.Store, modelName, cancellationToken)
             .ConfigureAwait(false);
 
@@ -321,7 +381,7 @@ internal static class ControlPlane
         }
         catch (ModelLoadException failure)
         {
-            await WriteErrorAsync(http, failure.Error.Kind, failure.Error.Message).ConfigureAwait(false);
+            await WriteErrorAsync(http, failure.Error).ConfigureAwait(false);
             return;
         }
 
@@ -389,6 +449,8 @@ internal static class ControlPlane
             return;
         }
 
+        http.Items[ModelKey] = modelName;
+
         var located = await ModelLocator.LocateAsync(context.Store, modelName, cancellationToken)
             .ConfigureAwait(false);
 
@@ -411,7 +473,7 @@ internal static class ControlPlane
         }
         catch (ModelLoadException failure)
         {
-            await WriteErrorAsync(http, failure.Error.Kind, failure.Error.Message).ConfigureAwait(false);
+            await WriteErrorAsync(http, failure.Error).ConfigureAwait(false);
             return;
         }
 
@@ -549,6 +611,8 @@ internal static class ControlPlane
             return;
         }
 
+        http.Items[ModelKey] = modelName;
+
         var located = await ModelLocator.LocateAsync(context.Store, modelName, cancellationToken)
             .ConfigureAwait(false);
 
@@ -571,7 +635,7 @@ internal static class ControlPlane
         }
         catch (ModelLoadException failure)
         {
-            await WriteMessagesErrorAsync(http, failure.Error.Kind, failure.Error.Message).ConfigureAwait(false);
+            await WriteMessagesErrorAsync(http, failure.Error).ConfigureAwait(false);
             return;
         }
 
@@ -673,6 +737,8 @@ internal static class ControlPlane
             return;
         }
 
+        http.Items[ModelKey] = modelName;
+
         var located = await ModelLocator.LocateAsync(context.Store, modelName, cancellationToken)
             .ConfigureAwait(false);
 
@@ -695,7 +761,7 @@ internal static class ControlPlane
         }
         catch (ModelLoadException failure)
         {
-            await WriteErrorAsync(http, failure.Error.Kind, failure.Error.Message).ConfigureAwait(false);
+            await WriteErrorAsync(http, failure.Error).ConfigureAwait(false);
             return;
         }
 
@@ -785,6 +851,13 @@ internal static class ControlPlane
 
     private static async Task WriteMessagesErrorAsync(HttpContext http, InferenceError error)
     {
+        ServerLog.RequestFailed(
+            Log,
+            http.Request.Path.Value ?? "/",
+            http.Items.TryGetValue(ModelKey, out var model) ? model as string ?? "-" : "-",
+            error.Kind,
+            Explain(error));
+
         http.Response.StatusCode = AnthropicError.StatusOf(error.Kind);
         http.Response.ContentType = "application/json";
 
@@ -792,6 +865,31 @@ internal static class ControlPlane
             http.Response.Body,
             AnthropicError.Envelope(error),
             AnthropicJson.Failure).ConfigureAwait(false);
+    }
+
+    /// <summary>Where a handler records the model it resolved, so a failure can name it.</summary>
+    private const string ModelKey = "rodel.model";
+
+    /// <summary>
+    /// The full explanation of a failure, for the log rather than for the caller.
+    /// </summary>
+    /// <remarks>
+    /// The detail is folded in, and bounded. Dropping it is how a load failure came to be logged as
+    /// <c>'…' failed to start.</c> while the backend had already said exactly which release asset
+    /// was missing — the same defect this project already fixed once for the client-facing envelope,
+    /// repeated on the channel whose entire job is to explain.
+    /// </remarks>
+    private static string Explain(InferenceError error)
+    {
+        const int Limit = 600;
+
+        if (error.Detail is not { Length: > 0 } detail)
+        {
+            return error.Message;
+        }
+
+        var single = detail.ReplaceLineEndings(" ").Trim();
+        return $"{error.Message} {(single.Length <= Limit ? single : single[..Limit] + "...")}";
     }
 
     private static bool CryptographicEquals(string left, string right)
@@ -804,6 +902,13 @@ internal static class ControlPlane
 
     private static async Task WriteErrorAsync(HttpContext http, InferenceError error)
     {
+        ServerLog.RequestFailed(
+            Log,
+            http.Request.Path.Value ?? "/",
+            http.Items.TryGetValue(ModelKey, out var model) ? model as string ?? "-" : "-",
+            error.Kind,
+            Explain(error));
+
         http.Response.StatusCode = OpenAiError.StatusOf(error.Kind);
         http.Response.ContentType = "application/json";
 

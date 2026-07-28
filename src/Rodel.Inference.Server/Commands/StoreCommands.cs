@@ -88,6 +88,16 @@ internal static class DoctorCommand
         Console.WriteLine($"    {context.Store.List().Count} model(s), "
             + $"{context.Store.Blobs.List().Count} blob(s)");
 
+        // Both, and which one this process would use. A service and a foreground run write to
+        // different places because they run as different accounts, and a doctor run is always the
+        // user's — so printing only its own path would point at the wrong file exactly when the
+        // service is the thing being diagnosed.
+        Console.WriteLine("  Logs");
+        var serviceLog = LogPaths.FileFor(isService: true);
+        var userLog = LogPaths.FileFor(isService: false);
+        Console.WriteLine($"    service   {Describe(serviceLog)}");
+        Console.WriteLine($"    this user {Describe(userLog)}");
+
         // Reachability is measured rather than inferred from locale or address: it answers the
         // question that actually matters, and guessing at a user's location would be presumptuous.
         Console.WriteLine("  Registries");
@@ -201,10 +211,20 @@ internal static class DoctorCommand
         return 0;
     }
 
+    /// <summary>Describes a log file: where it is, and whether there is anything in it yet.</summary>
+    /// <param name="path">The file to describe.</param>
+    /// <returns>The path, with its size when it exists.</returns>
+    private static string Describe(string path)
+    {
+        var file = new FileInfo(path);
+        return file.Exists
+            ? $"{path} ({ConsoleReporter.Format(file.Length)})"
+            : $"{path} (not written yet)";
+    }
+
     /// <summary>
     /// Reports what this machine can actually run, from the index and the devices present.
-    /// </summary>
-    /// <remarks>
+    /// </summary>    /// <remarks>
     /// The hardest question for somebody new is not installation, it is which model to choose. This
     /// is the one answer this project is in a position to give: not which model is good, but which
     /// ones fit the hardware in front of them.
