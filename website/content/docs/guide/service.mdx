@@ -136,6 +136,13 @@ is actually using:
 
 Re-run `rin service install` after moving the store.
 
+<Callout type="warn" title="Reinstall after upgrading from a build before the ONNX backend">
+The runtimes directory used to be `…\runtimes\llama`; it is now `…\runtimes`, with a directory per
+backend beneath it. A service installed by an older build has the old path written into its command
+line, so it would look for llama.cpp payloads one level too deep. `rin doctor` reports the mismatch;
+`rin service install` fixes it.
+</Callout>
+
 ## Removing it
 
 ```powershell

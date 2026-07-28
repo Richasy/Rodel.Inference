@@ -124,6 +124,12 @@ Foundry Local 则跑在用户上下文里，而不是通过服务控制管理器
 
 移动存储位置后请重新运行 `rin service install`。
 
+<Callout type="warn" title="从 ONNX 后端之前的版本升级后需要重装服务">
+runtimes 目录以前是 `…\runtimes\llama`，现在是 `…\runtimes`，每个后端在它下面各占一个子目录。
+由旧版本安装的服务，命令行里烧死的是旧路径，因此会在深一层的位置去找 llama.cpp 产物。
+`rin doctor` 会报出这个不一致，`rin service install` 可以修好它。
+</Callout>
+
 ## 卸载
 
 ```powershell

@@ -232,7 +232,7 @@ internal static class Program
         command.SetAction((_, _) => ConfigCommand.ShowAsync(cancellationToken));
 
         var models = new Option<string?>("--models-dir") { Description = "Where models are stored." };
-        var runtimes = new Option<string?>("--runtimes-dir") { Description = "Where llama.cpp payloads are installed." };
+        var runtimes = new Option<string?>("--runtimes-dir") { Description = "Where backend payloads are installed." };
         var home = new Option<string?>("--home")
         {
             Description = "Place both under one root. Expanded to two paths when saved.",
