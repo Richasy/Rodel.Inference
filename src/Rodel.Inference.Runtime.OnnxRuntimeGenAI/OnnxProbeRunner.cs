@@ -123,7 +123,12 @@ public static class OnnxProbeRunner
                 registrations = RegisterDelivered(delivered.Providers, skip ?? []);
                 providers = OnnxDeviceEnumerator.ListAvailableProviders();
                 devices = OnnxDeviceEnumerator.ListDevices();
-                runtime = new OnnxProbeRuntime(kind, OnnxDeviceEnumerator.GetVersion(), directory, package);
+                runtime = new OnnxProbeRuntime(
+                    kind,
+                    OnnxDeviceEnumerator.GetVersion(),
+                    directory,
+                    package,
+                    OnnxDeviceEnumerator.MeasureIrCeiling());
                 status = OnnxProbeStatus.Enumerated;
             }
             catch (Exception failure) when (failure is DllNotFoundException

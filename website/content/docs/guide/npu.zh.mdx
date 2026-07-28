@@ -68,6 +68,23 @@ rin probe --install
 这份运行时会在其中任何东西被加载之前，先与发行 API 公布的摘要校验——和 llama.cpp 后端遵循同一条规则——
 并且 `rin probe` 会把它校验所对照的值打印出来。
 
+```
+  Runtime
+    ONNX Runtime 1.23.5, delivered by Windows (WindowsWorkload.WinMLShared.5.2)
+    at C:\Program Files\WindowsApps\WindowsWorkload.WinMLShared.5.2_1.2607.837.0_x64__8wekyb3d8bbwe
+    accepts models up to ONNX IR 11
+```
+
+<Callout type="warn" title="运行时带着提供程序，也仍然可能拒绝加载模型">
+ONNX IR 版本是第二条限制，和一个运行时提供哪些执行提供程序互相独立。在上面这台机器上实测：
+`amd/Qwen2.5-Coder-7B-Instruct_rai_1.8.0_npu_16K` 声明 IR 13，Windows 送来的运行时最高只接受 IR 11、
+因此拒绝它，而上游 1.28.0 接受 IR 13 并成功加载——加载耗时 9.7 秒，在神经处理器上约 9.8 tokens/秒。
+
+所以 `rin probe` 会报出这个上限。没有任何 API 能问出它：那是一个编译进运行时的常量，因此上限是通过
+给运行时递一个各 IR 版本的最小模型试出来的。而模型自己的要求就在它 `.onnx` 文件的头两个字节里，
+这让这个比较可以在任何东西被加载之前就完成。
+</Callout>
+
 ## 「装着」不等于「能用」
 
 报告把两个从外面看一模一样、但补救方式完全相反的问题分开了。

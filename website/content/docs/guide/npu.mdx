@@ -71,6 +71,26 @@ That runtime is verified against the digest the release API published before any
 loaded — the same rule the llama.cpp backend follows — and `rin probe` prints what it was checked
 against.
 
+```
+  Runtime
+    ONNX Runtime 1.23.5, delivered by Windows (WindowsWorkload.WinMLShared.5.2)
+    at C:\Program Files\WindowsApps\WindowsWorkload.WinMLShared.5.2_1.2607.837.0_x64__8wekyb3d8bbwe
+    accepts models up to ONNX IR 11
+```
+
+<Callout type="warn" title="A runtime can carry the provider and still refuse the model">
+The ONNX IR version is a second limit, independent of which execution providers a runtime offers.
+Measured on the machine above: `amd/Qwen2.5-Coder-7B-Instruct_rai_1.8.0_npu_16K` declares IR 13, the
+runtime Windows delivers accepts at most IR 11 and refuses it, and the upstream 1.28.0 release
+accepts IR 13 and loads it — 9.7 seconds to load, about 9.8 tokens per second on the neural
+processor.
+
+So `rin probe` reports the ceiling. No API returns it: it is a constant compiled into the runtime,
+so the ceiling is established by offering the runtime a minimal model at each version. A model's own
+requirement is the first two bytes of its `.onnx` file, which makes the comparison possible before
+anything is loaded.
+</Callout>
+
 ## Present is not the same as usable
 
 The report separates two questions that look identical from the outside and have opposite remedies.

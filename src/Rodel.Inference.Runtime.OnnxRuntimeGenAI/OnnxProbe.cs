@@ -223,11 +223,21 @@ public enum OnnxRuntimeSource
 /// <param name="Version">The version the runtime reports about itself.</param>
 /// <param name="Directory">The directory it was loaded from.</param>
 /// <param name="Package">The delivering package, when Windows delivered it.</param>
+/// <param name="MaxIrVersion">
+/// The highest ONNX IR version it accepts, or null when that could not be established.
+/// </param>
+/// <remarks>
+/// The IR ceiling is carried because it is a real limit with a real victim and no API reports it.
+/// Measured on this project's own hardware: the runtime Windows ML delivers accepts at most IR 11
+/// while upstream 1.28.0 accepts IR 13, and the AMD neural-processor models declare IR 13 — so the
+/// runtime carrying the execution provider a model needs can be the one that refuses to load it.
+/// </remarks>
 public sealed record OnnxProbeRuntime(
     OnnxRuntimeSource Source,
     string Version,
     string Directory,
-    string? Package);
+    string? Package,
+    int? MaxIrVersion = null);
 
 /// <summary>One execution provider Windows delivered, and what registering it did.</summary>
 /// <param name="Provider">The provider's name, as its package declares it.</param>

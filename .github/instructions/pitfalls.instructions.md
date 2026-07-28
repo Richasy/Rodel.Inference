@@ -920,6 +920,27 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   into the process that supervises everything — and the daemon inherited the fatal registration
   above. A parameter that decides whether a red line is crossed is one mistaken call away from
   crossing it; two named methods are not.
+- **DON'T** conclude a machine can run a model because a device was enumerated. Registering an
+  execution provider and loading a model are different questions, and this repository answered only
+  the first for a whole pull request. Measured when the second was finally asked:
+  `amd/Qwen2.5-Coder-7B-Instruct_rai_1.8.0_npu_16K` declares **ONNX IR 13**, the runtime Windows ML
+  delivers accepts at most **IR 11** and refuses it, and upstream 1.28.0 accepts 13 and loads it —
+  9.7 s to load, ≈9.8 tok/s on the NPU. The runtime carrying the provider a model needs can be the
+  one that will not load it.
+- **DO** measure the IR ceiling rather than tabulating it against a runtime version. It is
+  `ONNX_NAMESPACE::Version::IR_VERSION` compiled into the runtime
+  (`onnxruntime/core/graph/model.cc`), and no C API reports it — `Graph_GetOnnxIRVersion` reports
+  what a *model* declares, which is the other half of the comparison. Offer the runtime a minimal
+  hand-built model at each version; it costs milliseconds and cannot go stale.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/OnnxIrCeiling.cs`)
+- **DO** read a model's required IR version from the first two bytes of the file. `ir_version` is
+  field 1 of `ModelProto` and every producer writes it first, so the answer needs neither a protobuf
+  dependency nor a read of a multi-gigabyte artifact — and it turns "the model failed to load" into
+  "this runtime accepts IR 11, the model declares IR 13" before a worker is started.
+- **DON'T** assume a vendor-compiled model has a CPU fallback to silently drop to. The AMD NPU
+  models name their provider in `genai_config.json`'s `provider_options`, so an unregistered provider
+  fails the load outright with `Error 126`. That is the good outcome, and it means the
+  silently-slower failure mode applies to models that ship several variants, not to these.
 
 ## Proxies, mirrors and restricted networks
 

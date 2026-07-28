@@ -489,6 +489,9 @@ internal static class ProbeCommand
                 : "downloaded and verified";
             Console.WriteLine($"    ONNX Runtime {probe.Runtime.Version}, {origin}");
             Console.WriteLine($"    at {probe.Runtime.Directory}");
+            Console.WriteLine(probe.Runtime.MaxIrVersion is { } ceiling
+                ? $"    accepts models up to ONNX IR {ceiling}"
+                : "    the ONNX IR version it accepts could not be established");
         }
 
         Console.WriteLine("  Payload");

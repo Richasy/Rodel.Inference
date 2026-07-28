@@ -238,6 +238,47 @@ an unhandled exception is indistinguishable from a native fault when all you hav
 registration as an ordinary error. A rule for choosing between them would exist only to disambiguate
 something the runtime already decides.
 
+### D12 — A model runs, and the runtime that carries the provider is not always the one that loads it
+
+The point of the probe is to predict whether a model can run, so a model was run. Measured on the AMD
+machine: `amd/Qwen2.5-Coder-7B-Instruct_rai_1.8.0_npu_16K` (9.32 GB, 43 files) loads in **9.7 s** and
+generates at **≈9.8 tokens per second** on the neural processor, confirmed against Task Manager's NPU
+utilisation. Enumeration is not execution, and until this ran the claim was that ONNX Runtime
+*reported* a neural processor.
+
+Two facts fell out of it that the enumeration could not have shown.
+
+**There is no silent CPU fallback here, and that is a property of the model.** Its `genai_config.json`
+carries `provider_options: [{"RyzenAI": {…}}]`, so without that provider registered the load fails
+outright with `Error 126` rather than quietly running somewhere slower. The failure mode ADR D2 was
+written against does not arise for this class of model; D2 still stands for the case it was written
+for, which is a model that *has* a CPU variant.
+
+**The ONNX IR version is a second, independent axis.** The model declares IR 13, and:
+
+| runtime | version | max IR accepted | loads this model |
+|---|---|---|---|
+| bundled with onnxruntime-genai 0.14.1 | 1.23 (built 2025-09) | 11 | no |
+| delivered by Windows ML | 1.23.5 (built 2026-03) | **11** | no |
+| upstream release | **1.28.0** | **13** | **yes** |
+
+So the runtime that carries the execution provider a model needs can be the runtime that refuses to
+load it. D9 preferred the Windows ML runtime on the evidence of which providers would *register*;
+that evidence was real and incomplete, because registering a provider and loading a model are
+different questions and this repository had only asked the first.
+
+**The ceiling is measured, not tabulated.** It is `ONNX_NAMESPACE::Version::IR_VERSION`, a constant
+compiled into the runtime (`onnxruntime/core/graph/model.cc`), and no C API reports it —
+`Graph_GetOnnxIRVersion` reports what a *model* declares. A version-to-ceiling table would be a
+second source of truth that upstream can invalidate without telling anyone, so `rin probe` offers the
+runtime a hand-built eighty-byte model at each IR version and reports the highest it accepts. The
+other half is free: `ir_version` is field 1 of `ModelProto`, so a model's requirement is the first two
+bytes of the file and needs neither a protobuf library nor a read of a multi-gigabyte artifact.
+
+What this does **not** yet do is choose a runtime using both axes. The comparison is now reportable —
+`accepts models up to ONNX IR 11` against a model declaring 13 — and acting on it belongs with the
+inference path, where a model is actually being loaded.
+
 ### D6 — Payload acquisition stops being one backend's private business
 
 `Rodel.Inference.Payloads` now owns what is not about any one backend: `PayloadVerification`,

@@ -89,6 +89,30 @@ public static class OnnxDeviceEnumerator
     public static string GetVersion() => OrtEnv.Instance().GetVersionString();
 
     /// <summary>
+    /// Measures the highest ONNX IR version this runtime will accept.
+    /// </summary>
+    /// <returns>The ceiling, or null when it could not be established.</returns>
+    /// <remarks>
+    /// By offering the runtime a minimal model at each version, because no API reports it and a
+    /// version-to-ceiling table would go stale silently. Costs a few milliseconds; the sessions are
+    /// created and disposed without running anything.
+    /// </remarks>
+    public static int? MeasureIrCeiling() => OnnxIrCeiling.Measure(TryLoad);
+
+    private static bool TryLoad(byte[] model)
+    {
+        try
+        {
+            using var session = new InferenceSession(model);
+            return true;
+        }
+        catch (OnnxRuntimeException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Lists the execution providers the loaded runtime was built with.
     /// </summary>
     /// <returns>Provider names, verbatim.</returns>
