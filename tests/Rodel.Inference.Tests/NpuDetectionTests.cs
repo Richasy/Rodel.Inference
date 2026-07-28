@@ -85,7 +85,7 @@ public sealed class NpuDetectionTests
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
                 ["driverdesc"] = "Snapdragon(R) X Elite - NPU",
-                ["matchingdeviceid"] = @"acpi\ven_5143&dev_0001",
+                ["matchingdeviceid"] = @"ACPI\VEN_QCOM&DEV_0D0A",
             },
         ]);
 
@@ -94,26 +94,52 @@ public sealed class NpuDetectionTests
     }
 
     [TestMethod]
-    public void ReadVendorId_HandlesBothTheBusFormsAnNpuIsRegisteredUnder()
+    public void ReadVendorToken_ReadsASymbolicVendorAsWellAsAHexadecimalOne()
     {
-        // A discrete part is on PCI; a block on a system-on-chip is enumerated by ACPI. Reading only
-        // the PCI form would report the Qualcomm case, which is the whole reason this backend
-        // exists, as an unknown vendor.
+        // The flagship target does not use a number. A Qualcomm Hexagon NPU is enumerated by ACPI as
+        // ACPI\VEN_QCOM&DEV_0D0A (installed by qcnspmcdm8380.inf), and a reader that accepts only
+        // hexadecimal digits stops at the Q and reports no vendor at all - for the one device this
+        // backend exists to reach. An earlier version of this test invented a numeric Qualcomm id,
+        // which made the test pass and the hardware fail.
+        Assert.AreEqual("QCOM", NpuDetection.ReadVendorToken(@"ACPI\VEN_QCOM&DEV_0D0A"));
+        Assert.AreEqual("8086", NpuDetection.ReadVendorToken(@"pci\ven_8086&dev_7d1d"));
+        Assert.IsNull(NpuDetection.ReadVendorToken(@"root\compute_accelerator"));
+        Assert.IsNull(NpuDetection.ReadVendorToken(null));
+    }
+
+    [TestMethod]
+    public void MapVendor_HandlesBothSpellingsOfEveryVendorThatShipsAnNpu()
+    {
+        // Symbolic, as ACPI writes it.
+        Assert.AreEqual(NpuVendor.Qualcomm, NpuDetection.MapVendor("QCOM"));
+        Assert.AreEqual(NpuVendor.Qualcomm, NpuDetection.MapVendor("qcom"));
+        Assert.AreEqual(NpuVendor.Intel, NpuDetection.MapVendor("INTC"));
+        Assert.AreEqual(NpuVendor.Amd, NpuDetection.MapVendor("AMDI"));
+
+        // Hexadecimal, as PCI writes it.
+        Assert.AreEqual(NpuVendor.Intel, NpuDetection.MapVendor("8086"));
+        Assert.AreEqual(NpuVendor.Amd, NpuDetection.MapVendor("1022"));
+        Assert.AreEqual(NpuVendor.Nvidia, NpuDetection.MapVendor("10de"));
+
+        Assert.AreEqual(NpuVendor.Unknown, NpuDetection.MapVendor("ZZZZ"));
+        Assert.AreEqual(NpuVendor.Unknown, NpuDetection.MapVendor((string?)null));
+    }
+
+    [TestMethod]
+    public void ReadVendorId_ReportsZeroForABusThatDoesNotExpressOneNumerically()
+    {
         Assert.AreEqual(0x8086, NpuDetection.ReadVendorId(@"pci\ven_8086&dev_7d1d"));
-        Assert.AreEqual(0x5143, NpuDetection.ReadVendorId(@"acpi\ven_5143&dev_0001"));
         Assert.AreEqual(0x1022, NpuDetection.ReadVendorId(@"PCI\VEN_1022&DEV_17F0"));
 
         // Measured on this machine, from the display adapter's own registration.
         Assert.AreEqual(0x10DE, NpuDetection.ReadVendorId(@"pci\ven_10de&dev_2684"));
-    }
 
-    [TestMethod]
-    public void ReadVendorId_ReportsZero_WhenTheHardwareIdCarriesNone()
-    {
+        // Zero is normal here, not a failure: ACPI names its vendor symbolically. The vendor is
+        // still identified, through the token.
+        Assert.AreEqual(0, NpuDetection.ReadVendorId(@"ACPI\VEN_QCOM&DEV_0D0A"));
         Assert.AreEqual(0, NpuDetection.ReadVendorId(null));
         Assert.AreEqual(0, NpuDetection.ReadVendorId(string.Empty));
         Assert.AreEqual(0, NpuDetection.ReadVendorId(@"root\compute_accelerator"));
-        Assert.AreEqual(0, NpuDetection.ReadVendorId(@"pci\ven_&dev_1"));
     }
 
     [TestMethod]

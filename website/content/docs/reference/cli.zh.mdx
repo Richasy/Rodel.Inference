@@ -247,6 +247,47 @@ CUDA 11.7），Vulkan payload 能看到这块卡，模型也真的加载了上�
 
 `doctor` 从磁盘读取索引，从不刷新：它报告的是这台机器的状态，而不是一台刚刷新过的机器的状态。
 
+它还会用一行报出这台机器上的神经处理器：
+
+```
+  Neural processors
+    none installed
+```
+
+至于它**能不能真的被使用**，需要加载一个运行时才能回答，而 `doctor` 刻意不做这件事 —— 由
+`rin probe` 回答。
+
+## `rin probe`
+
+报告这台机器能用什么跑 ONNX 模型：它的神经处理器、运行时提供的 execution provider，以及会选中哪一个。
+
+| 选项 | 作用 |
+|---|---|
+| `--json` | 输出完整 capture，可用作测试 fixture 或附在 issue 里。 |
+| `--install` | 没有安装 ONNX Runtime 产物时取一个。 |
+
+```
+ONNX Runtime
+  Machine   Microsoft Windows 10.0.26200
+  Process   X64 on X64, 24 logical processors
+  Neural processors
+    none installed
+  Payload
+    ONNX Runtime 1.28.0 (win-x64)
+    at C:\Users\you\AppData\Local\Rodel.Inference\runtimes\onnx\onnxruntime-1.28.0-win-x64
+    verified  sha256:abef733dacbe2f571547a7150b479b5cb9cc0df22f96c24983a42cadb1b4f8bc
+  Execution providers
+    CPUExecutionProvider         CPU  13th Gen Intel(R) Core(TM) i7-13700K
+  Selection
+    Cpu
+    CPUExecutionProvider is the only provider offered; this machine runs models on 13th Gen Intel(R) Core(TM) i7-13700K (CPU).
+
+Captured 2026-07-28 09:23:17Z. Run with --json to capture this machine as a test fixture.
+```
+
+探测在一个短命的子进程里运行，因为 ONNX Runtime 是进程内库，它的原生崩溃无法被捕获。
+各种结论的含义见 [NPU](/zh/docs/guide/npu)。
+
 ## `rin serve`
 
 在前台运行控制平面。它同时提供 OpenAI 的 Chat Completions 与 Embeddings 路由、

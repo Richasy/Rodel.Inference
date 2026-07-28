@@ -184,27 +184,6 @@ public sealed class PayloadRecord
     [JsonPropertyName("installed_at")]
     public DateTimeOffset InstalledAt { get; set; }
 
-    /// <summary>The single asset a record written before payloads could be composed named.</summary>
-    /// <remarks>
-    /// Read but never written. Without it a payload that <em>was</em> verified would start reporting
-    /// as unrecorded the moment the shape changed, which is a security check going quiet — the one
-    /// failure this record exists to prevent. Writes always use <see cref="Assets"/>, so the legacy
-    /// spelling disappears from a directory as soon as anything reinstalls into it.
-    /// </remarks>
-    [JsonPropertyName("asset")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? LegacyAsset { get; set; }
-
-    /// <summary>The digest a record written before payloads could be composed named.</summary>
-    [JsonPropertyName("digest")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? LegacyDigest { get; set; }
-
-    /// <summary>The size a record written before payloads could be composed named.</summary>
-    [JsonPropertyName("size_bytes")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public long LegacySizeBytes { get; set; }
-
     /// <summary>
     /// Records what was installed, beside what was installed.
     /// </summary>
@@ -270,21 +249,7 @@ public sealed class PayloadRecord
         try
         {
             using var file = File.OpenRead(path);
-            var record = JsonSerializer.Deserialize(file, PayloadJsonContext.Default.PayloadRecord);
-            if (record is { Assets.Count: 0, LegacyAsset: { Length: > 0 } asset })
-            {
-                record.Assets =
-                [
-                    new PayloadAssetRecord
-                    {
-                        Asset = asset,
-                        Digest = record.LegacyDigest,
-                        SizeBytes = record.LegacySizeBytes,
-                    },
-                ];
-            }
-
-            return record;
+            return JsonSerializer.Deserialize(file, PayloadJsonContext.Default.PayloadRecord);
         }
         catch (Exception failure) when (failure is JsonException or IOException or UnauthorizedAccessException)
         {

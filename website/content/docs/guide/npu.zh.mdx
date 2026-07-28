@@ -14,7 +14,7 @@ rin probe
 ```
 ONNX Runtime
   Machine   Microsoft Windows 10.0.26200
-  Process   X64, 24 logical processors
+  Process   X64 on X64, 24 logical processors
   Neural processors
     none installed
   Payload
@@ -27,7 +27,7 @@ ONNX Runtime
     Cpu
     CPUExecutionProvider is the only provider offered; this machine runs models on 13th Gen Intel(R) Core(TM) i7-13700K (CPU).
 
-Captured 2026-07-28 08:35:46Z. Run with --json to capture this machine as a test fixture.
+Captured 2026-07-28 09:23:17Z. Run with --json to capture this machine as a test fixture.
 ```
 
 首次运行需要一个运行时才能发问，用 `--install` 取一个：
@@ -71,6 +71,21 @@ Windows Update 交付各厂商的 provider；当那条通道被挡住——待�
     none installed
 ```
 
+而一台还没有任何东西问过的机器，是第三种：
+
+```
+  Selection
+    NotProbed
+    No ONNX Runtime payload is installed, so nothing has been asked what this machine offers.
+    Install one with: rin probe --install
+```
+
+<Callout type="info" title="三份空列表，三种不同含义">
+「没装产物」「产物装了但加载不了」「运行时回答了、但一个 provider 都不提供」都会得到一份空的
+provider 列表，而其中只有最后一种在陈述硬件的事实。capture 里带一个 `status` 字段就是为了让它们
+不会被混为一谈——把前两种当成第三种，等于对一台从未被检查过的机器给出自信的诊断。
+</Callout>
+
 ## 捕获一台机器
 
 `--json` 输出完整的 capture，也就是所有决策所依据的那份文档：
@@ -82,14 +97,14 @@ rin probe --json
 ```json
 {
   "schema_version": 1,
-  "captured_at": "2026-07-28T08:34:32.5842967+00:00",
+  "captured_at": "2026-07-28T09:23:17.3033753+00:00",
   "machine": {
     "operating_system": "Microsoft Windows 10.0.26200",
+    "os_architecture": "X64",
     "process_architecture": "X64",
-    "processor_count": 24,
-    "total_memory_bytes": 68446437376,
-    "free_memory_bytes": 68446437376
+    "processor_count": 24
   },
+  "status": "Enumerated",
   "neural_processors": [],
   "payload": {
     "id": "win-x64",

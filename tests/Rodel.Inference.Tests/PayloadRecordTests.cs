@@ -64,14 +64,15 @@ public sealed class PayloadRecordTests
     }
 
     [TestMethod]
-    public void Read_FoldsALegacySingleAssetRecordIntoTheAssetList()
+    public void Read_ReportsAnUnrecognisedRecordAsAbsentRatherThanAsVerified()
     {
         var root = TempRoot();
         try
         {
-            // The shape written before a payload could be composed from several archives. Without
-            // this, changing the shape would silently turn every already-verified payload on disk
-            // into one reporting "cannot say", which is the security check going quiet.
+            // The shape written before a payload could be composed from several archives. It is
+            // deliberately not understood: three public properties kept for ever, on an unreleased
+            // preview, to avoid one reinstall is a permanent compatibility surface bought with
+            // nothing. What matters is that it reads as "cannot say" rather than as verified.
             File.WriteAllText(
                 Path.Combine(root, "rin-payload.json"),
                 $$"""
@@ -86,10 +87,7 @@ public sealed class PayloadRecordTests
             var record = PayloadRecord.Read(root);
 
             Assert.IsNotNull(record);
-            Assert.AreEqual(1, record.Assets.Count);
-            Assert.AreEqual("llama-b10107-bin-win-cpu-x64.zip", record.Assets[0].Asset);
-            Assert.AreEqual(Digest, record.Assets[0].Digest);
-            Assert.AreEqual(18350080, record.Assets[0].SizeBytes);
+            Assert.AreEqual(0, record.Assets.Count);
         }
         finally
         {

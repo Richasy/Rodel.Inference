@@ -775,9 +775,47 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   does not report a driver version — the first thing #792's own reporting template asks for.
 - **DON'T** treat the presence of the class key as presence of a device. Measured on a machine with
   no NPU: the class key exists and holds no numbered subkeys at all. The subkeys are the test.
-- **DO** parse `ven_` from both the `pci\` and the `acpi\` form. A block on a system-on-chip is
-  enumerated by ACPI, which is the Qualcomm case — the whole reason this backend exists — and a
-  PCI-only reader reports it as an unknown vendor.
+- **DO** parse the vendor token as **text**, not as hexadecimal. A PCI device names its vendor with a
+  hex identifier (`PCI\VEN_8086&DEV_7D1D`), but a block on a system-on-chip is enumerated by ACPI and
+  names it symbolically: a Qualcomm Hexagon NPU on a Snapdragon X Elite is
+  `ACPI\VEN_QCOM&DEV_0D0A`, installed by `qcnspmcdm8380.inf`. A reader accepting only hex digits
+  stops at the `Q` and reports no vendor — for the one device this backend exists to reach. This
+  repository shipped that bug behind a test that *invented* a numeric Qualcomm id, so the test was
+  green and the hardware would have failed. **DON'T** write a fixture for hardware you have not
+  seen without checking the real identifier.
+- **DO** carry an explicit probe status rather than inferring one from an empty device list. "No
+  payload installed", "the payload would not load" and "the runtime answered and offered nothing"
+  all produce no devices, and only the last says anything about the hardware; collapsing them makes
+  the tool accuse a vendor provider of being missing on a machine it never examined.
+- **DO** record both the OS architecture and the process architecture. An x64 build on an ARM64
+  Copilot+ PC runs under emulation and can load only the x64 runtime, so it can never reach an
+  arm64 execution provider — and "no providers" would be the only other symptom. This is also the
+  most likely way a borrowed machine is first tried.
+- **DON'T** let anything but the document reach standard output in a machine-readable mode. The very
+  first capture is taken on a machine with no payload installed, which is exactly the run that
+  prints download progress — so the artifact the whole approach depends on is corrupted on the one
+  occasion it matters most. Send progress to standard error and fold the failure into the capture.
+- **DO** drain a child's standard output and standard error concurrently, with a timeout, and kill
+  the tree on cancellation. Reading one to the end before starting the other deadlocks as soon as
+  the child fills the pipe nobody is reading, and a provider that hangs during initialisation is
+  documented (onnxruntime [#18353](https://github.com/microsoft/onnxruntime/issues/18353): QNN graph
+  finalisation taking minutes and exhausting memory).
+- **DO** report a non-zero exit code even when the child's output parsed. A worker that answered and
+  then faulted on the way out has told the truth about the machine and also demonstrated the native
+  fault this arrangement exists to catch; accepting it silently throws that away.
+- **DON'T** keep a compatibility shim for a format nobody has released. Three public properties were
+  added to read a payload record's older shape, defended in a commit message, and deleted an hour
+  later on review: the cost is permanent public surface on a shared package, the benefit was
+  avoiding one reinstall on one pre-release machine.
+- **DON'T** give a resolver a default architecture argument. `Resolve(Architecture = X64)` silently
+  answers for the wrong machine wherever a caller forgets to pass one — and the machine it answers
+  for is the developer's.
+- **DO** use the generic `JsonStringEnumConverter<TEnum>` when constructing a source-generated
+  context over explicit options. The non-generic one is `IL3050` and the AOT gate rejects it at the
+  point it is introduced, which is what that gate is for.
+- **DO** validate a schema version if you write one. A field nobody checks is decoration, and the
+  failure it would have prevented — an old capture read as a current one — produces a plausible
+  answer from the wrong data.
 - **DON'T** ask ONNX Runtime anything from a process that has to stay up. It is an in-process
   library with no out-of-process mode, and the faults are real: onnxruntime-genai
   [#1830](https://github.com/microsoft/onnxruntime-genai/issues/1830) is an
@@ -829,9 +867,6 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   runtimes path defaulted to `…\runtimes\llama`, so the second backend's payload would have landed
   inside the first backend's directory. It is now the root, with a directory per backend under it,
   and the default still resolves to the same place llama.cpp payloads have always been.
-- **DO** use the generic `JsonStringEnumConverter<TEnum>` when constructing a source-generated
-  context over explicit options. The non-generic one is `IL3050` and the AOT gate rejects it at the
-  point it is introduced, which is what that gate is for.
 
 ## Proxies, mirrors and restricted networks
 

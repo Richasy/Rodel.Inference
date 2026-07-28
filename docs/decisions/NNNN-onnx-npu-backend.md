@@ -63,12 +63,24 @@ is that NPU variants are filtered out of the catalog, a run resolves to a CPU bu
 "appears to work". This is the same shape as the rule already in this repository: a payload that
 enumerates no devices is a rejected candidate, not proof of a CPU-only machine.
 
-A pinned provider the machine does not offer is refused for the same reason. Upstream's own
-per-provider steering cannot be relied on — `backend_type` is silently ignored for QNN
-([onnxruntime-genai #1963](https://github.com/microsoft/onnxruntime-genai/issues/1963),
+Upstream's own per-provider steering cannot be relied on either — `backend_type` is silently ignored
+for QNN ([onnxruntime-genai #1963](https://github.com/microsoft/onnxruntime-genai/issues/1963),
 [#1728](https://github.com/microsoft/onnxruntime-genai/issues/1728)) — and Qualcomm's own runner
 clamps context to 4096 while ignoring `--nctx` entirely
 ([qualcomm/GenieX #1138](https://github.com/qualcomm/GenieX/issues/1138)).
+
+### D2a — And "nobody asked" is a fourth answer, not a variant of the third
+
+An empty provider list is produced by four different situations, and only one of them is a statement
+about the hardware: no payload was installed; a payload was installed and would not load; the child
+that would have asked produced nothing; or the runtime answered and offered nothing. The capture
+carries an explicit `status`, and the selector consults it before saying anything about a neural
+processor.
+
+This was wrong when first written. With only the device list to go on, an uninstalled payload on a
+Copilot+ PC reported `NpuPresentButUnusable` — a confident accusation against a vendor provider on a
+machine nothing had examined, which is the same defect this ADR's D2 exists to prevent, committed
+inside the fix for it.
 
 ### D3 — Presence comes from the driver registrations, not from DXCore
 
@@ -85,6 +97,14 @@ for.
 
 Measured on a machine with no NPU: the class key exists and holds no device subkeys. "The class
 exists" is therefore not a presence test; the subkeys are.
+
+**The vendor token is text, not a number.** A PCI device names its vendor in hexadecimal
+(`PCI\VEN_8086&DEV_7D1D`); a block on a system-on-chip is enumerated by ACPI and names it
+symbolically, and the Qualcomm Hexagon NPU on a Snapdragon X Elite is `ACPI\VEN_QCOM&DEV_0D0A`,
+installed by `qcnspmcdm8380.inf`. The first version of this parser read hexadecimal digits only, so
+it stopped at the `Q` and reported no vendor at all — for the single device this backend exists to
+reach — and its test passed because the test invented a numeric Qualcomm identifier. A fixture for
+hardware nobody has seen is worth exactly as much as the identifier it was checked against.
 
 ### D4 — Nothing that loads ONNX Runtime runs in a process that has to stay up
 
@@ -137,14 +157,33 @@ second release-asset DTO in a second assembly is the `CS0104` this repository ha
 ADR 0012's rules are unchanged and now apply from one place.
 
 `rin-payload.json` holds a list of assets, because an ONNX Runtime payload will be composed of more
-than one archive. The single-asset spelling is still read: changing the shape without that would
-turn every already-verified payload on disk into one reporting "cannot say", which is the security
-check going quiet — the exact failure the record exists to prevent (Foundry Local
-[#906](https://github.com/microsoft/Foundry-Local/issues/906)).
+than one archive. The older single-asset spelling is **not** read: three public properties kept for
+ever on a shared package, to save one reinstall on one pre-release machine, is a permanent cost
+bought with nothing. It was written, defended in a commit message, and deleted on review.
 
 Verified end to end on this machine: `onnxruntime-win-x64-1.28.0.zip` downloaded, its SHA-256
 compared against the `digest` the release API published, extracted, loaded by the child, and the
 digest printed back by `rin probe`.
+
+### D6a — What the review changed
+
+The design was reviewed adversarially before the pull request, and four findings changed the code
+rather than the prose. They are recorded because each is the kind of defect that survives a green
+test suite:
+
+- The Qualcomm vendor token was parsed as hexadecimal, behind a test that invented a numeric
+  Qualcomm identifier (D3).
+- An empty device list was read as a statement about hardware regardless of whether anything had
+  asked (D2a).
+- `rin probe --json --install` wrote download progress to standard output before the document,
+  corrupting the artifact on the one run — the first, on a machine with no payload — where it
+  matters most.
+- The child's two streams were drained sequentially with no timeout and no kill on cancellation,
+  which deadlocks the moment the child fills the pipe nobody is reading.
+
+Three things were deleted outright: a pinned-provider parameter no caller used, host memory fields
+nobody read (and which measured `free == total` on an active machine), and the payload record
+compatibility shim above.
 
 ### D7 — `runtimes` is the root; each backend takes a directory under it
 
@@ -184,5 +223,12 @@ answered when a model actually has to run on an NPU.
 
 `rin probe` reports what a machine can do and prints why. Until a capture arrives from real NPU
 hardware, every NPU code path in this repository is exercised by constructed fixtures — which is a
-statement about coverage, not a claim of correctness. The first real capture is expected to change
-something, and the design is arranged so that it can.
+statement about coverage, not a claim of correctness. The review that produced D6a found the first
+such fixture to be *wrong*, which is the clearest possible argument for treating a real capture as
+the next required input rather than as a confirmation.
+
+The first Snapdragon capture is expected to change something. Known in advance: only the plain
+runtime is fetched today, and it carries no vendor execution provider (D8), so a machine whose
+provider has not been separately delivered will report `NpuPresentButUnusable` — correctly, and
+without yet being able to do anything about it. Only a `win-x64` AOT publish is gated, so a
+`win-arm64` build has never been produced; that is the next thing to add.

@@ -2,6 +2,28 @@ using System.Text.Json.Serialization;
 
 namespace Rodel.Inference.Runtime.Onnx;
 
+/// <summary>Whether the runtime was reached, and what stopped it when it was not.</summary>
+/// <remarks>
+/// Structured rather than inferred from an empty device list. "The payload was never installed",
+/// "the payload would not load" and "the runtime answered and offered nothing" all produce no
+/// devices, and only the last of them says anything about the hardware. Reading state out of free
+/// text is how a confident wrong diagnosis gets made.
+/// </remarks>
+public enum OnnxProbeStatus
+{
+    /// <summary>The runtime was loaded and answered.</summary>
+    Enumerated,
+
+    /// <summary>No payload was installed, so nothing was asked.</summary>
+    NoPayload,
+
+    /// <summary>A payload was installed and could not be loaded.</summary>
+    LoadFailed,
+
+    /// <summary>The child process that would have asked did not produce an answer.</summary>
+    WorkerFailed,
+}
+
 /// <summary>
 /// Everything one machine can say about its ability to run ONNX models, captured in one pass.
 /// </summary>
@@ -23,7 +45,7 @@ public sealed record OnnxProbe
 {
     /// <summary>Schema version, so an old capture is recognised rather than misread.</summary>
     [JsonPropertyName("schema_version")]
-    public int SchemaVersion { get; init; } = 1;
+    public int SchemaVersion { get; init; } = OnnxProbeDocument.CurrentSchemaVersion;
 
     /// <summary>When the machine was probed.</summary>
     [JsonPropertyName("captured_at")]
@@ -32,6 +54,10 @@ public sealed record OnnxProbe
     /// <summary>What the machine is, for reading a capture months later.</summary>
     [JsonPropertyName("machine")]
     public required OnnxProbeMachine Machine { get; init; }
+
+    /// <summary>Whether the runtime was reached, and what stopped it when it was not.</summary>
+    [JsonPropertyName("status")]
+    public OnnxProbeStatus Status { get; init; } = OnnxProbeStatus.NoPayload;
 
     /// <summary>
     /// Neural processors Windows has a driver installed for.
@@ -88,22 +114,21 @@ public sealed record OnnxProbe
 
 /// <summary>What machine a probe was taken on.</summary>
 /// <param name="OperatingSystem">The OS description.</param>
+/// <param name="OsArchitecture">The architecture the operating system runs as.</param>
 /// <param name="ProcessArchitecture">The architecture the probing process ran as.</param>
 /// <param name="ProcessorCount">Logical processor count.</param>
-/// <param name="TotalMemoryBytes">Total host memory.</param>
-/// <param name="FreeMemoryBytes">Host memory free at the time of the probe.</param>
 /// <remarks>
-/// The architecture is the process's, not the machine's, and the distinction matters: an x64
-/// process on an ARM64 Copilot+ PC runs under emulation and cannot load the arm64 payload the
-/// NPU needs, so a capture that recorded only "this is an ARM machine" would not explain the
-/// failure it produced.
+/// <b>Both architectures, because their disagreement is a whole failure mode.</b> An x64 process on
+/// an ARM64 Copilot+ PC runs under emulation and cannot load the arm64 native library its neural
+/// processor needs. Recording only the process's would report <c>X64</c> on a machine whose NPU is
+/// unreachable for that exact reason, and nothing in the capture would explain it; recording only
+/// the machine's would not explain it either.
 /// </remarks>
 public sealed record OnnxProbeMachine(
     string OperatingSystem,
+    string OsArchitecture,
     string ProcessArchitecture,
-    int ProcessorCount,
-    ulong TotalMemoryBytes,
-    ulong FreeMemoryBytes);
+    int ProcessorCount);
 
 /// <summary>The native payload a probe used, and what it was verified against.</summary>
 /// <param name="Id">The payload variant.</param>

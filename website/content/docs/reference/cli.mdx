@@ -261,6 +261,48 @@ loads onto it. Either update the driver or let it fall back; both work.
 `doctor` reads the index from disk and never refreshes it: it reports the state of this machine, not
 the state of a machine that has just refreshed.
 
+It also names any neural processor the machine has, in one line:
+
+```
+  Neural processors
+    none installed
+```
+
+Whether one can actually be *used* needs a runtime loaded, which `doctor` deliberately does not do —
+`rin probe` answers that.
+
+## `rin probe`
+
+Report what this machine can run ONNX models on: its neural processors, the execution providers the
+runtime offers, and which one would be chosen.
+
+| Option | Effect |
+|---|---|
+| `--json` | Print the whole capture, for use as a test fixture or a bug report attachment. |
+| `--install` | Fetch an ONNX Runtime payload when none is installed. |
+
+```
+ONNX Runtime
+  Machine   Microsoft Windows 10.0.26200
+  Process   X64 on X64, 24 logical processors
+  Neural processors
+    none installed
+  Payload
+    ONNX Runtime 1.28.0 (win-x64)
+    at C:\Users\you\AppData\Local\Rodel.Inference\runtimes\onnx\onnxruntime-1.28.0-win-x64
+    verified  sha256:abef733dacbe2f571547a7150b479b5cb9cc0df22f96c24983a42cadb1b4f8bc
+  Execution providers
+    CPUExecutionProvider         CPU  13th Gen Intel(R) Core(TM) i7-13700K
+  Selection
+    Cpu
+    CPUExecutionProvider is the only provider offered; this machine runs models on 13th Gen Intel(R) Core(TM) i7-13700K (CPU).
+
+Captured 2026-07-28 09:23:17Z. Run with --json to capture this machine as a test fixture.
+```
+
+The probe runs in a short-lived child process, because ONNX Runtime is an in-process library and a
+native fault in it cannot be caught. See [NPU](/docs/guide/npu) for what the outcomes mean.
+
 ## `rin serve`
 
 Run the control plane in the foreground. It serves the OpenAI Chat Completions and Embeddings routes,

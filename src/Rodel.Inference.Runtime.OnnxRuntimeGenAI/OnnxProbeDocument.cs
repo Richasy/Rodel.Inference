@@ -23,6 +23,9 @@ internal sealed partial class ProbeJsonContext : JsonSerializerContext;
 /// </remarks>
 public static class OnnxProbeDocument
 {
+    /// <summary>The schema version this build writes and reads.</summary>
+    public const int CurrentSchemaVersion = 1;
+
     private static readonly ProbeJsonContext Relaxed = new(new JsonSerializerOptions
     {
         WriteIndented = true,
@@ -60,12 +63,23 @@ public static class OnnxProbeDocument
     /// </summary>
     /// <param name="json">The document.</param>
     /// <returns>The capture.</returns>
-    /// <exception cref="JsonException">The document is not a capture.</exception>
+    /// <exception cref="JsonException">The document is not a capture this version understands.</exception>
+    /// <remarks>
+    /// The schema version is checked rather than carried. A field nobody validates is decoration,
+    /// and the failure it would have prevented — an old capture silently read as a current one —
+    /// is precisely the kind that produces a plausible answer from the wrong data.
+    /// </remarks>
     public static OnnxProbe Read(string json)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(json);
 
-        return JsonSerializer.Deserialize(json, Relaxed.OnnxProbe)
+        var probe = JsonSerializer.Deserialize(json, Relaxed.OnnxProbe)
             ?? throw new JsonException("The capture is empty.");
+
+        return probe.SchemaVersion == CurrentSchemaVersion
+            ? probe
+            : throw new JsonException(
+                $"This capture declares schema version {probe.SchemaVersion}; "
+                + $"this build reads version {CurrentSchemaVersion}.");
     }
 }

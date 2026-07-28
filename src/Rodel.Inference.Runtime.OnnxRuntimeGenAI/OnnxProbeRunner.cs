@@ -42,6 +42,7 @@ public static class OnnxProbeRunner
 
         var providers = Array.Empty<string>() as IReadOnlyList<string>;
         var devices = Array.Empty<OnnxEpDevice>() as IReadOnlyList<OnnxEpDevice>;
+        var status = OnnxProbeStatus.NoPayload;
 
         if (payload is null)
         {
@@ -57,6 +58,7 @@ public static class OnnxProbeRunner
                 OnnxNativeLoader.AddSearchDirectory(payload.NativeDirectory);
                 providers = OnnxDeviceEnumerator.ListAvailableProviders();
                 devices = OnnxDeviceEnumerator.ListDevices();
+                status = OnnxProbeStatus.Enumerated;
             }
             catch (Exception failure) when (failure is DllNotFoundException
                 or EntryPointNotFoundException
@@ -68,16 +70,33 @@ public static class OnnxProbeRunner
                 // Named rather than swallowed. A BadImageFormatException here is an x64 process on
                 // an ARM64 machine reaching for an arm64 library, which is a completely different
                 // problem from a missing one and would otherwise read as "no providers".
+                status = OnnxProbeStatus.LoadFailed;
                 problems.Add(
                     $"The ONNX Runtime payload at '{payload.NativeDirectory}' could not be loaded: "
                     + $"{failure.GetType().Name}: {failure.Message}");
             }
         }
 
+        var machine = ReadMachine();
+
+        // Recorded as a problem rather than left for the reader to notice. A borrowed Copilot+ PC
+        // running an x64 build under emulation is the most likely way this backend is first tried,
+        // and "no providers" would be the only other symptom.
+        if (!string.Equals(machine.OsArchitecture, machine.ProcessArchitecture, StringComparison.Ordinal))
+        {
+            problems.Add(
+                $"This is a {machine.ProcessArchitecture} process on a {machine.OsArchitecture} "
+                + "machine, so it runs under emulation and can load only the "
+                + $"{machine.ProcessArchitecture} runtime. A neural processor's execution provider "
+                + $"is published for {machine.OsArchitecture}; install the "
+                + $"{machine.OsArchitecture} build to reach it.");
+        }
+
         return new OnnxProbe
         {
             CapturedAt = time.GetUtcNow(),
-            Machine = ReadMachine(),
+            Machine = machine,
+            Status = status,
             NeuralProcessors = processors,
             Payload = Describe(payload),
             AvailableProviders = providers,
@@ -86,23 +105,12 @@ public static class OnnxProbeRunner
         };
     }
 
-    private static OnnxProbeMachine ReadMachine()
-    {
-        var info = GC.GetGCMemoryInfo();
-        var total = info.TotalAvailableMemoryBytes > 0 ? (ulong)info.TotalAvailableMemoryBytes : 0;
-        var load = info.MemoryLoadBytes > 0 ? (ulong)info.MemoryLoadBytes : 0;
-
-        return new OnnxProbeMachine(
+    private static OnnxProbeMachine ReadMachine() =>
+        new(
             RuntimeInformation.OSDescription,
-
-            // The process's architecture, not the machine's. An x64 process on an ARM64 Copilot+ PC
-            // runs under emulation and cannot load the arm64 payload its neural processor needs, so
-            // a capture recording only "this is an ARM machine" would not explain the failure.
+            RuntimeInformation.OSArchitecture.ToString(),
             RuntimeInformation.ProcessArchitecture.ToString(),
-            Environment.ProcessorCount,
-            total,
-            total > load ? total - load : 0);
-    }
+            Environment.ProcessorCount);
 
     private static OnnxProbePayload? Describe(OnnxPayload? payload)
     {

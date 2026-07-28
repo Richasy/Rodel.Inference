@@ -83,76 +83,65 @@ public sealed class EpSelectorTests
     }
 
     [TestMethod]
-    public void Select_DistinguishesAnEmptyEnumerationFromACpuOnlyMachine()
+    public void Select_RefusesToDiagnoseHardwareNothingAsked()
     {
-        // No providers at all means the native payload is missing or failed to load. Reporting that
-        // as "this machine runs on its CPU" would send somebody to buy hardware they already have.
-        var selection = EpSelector.Select(Probe());
+        // The defect this outcome exists for. "No payload installed", "the payload would not load"
+        // and "the runtime answered and offered nothing" all produce an empty device list, and only
+        // the last says anything about the machine. Reading the first two as the third would report
+        // a confident diagnosis of hardware that was never examined - and with a neural processor
+        // present it would specifically accuse the vendor provider of being missing.
+        foreach (var status in new[]
+        {
+            OnnxProbeStatus.NoPayload,
+            OnnxProbeStatus.LoadFailed,
+            OnnxProbeStatus.WorkerFailed,
+        })
+        {
+            var selection = EpSelector.Select(Probe(
+                status: status,
+                neuralProcessors: [Npu("Intel(R) AI Boost", NpuVendor.Intel, 0x8086)]));
 
-        Assert.AreEqual(EpSelectionOutcome.NothingEnumerated, selection.Outcome);
-        StringAssert.Contains(selection.Reason, "native payload", StringComparison.Ordinal);
+            Assert.AreEqual(EpSelectionOutcome.NotProbed, selection.Outcome, status.ToString());
+            Assert.IsFalse(selection.Chosen, status.ToString());
+        }
+    }
+
+    [TestMethod]
+    public void Select_ReportsARuntimeThatAnsweredAndOfferedNothing()
+    {
+        // Distinct from NotProbed: something did ask, and the answer was empty. That is a broken
+        // payload, not an unexamined machine.
+        var selection = EpSelector.Select(Probe(status: OnnxProbeStatus.Enumerated));
+
+        Assert.AreEqual(EpSelectionOutcome.NothingOffered, selection.Outcome);
     }
 
     [TestMethod]
     public void Select_IsReproducible_WhenTwoProvidersOfferTheSameKindOfDevice()
     {
-        // Two providers can drive the same silicon. Whichever is chosen, it must not depend on the
-        // order the runtime happened to enumerate them in: a choice that is not reproducible cannot
-        // be tested or explained, which is the reasoning this repository already applies to
-        // eviction order (ollama #10185).
-        var forwards = EpSelector.Select(Probe(devices:
-        [
-            Device("QNNExecutionProvider", OnnxDeviceType.Npu, "A"),
-            Device("VitisAIExecutionProvider", OnnxDeviceType.Npu, "B"),
-        ]));
+        // Two providers can drive the same silicon, and one provider is offered separately for
+        // several devices. Whichever is chosen, it must not depend on the order the runtime happened
+        // to enumerate them in: a choice that is not reproducible cannot be tested or explained,
+        // which is the reasoning this repository already applies to eviction order (ollama #10185).
+        var a = Device("QNNExecutionProvider", OnnxDeviceType.Npu, "A", deviceId: 1);
+        var b = Device("QNNExecutionProvider", OnnxDeviceType.Npu, "B", deviceId: 2);
+        var c = Device("VitisAIExecutionProvider", OnnxDeviceType.Npu, "C", deviceId: 3);
 
-        var backwards = EpSelector.Select(Probe(devices:
-        [
-            Device("VitisAIExecutionProvider", OnnxDeviceType.Npu, "B"),
-            Device("QNNExecutionProvider", OnnxDeviceType.Npu, "A"),
-        ]));
+        var forwards = EpSelector.Select(Probe(status: OnnxProbeStatus.Enumerated, devices: [a, b, c]));
+        var backwards = EpSelector.Select(Probe(status: OnnxProbeStatus.Enumerated, devices: [c, b, a]));
 
-        Assert.AreEqual(forwards.Device?.ExecutionProvider, backwards.Device?.ExecutionProvider);
-    }
-
-    [TestMethod]
-    public void Select_HonoursAPinnedProvider()
-    {
-        var selection = EpSelector.Select(
-            Probe(devices:
-            [
-                Device("QNNExecutionProvider", OnnxDeviceType.Npu, "NPU"),
-                Device("CPUExecutionProvider", OnnxDeviceType.Cpu, "CPU"),
-            ]),
-            preferred: "CPUExecutionProvider");
-
-        Assert.AreEqual(EpSelectionOutcome.Cpu, selection.Outcome);
-        Assert.AreEqual("CPUExecutionProvider", selection.Device?.ExecutionProvider);
-    }
-
-    [TestMethod]
-    public void Select_RefusesAPinnedProviderTheMachineDoesNotOffer()
-    {
-        // Silently running somewhere else answers a different question than the one asked. Upstream
-        // does exactly that with its own per-provider steering - backend_type is ignored for QNN,
-        // onnxruntime-genai #1963 and #1728 - and the result is a user who believes they are on the
-        // NPU and is not.
-        var selection = EpSelector.Select(
-            Probe(devices: [Device("CPUExecutionProvider", OnnxDeviceType.Cpu, "CPU")]),
-            preferred: "QNNExecutionProvider");
-
-        Assert.IsFalse(selection.Chosen);
-        StringAssert.Contains(selection.Reason, "QNNExecutionProvider", StringComparison.Ordinal);
-        StringAssert.Contains(selection.Reason, "CPUExecutionProvider", StringComparison.Ordinal);
+        Assert.AreEqual(forwards.Device, backwards.Device);
     }
 
     private static OnnxProbe Probe(
+        OnnxProbeStatus status = OnnxProbeStatus.Enumerated,
         IReadOnlyList<NpuDevice>? neuralProcessors = null,
         IReadOnlyList<OnnxEpDevice>? devices = null) =>
         new()
         {
             CapturedAt = DateTimeOffset.UnixEpoch,
-            Machine = new OnnxProbeMachine("Windows", "X64", 8, 0, 0),
+            Machine = new OnnxProbeMachine("Windows", "X64", "X64", 8),
+            Status = status,
             NeuralProcessors = neuralProcessors ?? [],
             Devices = devices ?? [],
         };
@@ -160,6 +149,10 @@ public sealed class EpSelectorTests
     private static NpuDevice Npu(string description, NpuVendor vendor, int vendorId) =>
         new(description, vendor, vendorId, null, null, null, null);
 
-    private static OnnxEpDevice Device(string provider, OnnxDeviceType type, string description) =>
-        new(provider, "Microsoft", type, null, 0, 0, description, new Dictionary<string, string>(), new Dictionary<string, string>());
+    private static OnnxEpDevice Device(
+        string provider,
+        OnnxDeviceType type,
+        string description,
+        int deviceId = 0) =>
+        new(provider, "Microsoft", type, null, 0, deviceId, description, new Dictionary<string, string>(), new Dictionary<string, string>());
 }

@@ -46,7 +46,10 @@ public enum NpuVendor
 /// </remarks>
 /// <param name="Description">The driver's own name for the device, such as <c>Intel(R) AI Boost</c>.</param>
 /// <param name="Vendor">Which vendor's provider can drive it.</param>
-/// <param name="VendorId">The PCI vendor id from the hardware id, or zero when it carried none.</param>
+/// <param name="VendorId">
+/// The PCI vendor id from the hardware id, or zero when the bus does not express one. An ACPI
+/// enumeration names its vendor symbolically, so zero here is normal rather than a failure.
+/// </param>
 /// <param name="Provider">The driver publisher, as the driver package declares it.</param>
 /// <param name="DriverVersion">The installed driver version.</param>
 /// <param name="DriverDate">The installed driver's date, as the driver package declares it.</param>
@@ -141,12 +144,12 @@ public static class NpuDetection
             }
 
             var hardwareId = Read(registration, HardwareIdValue);
-            var vendorId = ReadVendorId(hardwareId);
+            var token = ReadVendorToken(hardwareId);
 
             devices.Add(new NpuDevice(
                 description,
-                MapVendor(vendorId),
-                vendorId,
+                MapVendor(token),
+                ReadVendorId(hardwareId),
                 Read(registration, ProviderValue),
                 Read(registration, DriverVersionValue),
                 Read(registration, DriverDateValue),
@@ -157,45 +160,84 @@ public static class NpuDetection
     }
 
     /// <summary>
-    /// Reads the PCI vendor id out of a hardware id.
+    /// Reads the vendor token out of a hardware id.
     /// </summary>
     /// <param name="hardwareId">The hardware id, such as <c>pci\ven_8086&amp;dev_7d1d</c>.</param>
-    /// <returns>The vendor id, or zero when the id carries none.</returns>
+    /// <returns>The token as written, or null when the id carries none.</returns>
     /// <remarks>
-    /// Also accepts the <c>ACPI\VEN_</c> form, which is how a device on a system-on-chip is
-    /// registered rather than on a PCI bus — the Qualcomm case, and therefore the one that matters
-    /// most here.
+    /// <b>The token is not always a number.</b> A device on a PCI bus names its vendor with a
+    /// hexadecimal identifier — Intel's neural processor is <c>PCI\VEN_8086&amp;DEV_7D1D</c> — but a
+    /// block on a system-on-chip is enumerated by ACPI and names its vendor symbolically. The
+    /// Qualcomm Hexagon NPU on a Snapdragon X Elite is <c>ACPI\VEN_QCOM&amp;DEV_0D0A</c>, installed
+    /// by <c>qcnspmcdm8380.inf</c>. Reading only hexadecimal digits stops at the <c>Q</c> and
+    /// reports no vendor at all — for the one device this backend exists to reach.
     /// </remarks>
-    public static int ReadVendorId(string? hardwareId)
+    public static string? ReadVendorToken(string? hardwareId)
     {
         if (string.IsNullOrEmpty(hardwareId))
         {
-            return 0;
+            return null;
         }
 
         const string Marker = "ven_";
         var start = hardwareId.IndexOf(Marker, StringComparison.OrdinalIgnoreCase);
         if (start < 0)
         {
-            return 0;
+            return null;
         }
 
         start += Marker.Length;
 
         var end = start;
-        while (end < hardwareId.Length && Uri.IsHexDigit(hardwareId[end]))
+        while (end < hardwareId.Length && char.IsAsciiLetterOrDigit(hardwareId[end]))
         {
             end++;
         }
 
-        return end > start
-            && int.TryParse(
-                hardwareId.AsSpan(start, end - start),
-                NumberStyles.HexNumber,
-                CultureInfo.InvariantCulture,
-                out var value)
+        return end > start ? hardwareId[start..end] : null;
+    }
+
+    /// <summary>
+    /// Reads the PCI vendor id out of a hardware id.
+    /// </summary>
+    /// <param name="hardwareId">The hardware id, such as <c>pci\ven_8086&amp;dev_7d1d</c>.</param>
+    /// <returns>The vendor id, or zero when the bus does not express one numerically.</returns>
+    public static int ReadVendorId(string? hardwareId) =>
+        ReadVendorToken(hardwareId) is { } token
+            && int.TryParse(token, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var value)
             ? value
             : 0;
+
+    /// <summary>
+    /// Maps a vendor token onto the vendor whose execution provider drives it.
+    /// </summary>
+    /// <param name="token">The token as written in the hardware id.</param>
+    /// <returns>The vendor, or <see cref="NpuVendor.Unknown"/>.</returns>
+    /// <remarks>
+    /// Both spellings, because both are real. A hexadecimal token is a PCI vendor id; a symbolic one
+    /// is the four-character ACPI vendor abbreviation. They cannot collide: none of the symbolic
+    /// abbreviations here is made only of hexadecimal digits.
+    /// </remarks>
+    public static NpuVendor MapVendor(string? token)
+    {
+        if (string.IsNullOrEmpty(token))
+        {
+            return NpuVendor.Unknown;
+        }
+
+        if (int.TryParse(token, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var id))
+        {
+            return MapVendor(id);
+        }
+
+        return token.ToUpperInvariant() switch
+        {
+            "QCOM" => NpuVendor.Qualcomm,
+            "INTC" or "INTL" => NpuVendor.Intel,
+            "AMDI" or "AMD" => NpuVendor.Amd,
+            "NVDA" => NpuVendor.Nvidia,
+            _ => NpuVendor.Unknown,
+        };
     }
 
     /// <summary>

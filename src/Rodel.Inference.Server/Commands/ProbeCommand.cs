@@ -34,6 +34,15 @@ internal static class ProbeCommand
     /// <summary>The switch that turns this executable into the probing child.</summary>
     internal const string WorkerArgument = "--onnx-probe-worker";
 
+    /// <summary>How long the probing child may take before it is stopped.</summary>
+    /// <remarks>
+    /// Generous, because provider initialisation is genuinely slow on some hardware — onnxruntime
+    /// <a href="https://github.com/microsoft/onnxruntime/issues/18353">#18353</a> is QNN graph
+    /// finalisation taking minutes — but bounded, because a provider that never returns would
+    /// otherwise hang the command with nothing on screen.
+    /// </remarks>
+    private static readonly TimeSpan WorkerTimeout = TimeSpan.FromMinutes(2);
+
     /// <summary>
     /// Runs the probe as a child process and reports what it found.
     /// </summary>
@@ -49,17 +58,32 @@ internal static class ProbeCommand
         using var context = await CommandContext.CreateAsync(cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
-        var reporter = new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
+        // In JSON mode nothing but the capture may reach standard output. The first capture is
+        // taken on a machine with no payload installed, which is exactly the run that prints
+        // progress - so a reporter writing to stdout would corrupt the one artifact this command
+        // exists to produce, on the one occasion it matters most.
+        var reporter = asJson
+            ? new ConsoleReporter(Console.Error, interactive: false)
+            : new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
+
         var candidates = OnnxPayloadResolver.Resolve(OnnxPayloadResolver.ProcessArchitecture);
         var payload = context.OnnxPayloads.FindBestInstalled(candidates, version: null);
+        string? installFailure = null;
 
         if (payload is null && install)
         {
-            payload = await InstallAsync(context, reporter, candidates, cancellationToken)
+            (payload, installFailure) = await InstallAsync(context, reporter, candidates, cancellationToken)
                 .ConfigureAwait(false);
         }
 
         var capture = await CaptureAsync(payload, cancellationToken).ConfigureAwait(false);
+
+        if (installFailure is not null)
+        {
+            // Folded into the capture rather than only printed. A capture that omits the reason a
+            // payload is missing makes that failure untestable and unpasteable.
+            capture = capture with { Problems = [.. capture.Problems, installFailure] };
+        }
 
         if (asJson)
         {
@@ -101,7 +125,7 @@ internal static class ProbeCommand
         return 0;
     }
 
-    private static async ValueTask<OnnxPayload?> InstallAsync(
+    private static async ValueTask<(OnnxPayload? Payload, string? Failure)> InstallAsync(
         CommandContext context,
         ConsoleReporter reporter,
         IReadOnlyList<OnnxPayloadId> candidates,
@@ -115,17 +139,20 @@ internal static class ProbeCommand
 
             reporter.Detail($"fetching ONNX Runtime {version} ({candidates[0]})");
 
-            return await context.OnnxPayloads
+            var payload = await context.OnnxPayloads
                 .InstallAsync(candidates[0], version, progress: null, cancellationToken)
                 .ConfigureAwait(false);
+
+            return (payload, null);
         }
         catch (Exception failure) when (failure is HttpRequestException
             or InvalidOperationException
             or InvalidDataException
             or IOException)
         {
-            reporter.Detail($"could not install a payload: {failure.Message}");
-            return null;
+            var problem = $"An ONNX Runtime payload could not be installed: {failure.Message}";
+            reporter.Detail(problem);
+            return (null, problem);
         }
     }
 
@@ -148,6 +175,7 @@ internal static class ProbeCommand
         {
             return OnnxProbeRunner.Run(payload: null) with
             {
+                Status = OnnxProbeStatus.WorkerFailed,
                 Problems = ["This process could not locate its own executable, so no child could be launched."],
             };
         }
@@ -187,21 +215,89 @@ internal static class ProbeCommand
             return Failed(payload, "The probing child process could not be started.");
         }
 
-        var output = await process.StandardOutput.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
-        var error = await process.StandardError.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
-        await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+        // Bounded, and both streams drained at once. A wedged execution provider is a documented
+        // failure - onnxruntime #18353 is QNN graph finalisation taking minutes and exhausting
+        // memory - and reading one stream to the end before starting the other deadlocks the moment
+        // the child fills the pipe it is not being read from.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(WorkerTimeout);
+
+        string output;
+        string error;
 
         try
         {
-            return OnnxProbeDocument.Read(output);
+            var readOutput = process.StandardOutput.ReadToEndAsync(deadline.Token);
+            var readError = process.StandardError.ReadToEndAsync(deadline.Token);
+
+            await Task.WhenAll(readOutput, readError).ConfigureAwait(false);
+            await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
+
+            output = readOutput.Result;
+            error = readError.Result;
+        }
+        catch (OperationCanceledException)
+        {
+            // The child holds a native runtime that may be mid-fault. Leaving it running is the
+            // orphan this project already refuses elsewhere, so it is killed as a tree.
+            Kill(process);
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+
+            return Failed(
+                payload,
+                $"The probing child did not answer within {WorkerTimeout.TotalSeconds:F0} seconds "
+                + "and was stopped. A provider that hangs while it initialises is the usual cause.");
+        }
+
+        try
+        {
+            var capture = OnnxProbeDocument.Read(output);
+
+            // A child that printed a capture and then died on the way out has still told the truth
+            // about the machine, but not saying so would hide a native fault - which is the one
+            // thing this arrangement exists to catch.
+            return process.ExitCode == 0
+                ? capture
+                : capture with
+                {
+                    Problems =
+                    [
+                        .. capture.Problems,
+                        $"The probing child exited with code {process.ExitCode} after answering"
+                            + (error.Length > 0 ? $": {Bound(error)}" : "."),
+                    ],
+                };
         }
         catch (Exception failure) when (failure is JsonException or ArgumentException)
         {
             // A child that died taking the runtime with it is exactly the outcome process isolation
             // exists for, and it has to be reported as itself rather than as "no providers".
-            var detail = error.Length > 0 ? error.Trim() : $"exit code {process.ExitCode}";
+            var detail = error.Length > 0 ? Bound(error) : $"exit code {process.ExitCode}";
             return Failed(payload, $"The probing child produced no usable capture: {detail}");
         }
+    }
+
+    private static void Kill(Process process)
+    {
+        try
+        {
+            process.Kill(entireProcessTree: true);
+        }
+        catch (Exception failure) when (failure is InvalidOperationException
+            or NotSupportedException
+            or System.ComponentModel.Win32Exception)
+        {
+        }
+    }
+
+    private static string Bound(string text)
+    {
+        var single = text.ReplaceLineEndings(" ").Trim();
+        return single.Length <= 400 ? single : single[..400] + "…";
     }
 
     /// <summary>
@@ -218,6 +314,7 @@ internal static class ProbeCommand
         var local = OnnxProbeRunner.Run(payload: null);
         return local with
         {
+            Status = OnnxProbeStatus.WorkerFailed,
             Payload = payload is null
                 ? null
                 : new OnnxProbePayload(payload.Id.ToString(), payload.Version, payload.Directory, []),
@@ -229,7 +326,8 @@ internal static class ProbeCommand
     {
         Console.WriteLine("ONNX Runtime");
         Console.WriteLine($"  Machine   {probe.Machine.OperatingSystem}");
-        Console.WriteLine($"  Process   {probe.Machine.ProcessArchitecture}, {probe.Machine.ProcessorCount} logical processors");
+        Console.WriteLine($"  Process   {probe.Machine.ProcessArchitecture} on {probe.Machine.OsArchitecture}, "
+            + $"{probe.Machine.ProcessorCount} logical processors");
 
         Console.WriteLine("  Neural processors");
         if (probe.NeuralProcessors.Count == 0)

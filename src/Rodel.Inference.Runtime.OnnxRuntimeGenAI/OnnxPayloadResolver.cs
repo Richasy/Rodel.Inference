@@ -116,7 +116,7 @@ public static class OnnxPayloadResolver
     /// llama.cpp backend this project already has.
     /// </para>
     /// </remarks>
-    public static IReadOnlyList<OnnxPayloadId> Resolve(Architecture architecture = Architecture.X64) =>
+    public static IReadOnlyList<OnnxPayloadId> Resolve(Architecture architecture) =>
         [OnnxPayloadId.Plain(ResolveArchitecture(architecture))];
 
     /// <summary>The process architecture payloads are selected for.</summary>

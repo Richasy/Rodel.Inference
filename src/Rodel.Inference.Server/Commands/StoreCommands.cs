@@ -202,6 +202,8 @@ internal static class DoctorCommand
             ReportWhatRuns(runtime, index.Index, hardware);
         }
 
+        ReportNeuralProcessors();
+
         Console.WriteLine();
 
         if (OperatingSystem.IsWindows())
@@ -212,8 +214,40 @@ internal static class DoctorCommand
         return 0;
     }
 
-    /// <summary>Describes a log file: where it is, and whether there is anything in it yet.</summary>
-    /// <param name="path">The file to describe.</param>
+    /// <summary>
+    /// Names any neural processor this machine has, and points at the command that explains it.
+    /// </summary>
+    /// <remarks>
+    /// One line, not a second report. <c>rin probe</c> already answers this properly and loads a
+    /// runtime in a child process to do it; repeating that here would duplicate the answer and make
+    /// <c>doctor</c> slow. What <c>doctor</c> owes the user is knowing the question exists — a
+    /// Copilot+ PC whose neural processor is never mentioned anywhere is a machine whose owner has
+    /// no reason to look.
+    /// </remarks>
+    private static void ReportNeuralProcessors()
+    {
+        var processors = Runtime.Onnx.NpuDetection.FromRegistrations(
+            Runtime.Onnx.NpuRegistry.ReadRegistrations());
+
+        Console.WriteLine("  Neural processors");
+
+        if (processors.Count == 0)
+        {
+            Console.WriteLine("    none installed");
+            return;
+        }
+
+        foreach (var processor in processors)
+        {
+            Console.WriteLine($"    {processor.Description} · driver {processor.DriverVersion ?? "unknown"}");
+        }
+
+        // Present is not usable. Whether anything can drive it needs the runtime loaded, which
+        // doctor does not do.
+        Console.WriteLine("    whether one can be used: rin probe");
+    }
+
+    /// <summary>Describes a log file: where it is, and whether there is anything in it yet.</summary>    /// <param name="path">The file to describe.</param>
     /// <returns>The path, with its size when it exists.</returns>
     private static string Describe(string path)
     {

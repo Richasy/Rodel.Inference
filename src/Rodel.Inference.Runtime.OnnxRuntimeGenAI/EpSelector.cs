@@ -18,12 +18,23 @@ public enum EpSelectionOutcome
     /// <remarks>
     /// A distinct outcome rather than a fall back to CPU, because the remedy is completely
     /// different and because presenting it as CPU is the failure itself. See
-    /// <see cref="EpSelection"/>.
+    /// <see cref="EpSelector"/>.
     /// </remarks>
     NpuPresentButUnusable,
 
-    /// <summary>The runtime enumerated no devices at all, so nothing could be chosen.</summary>
-    NothingEnumerated,
+    /// <summary>The runtime answered and offered nothing at all.</summary>
+    NothingOffered,
+
+    /// <summary>
+    /// Nothing asked the runtime, so what this machine offers is unknown rather than absent.
+    /// </summary>
+    /// <remarks>
+    /// Separate from <see cref="NothingOffered"/> on purpose. An uninstalled or unloadable payload
+    /// produces the same empty device list as a runtime that genuinely offers nothing, and calling
+    /// either of the first two the third is a confident statement about hardware that was never
+    /// examined.
+    /// </remarks>
+    NotProbed,
 }
 
 /// <summary>
@@ -80,18 +91,32 @@ public static class EpSelector
     /// Chooses a provider for a probed machine.
     /// </summary>
     /// <param name="probe">What the machine reported.</param>
-    /// <param name="preferred">
-    /// A provider name the caller pinned, or null to let the evidence decide. Pinning something the
-    /// machine does not offer is refused rather than approximated.
-    /// </param>
     /// <returns>The choice and the reason for it.</returns>
-    public static EpSelection Select(OnnxProbe probe, string? preferred = null)
+    public static EpSelection Select(OnnxProbe probe)
     {
         ArgumentNullException.ThrowIfNull(probe);
 
-        if (preferred is { Length: > 0 })
+        // Asked first, because an empty device list says nothing about the hardware until it is
+        // known that something asked. "No payload", "the payload would not load" and "the runtime
+        // answered and offered nothing" all look identical from the list alone, and only the last
+        // of them is a statement about this machine's neural processor.
+        if (probe.Status is not OnnxProbeStatus.Enumerated)
         {
-            return SelectPinned(probe, preferred);
+            return new EpSelection(
+                EpSelectionOutcome.NotProbed,
+                Device: null,
+                probe.Status switch
+                {
+                    OnnxProbeStatus.NoPayload =>
+                        "No ONNX Runtime payload is installed, so nothing has been asked what this "
+                        + "machine offers. Install one with: rin probe --install",
+                    OnnxProbeStatus.LoadFailed =>
+                        "An ONNX Runtime payload is installed and could not be loaded, so what this "
+                        + "machine offers is unknown rather than absent.",
+                    _ =>
+                        "The child process that asks the runtime produced no answer, so what this "
+                        + "machine offers is unknown rather than absent.",
+                });
         }
 
         // Ordered by what the device is, not by what the provider is called. Two providers can
@@ -133,56 +158,30 @@ public static class EpSelector
         }
 
         return new EpSelection(
-            EpSelectionOutcome.NothingEnumerated,
+            EpSelectionOutcome.NothingOffered,
             Device: null,
-            "The runtime enumerated no execution providers at all, which means the native payload "
-            + "is missing or could not be loaded rather than that the machine has no processor.");
-    }
-
-    private static EpSelection SelectPinned(OnnxProbe probe, string preferred)
-    {
-        var match = probe.Devices.FirstOrDefault(device =>
-            string.Equals(device.ExecutionProvider, preferred, StringComparison.OrdinalIgnoreCase));
-
-        if (match is null)
-        {
-            var offered = probe.Devices.Count == 0
-                ? "the runtime offered none"
-                : "offered: " + string.Join(", ", probe.Devices.Select(d => d.ExecutionProvider).Distinct(StringComparer.OrdinalIgnoreCase));
-
-            return new EpSelection(
-                EpSelectionOutcome.NpuPresentButUnusable,
-                Device: null,
-                $"'{preferred}' was asked for and this machine does not offer it — {offered}. "
-                + "Running on something else would answer a different question than the one asked.");
-        }
-
-        return new EpSelection(
-            Classify(match.DeviceType),
-            match,
-            $"'{preferred}' was asked for and drives {Describe(match)}.");
+            "The runtime answered and offered no execution provider at all, which is a broken "
+            + "payload rather than a machine with no processor.");
     }
 
     /// <summary>
     /// Picks the best pairing of a given kind.
     /// </summary>
     /// <remarks>
-    /// Ties are broken by provider name so the answer does not depend on enumeration order. A
-    /// scheduler whose choice is not reproducible cannot be tested or explained — the reasoning
-    /// this repository already applies to eviction order.
+    /// Ties are broken by provider name and then by the device's own identifiers, so the answer
+    /// does not depend on enumeration order. One provider is offered separately for several
+    /// devices, so the provider name alone is not a total order. A choice that is not reproducible
+    /// cannot be tested or explained — the reasoning this repository already applies to eviction
+    /// order.
     /// </remarks>
     private static OnnxEpDevice? Best(OnnxProbe probe, OnnxDeviceType type) =>
         probe.Devices
             .Where(device => device.DeviceType == type)
             .OrderBy(device => device.ExecutionProvider, StringComparer.Ordinal)
+            .ThenBy(device => device.DeviceVendorId)
+            .ThenBy(device => device.DeviceId)
+            .ThenBy(device => device.Description ?? string.Empty, StringComparer.Ordinal)
             .FirstOrDefault();
-
-    private static EpSelectionOutcome Classify(OnnxDeviceType type) => type switch
-    {
-        OnnxDeviceType.Npu => EpSelectionOutcome.Npu,
-        OnnxDeviceType.Gpu => EpSelectionOutcome.Gpu,
-        _ => EpSelectionOutcome.Cpu,
-    };
 
     private static string Describe(OnnxEpDevice device)
     {

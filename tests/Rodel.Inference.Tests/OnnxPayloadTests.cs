@@ -87,7 +87,7 @@ public sealed class OnnxPayloadTests
         var json = OnnxProbeDocument.Write(new OnnxProbe
         {
             CapturedAt = DateTimeOffset.UnixEpoch,
-            Machine = new OnnxProbeMachine("Windows", "Arm64", 1, 0, 0),
+            Machine = new OnnxProbeMachine("Windows", "Arm64", "Arm64", 1),
             Devices =
             [
                 new OnnxEpDevice(
@@ -117,7 +117,7 @@ public sealed class OnnxPayloadTests
         var probe = new OnnxProbe
         {
             CapturedAt = DateTimeOffset.UnixEpoch,
-            Machine = new OnnxProbeMachine("Windows 11", "Arm64", 12, 34_359_738_368, 20_000_000_000),
+            Machine = new OnnxProbeMachine("Windows 11", "Arm64", "Arm64", 12),
             NeuralProcessors =
             [
                 new NpuDevice(
@@ -166,7 +166,7 @@ public sealed class OnnxPayloadTests
         var json = OnnxProbeDocument.Write(new OnnxProbe
         {
             CapturedAt = DateTimeOffset.UnixEpoch,
-            Machine = new OnnxProbeMachine("Windows", "Arm64", 1, 0, 0),
+            Machine = new OnnxProbeMachine("Windows", "Arm64", "Arm64", 1),
             NeuralProcessors = [new NpuDevice("x", NpuVendor.Qualcomm, 0x5143, null, null, null, null)],
         });
 
@@ -181,7 +181,7 @@ public sealed class OnnxPayloadTests
         var json = OnnxProbeDocument.Write(new OnnxProbe
         {
             CapturedAt = DateTimeOffset.UnixEpoch,
-            Machine = new OnnxProbeMachine("Windows", "Arm64", 1, 0, 0),
+            Machine = new OnnxProbeMachine("Windows", "Arm64", "Arm64", 1),
             NeuralProcessors = [new NpuDevice("神经处理器", NpuVendor.Unknown, 0, null, null, null, null)],
         });
 

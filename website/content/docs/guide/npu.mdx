@@ -14,7 +14,7 @@ rin probe
 ```
 ONNX Runtime
   Machine   Microsoft Windows 10.0.26200
-  Process   X64, 24 logical processors
+  Process   X64 on X64, 24 logical processors
   Neural processors
     none installed
   Payload
@@ -27,7 +27,7 @@ ONNX Runtime
     Cpu
     CPUExecutionProvider is the only provider offered; this machine runs models on 13th Gen Intel(R) Core(TM) i7-13700K (CPU).
 
-Captured 2026-07-28 08:35:46Z. Run with --json to capture this machine as a test fixture.
+Captured 2026-07-28 09:23:17Z. Run with --json to capture this machine as a test fixture.
 ```
 
 The first run needs a runtime to ask, and fetches one with `--install`:
@@ -73,6 +73,22 @@ A machine with no neural processor at all is a different report, and gets a diff
     none installed
 ```
 
+And a machine nothing has asked yet is a third:
+
+```
+  Selection
+    NotProbed
+    No ONNX Runtime payload is installed, so nothing has been asked what this machine offers.
+    Install one with: rin probe --install
+```
+
+<Callout type="info" title="Three empty lists, three different meanings">
+"No payload installed", "the payload would not load" and "the runtime answered and offered nothing"
+all produce an empty provider list, and only the last of them says anything about the hardware. The
+capture carries a `status` field so they cannot be confused — reporting the first two as the third
+would be a confident diagnosis of hardware that was never examined.
+</Callout>
+
 ## Capturing a machine
 
 `--json` writes the whole capture, which is the same document every decision is made from:
@@ -84,14 +100,14 @@ rin probe --json
 ```json
 {
   "schema_version": 1,
-  "captured_at": "2026-07-28T08:34:32.5842967+00:00",
+  "captured_at": "2026-07-28T09:23:17.3033753+00:00",
   "machine": {
     "operating_system": "Microsoft Windows 10.0.26200",
+    "os_architecture": "X64",
     "process_architecture": "X64",
-    "processor_count": 24,
-    "total_memory_bytes": 68446437376,
-    "free_memory_bytes": 68446437376
+    "processor_count": 24
   },
+  "status": "Enumerated",
   "neural_processors": [],
   "payload": {
     "id": "win-x64",
