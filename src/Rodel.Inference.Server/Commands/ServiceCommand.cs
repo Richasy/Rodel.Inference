@@ -149,6 +149,32 @@ internal static class ServiceCommand
             return 1;
         }
 
+        // The log directory is machine-wide for the same reason as the discovery note: a service's
+        // own %LOCALAPPDATA% is under C:\Windows\ServiceProfiles, where nobody would find it.
+        var logs = LogPaths.ServiceDirectory;
+        Directory.CreateDirectory(logs);
+
+        var loggable = ServiceControl.GrantWrite(logs, WindowsServiceHost.Account);
+        reporter.Detail(loggable is null
+            ? $"granted write on {logs}"
+            : $"could not grant write on {logs}: {loggable}");
+
+        if (loggable is not null)
+        {
+            // Not fatal. A daemon that refuses to run because it cannot keep a diary is worse than
+            // one that runs and says so; the console and the event log still carry the same events.
+            reporter.Detail("the service will run without a log file");
+        }
+
+        // Registering the event source is what makes entries read "Rodel.Inference" in Event Viewer
+        // instead of ".NET Runtime" — measured: without it the framework falls back to a generic
+        // source, so the entries are there but cannot be filtered for. The registry key is under
+        // HKLM and this is the only elevated moment in the product's life.
+        var source = ServiceControl.RegisterEventSource(WindowsServiceHost.ServiceName);
+        reporter.Detail(source is null
+            ? $"registered the event source {WindowsServiceHost.ServiceName}"
+            : $"could not register the event source: {source}");
+
         var commandLine = WindowsServiceHost.BuildCommandLine(executable, settings);
         var failure = ServiceControl.Create(
             WindowsServiceHost.ServiceName,
@@ -234,10 +260,18 @@ internal static class ServiceCommand
 
         reporter.Detail($"{WindowsServiceHost.ServiceName} removed");
 
+        // The event source outlives the service otherwise, and a stale source makes Event Viewer
+        // offer a filter for something that can no longer write.
+        var source = ServiceControl.UnregisterEventSource(WindowsServiceHost.ServiceName);
+        reporter.Detail(source is null
+            ? "event source removed"
+            : $"could not remove the event source: {source}");
+
         // Left in place deliberately. Models are the expensive thing on this machine and removing a
         // service is not a statement about them; ollama's uninstaller asks separately for the same
-        // reason.
-        reporter.Detail("models and backends were left where they are");
+        // reason. The log is kept for the same reason a crash report is: it describes what happened
+        // before the uninstall, which is often why the uninstall is happening.
+        reporter.Detail("models, backends and logs were left where they are");
         return 0;
     }
 
@@ -382,6 +416,50 @@ internal static class ServiceControl
         }
 
         return Execute("icacls.exe", [path, "/grant", $"{account}:(OI)(CI)(M)", "/T", "/Q"]);
+    }
+
+    /// <summary>
+    /// Registers the Windows event source the daemon logs under.
+    /// </summary>
+    /// <param name="name">The source name, which is also the service name.</param>
+    /// <returns>Null on success, otherwise a description of the failure.</returns>
+    /// <remarks>
+    /// <para>
+    /// Without this, the framework's event log provider falls back to a generic source and every
+    /// entry is attributed to <c>.NET Runtime</c> — measured on this machine. The entries are still
+    /// written and still readable, so failing here is reported and not fatal.
+    /// </para>
+    /// <para>
+    /// The key lives under <c>HKLM</c>, which the service account cannot write and an unprivileged
+    /// user cannot either. Installation is the one moment this product is elevated.
+    /// </para>
+    /// </remarks>
+    public static string? RegisterEventSource(string name)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return "the Windows event log is a Windows feature";
+        }
+
+        // reg.exe rather than the registry API: this executable publishes with NativeAOT and the
+        // registry surface drags in a dependency for one key written once in a process's lifetime.
+        var key = $@"HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\{name}";
+        return Execute("reg.exe", ["add", key, "/v", "EventMessageFile", "/t", "REG_EXPAND_SZ", "/d",
+            @"%SystemRoot%\System32\mscoree.dll", "/f"]);
+    }
+
+    /// <summary>Removes the event source registration.</summary>
+    /// <param name="name">The source name.</param>
+    /// <returns>Null on success, otherwise a description of the failure.</returns>
+    public static string? UnregisterEventSource(string name)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        var key = $@"HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\{name}";
+        return Execute("reg.exe", ["delete", key, "/f"]);
     }
 
     private static System.ServiceProcess.ServiceController? Find(string name)

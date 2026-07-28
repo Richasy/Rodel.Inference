@@ -21,6 +21,20 @@ namespace Rodel.Inference.Runtime.LlamaCpp;
 /// Non-Windows platforms get a no-op; process-group handling there is a separate mechanism and is
 /// not needed for the Windows-first milestones.
 /// </para>
+/// <para>
+/// Two known limits, recorded rather than hidden. The child is enrolled after
+/// <see cref="System.Diagnostics.Process.Start(System.Diagnostics.ProcessStartInfo)"/> has returned,
+/// so a grandchild spawned in that window is outside the job;
+/// <c>PROC_THREAD_ATTRIBUTE_JOB_LIST</c> closes it but needs a raw <c>CreateProcess</c>. .NET 11
+/// exposes both as <c>ProcessStartInfo.KillOnParentExit</c>, which would replace this whole file —
+/// this project targets <c>net10.0</c>, so it cannot yet.
+/// </para>
+/// <para>
+/// Deliberately without <c>JOB_OBJECT_LIMIT_BREAKAWAY_OK</c>, which .NET's own equivalent job sets.
+/// That job supervises whatever a caller chose to start; this one supervises one known executable
+/// that never asks to break away, and allowing an escape would weaken the only guarantee the job
+/// exists to give for no measured benefit.
+/// </para>
 /// </remarks>
 public sealed partial class ProcessJob : IDisposable
 {
@@ -32,24 +46,26 @@ public sealed partial class ProcessJob : IDisposable
 
     private ProcessJob(nint handle) => _handle = handle;
 
-    /// <summary>Whether this platform supports tying child lifetime to the parent.</summary>
-    public static bool IsSupported => OperatingSystem.IsWindows();
-
     /// <summary>
-    /// Creates a job that kills its members when disposed, or null where unsupported.
+    /// Creates a job that kills its members when disposed.
     /// </summary>
-    /// <returns>The job, or null on platforms without one.</returns>
-    public static ProcessJob? Create()
+    /// <returns>The job, or the reason there is not one.</returns>
+    /// <remarks>
+    /// The failure is returned rather than swallowed. A worker with no job holding it looks exactly
+    /// like a protected one from the outside, so a supervision guarantee that quietly stopped
+    /// applying would never be noticed — the failure mode ADR 0012 records for the payload digest.
+    /// </remarks>
+    public static (ProcessJob? Job, string? Failure) Create()
     {
         if (!OperatingSystem.IsWindows())
         {
-            return null;
+            return (null, null);
         }
 
         var handle = CreateJobObjectW(nint.Zero, null);
         if (handle == nint.Zero)
         {
-            return null;
+            return (null, LastError("CreateJobObject"));
         }
 
         var information = default(ExtendedLimitInformation);
@@ -62,8 +78,9 @@ public sealed partial class ProcessJob : IDisposable
             Marshal.StructureToPtr(information, buffer, fDeleteOld: false);
             if (!SetInformationJobObject(handle, JobObjectExtendedLimitInformation, buffer, (uint)size))
             {
+                var failure = LastError("SetInformationJobObject");
                 CloseHandle(handle);
-                return null;
+                return (null, failure);
             }
         }
         finally
@@ -71,17 +88,29 @@ public sealed partial class ProcessJob : IDisposable
             Marshal.FreeHGlobal(buffer);
         }
 
-        return new ProcessJob(handle);
+        return (new ProcessJob(handle), null);
     }
 
     /// <summary>Enrols a process in the job.</summary>
     /// <param name="processHandle">The process to enrol.</param>
-    /// <returns><see langword="true"/> when the process was enrolled.</returns>
-    public bool Assign(nint processHandle)
+    /// <returns>Null when the process was enrolled, or the reason it was not.</returns>
+    public string? Assign(nint processHandle)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return OperatingSystem.IsWindows() && AssignProcessToJobObject(_handle, processHandle);
+
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        return AssignProcessToJobObject(_handle, processHandle)
+            ? null
+            : LastError("AssignProcessToJobObject");
     }
+
+    private static string LastError(string call) => string.Create(
+        System.Globalization.CultureInfo.InvariantCulture,
+        $"{call} failed: {Marshal.GetLastPInvokeErrorMessage()} (0x{Marshal.GetLastPInvokeError():X8})");
 
     /// <inheritdoc />
     public void Dispose()

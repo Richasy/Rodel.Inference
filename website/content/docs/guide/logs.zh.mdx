@@ -1,0 +1,98 @@
+---
+title: 日志与诊断
+description: 守护进程把自己在做什么写在哪里，以及出问题时怎么读它。
+---
+
+`rin serve` 的每一次运行都会写日志。模型加载不了、客户端连不上、服务在跑却不应答时，第一个该看的就是它。
+
+## 它在哪
+
+不要猜——`rin doctor` 会把两个位置和各自的大小都打出来：
+
+```
+> rin doctor
+
+  Store
+    models    C:\Users\zrich\AppData\Local\Rodel.Inference\models
+    runtimes  C:\Users\zrich\AppData\Local\Rodel.Inference\runtimes\llama
+    2 model(s), 2 blob(s)
+  Logs
+    service   C:\ProgramData\Rodel.Inference\logs\rin.log (not written yet)
+    this user C:\Users\zrich\AppData\Local\Rodel.Inference\logs\rin.log (3 KB)
+```
+
+有两个是因为写它们的是两个账户。[Windows 服务](/zh/docs/guide/service)以
+`NT AUTHORITY\LocalService` 运行，它自己的应用数据目录在 `C:\Windows\ServiceProfiles` 下面，谁也找不到，
+所以服务写 `%ProgramData%`；前台的 `rin serve` 写进你自己的 profile，不需要任何权限。
+
+<Callout type="info">
+  `rin doctor` 是以你的身份运行的，所以只打印它自己那条路径会误导人——你想要的那份日志通常是服务的。
+  它两个都打印，并标明哪个是哪个。
+</Callout>
+
+## 它长什么样
+
+```
+2026-07-28 01:34:17.733Z  info  Rodel.Inference[1000]  Rodel.Inference 0.1.0-preview.1+5adc9b5 starting as a foreground process on http://127.0.0.1:11936.
+2026-07-28 01:34:17.733Z  info  Rodel.Inference[1001]  Models C:\Users\zrich\AppData\Local\Rodel.Inference\models; runtimes C:\Users\zrich\AppData\Local\Rodel.Inference\runtimes\llama; log C:\Users\zrich\AppData\Local\Rodel.Inference\logs\rin.log.
+2026-07-28 01:34:17.740Z  info  Microsoft.Hosting.Lifetime[14]  Now listening on: http://127.0.0.1:11936
+2026-07-28 01:34:17.954Z  info  Rodel.Inference[1002]  Backend reports accelerators: CUDA0: NVIDIA GeForce RTX 4090.
+2026-07-28 01:34:38.587Z  warn  Rodel.Inference[1010]  /v1/chat/completions for nope failed: ModelNotFound — 'nope' is not in the store. Pull it first with: rin run nope
+```
+
+时间戳是 UTC —— 守护进程的日志被拿到另一台机器上读的情况足够常见，本地时间在那里是个问题而不是事实。
+
+前两行是技术支持对话最常需要的：哪个构建、哪种宿主、哪个端点、哪个仓库。框架自己的消息 ——
+Kestrel 绑定失败、未处理的请求异常 —— 也落在同一个文件里。
+
+## 它里面绝不会有什么
+
+**没有 prompt、没有补全内容、没有请求体。** 也没有开关可以把它们打开。一个把对话内容写到磁盘上的调试选项，
+是一份比调试会话本身活得更久的负债。
+
+## 大小
+
+文件上限 8 MB，滚动成 `rin.log.1` … `rin.log.5`，所以日志最多占 48 MB，永远不会无限增长。
+
+<Callout type="warn">
+  这是与本项目参考的那些工具**有意**做出的区别。ollama 只在服务重启时滚动 —— 它自己的源码里留着
+  *"TODO consider rotation based on size or time, not just every server invocation"* ——
+  所以一个开了一个月的守护进程只有一个大小任意的文件。llama.cpp 走了另一个极端：每次启动都截断，
+  于是刚刚崩溃的那次运行的证据被扔掉了。
+</Callout>
+
+## Windows 事件日志
+
+守护进程作为服务运行时，同样的事件也会进 Windows 事件日志，所以**事件查看器 → Windows 日志 → 应用程序**
+不需要知道任何文件在哪就能用。
+
+`rin service install` 会注册事件源，这正是让条目显示为 `Rodel.Inference` 而不是 `.NET Runtime` 的原因。
+注册要写 `HKLM`，而安装是本产品生命周期里唯一一次提权的时刻；即使注册失败，条目照样会写、照样能读，
+只是不好按来源过滤。
+
+## 实时追踪
+
+每条日志消息同时也是一个 ETW 事件，走标准的 `Microsoft-Extensions-Logging` provider。
+没有订阅者时什么都不会写，所以不用的时候不花任何代价：
+
+```
+> dotnet-trace collect --providers Microsoft-Extensions-Logging -- rin.exe serve
+```
+
+这在发布的 NativeAOT 构建上也有效，不只是 debug 构建。
+
+## 提高级别
+
+守护进程以 `Information` 记录。ASP.NET Core 自己的类别被压在 `Warning`，因为它逐请求的 information 事件
+说不出任何技术支持需要的东西，反而会把有价值的行从一个有上限的文件里挤出去。
+
+## 报告问题时该发什么
+
+`rin doctor` 加上日志的尾部，几乎能回答所有问题：
+
+```
+> rin doctor > diagnosis.txt
+> Get-Content $env:LOCALAPPDATA\Rodel.Inference\logs\rin.log -Tail 200 >> diagnosis.txt
+```
+
+如果是服务，请改取 `C:\ProgramData\Rodel.Inference\logs\rin.log`。
