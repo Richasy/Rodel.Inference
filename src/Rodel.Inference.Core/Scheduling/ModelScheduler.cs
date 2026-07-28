@@ -210,6 +210,74 @@ public sealed class ModelScheduler : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Unloads a resident model, freeing what it holds.
+    /// </summary>
+    /// <param name="model">Identity of the model to unload.</param>
+    /// <param name="cancellationToken">Cancels waiting for a busy worker to finish.</param>
+    /// <returns>How many workers were unloaded.</returns>
+    /// <remarks>
+    /// <para>
+    /// Keep-alive already returns memory on its own schedule; this is for the moment somebody wants
+    /// it back <em>now</em> — before a game, before a build, before another model. Without it the
+    /// only way to free a resident model is to stop the daemon, which is ollama
+    /// <see href="https://github.com/ollama/ollama/issues/4077">#4077</see>, whose answer to this day
+    /// is a <c>keep_alive: 0</c> request with an empty prompt.
+    /// </para>
+    /// <para>
+    /// A worker serving a request is <em>waited for</em>, never interrupted — the same rule the
+    /// eviction path follows (ADR 0004). Unloading is a request to give the memory back, not a
+    /// request to abandon somebody's answer half-written.
+    /// </para>
+    /// <para>
+    /// Both purposes of one model are unloaded, because a caller naming a model means the model. A
+    /// chat resident and an embedding resident are two workers only because the backend forces them
+    /// to be, and that is not a distinction to make somebody spell out to reclaim their own memory.
+    /// </para>
+    /// </remarks>
+    public async ValueTask<int> UnloadAsync(ModelId model, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        List<WorkerEntry> unloading;
+        lock (_sync)
+        {
+            unloading = [.. _entries.Where(entry => entry.Model.Equals(model))];
+            foreach (var entry in unloading)
+            {
+                _entries.Remove(entry);
+                entry.CancelExpiry();
+            }
+        }
+
+        // Removed from the table before the wait, so nothing new leases them while we drain. A
+        // request already in flight keeps its own reference through its lease and finishes normally.
+        foreach (var entry in unloading)
+        {
+            while (true)
+            {
+                Task idled;
+                lock (_sync)
+                {
+                    if (entry.Leases <= 0)
+                    {
+                        break;
+                    }
+
+                    // Taken inside the lock, so a lease released while we look still wakes us.
+                    idled = _idle.Task;
+                }
+
+                await idled.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            await entry.UnloadAsync().ConfigureAwait(false);
+        }
+
+        return unloading.Count;
+    }
+
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {

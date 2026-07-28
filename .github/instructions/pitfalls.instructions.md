@@ -258,6 +258,33 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 - **DON'T** answer on another tool's default port. A client that found this daemon on 11434 would
   believe it had found ollama, and the first protocol difference would surface as a parse error with
   nothing pointing at the cause.
+- **DO** route `GET /v1/models/{id}` as a catch-all `{*id}`. A model reference here is
+  `hf:owner/repo:quant` — slashes *and* colons — so a single-segment parameter matches only the
+  shortest names and 404s every real one. Before it was mapped at all, the route returned a **bare
+  404 with an empty body**: a strict client got nothing to parse.
+- **DON'T** assume the official SDKs pre-flight `models.retrieve()`. Neither `openai-python` nor
+  `openai-node` calls it on any completion path — both merely define it. The clients that do probe a
+  model-info endpoint are application-layer ones, and there a failure is fatal rather than degrading:
+  Cline's model picker refuses to render (cline/cline#7941), and LiteLLM shipped without the route
+  until August 2025 (BerriAI/litellm#13128).
+- **DO** wire a usage field's source before exposing it. `InferenceUsage.CachedPromptTokens` was
+  populated by nothing, so `prompt_tokens_details.cached_tokens` would have been a wire field that
+  could never fire. `llama-server` does not fill OpenAI's `prompt_tokens_details`; it reports the
+  reused prefix as `cache_n` in its own `timings` block on the final chunk. Measured: 412 of 421
+  prompt tokens on the second request sharing a prefix.
+  (`src/Rodel.Inference.Runtime.LlamaCpp/LlamaServerStreamReader.cs`)
+- **DO** omit a usage detail rather than report a hard zero. "Nothing was cached" and "nobody
+  measured" are different statements and only one of them is true when the backend said nothing.
+- **DO** wait for a busy worker when unloading on demand, and remove it from the reuse table *before*
+  waiting. Interrupting is the rule eviction already rejects; and leaving it leasable means a request
+  arriving during the drain keeps the unload waiting indefinitely.
+  (`src/Rodel.Inference.Core/Scheduling/ModelScheduler.cs`)
+- **DO** treat unloading something that is not resident as a success reporting `false`. The caller
+  asked for the memory to be free, and it is.
+- **DON'T** serve `POST /v1/completions` by mapping the prompt onto a chat message. The endpoint
+  exists to *bypass* the chat template, so applying one produces plausible and wrong output for
+  exactly the instruct models that use it. `langchain_openai.OpenAI` still routes there, so the demand
+  is real — which makes a naive implementation worse than none.
 - **DO** refuse, not warn, when asked to bind beyond loopback with no API key. An open inference
   endpoint is somebody else's GPU and every stored model; a startup warning scrolls past and is
   never seen again. (`src/Rodel.Inference.Server/Commands/ServeCommand.cs`)
