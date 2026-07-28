@@ -19,6 +19,7 @@ description: 把 rin 作为 OpenAI 兼容的常驻服务运行，以及这里的
     POST /v1/responses          OpenAI responses, streaming and complete
     POST /v1/messages           Anthropic messages, streaming and complete
     POST /v1/embeddings         OpenAI embeddings, float or base64
+    POST /v1/rerank             cross-encoder reranking, Jina or TEI
     GET  /v1/models             models in the store
     GET  /v1/models/{id}        one model
     POST /models/load           load a model before it is asked for
@@ -45,7 +46,8 @@ description: 把 rin 作为 OpenAI 兼容的常驻服务运行，以及这里的
     "openai-chat-completions",
     "openai-embeddings",
     "anthropic-messages",
-    "openai-responses"
+    "openai-responses",
+    "jina-rerank"
   ]
 }
 ```
@@ -257,6 +259,9 @@ data: {...,"choices":[{"index":0,"delta":{"content":"世界"},"finish_reason":nu
 
 token 数组输入（`"input": [[1,2,3]]`）是规范的一部分，这里会被拒绝，而不是默默嵌入一个调用方并不想要的
 东西。
+
+[重排序](/docs/guide/rerank)是第三种这样的用途，道理一样：`--reranking` 隐含的池化方式会替换掉向量模型
+所需的池化，所以它同样是独立的 worker。
 
 ## 监听到本机之外
 

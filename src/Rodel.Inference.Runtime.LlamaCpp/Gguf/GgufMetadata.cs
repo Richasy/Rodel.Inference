@@ -93,12 +93,14 @@ public sealed class GgufMetadata
         uint version,
         string architecture,
         Dictionary<string, object> values,
-        ulong tensorElementCount)
+        ulong tensorElementCount,
+        bool hasRerankHead)
     {
         Version = version;
         Architecture = architecture;
         _values = values;
         TensorElementCount = tensorElementCount;
+        HasRerankHead = hasRerankHead;
     }
 
     /// <summary>The GGUF version the file declares.</summary>
@@ -106,6 +108,27 @@ public sealed class GgufMetadata
 
     /// <summary>The value of <c>general.architecture</c>.</summary>
     public string Architecture { get; }
+
+    /// <summary>
+    /// Whether the file carries a classification output head, which is what makes it a reranker.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Read from the tensor names, because nothing in the metadata says it. Measured across three
+    /// real models: <c>bge-reranker-v2-m3</c> carries <c>cls.output.weight</c> and has no
+    /// <c>pooling_type</c> key at all, while <c>embeddinggemma-300M</c> has the key and no <c>cls</c>
+    /// tensors, and a plain chat model has neither. The tensor is what discriminates.
+    /// </para>
+    /// <para>
+    /// llama.cpp creates the same tensor and comments it <c>// output rerank head</c>
+    /// (<c>models/qwen3.cpp</c>). It also notes that a few rerankers project straight from
+    /// <c>cls</c> with no <c>cls.output</c> — jina-reranker-v1-tiny-en is its example
+    /// (<c>llama-graph.cpp</c>). Those are not recognised here: a bare <c>cls</c> is also the
+    /// pretraining pooler an ordinary BERT encoder carries, and mistaking an embedding model for a
+    /// reranker would answer with confident nonsense rather than with a refusal.
+    /// </para>
+    /// </remarks>
+    public bool HasRerankHead { get; }
 
     /// <summary>
     /// Total elements across all declared tensors.
@@ -278,8 +301,8 @@ public sealed class GgufMetadata
             throw new GgufFormatException($"The GGUF alignment {alignment} is not a power of two.");
         }
 
-        var elementCount = ReadTensorInfos(stream, tensorCount, version);
-        return new GgufMetadata(version, architecture, values, elementCount);
+        var (elementCount, hasRerankHead) = ReadTensorInfos(stream, tensorCount, version);
+        return new GgufMetadata(version, architecture, values, elementCount, hasRerankHead);
     }
 
     /// <summary>
@@ -290,13 +313,24 @@ public sealed class GgufMetadata
     /// reject a file whose quantized rows are not a whole number of blocks, which is the shape a
     /// truncated or mis-transferred artifact takes.
     /// </remarks>
-    private static ulong ReadTensorInfos(Stream stream, ulong tensorCount, uint version)
+    private static (ulong ElementTotal, bool HasRerankHead) ReadTensorInfos(
+        Stream stream,
+        ulong tensorCount,
+        uint version)
     {
+        const string RerankHead = "cls.output.weight";
+
         var elementTotal = 0UL;
+        var hasRerankHead = false;
+
         for (var i = 0UL; i < tensorCount; i++)
         {
-            _ = ReadString(stream, version);
-
+            // The name was read and discarded before. It is the only place a reranker announces
+            // itself: no metadata key distinguishes one from an ordinary encoder.
+            if (string.Equals(ReadString(stream, version), RerankHead, StringComparison.Ordinal))
+            {
+                hasRerankHead = true;
+            }
             var dimensionCount = ReadUInt32(stream);
             if (dimensionCount > MaxTensorDimensions)
             {
@@ -331,7 +365,7 @@ public sealed class GgufMetadata
             elementTotal = checked(elementTotal + elements);
         }
 
-        return elementTotal;
+        return (elementTotal, hasRerankHead);
     }
 
     private static object ReadValue(Stream stream, GgufValueType type, uint version) => type switch

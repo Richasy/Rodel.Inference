@@ -141,10 +141,61 @@ internal sealed class EmbeddingDataDto
     public float[]? Embedding { get; set; }
 }
 
+/// <summary>A rerank request in the shape `llama-server` accepts.</summary>
+/// <remarks>
+/// The field is <c>documents</c>, never <c>texts</c>: llama-server switches to its Text Embeddings
+/// Inference dialect the moment <c>texts</c> is present (<c>bool is_tei_format =
+/// body.contains("texts")</c>), which renames <c>relevance_score</c> to <c>score</c> and drops the
+/// envelope for a bare array.
+/// <para>
+/// <c>top_n</c> is deliberately not sent. Truncating is a presentation choice and this layer is not
+/// the presentation; the surface applies it after the canonical result exists, so nothing downstream
+/// has to know whether the backend honoured it.
+/// </para>
+/// </remarks>
+internal sealed class RerankTaskDto
+{
+    [JsonPropertyName("query")]
+    public string Query { get; set; } = string.Empty;
+
+    [JsonPropertyName("documents")]
+    public List<string> Documents { get; set; } = [];
+}
+
+internal sealed class RerankScoresDto
+{
+    [JsonPropertyName("results")]
+    public List<RerankScoreDto>? Results { get; set; }
+
+    [JsonPropertyName("usage")]
+    public UsageDto? Usage { get; set; }
+}
+
+internal sealed class RerankScoreDto
+{
+    [JsonPropertyName("index")]
+    public int Index { get; set; }
+
+    /// <summary>
+    /// The model's score, as the model produced it.
+    /// </summary>
+    /// <remarks>
+    /// A double rather than a float, and never rescaled here. A BERT cross-encoder returns a raw
+    /// logit, which is routinely negative and unbounded; a Qwen3 reranker returns a softmax output
+    /// in [0, 1], because llama.cpp applies <c>ggml_soft_max</c> for that architecture and for no
+    /// other. Normalising would erase a difference the model intended and would make a threshold
+    /// tuned against one family silently wrong for the other.
+    /// </remarks>
+    [JsonPropertyName("relevance_score")]
+    public double RelevanceScore { get; set; }
+}
+
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(ChatRequestDto))]
 [JsonSerializable(typeof(EmbeddingRequestDto))]
 [JsonSerializable(typeof(EmbeddingResponseDto))]
+[JsonSerializable(typeof(RerankTaskDto))]
+[JsonSerializable(typeof(RerankScoresDto))]
 internal sealed partial class LlamaServerRequestContext : JsonSerializerContext;
 
 /// <summary>
@@ -327,6 +378,91 @@ public sealed class LlamaServerWorker : IInferenceWorker
 
             return new EmbeddingResult(
                 vectors,
+                new InferenceUsage(result.Usage?.PromptTokens ?? 0, 0));
+        }
+        finally
+        {
+            if (Interlocked.Decrement(ref _activeRequests) == 0)
+            {
+                _idleSince = DateTimeOffset.UtcNow;
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<RerankResult> RerankAsync(
+        RerankRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        if (LoadOptions.Purpose is not WorkerPurpose.Rerank)
+        {
+            throw new InvalidOperationException(
+                $"The worker for '{Model}' was not started to rerank. A reranking worker is launched "
+                    + "separately, with --reranking.");
+        }
+
+        if (request.Documents.Count == 0)
+        {
+            throw new InvalidOperationException("A rerank request needs at least one document.");
+        }
+
+        Interlocked.Increment(ref _activeRequests);
+        _idleSince = null;
+
+        try
+        {
+            // `documents`, never `texts`. The presence of `texts` switches llama-server into its
+            // Text Embeddings Inference dialect, which renames the score field and returns a bare
+            // array instead of the documented envelope.
+            var payload = new RerankTaskDto
+            {
+                Query = request.Query,
+                Documents = [.. request.Documents],
+            };
+
+            using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(_baseAddress, "v1/rerank"))
+            {
+                Content = JsonContent.Create(payload, LlamaServerRequestContext.Default.RerankTaskDto),
+            };
+
+            using var response = await _http.SendAsync(message, cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                throw new InvalidOperationException(
+                    $"The worker returned {(int)response.StatusCode} for a rerank request: {body}");
+            }
+
+            var result = await response.Content
+                .ReadFromJsonAsync(LlamaServerRequestContext.Default.RerankScoresDto, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (result?.Results is not { } scored)
+            {
+                throw new InvalidOperationException("The worker returned no rerank results.");
+            }
+
+            var documents = new List<RerankedDocument>(scored.Count);
+            foreach (var item in scored)
+            {
+                // Checked for the same reason embedding indices are: the index is the only handle a
+                // caller has on which document a score belongs to, and one out of range would pair a
+                // score with the wrong text rather than fail.
+                if (item.Index < 0 || item.Index >= request.Documents.Count)
+                {
+                    throw new InvalidOperationException(
+                        $"The worker reported document index {item.Index} for a batch of "
+                            + $"{request.Documents.Count}.");
+                }
+
+                documents.Add(new RerankedDocument(item.Index, item.RelevanceScore));
+            }
+
+            return new RerankResult(
+                documents,
                 new InferenceUsage(result.Usage?.PromptTokens ?? 0, 0));
         }
         finally

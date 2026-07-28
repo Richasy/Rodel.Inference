@@ -104,6 +104,23 @@ public interface IInferenceWorker : IAsyncDisposable
     ValueTask<EmbeddingResult> EmbedAsync(
         EmbeddingRequest request,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Scores documents against a query.
+    /// </summary>
+    /// <param name="request">The query and its candidate documents.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>Every document scored, in descending order.</returns>
+    /// <remarks>
+    /// Separate from <see cref="EmbedAsync"/> for the same reason that is separate from
+    /// <see cref="InferAsync"/>: the worker serving this was launched to do only this. A worker
+    /// whose <see cref="ModelLoadOptions.Purpose"/> is not <see cref="WorkerPurpose.Rerank"/> is
+    /// expected to throw rather than to produce something plausible — a cross-encoder score from a
+    /// model with no classification head is a number, and a meaningless one.
+    /// </remarks>
+    ValueTask<RerankResult> RerankAsync(
+        RerankRequest request,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Observed state of a running worker.</summary>

@@ -96,6 +96,7 @@ internal static class ControlPlane
         "openai-embeddings",
         "anthropic-messages",
         "openai-responses",
+        "jina-rerank",
     ];
 
     private static DaemonIdentity Identity => new()
@@ -190,7 +191,7 @@ internal static class ControlPlane
             });
         }
 
-        MapRoutes(app, scheduler, context);
+        MapRoutes(app, scheduler, runtime, context);
 
         // Started first, probed after. Anything slow before the host signals "running" is what the
         // Service Control Manager kills at thirty seconds with Error 1053 (dotnet/runtime#77861),
@@ -256,7 +257,11 @@ internal static class ControlPlane
         }
     }
 
-    private static void MapRoutes(WebApplication app, ModelScheduler scheduler, CommandContext context)
+    private static void MapRoutes(
+        WebApplication app,
+        ModelScheduler scheduler,
+        LlamaCppRuntime runtime,
+        CommandContext context)
     {
         // Answering with an identity rather than an empty 200. A client probing this port has to be
         // able to tell a live daemon of ours from any other process that happens to hold the port,
@@ -323,6 +328,14 @@ internal static class ControlPlane
 
         app.MapPost("/v1/embeddings", (HttpContext http, CancellationToken token) =>
             EmbedAsync(http, scheduler, context, token));
+
+        // Both spellings, because clients disagree and neither is wrong: llama-server registers
+        // four aliases, Jina publishes `/v1/rerank`, and Text Embeddings Inference serves `/rerank`.
+        app.MapPost("/v1/rerank", (HttpContext http, CancellationToken token) =>
+            RerankAsync(http, scheduler, runtime, context, token));
+
+        app.MapPost("/rerank", (HttpContext http, CancellationToken token) =>
+            RerankAsync(http, scheduler, runtime, context, token));
 
         // Management, not scheduling — ADR 0004 deferred exactly these to `serve`. The shape follows
         // llama-server's router mode, which is the only upstream convention there is: OpenAI's
@@ -496,6 +509,127 @@ internal static class ControlPlane
         catch (JsonException)
         {
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Serves the rerank surface.
+    /// </summary>
+    /// <remarks>
+    /// The one capability ollama does not have at all — ollama/ollama#3368 has run for two years
+    /// with no implementation, and applications that need a reranker switch backends for it. The
+    /// backend does have one, behind a flag that makes a reranking process a third kind of worker.
+    /// </remarks>
+    private static async Task RerankAsync(
+        HttpContext http,
+        ModelScheduler scheduler,
+        LlamaCppRuntime runtime,
+        CommandContext context,
+        CancellationToken cancellationToken)
+    {
+        RerankRequestDto? body;
+        try
+        {
+            body = await JsonSerializer
+                .DeserializeAsync(http.Request.Body, RerankJson.Request, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (JsonException failure)
+        {
+            await WriteErrorAsync(http, InferenceErrorKind.InvalidRequest, failure.Message).ConfigureAwait(false);
+            return;
+        }
+
+        if (body?.Model is not { Length: > 0 } modelName)
+        {
+            await WriteErrorAsync(http, InferenceErrorKind.InvalidRequest, "'model' is required.")
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var (request, rejection) = RerankTranslator.Read(body);
+        if (rejection is not null || request is null)
+        {
+            await WriteErrorAsync(http, InferenceErrorKind.InvalidRequest, rejection ?? "Invalid request.")
+                .ConfigureAwait(false);
+            return;
+        }
+
+        http.Items[ModelKey] = modelName;
+
+        var located = await ModelLocator.LocateAsync(context.Store, modelName, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (located is not { } model)
+        {
+            await WriteErrorAsync(
+                http,
+                InferenceErrorKind.ModelNotFound,
+                $"'{modelName}' is not in the store. Pull it first with: rin pull {modelName}")
+                .ConfigureAwait(false);
+            return;
+        }
+
+        // Refused before a worker is launched, because the failure otherwise is not a failure: a
+        // model with no classification head still produces a number for every document, and the
+        // caller cannot tell that its ranking is noise. This is the whole reason the capability is
+        // detected from the tensor names rather than assumed.
+        var info = await runtime.InspectModelAsync(model.Path, cancellationToken).ConfigureAwait(false);
+        if (!info.Capabilities.HasFlag(ModelCapabilities.Reranking))
+        {
+            await WriteErrorAsync(
+                http,
+                InferenceErrorKind.InvalidRequest,
+                $"'{modelName}' is not a reranker: it carries no classification head, so any score "
+                    + "it produced would be meaningless. Use a cross-encoder such as "
+                    + "bge-reranker-v2-m3.").ConfigureAwait(false);
+            return;
+        }
+
+        // A third residency for the same model, for the same reason an embedding worker is a second
+        // one: the backend flag restricts the process to this job.
+        var options = new ModelLoadOptions { Purpose = WorkerPurpose.Rerank };
+
+        ModelLease lease;
+        try
+        {
+            lease = await scheduler
+                .AcquireAsync(model.Id, model.Path, options, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (ModelLoadException failure)
+        {
+            await WriteErrorAsync(http, failure.Error).ConfigureAwait(false);
+            return;
+        }
+
+        using (lease)
+        {
+            RerankResult result;
+            try
+            {
+                result = await lease.Worker.RerankAsync(request, cancellationToken).ConfigureAwait(false);
+            }
+            catch (InvalidOperationException failure)
+            {
+                await WriteErrorAsync(http, InferenceErrorKind.Internal, failure.Message).ConfigureAwait(false);
+                return;
+            }
+
+            if (body.IsTextEmbeddingsInference)
+            {
+                await WriteJsonAsync(
+                    http,
+                    RerankTranslator.WriteTei(result, body),
+                    RerankJson.TeiResponse).ConfigureAwait(false);
+
+                return;
+            }
+
+            await WriteJsonAsync(
+                http,
+                RerankTranslator.Write(result, body, modelName),
+                RerankJson.Response).ConfigureAwait(false);
         }
     }
 

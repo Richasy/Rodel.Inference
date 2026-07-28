@@ -118,7 +118,7 @@ must switch backends for it). It is not in this ADR because it is not an endpoin
 implies `--embedding --pooling rank`, which conflicts with plain `--embedding`, so a reranker is a
 **third worker purpose** — a change to `WorkerPurpose`, `IInferenceWorker`, the canonical request and
 result types, and the scheduler's reuse predicate. That deserves its own ADR, not a paragraph in this
-one.
+one. *(Discharged by ADR 0021.)*
 
 ### `/tokenize`, `/detokenize`, `/props`, `/slots`, `/metrics`, audio, images
 

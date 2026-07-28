@@ -181,6 +181,50 @@ public sealed class GgufModelInspectorTests
     }
 
     [TestMethod]
+    public void Describe_DetectsRerankingFromTheClassificationHead()
+    {
+        // A reranker declares no pooling type at all — measured on bge-reranker-v2-m3, whose GGUF
+        // carries no *.pooling_type key. What it does carry is the classification head that turns a
+        // pooled pair into one score, so the tensor list is the only evidence there is.
+        var builder = GgufBuilder.Model("bert");
+        builder.Tensor("cls.weight", 0, 1024, 1024);
+        builder.Tensor("cls.output.weight", 0, 1024, 1);
+
+        var info = Describe(builder);
+
+        Assert.IsTrue(info.Capabilities.HasFlag(ModelCapabilities.Reranking));
+    }
+
+    [TestMethod]
+    public void Describe_DoesNotCallAnEmbeddingModelAReranker()
+    {
+        // The false positive that matters: answering a rerank request with a model that cannot
+        // score a pair returns confident nonsense instead of a refusal.
+        var builder = GgufBuilder.Model("bert");
+        builder.UInt32Value("bert.pooling_type", 1);
+        builder.Tensor("token_embd.weight", 0, 1024, 256000);
+
+        var info = Describe(builder);
+
+        Assert.IsTrue(info.Capabilities.HasFlag(ModelCapabilities.Embedding));
+        Assert.IsFalse(info.Capabilities.HasFlag(ModelCapabilities.Reranking));
+    }
+
+    [TestMethod]
+    public void Describe_DoesNotTreatABarePoolerAsARerankHead()
+    {
+        // An ordinary BERT encoder carries `cls.weight` from pretraining. Matching it would call
+        // every BERT model a reranker; the head that produces the score is `cls.output.weight`.
+        var builder = GgufBuilder.Model("bert");
+        builder.Tensor("cls.weight", 0, 1024, 1024);
+        builder.Tensor("cls.bias", 0, 1024);
+
+        var info = Describe(builder);
+
+        Assert.IsFalse(info.Capabilities.HasFlag(ModelCapabilities.Reranking));
+    }
+
+    [TestMethod]
     public void Describe_DetectsVisionAndAudioTowers()
     {
         var builder = GgufBuilder.Model("gemma3");

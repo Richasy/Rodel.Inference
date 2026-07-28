@@ -15,7 +15,55 @@ public enum WorkerPurpose
 
     /// <summary>Embedding vectors only.</summary>
     Embed,
+
+    /// <summary>
+    /// Cross-encoder relevance scoring only.
+    /// </summary>
+    /// <remarks>
+    /// A third purpose rather than a mode of <see cref="Embed"/>, because the backend cannot serve
+    /// both from one process: <c>--reranking</c> means <c>--embedding --pooling rank</c>, and that
+    /// pooling mode replaces the one an ordinary embedding model needs. llama-server refuses a
+    /// rerank request outright unless it was launched that way — "This server does not support
+    /// reranking. Start it with `--reranking`".
+    /// </remarks>
+    Rerank,
 }
+
+/// <summary>One reranking request, independent of the wire protocol it arrived on.</summary>
+/// <remarks>
+/// <para>
+/// Reranking is what a vector search cannot do. An embedding model encodes the query and each
+/// document <em>separately</em>, so a document's vector can be computed once and stored; the price
+/// is that the two are never read together. A cross-encoder reads the query and one document as a
+/// single input and returns one number, which is far more accurate and cannot be precomputed — so it
+/// is used to reorder the handful of candidates a vector search already narrowed to.
+/// </para>
+/// <para>
+/// The documents are a list for the same reason embedding inputs are: the whole point is to score a
+/// batch of candidates in one round trip.
+/// </para>
+/// </remarks>
+/// <param name="Query">What the documents are being scored against.</param>
+/// <param name="Documents">The candidates, in the caller's order.</param>
+public sealed record RerankRequest(string Query, IReadOnlyList<string> Documents);
+
+/// <summary>One document's score.</summary>
+/// <remarks>
+/// The index is into the request's document list, and it is the only way a caller can pair a score
+/// with its text: the backend does not echo documents, and neither does this.
+/// </remarks>
+/// <param name="Index">Position of the document in the request.</param>
+/// <param name="Score">
+/// The model's relevance score, as the model produced it.
+/// </param>
+public readonly record struct RerankedDocument(int Index, double Score);
+
+/// <summary>The scores a reranker produced.</summary>
+/// <param name="Documents">Every document scored, in descending order of score.</param>
+/// <param name="Usage">Token accounting for the whole batch.</param>
+public sealed record RerankResult(
+    IReadOnlyList<RerankedDocument> Documents,
+    InferenceUsage Usage);
 
 /// <summary>One embedding request, independent of the wire protocol it arrived on.</summary>
 /// <remarks>

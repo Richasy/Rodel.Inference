@@ -101,7 +101,7 @@ body is not a place to put one.
 
 | Gap | Verdict |
 |---|---|
-| `/v1/rerank` | **Deferred.** `llama-server` supports it with `--reranking` and `--pooling rank`, which is a third worker purpose. `ModelCapabilities.Reranking` already exists; the endpoint waits for a caller. |
+| `/v1/rerank` | **Done in ADR 0021.** `llama-server` supports it with `--reranking` and `--pooling rank`, which is a third worker purpose. `ModelCapabilities.Reranking` already exists; the endpoint waited for a caller and now has one. |
 | `dimensions` (Matryoshka truncation) | **Deferred.** Meaningful only for models trained for it, and the parameter without model knowledge would silently truncate a vector that must not be truncated. |
 | Ollama's `/api/embed` | **Deferred to M5** with the rest of the native surface. |
 | Multimodal embeddings | **Deferred.** ollama [#5304](https://github.com/ollama/ollama/issues/5304) and [#4296](https://github.com/ollama/ollama/issues/4296) are the demand; it needs a projector and a content-parts request shape. |

@@ -86,6 +86,15 @@ public static class LlamaServerArguments
             arguments.Add("--embeddings");
         }
 
+        // Not `--embeddings --pooling rank` spelled out: the shorthand sets both, and the rank
+        // pooling it selects replaces the pooling an ordinary embedding model needs — which is what
+        // makes reranking a third purpose rather than a mode of the second. Without it `/v1/rerank`
+        // answers 501 with "This server does not support reranking".
+        if (options.Purpose is WorkerPurpose.Rerank)
+        {
+            arguments.Add("--reranking");
+        }
+
         // Only passed when the caller was explicit. Omitting it leaves the server on its own
         // detection, which sees the loaded model and the live device state.
         if (options.GpuLayers is { } layers)
