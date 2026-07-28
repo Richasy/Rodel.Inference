@@ -411,6 +411,12 @@ internal static class OpenAiChatTranslator
         PromptTokens = usage.PromptTokens,
         CompletionTokens = usage.CompletionTokens,
         TotalTokens = usage.PromptTokens + usage.CompletionTokens,
+
+        // Written only when the backend reported a hit. Reporting a hard zero would assert that
+        // nothing was cached, which is a different statement from having no measurement.
+        PromptTokensDetails = usage.CachedPromptTokens > 0
+            ? new PromptTokensDetailsDto { CachedTokens = usage.CachedPromptTokens }
+            : null,
     };
 
     private static string Chunk(

@@ -20,6 +20,9 @@ description: 把 rin 作为 OpenAI 兼容的常驻服务运行，以及这里的
     POST /v1/messages           Anthropic messages, streaming and complete
     POST /v1/embeddings         OpenAI embeddings, float or base64
     GET  /v1/models             models in the store
+    GET  /v1/models/{id}        one model
+    POST /models/load           load a model before it is asked for
+    POST /models/unload         give its memory back now
     GET  /ps                    what is loaded right now
     GET  /health                who is listening, and readiness
 ```
@@ -49,6 +52,30 @@ description: 把 rin 作为 OpenAI 兼容的常驻服务运行，以及这里的
 
 任何进程都可以占住端口并返回 `200`，所以客户端需要一种办法把这个 daemon 和其他可能在监听的东西区分开。
 [.NET 包](/zh/docs/guide/dotnet)正是用它来决定是连上去还是自己托管一个引擎，而两个方向的错判都很昂贵。
+
+## 按需加载与卸载
+
+`GET /ps` 说明什么在驻留。它旁边的两条路由负责改变它：
+
+```
+> curl -s http://127.0.0.1:11922/models/load -d '{"model":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0"}'
+{ "model": "hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0", "loaded": true }
+
+> curl -s http://127.0.0.1:11922/models/unload -d '{"model":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0"}'
+{ "model": "hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0", "unloaded": true }
+```
+
+加载让模型在第一次请求为它付出代价之前就热起来；加载一个已经驻留的模型不花任何代价、立即返回。
+卸载则**立刻**把显存还回去，而不是等 keep-alive 到期 —— 为了一局游戏、一次构建，或者一个更大的模型。
+
+<Callout type="info">
+  正在服务请求的 worker 会被**等待**，绝不会被打断 —— 与驱逐遵循同一条规则。卸载是「把内存还回来」的请求，
+  不是「把别人写到一半的回答扔掉」的请求。卸载一个并不驻留的模型是成功，返回 `"unloaded": false`：
+  调用方要的是那块内存空着，而它确实空着。
+</Callout>
+
+它们位于根路径而不是 `/v1` 下，因为 `/v1` 是 OpenAI 兼容面，而这两条都不在其中。OpenAI 自己的模型路由是只读的，
+每个本地服务端在这里都自创了一套形状；这里跟随 llama-server 的 router 模式 —— 那是最接近惯例的东西。
 
 运行中的 daemon 还会把自己可被访问的位置记录在 `config.json` 旁边的 `daemon.json` 里，这样即使端口是
 谁也猜不到的，客户端也能找到它：

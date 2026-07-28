@@ -215,6 +215,24 @@ internal sealed class UsageDto
 
     [JsonPropertyName("total_tokens")]
     public int TotalTokens { get; set; }
+
+    /// <summary>
+    /// How much of the prompt was served from a reused prefix.
+    /// </summary>
+    /// <remarks>
+    /// The one observable that says prefix caching is working. It is omitted rather than reported as
+    /// zero when the backend did not say, because a hard zero is a claim that nothing was cached and
+    /// "not reported" is not the same statement.
+    /// </remarks>
+    [JsonPropertyName("prompt_tokens_details")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PromptTokensDetailsDto? PromptTokensDetails { get; set; }
+}
+
+internal sealed class PromptTokensDetailsDto
+{
+    [JsonPropertyName("cached_tokens")]
+    public int CachedTokens { get; set; }
 }
 
 /// <summary>A complete, non-streamed chat completion.</summary>
@@ -343,6 +361,9 @@ internal static class OpenAiJson
 
     /// <summary>Metadata for the model list.</summary>
     public static JsonTypeInfo<ModelListDto> Models { get; } = Info<ModelListDto>();
+
+    /// <summary>Metadata for one model, as the retrieve endpoint returns it.</summary>
+    public static JsonTypeInfo<ModelDto> Model { get; } = Info<ModelDto>();
 
     /// <summary>Metadata for an error envelope.</summary>
     public static JsonTypeInfo<ErrorEnvelopeDto> Failure { get; } = Info<ErrorEnvelopeDto>();

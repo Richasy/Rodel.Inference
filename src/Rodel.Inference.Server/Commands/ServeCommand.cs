@@ -74,6 +74,9 @@ internal static class ServeCommand
         reporter.Detail("POST /v1/messages           Anthropic messages, streaming and complete");
         reporter.Detail("POST /v1/embeddings         OpenAI embeddings, float or base64");
         reporter.Detail("GET  /v1/models             models in the store");
+        reporter.Detail("GET  /v1/models/{id}        one model");
+        reporter.Detail("POST /models/load           load a model before it is asked for");
+        reporter.Detail("POST /models/unload         give its memory back now");
         reporter.Detail("GET  /ps                    what is loaded right now");
         reporter.Detail("GET  /health                who is listening, and readiness");
         Console.WriteLine();

@@ -208,6 +208,38 @@ public sealed class OpenAiChatTranslatorTests
     }
 
     [TestMethod]
+    public async Task ToStream_ReportsAPrefixCacheHitAsCachedTokens()
+    {
+        // The one observable that says prefix caching is working. The backend reports it as
+        // `cache_n` in its own timings block; here it becomes the field OpenAI clients read.
+        var frames = await StreamAsync(
+            [
+                Started(),
+                new InferenceEvent.Completed(
+                    InferenceFinishReason.Stop,
+                    new InferenceUsage(421, 8, CachedPromptTokens: 412)),
+            ],
+            includeUsage: true);
+
+        StringAssert.Contains(frames[^2], "\"prompt_tokens_details\":{\"cached_tokens\":412}");
+    }
+
+    [TestMethod]
+    public async Task ToStream_OmitsCachedTokensRatherThanReportingAHardZero()
+    {
+        // "Nothing was cached" and "nobody measured" are different statements, and only one of them
+        // is something this daemon can make.
+        var frames = await StreamAsync(
+            [
+                Started(),
+                new InferenceEvent.Completed(InferenceFinishReason.Stop, new InferenceUsage(11, 7)),
+            ],
+            includeUsage: true);
+
+        Assert.DoesNotContain("prompt_tokens_details", frames[^2]);
+    }
+
+    [TestMethod]
     public async Task ToStream_OmitsUsageWhenItWasNotAskedFor()
     {
         var frames = await StreamAsync([

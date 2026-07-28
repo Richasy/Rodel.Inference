@@ -45,6 +45,42 @@ public sealed class LlamaServerStreamReaderTests
     }
 
     [TestMethod]
+    public async Task ReadsThePrefixCacheHitFromTheBackendsTimingsBlock()
+    {
+        // Not from `usage`. llama-server does not fill OpenAI's `prompt_tokens_details`; it reports
+        // the reused prefix as `cache_n` inside its own `timings` block on the final chunk, and
+        // reading the field it actually populates is the only way this number exists at all.
+        var events = await ReadAsync(
+            """
+            data: {"id":"a","choices":[{"delta":{"content":"x"}}]}
+
+            data: {"id":"a","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":421,"completion_tokens":8},"timings":{"cache_n":412,"prompt_n":9}}
+
+            data: [DONE]
+            """);
+
+        var completed = events.OfType<InferenceEvent.Completed>().Single();
+
+        Assert.AreEqual(412, completed.Usage!.Value.CachedPromptTokens);
+        Assert.AreEqual(421, completed.Usage.Value.PromptTokens);
+    }
+
+    [TestMethod]
+    public async Task ReportsNoCacheHitWhenTheBackendSentNoTimings()
+    {
+        // Zero, and the surface omits the field entirely rather than writing a hard zero — "nothing
+        // was cached" and "nobody measured" are different statements.
+        var events = await ReadAsync(
+            """
+            data: {"id":"a","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":2}}
+
+            data: [DONE]
+            """);
+
+        Assert.AreEqual(0, events.OfType<InferenceEvent.Completed>().Single().Usage!.Value.CachedPromptTokens);
+    }
+
+    [TestMethod]
     public async Task EmitsStartedExactlyOnce()
     {
         var events = await ReadAsync(

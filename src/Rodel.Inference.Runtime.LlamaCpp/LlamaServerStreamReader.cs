@@ -20,6 +20,25 @@ internal sealed class ChatChunkDto
 
     [JsonPropertyName("usage")]
     public UsageDto? Usage { get; set; }
+
+    /// <summary>
+    /// The backend's own timing block, which is where the prefix-cache hit lives.
+    /// </summary>
+    /// <remarks>
+    /// Not part of the OpenAI shape. <c>llama-server</c> attaches it to the final chunk and reports
+    /// the reused prefix as <c>cache_n</c>; OpenAI's own equivalent, <c>cached_tokens</c>, sits under
+    /// <c>usage.prompt_tokens_details</c> and llama-server does not fill it. Reading the field the
+    /// backend actually populates is the only way this number exists at all.
+    /// </remarks>
+    [JsonPropertyName("timings")]
+    public TimingsDto? Timings { get; set; }
+}
+
+internal sealed class TimingsDto
+{
+    /// <summary>Prompt tokens served from a reused KV prefix rather than recomputed.</summary>
+    [JsonPropertyName("cache_n")]
+    public int CacheTokens { get; set; }
 }
 
 internal sealed class ChoiceDto
@@ -207,7 +226,14 @@ public static class LlamaServerStreamReader
 
             if (chunk.Usage is { } reported)
             {
-                usage = new InferenceUsage(reported.PromptTokens, reported.CompletionTokens);
+                // The cache count rides on the backend's timings block rather than in usage, and it
+                // arrives on the same final chunk. Carried through so the OpenAI surface can report
+                // prompt_tokens_details.cached_tokens, which is the one observable that says prefix
+                // caching is working at all.
+                usage = new InferenceUsage(
+                    reported.PromptTokens,
+                    reported.CompletionTokens,
+                    chunk.Timings?.CacheTokens ?? 0);
             }
 
             foreach (var choice in chunk.Choices ?? [])

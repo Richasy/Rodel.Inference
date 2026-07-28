@@ -72,6 +72,8 @@ internal sealed record DaemonRegistrationFile
 [JsonSerializable(typeof(DaemonIdentity))]
 [JsonSerializable(typeof(DaemonResidency))]
 [JsonSerializable(typeof(DaemonRegistrationFile))]
+[JsonSerializable(typeof(ModelOperationRequestDto))]
+[JsonSerializable(typeof(ModelOperationDto))]
 internal sealed partial class DaemonJsonContext : JsonSerializerContext;
 
 /// <summary>Serialization metadata for the daemon handshake.</summary>
@@ -101,6 +103,14 @@ public static class DaemonJson
     /// <summary>Metadata for what a daemon reports it is holding.</summary>
     public static JsonTypeInfo<DaemonResidency> Residency { get; } =
         (JsonTypeInfo<DaemonResidency>)RelaxedOptions.GetTypeInfo(typeof(DaemonResidency));
+
+    /// <summary>Metadata for a load or unload request.</summary>
+    public static JsonTypeInfo<ModelOperationRequestDto> ModelOperationRequest { get; } =
+        (JsonTypeInfo<ModelOperationRequestDto>)RelaxedOptions.GetTypeInfo(typeof(ModelOperationRequestDto));
+
+    /// <summary>Metadata for the result of a load or unload.</summary>
+    public static JsonTypeInfo<ModelOperationDto> ModelOperation { get; } =
+        (JsonTypeInfo<ModelOperationDto>)RelaxedOptions.GetTypeInfo(typeof(ModelOperationDto));
 
     private static JsonSerializerOptions BuildRelaxed()
     {

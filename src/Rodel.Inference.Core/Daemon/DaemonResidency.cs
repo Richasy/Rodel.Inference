@@ -60,3 +60,39 @@ public sealed class ResidentModelReport
     [JsonPropertyName("last_used")]
     public DateTimeOffset LastUsed { get; set; }
 }
+
+/// <summary>A request to load or unload one model.</summary>
+/// <remarks>
+/// The shape follows llama-server's router mode, which is the only upstream convention that exists:
+/// OpenAI's own model surface is read-only, and ollama has no route for this at all — its documented
+/// answer is a chat request carrying <c>keep_alive: 0</c> and an empty prompt.
+/// </remarks>
+public sealed class ModelOperationRequestDto
+{
+    /// <summary>The model reference to act on.</summary>
+    [JsonPropertyName("model")]
+    public string? Model { get; set; }
+}
+
+/// <summary>What a load or unload did.</summary>
+/// <remarks>
+/// Reports what happened rather than only that nothing threw. Unloading something that was not
+/// resident is a success with <c>unloaded: false</c> — the caller asked for the memory to be free,
+/// and it is.
+/// </remarks>
+public sealed class ModelOperationDto
+{
+    /// <summary>The model that was acted on.</summary>
+    [JsonPropertyName("model")]
+    public string Model { get; set; } = string.Empty;
+
+    /// <summary>Whether a worker is now resident for it.</summary>
+    [JsonPropertyName("loaded")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Loaded { get; set; }
+
+    /// <summary>Whether a resident worker was unloaded.</summary>
+    [JsonPropertyName("unloaded")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Unloaded { get; set; }
+}

@@ -20,6 +20,9 @@ the Anthropic Messages API. Point a client of any of them at it and it works —
     POST /v1/messages           Anthropic messages, streaming and complete
     POST /v1/embeddings         OpenAI embeddings, float or base64
     GET  /v1/models             models in the store
+    GET  /v1/models/{id}        one model
+    POST /models/load           load a model before it is asked for
+    POST /models/unload         give its memory back now
     GET  /ps                    what is loaded right now
     GET  /health                who is listening, and readiness
 ```
@@ -52,6 +55,34 @@ build serves:
 Any process can hold a port and return `200`, so a client needs a way to tell this daemon from
 whatever else might be listening. The [.NET package](/docs/guide/dotnet) uses exactly this to decide
 whether to attach or to host an engine of its own, and both wrong answers are expensive.
+
+## Loading and unloading on demand
+
+`GET /ps` says what is resident. Two routes beside it change it:
+
+```
+> curl -s http://127.0.0.1:11922/models/load -d '{"model":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0"}'
+{ "model": "hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0", "loaded": true }
+
+> curl -s http://127.0.0.1:11922/models/unload -d '{"model":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0"}'
+{ "model": "hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0", "unloaded": true }
+```
+
+Loading warms a model before the first request pays for it; loading one that is already resident
+costs nothing and returns immediately. Unloading gives its device memory back **now**, rather than
+when keep-alive expires — for a game, a build, or a bigger model.
+
+<Callout type="info">
+  A worker that is serving a request is waited for, never interrupted — the same rule eviction
+  follows. Unloading is a request to give the memory back, not to abandon somebody's half-written
+  answer. Unloading something that is not resident is a success reporting `"unloaded": false`: the
+  caller asked for the memory to be free, and it is.
+</Callout>
+
+These sit at the root rather than under `/v1` because `/v1` is the OpenAI-compatible surface and
+neither of these is in it. OpenAI's own model routes are read-only, and every local server invents
+its own shape here; this one follows llama-server's router mode, which is the closest thing to a
+convention that exists.
 
 A running daemon also records where it can be reached, in `daemon.json` beside `config.json`, so a
 client finds it even on a port nobody would guess:
