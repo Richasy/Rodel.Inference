@@ -1,0 +1,156 @@
+---
+title: 重排序
+description: 用 cross-encoder 为查询和候选文档打分，以及为什么分数不做归一化。
+---
+
+`POST /v1/rerank` 接收一个查询和一组文档，返回按相关性排好序的结果。它是检索的后半程：向量索引先快速
+找出五十条看起来沾边的段落，重排序模型再把每一条**和查询放在一起**读一遍，判断哪五条真的回答了问题。
+
+```
+> curl -s http://127.0.0.1:11922/v1/rerank \
+    -d '{"model":"hf:gpustack/bge-reranker-v2-m3-GGUF:Q4_K_M",
+         "query":"What do pandas eat?",
+         "documents":["The capital of France is Paris.",
+                      "Pandas eat bamboo and live in China.",
+                      "Python is a programming language."]}'
+
+{"object":"list","model":"hf:gpustack/bge-reranker-v2-m3-GGUF:Q4_K_M",
+ "results":[{"index":1,"relevance_score":3.471372604370117},
+            {"index":0,"relevance_score":-10.993511199951172},
+            {"index":2,"relevance_score":-11.003393173217773}],
+ "usage":{"prompt_tokens":51,"total_tokens":51}}
+```
+
+`index` 是文档在请求中的位置。调用方靠它把分数和原文对上，也正因为如此，结果以任何顺序返回都不会丢信息。
+
+## 为什么需要第二个模型
+
+向量模型把查询和文档**分别**编码，再比较两个向量。这正是索引得以成立的原因——每篇文档只需提前编码一次；
+这也正是它的天花板：算这篇文档的向量时，它从没见过这个查询。
+
+重排序模型是 **cross-encoder**。它在一次前向里同时读查询和一篇文档，输出一个数。什么都没法预先算好，
+所以拿它扫全库太慢；但只用来处理索引已经收窄出的几十条候选，成本就微不足道。
+
+| | 向量模型（bi-encoder） | 重排序模型（cross-encoder） |
+|---|---|---|
+| 看到的 | 查询和文档各看各的 | 查询和文档一起看 |
+| 产出 | 每段文本一个向量 | 每个「查询-文档」对一个分数 |
+| 可预先计算 | 可以——索引就是这么来的 | 不可以 |
+| 用途 | 找出候选 | 给候选排序 |
+
+## 分数原样透传
+
+上面的分数是**原始 logit**：相关文档 `+3.47`，其余约 `-11`。它们不是概率，不在 `[0, 1]` 里，也不能跨
+模型比较。
+
+<Callout title="为什么不做归一化">
+Cohere、Jina 和 Text Embeddings Inference 都把分数压进 `[0, 1]`。这里照做会在两个方向上失实。排序对任何
+单调变换都不变，所以 sigmoid 改不了任何顺序——它唯一影响的是阈值，而阈值本来就必须逐模型调。归一化只会
+制造一种并不存在的「可移植」错觉。它对一半模型还是错的：llama.cpp 只对 Qwen3 系重排序模型套 softmax，
+别的架构都不套，所以那些模型本来就输出 `[0, 1]`，再叠一层 sigmoid 等于压缩两次。
+</Callout>
+
+因为假设了取值范围而翻车的案例有据可查：把 `0.7` 的阈值套在原始 cross-encoder logit 上，会把所有结果
+全部滤掉，搜索静默地什么都不返回
+（[open-webui#22298](https://github.com/open-webui/open-webui/issues/22298)）。阈值请照着你的模型在你的
+数据上的实际输出来定。
+
+## `top_n` 与 `return_documents`
+
+`top_n` 在排序之后截断；`return_documents` 把原文附在分数旁边，这样调用方不必自己留一份列表再按下标回查：
+
+```
+> curl -s http://127.0.0.1:11922/v1/rerank \
+    -d '{"model":"...","query":"What do pandas eat?","documents":[...],
+         "top_n":1,"return_documents":true}'
+
+{"object":"list","model":"hf:gpustack/bge-reranker-v2-m3-GGUF:Q4_K_M",
+ "results":[{"index":1,"relevance_score":3.471372604370117,
+             "document":{"text":"Pandas eat bamboo and live in China."}}],
+ "usage":{"prompt_tokens":51,"total_tokens":51}}
+```
+
+不管 `top_n` 是多少，每篇文档都会被打分——要知道哪几篇最好，就得把所有的都算一遍——所以这个参数属于呈现，
+不是省算力的手段。`top_n: 0` 会被拒绝而不是钳到 1：返回空列表读起来像「没有一条相关」，这和「你的请求写错了」
+是两个完全不同、而且更糟的答案。
+
+`return_text` 是 `return_documents` 的第二种拼写，同样被接受——因为那是 Hugging Face TEI 服务器用的名字，
+也是 Dify 的 TEI provider 实际发出的名字。两者默认都关闭，这是对 Jina 官方 API 的一处刻意偏离：调查过的
+十个 rerank 客户端里有九个根本不读回显，它们靠 `index` 映射回自己手上那份列表——默认回显等于让所有人为
+少数几个真正需要它的调用方付双倍响应体。
+
+## 两种方言，由请求体决定
+
+OpenAI 没有定义 rerank 规范。Jina 发布了一套形状，Cohere v2 在关键字段上与之一致，而 Hugging Face 的
+Text Embeddings Inference 选了另一套。两者都在真实使用，所以两者都答——并且和 `llama-server` 的做法完全
+一致：由**请求体**而不是路由决定用哪种方言。
+
+| 请求体里带 | 方言 | 响应形状 |
+|---|---|---|
+| `documents` | Jina / Cohere | `{"object":"list","results":[{"index","relevance_score"}],"usage"}` |
+| `texts` | Text Embeddings Inference | 裸数组，`[{"index","score"}]` |
+
+```
+> curl -s http://127.0.0.1:11922/rerank \
+    -d '{"model":"...","query":"What do pandas eat?","texts":[...]}'
+
+[{"index":1,"score":3.471372604370117},
+ {"index":0,"score":-10.993511199951172},
+ {"index":2,"score":-11.003393173217773}]
+```
+
+`/v1/rerank` 和 `/rerank` 是同一个端点。TEI 方言在没给 `top_n` 时绝不截断：LlamaIndex 的 TEI
+后处理器会断言「收到的分数条数正好等于发出去的文档数」，返回少了会直接在客户端里抛异常，而不是排序变差。
+
+下面这条是照着 Dify 的 TEI provider 实际发出的请求、以及它读回结果的那一行验证过的：
+
+```
+> curl -s http://127.0.0.1:11922/rerank \
+    -d '{"model":"...","query":"What do pandas eat?","texts":[...],"return_text":true}'
+
+[{"index":1,"score":3.471372604370117,"text":"Pandas eat bamboo and live in China."},
+ {"index":0,"score":-10.993511199951172,"text":"The capital of France is Paris."},
+ {"index":2,"score":-11.003393173217773,"text":"Python is a programming language."}]
+```
+
+## 重排序 worker 是第三种 worker
+
+`llama-server` 要带 `--reranking` 启动，而这个开关隐含 `--embedding --pooling rank`。这个 rank 池化
+**替换**掉普通向量模型所需的池化，所以一个进程干不了两份活——即便是同一份权重，重排序、向量和对话也是三个
+独立驻留，各占各的显存，同样受准入、驱逐和 keep-alive 规则约束：
+
+```
+> rin ps
+
+  Loaded
+    hf:gpustack/bge-reranker-v2-m3-GGUF:Q4_K_M · 192 MB on device · idle since 12:00:22
+      ctx backend default · keep-alive 0:05:00
+```
+
+## 让对话模型去重排序
+
+在加载任何东西**之前**就拒绝，而不是花几秒加载完一个根本答不了的模型再报错：
+
+```
+{"error":{"message":"'hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0' is not a reranker: it carries no classification head, so any score it produced would be meaningless. Use a cross-encoder such as bge-reranker-v2-m3.","type":"invalid_request_error","param":null,"code":null}}
+```
+
+这项检查读的是模型自己的张量。重排序模型带一个分类头——`cls.output.weight`——把池化后的「查询-文档」对
+投影成一个数；别的模型都没有。它比听起来可靠，也比它应有的样子更不显然：`bge-reranker-v2-m3` 的 GGUF
+元数据里**根本没有 pooling type 这个键**，所以元数据里没有任何可读的线索。
+
+<Callout type="warn" title="一个已知的漏网">
+少数小体量重排序模型直接从 `cls` 投影，没有 `cls.output` 张量——llama.cpp 点名的例子是
+`jina-reranker-v1-tiny-en`。这类模型识别不出来，请求会被拒绝。改成匹配光秃秃的 `cls` 只会更糟：那个张量
+同时也是普通 BERT 编码器从预训练带来的 pooler，于是每个 BERT 向量模型都会被当成重排序模型接受，然后一本
+正经地给出毫无意义的分数。
+</Callout>
+
+## 获取一个重排序模型
+
+任何 GGUF 格式的 cross-encoder 都行。`bge-reranker-v2-m3` 是个不错的默认选择——多语言，568M 参数，
+`Q4_K_M` 约 418 MB：
+
+```
+> rin pull hf:gpustack/bge-reranker-v2-m3-GGUF:Q4_K_M
+```

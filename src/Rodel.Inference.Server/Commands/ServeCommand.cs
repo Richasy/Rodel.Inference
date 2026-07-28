@@ -73,6 +73,7 @@ internal static class ServeCommand
         reporter.Detail("POST /v1/responses          OpenAI responses, streaming and complete");
         reporter.Detail("POST /v1/messages           Anthropic messages, streaming and complete");
         reporter.Detail("POST /v1/embeddings         OpenAI embeddings, float or base64");
+        reporter.Detail("POST /v1/rerank             cross-encoder reranking, Jina or TEI");
         reporter.Detail("GET  /v1/models             models in the store");
         reporter.Detail("GET  /v1/models/{id}        one model");
         reporter.Detail("POST /models/load           load a model before it is asked for");

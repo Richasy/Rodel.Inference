@@ -1,0 +1,172 @@
+---
+title: Reranking
+description: Scoring a query against candidate documents with a cross-encoder, and why the score is not normalised.
+---
+
+`POST /v1/rerank` takes a query and a list of documents and returns them ordered by relevance. It is
+the second half of retrieval: an embedding index finds fifty plausible passages quickly, and a
+reranker reads each one *together with* the query to decide which five actually answer it.
+
+```
+> curl -s http://127.0.0.1:11922/v1/rerank \
+    -d '{"model":"hf:gpustack/bge-reranker-v2-m3-GGUF:Q4_K_M",
+         "query":"What do pandas eat?",
+         "documents":["The capital of France is Paris.",
+                      "Pandas eat bamboo and live in China.",
+                      "Python is a programming language."]}'
+
+{"object":"list","model":"hf:gpustack/bge-reranker-v2-m3-GGUF:Q4_K_M",
+ "results":[{"index":1,"relevance_score":3.471372604370117},
+            {"index":0,"relevance_score":-10.993511199951172},
+            {"index":2,"relevance_score":-11.003393173217773}],
+ "usage":{"prompt_tokens":51,"total_tokens":51}}
+```
+
+`index` is the document's position in the request. That is how a caller pairs a score with its text,
+and it is why the results can be returned in any order without losing anything.
+
+## Why a second model
+
+An embedding model encodes a query and a document *separately* and compares the two vectors. That is
+what makes an index possible — every document can be encoded once, ahead of time — and it is also
+its limit: the document's vector was computed without ever seeing the query.
+
+A reranker is a **cross-encoder**. It reads the query and one document in a single forward pass and
+emits one number. Nothing can be precomputed, so it is far too slow to run over a corpus; run it over
+the few dozen candidates an index already narrowed to, and it is cheap.
+
+| | Embedding model (bi-encoder) | Reranker (cross-encoder) |
+|---|---|---|
+| Sees | query and document separately | query and document together |
+| Produces | a vector per text | one score per pair |
+| Precomputable | yes — this is what an index is | no |
+| Used for | finding the candidates | ordering them |
+
+## The score is passed through unchanged
+
+The scores above are **raw logits**: `+3.47` for the relevant document and about `-11` for the rest.
+They are not probabilities, they are not in `[0, 1]`, and they are not comparable between models.
+
+<Callout title="Why nothing is normalised">
+Cohere, Jina and Text Embeddings Inference all squash the score into `[0, 1]`. Doing the same here
+would be dishonest in two directions. Ranking is invariant under any monotonic transform, so a
+sigmoid changes no ordering — the only thing it affects is a threshold, and a threshold has to be
+tuned per model regardless. Normalising would create an appearance of portability that does not
+exist. It would also be wrong for half the models: llama.cpp applies a softmax for Qwen3 rerankers
+and for no other architecture, so those already emit `[0, 1]` and a sigmoid on top would compress
+them a second time.
+</Callout>
+
+The failure that comes from assuming a range is well documented: a `0.7` cut-off applied to raw
+cross-encoder logits filters out every result, and the search silently returns nothing
+([open-webui#22298](https://github.com/open-webui/open-webui/issues/22298)). Pick a threshold by
+looking at what your model produces on your data.
+
+## `top_n` and `return_documents`
+
+`top_n` truncates after sorting; `return_documents` echoes the text beside each score so a caller
+does not have to keep its own list and re-map by index:
+
+```
+> curl -s http://127.0.0.1:11922/v1/rerank \
+    -d '{"model":"...","query":"What do pandas eat?","documents":[...],
+         "top_n":1,"return_documents":true}'
+
+{"object":"list","model":"hf:gpustack/bge-reranker-v2-m3-GGUF:Q4_K_M",
+ "results":[{"index":1,"relevance_score":3.471372604370117,
+             "document":{"text":"Pandas eat bamboo and live in China."}}],
+ "usage":{"prompt_tokens":51,"total_tokens":51}}
+```
+
+Every document is scored regardless of `top_n` — knowing which are the best few requires scoring all
+of them — so the parameter is presentation, not a saving. `top_n: 0` is refused rather than clamped:
+an empty result list would read as "nothing was relevant", which is a different and worse answer than
+"your request was wrong".
+
+`return_text` is accepted as a second spelling of `return_documents`, because that is the name
+Hugging Face's TEI server uses and the name Dify's TEI provider sends. Both are off by default, which
+is a deliberate difference from Jina's own API: nine of the ten rerank clients surveyed never read the
+echo at all — they map back through `index` into the list they already hold — so echoing by default
+would double the response for everybody in order to serve the callers who ask.
+
+## Two dialects, chosen by the body
+
+There is no OpenAI rerank specification. Jina published a shape, Cohere's v2 API agrees on the fields
+that matter, and Hugging Face's Text Embeddings Inference server chose a different one. Both are in
+real use, so both are answered — and, exactly as `llama-server` does it, the dialect is decided by
+the request body rather than by the route:
+
+| The body carries | Dialect | The response is |
+|---|---|---|
+| `documents` | Jina / Cohere | `{"object":"list","results":[{"index","relevance_score"}],"usage"}` |
+| `texts` | Text Embeddings Inference | a bare array, `[{"index","score"}]` |
+
+```
+> curl -s http://127.0.0.1:11922/rerank \
+    -d '{"model":"...","query":"What do pandas eat?","texts":[...]}'
+
+[{"index":1,"score":3.471372604370117},
+ {"index":0,"score":-10.993511199951172},
+ {"index":2,"score":-11.003393173217773}]
+```
+
+`/v1/rerank` and `/rerank` are the same endpoint. The TEI dialect never truncates unless `top_n` was
+asked for: LlamaIndex's TEI post-processor asserts that it received exactly as many scores as it sent
+documents, and returning fewer raises inside the client rather than degrading the ranking.
+
+Verified against the exact request Dify's TEI provider sends, and the exact line that reads it back:
+
+```
+> curl -s http://127.0.0.1:11922/rerank \
+    -d '{"model":"...","query":"What do pandas eat?","texts":[...],"return_text":true}'
+
+[{"index":1,"score":3.471372604370117,"text":"Pandas eat bamboo and live in China."},
+ {"index":0,"score":-10.993511199951172,"text":"The capital of France is Paris."},
+ {"index":2,"score":-11.003393173217773,"text":"Python is a programming language."}]
+```
+
+## A reranker is a third kind of worker
+
+`llama-server` is launched with `--reranking`, which implies `--embedding --pooling rank`. That rank
+pooling *replaces* the pooling an ordinary embedding model needs, so one process cannot do both jobs
+— a reranker, an embedding worker and a chat worker are three residents even for the same weights,
+each holding its own memory and subject to the same admission, eviction and keep-alive rules:
+
+```
+> rin ps
+
+  Loaded
+    hf:gpustack/bge-reranker-v2-m3-GGUF:Q4_K_M · 192 MB on device · idle since 12:00:22
+      ctx backend default · keep-alive 0:05:00
+```
+
+## Asking a chat model to rerank
+
+Refused before anything is loaded, rather than after several seconds of loading a model that cannot
+answer:
+
+```
+{"error":{"message":"'hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0' is not a reranker: it carries no classification head, so any score it produced would be meaningless. Use a cross-encoder such as bge-reranker-v2-m3.","type":"invalid_request_error","param":null,"code":null}}
+```
+
+The check reads the model's own tensors. A reranker carries a classification head — `cls.output.weight`
+— that projects the pooled pair down to a single number; nothing else does. This is more reliable than
+it sounds and less obvious than it should be: `bge-reranker-v2-m3` declares **no pooling type at all**
+in its GGUF metadata, so there is nothing in the metadata to read.
+
+<Callout type="warn" title="One known miss">
+A few small rerankers project straight from `cls` with no `cls.output` tensor —
+`jina-reranker-v1-tiny-en` is the example llama.cpp names. Those are not detected, and asking one to
+rerank is refused. Matching a bare `cls` instead would be worse: that tensor is also the pretraining
+pooler an ordinary BERT encoder carries, so every BERT embedding model would be accepted as a
+reranker and would answer with confident nonsense.
+</Callout>
+
+## Getting a reranker
+
+Any GGUF cross-encoder works. `bge-reranker-v2-m3` is a good default — multilingual, 568M parameters,
+about 418 MB at `Q4_K_M`:
+
+```
+> rin pull hf:gpustack/bge-reranker-v2-m3-GGUF:Q4_K_M
+```

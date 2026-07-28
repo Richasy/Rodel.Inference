@@ -133,6 +133,27 @@ internal sealed class FakeWorker : IInferenceWorker
         return ValueTask.FromResult(new EmbeddingResult(vectors, new InferenceUsage(request.Inputs.Count, 0)));
     }
 
+    /// <summary>Scores each document by its length, so a test can predict the ordering.</summary>
+    /// <remarks>
+    /// Deterministic on purpose: a test asserting that results come back sorted needs values it can
+    /// predict, not values that look like relevance.
+    /// </remarks>
+    public ValueTask<RerankResult> RerankAsync(
+        RerankRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var scored = request.Documents
+            .Select((document, index) => new RerankedDocument(index, document.Length))
+            .OrderByDescending(document => document.Score)
+            .ToList();
+
+        return ValueTask.FromResult(new RerankResult(
+            scored,
+            new InferenceUsage(request.Documents.Count, 0)));
+    }
+
     public ValueTask<WorkerMetrics> CollectMetricsAsync(CancellationToken cancellationToken = default)
         => ValueTask.FromResult(new WorkerMetrics(0, _deviceMemory, 0, DateTimeOffset.UnixEpoch));
 

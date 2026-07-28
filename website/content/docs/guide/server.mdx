@@ -19,6 +19,7 @@ the Anthropic Messages API. Point a client of any of them at it and it works —
     POST /v1/responses          OpenAI responses, streaming and complete
     POST /v1/messages           Anthropic messages, streaming and complete
     POST /v1/embeddings         OpenAI embeddings, float or base64
+    POST /v1/rerank             cross-encoder reranking, Jina or TEI
     GET  /v1/models             models in the store
     GET  /v1/models/{id}        one model
     POST /models/load           load a model before it is asked for
@@ -47,7 +48,8 @@ build serves:
     "openai-chat-completions",
     "openai-embeddings",
     "anthropic-messages",
-    "openai-responses"
+    "openai-responses",
+    "jina-rerank"
   ]
 }
 ```
@@ -273,6 +275,9 @@ status code:
 
 Token-array input (`"input": [[1,2,3]]`) is part of the specification and is refused rather than
 silently embedding something the caller did not mean.
+
+[Reranking](/docs/guide/rerank) is the third such purpose, and works the same way: `--reranking`
+implies a pooling mode that replaces the one an embedding model needs, so it too is its own worker.
 
 ## Listening beyond this machine
 

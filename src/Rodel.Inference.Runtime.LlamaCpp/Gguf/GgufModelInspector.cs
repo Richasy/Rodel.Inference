@@ -178,6 +178,15 @@ public static partial class GgufModelInspector
             capabilities |= ModelCapabilities.Embedding;
         }
 
+        // A classification output head is what makes a model a reranker, and it is visible only in
+        // the tensor names. A reranker is a cross-encoder: it scores a query and a document read
+        // together, which is a different job from producing a vector, so this is not implied by
+        // Embedding and does not imply it.
+        if (metadata.HasRerankHead)
+        {
+            capabilities |= ModelCapabilities.Reranking;
+        }
+
         if (metadata.Contains("vision.block_count"))
         {
             capabilities |= ModelCapabilities.Vision;

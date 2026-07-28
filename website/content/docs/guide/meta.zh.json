@@ -1,1 +1,1 @@
-{ "title": "指南", "pages": ["quickstart", "storage", "network", "model-references", "memory", "scheduling", "backend", "server", "responses", "anthropic", "service", "tray", "logs", "dotnet"] }
+{ "title": "指南", "pages": ["quickstart", "storage", "network", "model-references", "memory", "scheduling", "backend", "server", "responses", "anthropic", "rerank", "service", "tray", "logs", "dotnet"] }

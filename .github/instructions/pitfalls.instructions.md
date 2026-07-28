@@ -33,6 +33,12 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   the MSVC linker through it; without it the IL compilation succeeds and only the final link fails
   with `MSB3073 ... exited with code 123`, which misleadingly looks like a code problem. Prepend
   `C:\Program Files (x86)\Microsoft Visual Studio\Installer` to `PATH`.
+- **DON'T** edit multi-line C# with `(Get-Content -Raw).Replace(…)`. The file is CRLF and a
+  PowerShell here-string or a `"…`n…"` literal is LF, so the match silently finds nothing —
+  `.Replace` returns the original string, the file is rewritten identically, and **nothing reports a
+  failure**. It cost a full debugging cycle here: `--reranking` never reached the worker and the
+  symptom was a 501 from `llama-server`, which reads as a backend problem. Use the `edit` tool;
+  reserve PowerShell for single-token renames via `-replace`.
 
 ## C# language
 
@@ -241,6 +247,54 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 - **DO** order a batch of embeddings by the index the worker reports, not by arrival. A batch is
   answered by several slots, so arrival order is not request order, and a caller pairing vectors
   with its own inputs positionally would silently get the wrong text for the wrong vector.
+- **DON'T** normalise a rerank score. `llama-server` returns the raw cross-encoder logit — measured
+  on `bge-reranker-v2-m3` as **+3.47** for a relevant document and about **−11** for the rest — while
+  Cohere, Jina and TEI all present `[0, 1]`. Matching them buys nothing, because ranking is invariant
+  under any monotonic transform, so a sigmoid changes no ordering and affects only a threshold, which
+  is model-specific either way (jina-reranker-v2's own HF discussion #11: after their sigmoid every
+  score exceeds 0.5). It is also wrong for half the models: llama.cpp applies `ggml_soft_max` to the
+  rerank head for `LLM_ARCH_QWEN3`/`QWEN3VL` and no other, so those already emit `[0, 1]`. Assuming a
+  range is [open-webui#22298](https://github.com/open-webui/open-webui/issues/22298), a 0.7 threshold
+  on raw logits that filtered out every result and returned an empty search with no error.
+  (`src/Rodel.Inference.Server/Protocols/OpenAiRerank.cs`)
+- **DO** detect a reranker from `cls.output.weight` in the tensor list, not from metadata. Measured
+  across this store's three models, a reranker declares **no `*.pooling_type` key at all** —
+  `bge-reranker-v2-m3` has none, while the *embedding* model has one — so the metadata cannot answer
+  the question and the only evidence is the classification head. llama.cpp creates the same tensor
+  with the comment `// output rerank head` (`models/qwen3.cpp`), so one rule covers BERT and Qwen3
+  rerankers alike. **DON'T** widen it to a bare `cls`: that is also the pretraining pooler an ordinary
+  BERT encoder carries, and admitting every BERT embedding model as a reranker trades a diagnosable
+  refusal for confident nonsense.
+  (`src/Rodel.Inference.Runtime.LlamaCpp/Gguf/GgufMetadata.cs`)
+- **DO** decide the rerank response shape from the **body**, not the route. `texts` is the Text
+  Embeddings Inference dialect and is answered with a bare array whose score field is `score`;
+  `documents` is the Jina dialect and gets the envelope with `relevance_score`. This is
+  `llama-server`'s own rule (`bool is_tei_format = body.contains("texts")`), and it is the better one
+  because a client sending `texts` does so on whatever path it was configured with. **DON'T**
+  truncate the TEI shape unasked — LlamaIndex's TEI post-processor asserts it received exactly as many
+  scores as it sent documents, so returning fewer raises inside the client rather than degrading the
+  ranking.
+- **DO** refuse a rerank request for a non-reranker *before* launching a worker. The alternative is
+  several seconds of loading, a failure inside the worker, and device memory now held by a resident
+  that cannot answer the only kind of request it exists for.
+- **DO** accept `return_text` as well as `return_documents` on a rerank request, and echo the text
+  when either is set. Nine of ten rerank clients surveyed never read the echo — they map back through
+  `index` into the list they already hold — so it looks like dead weight, and this repository nearly
+  deleted it on exactly that reasoning. The tenth decides it: Dify's HuggingFace TEI provider sends
+  `{"query","texts","return_text":true}` (`models/huggingface_tei/models/helper.py:198`) and then
+  reads `result["text"]` with **no fallback** (`.../rerank/rerank.py:64`), and its Cohere provider
+  does the same with `return_documents=True` and `result.document.text`. Reading only the Jina
+  spelling answers the TEI client with a `KeyError` — a defect that survives every test of one's own
+  renderer, because the shape is valid and merely incomplete. **DON'T** default the echo on, though:
+  Jina's API does, and the nine clients that ignore it would pay for it on every request.
+- **DON'T** delete an element because most clients ignore it. "What breaks if this is removed" is the
+  right question and the answer has to come from reading the clients, not from counting them — the
+  one integration that reads a field with no fallback outweighs nine that never look at it.
+- **DON'T** give a worker-protocol DTO the same name as a wire-surface DTO. `Rerank{Request,Response,
+  Result}Dto` existed in both `Runtime.LlamaCpp` and `Server`, and the test project — which sees the
+  internals of both — failed with `CS0104` pointing at the *test's* helper signature rather than at
+  the collision. Name the worker side for the worker's job (`RerankTaskDto`, `RerankScoresDto`,
+  `RerankScoreDto`). Same family as the `ResolvedEndpoint` collision below.
 - **DON'T** drop `InferenceError.Detail` when rendering an error to a client. Asking an embedding
   model to chat produced `{"message":"Worker returned 500."}` while the worker had already said "the
   current context does not logits computation" — the answer was in hand and thrown away one layer
