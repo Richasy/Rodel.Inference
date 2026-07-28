@@ -19,6 +19,16 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The ONNX Runtime managed binding, and only the managed binding. The native libraries are a
+         downloaded, digest-verified payload (ADR 0012), not a package asset: bundling them would
+         add roughly 19 MB to every install including machines that will never run an ONNX model,
+         and would tie the runtime version to a rebuild of this repository. Measured: the managed
+         package alone carries no runtimes/ folder, and a NativeAOT binary loads the natives from a
+         separate directory through AddDllDirectory, transitive dependencies included. -->
+    <PackageVersion Include="Microsoft.ML.OnnxRuntime.Managed" Version="1.28.0" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Windows Service registration for the `serve` command's service mode. Referenced ONLY by the
          Server project and only meaningful on Windows; the host falls back to a plain console
          lifetime elsewhere. -->
