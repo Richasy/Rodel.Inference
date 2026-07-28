@@ -85,6 +85,35 @@ ONNX IR 版本是第二条限制，和一个运行时提供哪些执行提供程
 这让这个比较可以在任何东西被加载之前就完成。
 </Callout>
 
+## 其他厂商
+
+这套发现机制不是为某一家写的：`rin probe` 读取每一个已安装的包，问它自己的清单发布了什么。Windows 对所有
+厂商使用同一份契约。
+
+| 厂商 | 它声明的提供程序 | 以什么形式送达 |
+|---|---|---|
+| AMD | `VitisAIExecutionProvider`、`RyzenAILightExecutionProvider` | `…WinML.AMD.NPU.EP.*`、`WindowsWorkload.EP.AMD.VitisAI.*` |
+| Intel | `OpenVINOExecutionProvider` | `…WinML.Intel.OpenVINO.EP.*`、`WindowsWorkload.EP.Intel.OpenVINO.*` |
+| Qualcomm | `QNNExecutionProvider` | `…WinML.Qualcomm.QNN.EP.*` |
+| NVIDIA | `NvTensorRTRTXExecutionProvider` | `…WinML.NVIDIA.TRT-RTX.EP.*` |
+
+注意 Intel 是通过**两个**包族送达的——一个来自目录，另一个由硬件厂商预置。这正是这里不按包名做任何
+过滤的原因。
+
+<Callout type="warn" title="模型不能在不同神经处理器之间通用">
+发现机制与厂商无关，模型不是。每家都需要自己的构建：AMD 提供预编译状态、在配置里写 `RyzenAI`；
+Qualcomm 提供为某个具体 Snapdragon 型号编译的上下文二进制、写 `QNN`；Intel 提供普通的 ONNX 模型、
+写 `OpenVINO`。三者之中只有 Intel 那份同时还能跑在该厂商的 CPU 与 GPU 上。所以「用哪个模型」取决于
+`rin probe` 选中了什么。
+</Callout>
+
+<Callout type="info" title="从未安装过的提供程序在这里是看不见的">
+`rin probe` 找到的是 Windows 已经送达的提供程序。一台其提供程序从未被安装过的机器——很可能就是一台
+从未跑过 AI 负载的新 Intel 或 Qualcomm 机器——会报 `NpuPresentButUnusable`，这是准确的，但目前还没有
+附带补救办法。Qualcomm 的机器还可能需要一个 Windows Update 并不分发的 Hexagon 驱动
+（[Foundry-Local #67](https://github.com/microsoft/Foundry-Local/issues/67)）。
+</Callout>
+
 ## 「装着」不等于「能用」
 
 报告把两个从外面看一模一样、但补救方式完全相反的问题分开了。

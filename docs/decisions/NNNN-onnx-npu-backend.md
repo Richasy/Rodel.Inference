@@ -239,7 +239,6 @@ registration as an ordinary error. A rule for choosing between them would exist 
 something the runtime already decides.
 
 ### D12 — A model runs, and the runtime that carries the provider is not always the one that loads it
-
 The point of the probe is to predict whether a model can run, so a model was run. Measured on the AMD
 machine: `amd/Qwen2.5-Coder-7B-Instruct_rai_1.8.0_npu_16K` (9.32 GB, 43 files) loads in **9.7 s** and
 generates at **≈9.8 tokens per second** on the neural processor, confirmed against Task Manager's NPU
@@ -278,6 +277,65 @@ bytes of the file and needs neither a protobuf library nor a read of a multi-gig
 What this does **not** yet do is choose a runtime using both axes. The comparison is now reportable —
 `accepts models up to ONNX IR 11` against a model declaring 13 — and acting on it belongs with the
 inference path, where a model is actually being loaded.
+
+The ceiling also turns out to be a published chain rather than a quirk, which is worth recording
+because it means a machine's answer is predictable before it is measured:
+
+| ORT | pins ONNX | `IR_VERSION` | ships as |
+|---|---|---|---|
+| 1.23.x | v1.18.0 | **11** | Windows ML 1.8.x |
+| 1.24.x | v1.20.1 | **13** | Windows ML 2.x |
+| 1.28.x | v1.22.0 | **13** | upstream release |
+
+Verified from `cmake/deps.txt` on each release branch and `onnx/onnx.proto` at each tag. The
+measurement is kept anyway: a table is a second source of truth that upstream can invalidate without
+telling anyone, and the measurement costs milliseconds.
+
+### D13 — One discovery mechanism covers every vendor, and one thing it cannot see
+
+The question the AMD machine could not answer alone is whether Intel and Qualcomm need code of their
+own. Checked against Microsoft's own documentation and the `winml-cli` sources:
+
+| | AMD | Intel | Qualcomm |
+|---|---|---|---|
+| catalog package | `…WinML.AMD.NPU.EP.1.8` | `…WinML.Intel.OpenVINO.EP.1.8` | `…WinML.Qualcomm.QNN.EP.1.8` / `.QNN.EP.2` |
+| OEM package | `WindowsWorkload.EP.AMD.VitisAI.1.8` | `WindowsWorkload.EP.Intel.OpenVINO.1.8` | — |
+| provider name | `VitisAIExecutionProvider` | `OpenVINOExecutionProvider` | `QNNExecutionProvider` |
+| same manifest contract | yes | yes | yes |
+
+**So discovery needs nothing per vendor**, which is the payoff for reading each package's own
+declaration rather than recognising libraries by name. It also confirms a decision that looked
+arbitrary: the scan does not filter package names at all, and Intel is delivered through *two*
+families — an implementation that filtered on the `MicrosoftCorporationII.WinML.` prefix would find
+Intel's NPU on some machines and not others. This repository already sees both families on the AMD
+machine, because `WindowsWorkload.EP.AMD.VitisAI.1.8` is the same OEM channel.
+
+**Model acquisition needs per-vendor knowledge and there is no way around it.** The three are
+different artifacts in different repositories: AMD ships pre-compiled `dd_metastate_*` state with
+`provider_options: [{"RyzenAI": …}]`; Qualcomm ships an EPContext model plus a context binary
+compiled for a specific Snapdragon SKU, keyed `"QNN"`; Intel ships an ordinary `model.onnx` keyed
+`"OpenVINO"` with `device_type: "NPU"`, which is the only one of the three where one artifact also
+runs on that vendor's CPU and GPU. No single artifact runs on all three, so "which variant does this
+machine need" is a real question the model layer has to answer — and it is exactly what the
+`EpSelection` outcome is for.
+
+**Execution needs nothing per vendor.** `onnxruntime-genai` dispatches on the provider key inside the
+model's own `genai_config.json`, and the model and its config are inseparable.
+
+**What the scan cannot do is see an execution provider that has never been installed.** Windows ML's
+`ExecutionProviderCatalog` enumerates providers whose hardware is present but whose package has not
+arrived, and `EnsureReadyAsync` can trigger the download. Reading the package repository is blind to
+that state, which is likely the *normal* state for a new Qualcomm or Intel machine that has never run
+an AI workload — and this repository would report it as `NpuPresentButUnusable`, correctly and with
+no remedy.
+
+Not closed here, deliberately. The download path is unreliable in its own right — WindowsAppSDK
+[#6072](https://github.com/microsoft/WindowsAppSDK/issues/6072) is `EnsureAndRegisterCertifiedAsync`
+returning `NotPresent` on hardware it recognises — and Qualcomm additionally needs a Hexagon driver
+that Windows Update does not deliver at all (Foundry Local
+[#67](https://github.com/microsoft/Foundry-Local/issues/67)). Reaching it means taking a WinRT
+dependency this backend has so far avoided. It is recorded as the next question, with a machine
+required to answer it.
 
 ### D6 — Payload acquisition stops being one backend's private business
 

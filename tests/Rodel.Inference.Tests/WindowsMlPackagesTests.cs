@@ -197,4 +197,36 @@ public sealed class WindowsMlPackagesTests
         Assert.AreEqual(2, manifest!.Providers.Count);
         Assert.IsFalse(manifest.Providers.Any(p => p.Id == "RyzenAIEP"));
     }
+
+    [TestMethod]
+    public void ParseManifest_ReadsAProviderFromEitherDeliveryChannel()
+    {
+        // Two package families deliver execution providers, and both must be read. Windows delivers
+        // Intel's through the catalog as MicrosoftCorporationII.WinML.Intel.OpenVINO.EP.1.8 *and*
+        // through hardware vendors as WindowsWorkload.EP.Intel.OpenVINO.1.8, so anything filtering
+        // on the first prefix finds an Intel neural processor on some machines and not others.
+        // This machine already carries one of each family for AMD, which is why the scan filters no
+        // names at all - it reads every installed package and lets each manifest declare itself.
+        foreach (var (name, provider, library) in new[]
+        {
+            ("MicrosoftCorporationII.WinML.Intel.OpenVINO.EP.1.8", "OpenVINOExecutionProvider", "onnxruntime_providers_openvino_plugin.dll"),
+            ("WindowsWorkload.EP.Intel.OpenVINO.1.8", "OpenVINOExecutionProvider", "onnxruntime_providers_openvino_plugin.dll"),
+            ("MicrosoftCorporationII.WinML.Qualcomm.QNN.EP.1.8", "QNNExecutionProvider", "onnxruntime_providers_qnn.dll"),
+        })
+        {
+            var manifest = WindowsMlPackages.ParseManifest(
+                AmdNpuManifest
+                    .Replace("MicrosoftCorporationII.WinML.AMD.NPU.EP.1.8", name, StringComparison.Ordinal)
+                    .Replace("RyzenAILightExecutionProvider", provider, StringComparison.Ordinal)
+                    .Replace("onnxruntime_providers_ryzenai.dll", library, StringComparison.Ordinal));
+
+            Assert.IsNotNull(manifest, name);
+            Assert.AreEqual(name, manifest.Name);
+            Assert.IsFalse(WindowsMlPackages.IsSharedRuntime(manifest), name);
+
+            var declared = manifest.Providers.Single(p => p.LibraryFile == library);
+            Assert.AreEqual(provider, declared.ProviderName, name);
+            Assert.AreEqual("ExecutionProvider", declared.PublicFolder, name);
+        }
+    }
 }

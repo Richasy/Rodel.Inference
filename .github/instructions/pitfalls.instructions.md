@@ -941,6 +941,38 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   models name their provider in `genai_config.json`'s `provider_options`, so an unregistered provider
   fails the load outright with `Error 126`. That is the good outcome, and it means the
   silently-slower failure mode applies to models that ship several variants, not to these.
+- **DON'T** filter installed packages by name prefix when looking for execution providers. Intel is
+  delivered through **two** families — `MicrosoftCorporationII.WinML.Intel.OpenVINO.EP.1.8` from the
+  catalog and `WindowsWorkload.EP.Intel.OpenVINO.1.8` provisioned by the hardware vendor — so a scan
+  filtering on the `MicrosoftCorporationII.WinML.` prefix finds Intel's neural processor on some
+  machines and not others. Scanning every package and letting each manifest declare itself costs
+  360–500 ms on a machine with 443 packages and has no such hole; the AMD machine already proves it,
+  because `WindowsWorkload.EP.AMD.VitisAI.1.8` is that same OEM channel.
+- **DO** expect the manifest scan to be blind to an execution provider that was never installed.
+  Windows ML's `ExecutionProviderCatalog` enumerates providers whose hardware is present but whose
+  package has not arrived, and `EnsureReadyAsync` can fetch one; reading the package repository
+  cannot. That is likely the normal state of a new Qualcomm or Intel machine. **DON'T** assume
+  fetching it would be reliable either — WindowsAppSDK
+  [#6072](https://github.com/microsoft/WindowsAppSDK/issues/6072) is
+  `EnsureAndRegisterCertifiedAsync` returning `NotPresent` on hardware it recognises, and Qualcomm
+  needs a Hexagon driver Windows Update does not deliver at all (Foundry Local
+  [#67](https://github.com/microsoft/Foundry-Local/issues/67)).
+- **DON'T** expect one ONNX model to run on more than one vendor's neural processor. AMD ships
+  pre-compiled `dd_metastate_*` state keyed `"RyzenAI"`, Qualcomm an EPContext model plus a context
+  binary compiled for a specific Snapdragon SKU keyed `"QNN"`, Intel an ordinary `model.onnx` keyed
+  `"OpenVINO"` needing `device_type: "NPU"`. Only the Intel artifact also runs on that vendor's CPU
+  and GPU. "Which variant does this machine need" is a real question the model layer must answer.
+- **DO** treat the ONNX IR ceiling as a published chain rather than a mystery: ORT 1.23 pins ONNX
+  1.18.0 (IR 11), ORT 1.24 pins ONNX 1.20.1 (IR 13), ORT 1.28 pins ONNX 1.22.0 (IR 13) — verified in
+  `cmake/deps.txt` per release branch and `onnx/onnx.proto` per tag, and matching the measurement
+  exactly. Windows ML 1.8.x carries ORT 1.23.x and Windows ML 2.x carries ORT 1.24.x, so the same
+  machine's ceiling moves with the Windows ML generation installed on it.
+- **DON'T** replace the measurement with that table. A version-to-ceiling table is a second source of
+  truth upstream can invalidate silently, and the measurement costs milliseconds.
+- **DO** expect an execution provider built against an older ONNX Runtime to work with a newer core.
+  Measured: EP DLLs from the ORT 1.23.x-era Windows ML packages registered against upstream 1.28.0
+  and drove the neural processor. ORT's plugin API is a versioned stable ABI, and these EPs execute
+  pre-compiled context binaries rather than calling new graph-compilation entry points.
 
 ## Proxies, mirrors and restricted networks
 

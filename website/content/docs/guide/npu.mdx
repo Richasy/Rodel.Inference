@@ -91,6 +91,36 @@ requirement is the first two bytes of its `.onnx` file, which makes the comparis
 anything is loaded.
 </Callout>
 
+## Other vendors
+
+The discovery is not written for any one vendor: `rin probe` reads every installed package and asks
+each one's own manifest what it publishes. Windows uses the same contract for all of them.
+
+| Vendor | Provider it declares | Delivered as |
+|---|---|---|
+| AMD | `VitisAIExecutionProvider`, `RyzenAILightExecutionProvider` | `…WinML.AMD.NPU.EP.*`, `WindowsWorkload.EP.AMD.VitisAI.*` |
+| Intel | `OpenVINOExecutionProvider` | `…WinML.Intel.OpenVINO.EP.*`, `WindowsWorkload.EP.Intel.OpenVINO.*` |
+| Qualcomm | `QNNExecutionProvider` | `…WinML.Qualcomm.QNN.EP.*` |
+| NVIDIA | `NvTensorRTRTXExecutionProvider` | `…WinML.NVIDIA.TRT-RTX.EP.*` |
+
+Note that Intel arrives through **two** package families — one from the catalog and one provisioned
+by the hardware vendor. That is why nothing here filters on a package name.
+
+<Callout type="warn" title="A model is not portable between neural processors">
+Discovery is vendor-neutral; models are not. Each vendor needs its own build: AMD ships pre-compiled
+state naming `RyzenAI`, Qualcomm ships a context binary compiled for a specific Snapdragon part
+naming `QNN`, and Intel ships an ordinary ONNX model naming `OpenVINO`. Only the Intel one also runs
+on that vendor's CPU and GPU. So "which model" depends on what `rin probe` selected.
+</Callout>
+
+<Callout type="info" title="A provider that was never installed is invisible here">
+`rin probe` finds providers Windows has already delivered. A machine whose provider has never been
+installed — likely a new Intel or Qualcomm machine that has never run an AI workload — reports
+`NpuPresentButUnusable`, which is accurate but has no remedy attached yet. Qualcomm machines may also
+need a Hexagon driver that Windows Update does not deliver
+([Foundry-Local #67](https://github.com/microsoft/Foundry-Local/issues/67)).
+</Callout>
+
 ## Present is not the same as usable
 
 The report separates two questions that look identical from the outside and have opposite remedies.
