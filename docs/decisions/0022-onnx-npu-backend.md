@@ -449,3 +449,64 @@ Three things the hardware changed rather than confirmed:
 Still open: `win-arm64` has never been published, and no model has run. The AMD generative models are
 pre-compiled per Ryzen AI version and there are three of them at the version this machine's provider
 reports, so the inference work has a narrow target to aim at and should not assume a wide one.
+
+> **Update (2026-07-29) — inference was priced and deferred, and this is what it costs.**
+>
+> Inference was scoped as the next feature, researched, and stopped before implementation. Recorded
+> here rather than as a to-do, because the reasons are about the shape of the problem and will not
+> change by waiting.
+>
+> **Measured, so it need not be measured again.**
+>
+> - `microsoft/onnxruntime-genai` release assets carry a populated `digest`, so ADR 0012 applies to
+>   a generation payload unchanged. `onnxruntime-genai-0.14.0-win-x64.zip` is 16.0 MB and holds
+>   `onnxruntime-genai.dll` (6.2 MB), headers and a pdb — and **no `onnxruntime.dll`**. It binds to
+>   whatever runtime is on the loader path, which is exactly what D9's resolution already produces.
+> - **The `-winml` asset is mispackaged upstream.** It extracts to a directory named
+>   `onnxruntime-genai-0.14.0-win-x64-**cuda**` and carries `onnxruntime-genai-cuda.dll`. An
+>   extractor that derives the payload directory from the asset name would install the CUDA build
+>   while believing it had installed the Windows ML one.
+> - Only `Microsoft.ML.OnnxRuntimeGenAI.Managed` is referencable: 0.29 MB, managed-only. The full
+>   `Microsoft.ML.OnnxRuntimeGenAI` is **199 MB**, because it carries the Linux and mobile natives.
+> - **The managed binding publishes clean under NativeAOT.** Measured with `OgaHandle`, `Config`,
+>   `Model`, `Tokenizer`, `TokenizerStream`, `GeneratorParams`, `Generator` and `Sequences` all
+>   reachable: zero IL warnings, a 0.96 MB binary that runs and exits 0. Its `[DllImport]` interop
+>   reads like an AOT problem and is not one. So the worker stays `rin.exe` — the same executable
+>   `--onnx-probe-worker` already is — and no second binary is needed.
+> - The generation library has **no embeddings API, no token accounting and no cancellation token**.
+>   Termination is `SetRuntimeOption("terminate_session", "1")` set from another thread, and
+>   disposing a running generator from another thread is an access violation. Usage would be
+>   `TokenCount()` read before and after.
+> - `Tokenizer.ApplyChatTemplate(template, messages, tools, add_generation_prompt)` takes the Jinja
+>   template as a **caller-supplied string**. It does not read `tokenizer_config.json`, so the
+>   control plane would own template resolution — including for tools, which the template renders.
+>
+> **Why it is deferred.**
+>
+> - **There are three model layouts, not one, and nothing declares which a machine needs.** The
+>   standard layout puts a self-contained variant in a subdirectory —
+>   `microsoft/Phi-4-mini-instruct-onnx` ships `cpu_and_mobile/cpu-int4-rtn-block-32-acc-level-4`
+>   (4.57 GB) and `gpu/gpu-int4-rtn-block-32` (3.18 GB). AMD's are flat repositories carrying a
+>   `model.bin` beside hundreds of `dd_metastate_*` pre-compiled kernels, 40–50 GB for one model.
+>   Qualcomm's are pipelines of eight EPContext shells over four `weight_sharing_model_*.serialized.bin`.
+>   The only thing that says which provider a directory needs is its own `genai_config.json`; no
+>   repository publishes a machine-readable map from hardware to variant. Foundry Local answers this
+>   with a server-side catalog, and [#882](https://github.com/microsoft/Foundry-Local/issues/882) is
+>   that catalog returning 43 CPU-only variants on a Snapdragon X Elite whose QNN provider loads.
+> - **The model store would have to make an exception for it.** Hugging Face publishes SHA-256 only
+>   for LFS-tracked files. Measured: `amd/Qwen2.5-Coder-7B-Instruct_rai_1.8.0_npu_16K/genai_config.json`
+>   is not LFS and carries only a git blob SHA-1, while the same file in
+>   `microsoft/Phi-4-mini-instruct-onnx` is LFS and carries `lfs.oid`. A GGUF model is one or a few
+>   large files that are always LFS; an ONNX model is a directory of thirty small files and two large
+>   ones. "No digest, no install" — reaffirmed for backend payloads in ADR 0012 — meets its first
+>   real counterexample here, and the answer has to be designed rather than assumed.
+> - **The hardware that would verify it is not here.** The development machine is an Intel i9-10900X
+>   with a Quadro P620, and `rin probe` reports `CPUExecutionProvider` alone. A backend verified only
+>   on the CPU provider would be verified on the one path llama.cpp already serves better, while the
+>   NPU claim — the entire reason this backend exists — stayed a fixture.
+>
+> **One thing the development machine did settle.** D11 is not AMD-specific. Registering
+> `MicrosoftCorporationII.WinML.NVIDIA.TRT-RTX.EP.1.8`'s provider fails with error 1114 and takes the
+> child process down with `0xC0000409`, on a machine with no neural processor at all; the parent
+> excluded it and the second attempt produced a capture. A second vendor, a second silicon family,
+> the same fatal registration and the same recovery.
