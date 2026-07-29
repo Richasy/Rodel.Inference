@@ -85,7 +85,7 @@ internal sealed class EmbeddedSession : IInferenceSession
         // Held for the whole response. Releasing it once generation started is what would let the
         // scheduler evict the worker out from under a stream that is still being read.
         using var lease = await _scheduler
-            .AcquireAsync(located.Id, located.Path, new ModelLoadOptions(), cancellationToken)
+            .AcquireAsync(located.Id, located.Artifacts, new ModelLoadOptions(), cancellationToken)
             .ConfigureAwait(false);
 
         var events = lease.Worker.InferAsync(request, cancellationToken);
@@ -108,7 +108,7 @@ internal sealed class EmbeddedSession : IInferenceSession
         using var lease = await _scheduler
             .AcquireAsync(
                 located.Id,
-                located.Path,
+                located.Artifacts,
                 new ModelLoadOptions { Purpose = WorkerPurpose.Embed },
                 cancellationToken)
             .ConfigureAwait(false);

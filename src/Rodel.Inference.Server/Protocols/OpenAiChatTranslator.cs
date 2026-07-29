@@ -326,7 +326,12 @@ internal static class OpenAiChatTranslator
                 }
             }
 
-            messages.Add(new ChatMessage(parsed, ReadContent(message.Content), message.ToolCallId, calls));
+            if (!TryReadContent(message.Content, out var parts, out var rejection))
+            {
+                return (null, rejection);
+            }
+
+            messages.Add(new ChatMessage(parsed, parts, message.ToolCallId, calls));
         }
 
         List<ToolDefinition>? tools = null;
@@ -379,15 +384,105 @@ internal static class OpenAiChatTranslator
         _ => [],
     };
 
-    private static IReadOnlyList<ContentPart> ReadContent(JsonElement? content) => content switch
+    /// <summary>
+    /// Reads a message's content, which is a string or an array of typed parts.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Every part is read and an unknown one is refused. The rule this replaced kept only the
+    /// parts carrying a <c>text</c> property, so an image was dropped without a word and the model
+    /// answered a question about a picture it had never been shown.
+    /// </para>
+    /// <para>
+    /// <c>detail</c> is accepted and ignored: llama.cpp has no equivalent, and refusing an
+    /// unrecognised value would reject a field OpenAI has already extended once — <c>original</c>
+    /// was added after <c>auto</c>, <c>low</c> and <c>high</c>.
+    /// </para>
+    /// </remarks>
+    private static bool TryReadContent(
+        JsonElement? content,
+        out IReadOnlyList<ContentPart> parts,
+        out string? rejection)
     {
-        { ValueKind: JsonValueKind.String } text => [new ContentPart.Text(text.GetString() ?? string.Empty)],
-        { ValueKind: JsonValueKind.Array } parts =>
-            [.. parts.EnumerateArray()
-                .Where(part => part.TryGetProperty("text", out _))
-                .Select(part => new ContentPart.Text(part.GetProperty("text").GetString() ?? string.Empty))],
-        _ => [],
-    };
+        rejection = null;
+
+        switch (content)
+        {
+            case { ValueKind: JsonValueKind.String } text:
+                parts = [new ContentPart.Text(text.GetString() ?? string.Empty)];
+                return true;
+
+            case { ValueKind: JsonValueKind.Array } array:
+                var read = new List<ContentPart>();
+                foreach (var part in array.EnumerateArray())
+                {
+                    var type = part.TryGetProperty("type", out var kind) ? kind.GetString() : null;
+
+                    switch (type)
+                    {
+                        case "text" or "input_text":
+                            read.Add(new ContentPart.Text(
+                                part.TryGetProperty("text", out var value) ? value.GetString() ?? string.Empty : string.Empty));
+                            break;
+
+                        case "image_url":
+                            // The nested object form. The Responses surface spells the same thing
+                            // as a flat string, which is why the two are not one reader.
+                            var url = part.TryGetProperty("image_url", out var image)
+                                && image.ValueKind is JsonValueKind.Object
+                                && image.TryGetProperty("url", out var href)
+                                    ? href.GetString()
+                                    : null;
+
+                            if (!MediaContent.TryReadImageUrl(url, out var picture, out rejection))
+                            {
+                                parts = [];
+                                return false;
+                            }
+
+                            read.Add(picture);
+                            break;
+
+                        case "input_audio":
+                            var audio = part.TryGetProperty("input_audio", out var sound)
+                                && sound.ValueKind is JsonValueKind.Object
+                                    ? sound
+                                    : default;
+
+                            if (!MediaContent.TryReadInputAudio(
+                                audio.ValueKind is JsonValueKind.Object && audio.TryGetProperty("format", out var format)
+                                    ? format.GetString()
+                                    : null,
+                                audio.ValueKind is JsonValueKind.Object && audio.TryGetProperty("data", out var data)
+                                    ? data.GetString()
+                                    : null,
+                                out var heard,
+                                out rejection))
+                            {
+                                parts = [];
+                                return false;
+                            }
+
+                            read.Add(heard);
+                            break;
+
+                        default:
+                            parts = [];
+                            rejection = type is { Length: > 0 }
+                                ? $"'{type}' content parts are not supported."
+                                : "every content part needs a 'type'.";
+                            return false;
+                    }
+                }
+
+                parts = read;
+                return true;
+
+            default:
+                parts = [];
+                return true;
+        }
+    }
 
     /// <summary>
     /// Maps a canonical finish reason onto the OpenAI vocabulary.

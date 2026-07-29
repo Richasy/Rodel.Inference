@@ -14,8 +14,8 @@ namespace Rodel.Inference.Tests;
 [TestClass]
 public sealed class SchedulerUnloadTests
 {
-    private const string SmallPath = @"C:\models\small.gguf";
-    private const string OtherPath = @"C:\models\other.gguf";
+    private static readonly ModelArtifacts Small = new(@"C:\models\small.gguf");
+    private static readonly ModelArtifacts Other = new(@"C:\models\other.gguf");
 
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
 
@@ -25,7 +25,7 @@ public sealed class SchedulerUnloadTests
         var runtime = Runtime();
         await using var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
 
-        (await scheduler.AcquireAsync(SchedulerFixtures.Id("a"), SmallPath, new ModelLoadOptions())).Dispose();
+        (await scheduler.AcquireAsync(SchedulerFixtures.Id("a"), Small, new ModelLoadOptions())).Dispose();
         Assert.AreEqual(1, scheduler.Residents.Count);
 
         var unloaded = await scheduler.UnloadAsync(SchedulerFixtures.Id("a"));
@@ -51,8 +51,8 @@ public sealed class SchedulerUnloadTests
         var runtime = Runtime();
         await using var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
 
-        (await scheduler.AcquireAsync(SchedulerFixtures.Id("a"), SmallPath, new ModelLoadOptions())).Dispose();
-        (await scheduler.AcquireAsync(SchedulerFixtures.Id("b"), OtherPath, new ModelLoadOptions())).Dispose();
+        (await scheduler.AcquireAsync(SchedulerFixtures.Id("a"), Small, new ModelLoadOptions())).Dispose();
+        (await scheduler.AcquireAsync(SchedulerFixtures.Id("b"), Other, new ModelLoadOptions())).Dispose();
 
         await scheduler.UnloadAsync(SchedulerFixtures.Id("a"));
 
@@ -69,10 +69,10 @@ public sealed class SchedulerUnloadTests
         await using var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
         var model = SchedulerFixtures.Id("a");
 
-        (await scheduler.AcquireAsync(model, SmallPath, new ModelLoadOptions())).Dispose();
+        (await scheduler.AcquireAsync(model, Small, new ModelLoadOptions())).Dispose();
         (await scheduler.AcquireAsync(
             model,
-            SmallPath,
+            Small,
             new ModelLoadOptions { Purpose = WorkerPurpose.Embed })).Dispose();
 
         Assert.AreEqual(2, scheduler.Residents.Count);
@@ -89,7 +89,7 @@ public sealed class SchedulerUnloadTests
         await using var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
         var model = SchedulerFixtures.Id("a");
 
-        var busy = await scheduler.AcquireAsync(model, SmallPath, new ModelLoadOptions());
+        var busy = await scheduler.AcquireAsync(model, Small, new ModelLoadOptions());
         var unloading = scheduler.UnloadAsync(model).AsTask();
 
         await Task.Delay(50);
@@ -111,7 +111,7 @@ public sealed class SchedulerUnloadTests
         await using var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
         var model = SchedulerFixtures.Id("a");
 
-        var busy = await scheduler.AcquireAsync(model, SmallPath, new ModelLoadOptions());
+        var busy = await scheduler.AcquireAsync(model, Small, new ModelLoadOptions());
         var unloading = scheduler.UnloadAsync(model).AsTask();
 
         await Task.Delay(50);
@@ -128,9 +128,9 @@ public sealed class SchedulerUnloadTests
         await using var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
         var model = SchedulerFixtures.Id("a");
 
-        (await scheduler.AcquireAsync(model, SmallPath, new ModelLoadOptions())).Dispose();
+        (await scheduler.AcquireAsync(model, Small, new ModelLoadOptions())).Dispose();
         await scheduler.UnloadAsync(model);
-        (await scheduler.AcquireAsync(model, SmallPath, new ModelLoadOptions())).Dispose();
+        (await scheduler.AcquireAsync(model, Small, new ModelLoadOptions())).Dispose();
 
         Assert.AreEqual(2, runtime.Launched.Count);
         Assert.AreEqual(1, scheduler.Residents.Count);
@@ -143,8 +143,8 @@ public sealed class SchedulerUnloadTests
             Hardware = SchedulerFixtures.Gpu(24 * SchedulerFixtures.Gib, totalBytes: 24 * SchedulerFixtures.Gib),
         };
 
-        runtime.Register(SmallPath, SchedulerFixtures.Model(2 * SchedulerFixtures.Gib));
-        runtime.Register(OtherPath, SchedulerFixtures.Model(2 * SchedulerFixtures.Gib));
+        runtime.Register(Small.ModelPath, SchedulerFixtures.Model(2 * SchedulerFixtures.Gib));
+        runtime.Register(Other.ModelPath, SchedulerFixtures.Model(2 * SchedulerFixtures.Gib));
         return runtime;
     }
 }

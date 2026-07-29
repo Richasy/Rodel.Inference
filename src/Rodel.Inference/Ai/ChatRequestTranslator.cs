@@ -50,8 +50,21 @@ internal static class ChatRequestTranslator
     private static void Append(List<ChatMessage> target, MeaiChatMessage message)
     {
         var text = new StringBuilder();
+        List<ContentPart>? parts = null;
         List<ToolCall>? calls = null;
         List<FunctionResultContent>? results = null;
+
+        // Text is coalesced while nothing else has appeared, because that is what every text-only
+        // conversation produced before media existed. The first attachment switches to an ordered
+        // list, because where an image sits relative to the words around it is part of the question.
+        void Flush()
+        {
+            if (text.Length > 0)
+            {
+                (parts ??= []).Add(new ContentPart.Text(text.ToString()));
+                text.Clear();
+            }
+        }
 
         foreach (var content in message.Contents)
         {
@@ -59,6 +72,19 @@ internal static class ChatRequestTranslator
             {
                 case TextContent piece:
                     text.Append(piece.Text);
+                    break;
+
+                // The library's carrier for bytes with a media type. Without this the adapter can
+                // only ever build text, so an application that attached an image through
+                // Microsoft.Extensions.AI would have it dropped before it reached the engine.
+                case DataContent data when data.HasTopLevelMediaType("image"):
+                    Flush();
+                    (parts ??= []).Add(new ContentPart.Image(data.Data, data.MediaType));
+                    break;
+
+                case DataContent data when data.HasTopLevelMediaType("audio"):
+                    Flush();
+                    (parts ??= []).Add(new ContentPart.Audio(data.Data, data.MediaType));
                     break;
 
                 case FunctionCallContent call:
@@ -84,15 +110,23 @@ internal static class ChatRequestTranslator
             }
         }
 
-        if (text.Length == 0 && calls is null)
+        if (text.Length == 0 && parts is null && calls is null)
         {
             return;
         }
 
-        target.Add(new ChatMessage(
-            ToRole(message.Role),
-            [new ContentPart.Text(text.ToString())],
-            ToolCalls: calls));
+        if (parts is null)
+        {
+            target.Add(new ChatMessage(
+                ToRole(message.Role),
+                [new ContentPart.Text(text.ToString())],
+                ToolCalls: calls));
+            return;
+        }
+
+        Flush();
+
+        target.Add(new ChatMessage(ToRole(message.Role), parts, ToolCalls: calls));
     }
 
     private static ChatRole ToRole(MeaiChatRole role)

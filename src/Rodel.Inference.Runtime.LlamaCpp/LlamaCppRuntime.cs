@@ -140,13 +140,13 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
 
     /// <inheritdoc />
     public ValueTask<ModelInfo> InspectModelAsync(
-        string modelPath,
+        ModelArtifacts artifacts,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(modelPath);
+        ArgumentNullException.ThrowIfNull(artifacts);
         cancellationToken.ThrowIfCancellationRequested();
 
-        return ValueTask.FromResult(GgufModelInspector.Inspect(modelPath));
+        return ValueTask.FromResult(GgufModelInspector.Inspect(artifacts));
     }
 
     /// <inheritdoc />
@@ -159,12 +159,13 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
     /// <inheritdoc />
     public async ValueTask<IInferenceWorker> StartWorkerAsync(
         ModelId model,
-        string modelPath,
+        ModelArtifacts artifacts,
         ModelLoadOptions options,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(model);
-        ArgumentException.ThrowIfNullOrWhiteSpace(modelPath);
+        ArgumentNullException.ThrowIfNull(artifacts);
+        ArgumentException.ThrowIfNullOrWhiteSpace(artifacts.ModelPath);
         ArgumentNullException.ThrowIfNull(options);
 
         var build = _options.Build
@@ -193,7 +194,12 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         // A fresh token per launch, so a worker that outlives its supervisor cannot be driven by
         // anything that saw an older one.
         var apiKey = Guid.NewGuid().ToString("N");
-        var arguments = LlamaServerArguments.Build(modelPath, port, apiKey, options);
+        var arguments = LlamaServerArguments.Build(
+            artifacts.ModelPath,
+            port,
+            apiKey,
+            options,
+            artifacts.ProjectorPath);
 
         var startInfo = new ProcessStartInfo
         {

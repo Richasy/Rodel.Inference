@@ -67,7 +67,7 @@ internal sealed class WireMessage
     public string Role { get; set; } = string.Empty;
 
     [JsonPropertyName("content")]
-    public string Content { get; set; } = string.Empty;
+    public WireContent Content { get; set; } = WireContent.FromText(string.Empty);
 
     [JsonPropertyName("tool_call_id")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

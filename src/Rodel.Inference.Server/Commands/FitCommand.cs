@@ -42,7 +42,11 @@ internal static class FitCommand
             return 1;
         }
 
-        var modelPath = context.Store.Blobs.GetPath(manifest.GetModelLayer().Digest);
+        var artifacts = new ModelArtifacts(
+            context.Store.Blobs.GetPath(manifest.GetModelLayer().Digest),
+            manifest.ProjectorLayer is { } projector
+                ? context.Store.Blobs.GetPath(projector.Digest)
+                : null);
 
         var runtime = new LlamaCppRuntime(
             context.Payloads,
@@ -51,7 +55,7 @@ internal static class FitCommand
         ModelInfo model;
         try
         {
-            model = await runtime.InspectModelAsync(modelPath, cancellationToken).ConfigureAwait(false);
+            model = await runtime.InspectModelAsync(artifacts, cancellationToken).ConfigureAwait(false);
         }
         catch (GgufFormatException ex)
         {

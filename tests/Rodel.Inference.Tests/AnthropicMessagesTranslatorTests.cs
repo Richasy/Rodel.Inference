@@ -729,21 +729,67 @@ public sealed class AnthropicMessagesTranslatorTests
     }
 
     [TestMethod]
-    public void ToInferenceRequest_RefusesAContentBlockItCannotServe()
+    public void ToInferenceRequest_ReadsABase64ImageBlock()
     {
-        // Silently dropping an image means answering a question about a picture the model never
-        // saw, which is indistinguishable from the model ignoring it.
         var (request, rejection) = AnthropicMessagesTranslator.ToInferenceRequest(Simple(body =>
             body.Messages =
             [
                 Message(
                     "user",
                     "[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\","
-                        + "\"data\":\"AA==\"}}]"),
+                        + "\"data\":\"AAEC\"}}]"),
+            ]));
+
+        Assert.IsNull(rejection);
+        var image = request!.Messages[0].Content.OfType<ContentPart.Image>().Single();
+        Assert.AreEqual("image/png", image.MediaType);
+        CollectionAssert.AreEqual(new byte[] { 0x00, 0x01, 0x02 }, image.Data.ToArray());
+    }
+
+    [TestMethod]
+    public void ToInferenceRequest_RefusesAUrlImageSourceRatherThanFetchingIt()
+    {
+        // Fetching would make this machine issue a request the caller chose, which is the SSRF
+        // vLLM shipped as GHSA-3f6c-7fw2-ppm4. Upstream's own server does fetch it and offers no
+        // switch, so refusing here is what keeps the worker from being handed the URL.
+        var (request, rejection) = AnthropicMessagesTranslator.ToInferenceRequest(Simple(body =>
+            body.Messages =
+            [
+                Message(
+                    "user",
+                    "[{\"type\":\"image\",\"source\":{\"type\":\"url\",\"url\":\"https://example.com/a.png\"}}]"),
             ]));
 
         Assert.IsNull(request);
-        StringAssert.Contains(rejection!, "'image' content blocks are not supported");
+        StringAssert.Contains(rejection!, "not fetched by this server");
+    }
+
+    [TestMethod]
+    public void ToInferenceRequest_RefusesAnUnsupportedImageMediaType()
+    {
+        var (request, rejection) = AnthropicMessagesTranslator.ToInferenceRequest(Simple(body =>
+            body.Messages =
+            [
+                Message(
+                    "user",
+                    "[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/bmp\","
+                        + "\"data\":\"AAEC\"}}]"),
+            ]));
+
+        Assert.IsNull(request);
+        StringAssert.Contains(rejection!, "image/bmp");
+    }
+
+    [TestMethod]
+    public void ToInferenceRequest_RefusesAContentBlockItCannotServe()
+    {
+        // Still refused, and still for the reason images were: a block accepted and dropped is a
+        // question answered without the thing it was about.
+        var (request, rejection) = AnthropicMessagesTranslator.ToInferenceRequest(Simple(body =>
+            body.Messages = [Message("user", "[{\"type\":\"document\",\"source\":{}}]")]));
+
+        Assert.IsNull(request);
+        StringAssert.Contains(rejection!, "'document' content blocks are not supported");
     }
 
     [TestMethod]

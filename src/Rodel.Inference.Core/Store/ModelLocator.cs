@@ -2,8 +2,12 @@ namespace Rodel.Inference.Core;
 
 /// <summary>A model in the store, ready to be handed to the scheduler.</summary>
 /// <param name="Id">Its identity, name and digest together.</param>
-/// <param name="Path">Where the weights are on disk.</param>
-public readonly record struct LocatedModel(ModelId Id, string Path);
+/// <param name="Artifacts">The files it consists of, weights and projector together.</param>
+public readonly record struct LocatedModel(ModelId Id, ModelArtifacts Artifacts)
+{
+    /// <summary>Where the weights are on disk.</summary>
+    public string Path => Artifacts.ModelPath;
+}
 
 /// <summary>
 /// Turns the model name in a request into something that can actually be loaded.
@@ -58,6 +62,14 @@ public static class ModelLocator
 
         return new LocatedModel(
             new ModelId { Name = reference.ToString(), Digest = digest },
-            SplitModel.GetLoadPath(store.Layout, store.Blobs, manifest));
+            new ModelArtifacts(
+                SplitModel.GetLoadPath(store.Layout, store.Blobs, manifest),
+
+                // Resolved here rather than at each call site, because every one of them would have
+                // to remember, and the one that forgot is what made a downloaded projector never
+                // reach the worker.
+                manifest.ProjectorLayer is { } projector
+                    ? store.Blobs.GetPath(projector.Digest)
+                    : null));
     }
 }

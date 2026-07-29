@@ -16,14 +16,22 @@ public static partial class GgufModelInspector
     /// <summary>
     /// Reads a model's metadata without loading its weights.
     /// </summary>
-    /// <param name="modelPath">Path to the model file, or to the first shard of a split model.</param>
+    /// <param name="artifacts">The files the model consists of.</param>
     /// <returns>The model's static facts.</returns>
     /// <exception cref="GgufFormatException">
     /// The file is not a readable GGUF artifact, or is a shard other than the first.
     /// </exception>
-    public static ModelInfo Inspect(string modelPath)
+    /// <remarks>
+    /// The projector is read too, because it is the only artifact that says anything about a
+    /// vision or audio encoder, and because its bytes are loaded alongside the weights and have to
+    /// be paid for in the memory plan.
+    /// </remarks>
+    public static ModelInfo Inspect(ModelArtifacts artifacts)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(modelPath);
+        ArgumentNullException.ThrowIfNull(artifacts);
+        ArgumentException.ThrowIfNullOrWhiteSpace(artifacts.ModelPath);
+
+        var modelPath = artifacts.ModelPath;
 
         RejectTrailingShard(modelPath);
 
@@ -36,17 +44,32 @@ public static partial class GgufModelInspector
             FileOptions.SequentialScan);
 
         var metadata = GgufMetadata.Read(stream);
-        return Describe(metadata, MeasureShards(modelPath, metadata));
+        var projector = GgufProjector.Read(artifacts.ProjectorPath);
+
+        var size = MeasureShards(modelPath, metadata);
+        if (artifacts.ProjectorPath is { Length: > 0 } projectorPath)
+        {
+            // Charged to the model. The projector is loaded with the weights and, unless offload is
+            // turned off, onto the same device — so leaving it out would under-predict every
+            // multimodal load by the size of its encoder.
+            size += (ulong)new FileInfo(projectorPath).Length;
+        }
+
+        return Describe(metadata, size, projector);
     }
 
     /// <summary>
     /// Builds the model description from already-read metadata.
     /// </summary>
     /// <param name="metadata">The parsed header.</param>
-    /// <param name="fileSizeBytes">Total on-disk size of every shard.</param>
+    /// <param name="fileSizeBytes">Total on-disk size of every shard, and of the projector.</param>
+    /// <param name="projector">What the projector adds, or none when the model has none.</param>
     /// <returns>The model's static facts.</returns>
     /// <exception cref="GgufFormatException">A hyperparameter needed to plan a load is missing.</exception>
-    public static ModelInfo Describe(GgufMetadata metadata, ulong fileSizeBytes)
+    public static ModelInfo Describe(
+        GgufMetadata metadata,
+        ulong fileSizeBytes,
+        ProjectorCapabilities projector = default)
     {
         ArgumentNullException.ThrowIfNull(metadata);
 
@@ -89,7 +112,7 @@ public static partial class GgufModelInspector
             quantization,
             parameterCount,
             (int)trainedContext,
-            ReadCapabilities(metadata),
+            ReadCapabilities(metadata, projector),
             fileSizeBytes,
             (int)blockCount,
             (int)embeddingLength,
@@ -167,7 +190,7 @@ public static partial class GgufModelInspector
             + $"carries the metadata; open the '-00001-of-{total}.gguf' shard instead.");
     }
 
-    private static ModelCapabilities ReadCapabilities(GgufMetadata metadata)
+    private static ModelCapabilities ReadCapabilities(GgufMetadata metadata, ProjectorCapabilities projector)
     {
         var capabilities = ModelCapabilities.Completion;
 
@@ -187,12 +210,16 @@ public static partial class GgufModelInspector
             capabilities |= ModelCapabilities.Reranking;
         }
 
-        if (metadata.Contains("vision.block_count"))
+        // Read from the projector, never from the weights. The weights declare nothing about an
+        // encoder they do not contain — measured on ggml-org/SmolVLM-256M-Instruct-GGUF, whose
+        // model file has no vision key at all — so the rule this replaced could not fire for any
+        // model that has one. See GgufProjector.
+        if (projector.Vision)
         {
             capabilities |= ModelCapabilities.Vision;
         }
 
-        if (metadata.Contains("audio.block_count"))
+        if (projector.Audio)
         {
             capabilities |= ModelCapabilities.Audio;
         }

@@ -557,9 +557,18 @@ internal static class ResponsesTranslator
             return $"'input' contains a message with an unsupported role '{role}'.";
         }
 
-        messages.Add(new ChatMessage(
-            chatRole,
-            item.TryGetProperty("content", out var content) ? ReadContent(content) : []));
+        if (item.TryGetProperty("content", out var content))
+        {
+            if (TryReadContent(content, out var parts, out var rejection))
+            {
+                messages.Add(new ChatMessage(chatRole, parts));
+                return null;
+            }
+
+            return rejection;
+        }
+
+        messages.Add(new ChatMessage(chatRole, []));
 
         return null;
     }
@@ -626,15 +635,84 @@ internal static class ResponsesTranslator
         return null;
     }
 
-    private static IReadOnlyList<ContentPart> ReadContent(JsonElement content) => content.ValueKind switch
+    /// <summary>
+    /// Reads an item's content parts.
+    /// </summary>
+    /// <remarks>
+    /// <b>An image is a flat string here.</b> This surface writes
+    /// <c>{"type":"input_image","image_url":"data:…"}</c> while Chat Completions writes
+    /// <c>{"type":"image_url","image_url":{"url":"data:…"}}</c> — the same field name holding a
+    /// different kind of value. Reading one the other's way is why the two are separate readers
+    /// rather than one shared with a flag.
+    /// </remarks>
+    private static bool TryReadContent(
+        JsonElement content,
+        out IReadOnlyList<ContentPart> parts,
+        out string? rejection)
     {
-        JsonValueKind.String => [new ContentPart.Text(content.GetString() ?? string.Empty)],
-        JsonValueKind.Array =>
-            [.. content.EnumerateArray()
-                .Where(part => part.TryGetProperty("text", out var text) && text.ValueKind is JsonValueKind.String)
-                .Select(part => new ContentPart.Text(part.GetProperty("text").GetString() ?? string.Empty))],
-        _ => [],
-    };
+        rejection = null;
+
+        switch (content.ValueKind)
+        {
+            case JsonValueKind.String:
+                parts = [new ContentPart.Text(content.GetString() ?? string.Empty)];
+                return true;
+
+            case JsonValueKind.Array:
+                var read = new List<ContentPart>();
+                foreach (var part in content.EnumerateArray())
+                {
+                    var type = part.TryGetProperty("type", out var kind) ? kind.GetString() : null;
+
+                    switch (type)
+                    {
+                        case "input_text" or "output_text" or "text":
+                            read.Add(new ContentPart.Text(
+                                part.TryGetProperty("text", out var text) && text.ValueKind is JsonValueKind.String
+                                    ? text.GetString() ?? string.Empty
+                                    : string.Empty));
+                            break;
+
+                        case "input_image":
+                            var url = part.TryGetProperty("image_url", out var image)
+                                && image.ValueKind is JsonValueKind.String
+                                    ? image.GetString()
+                                    : null;
+
+                            if (url is null && part.TryGetProperty("file_id", out _))
+                            {
+                                parts = [];
+                                rejection = "'file_id' images are not supported: this server stores "
+                                    + "no files. Send the image as a base64 data URI in 'image_url'.";
+                                return false;
+                            }
+
+                            if (!MediaContent.TryReadImageUrl(url, out var picture, out rejection))
+                            {
+                                parts = [];
+                                return false;
+                            }
+
+                            read.Add(picture);
+                            break;
+
+                        default:
+                            parts = [];
+                            rejection = type is { Length: > 0 }
+                                ? $"'{type}' content parts are not supported."
+                                : "every content part needs a 'type'.";
+                            return false;
+                    }
+                }
+
+                parts = read;
+                return true;
+
+            default:
+                parts = [];
+                return true;
+        }
+    }
 
     private static List<string> Close(
         ItemSequencer items,

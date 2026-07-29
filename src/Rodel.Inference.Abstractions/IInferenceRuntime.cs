@@ -31,10 +31,15 @@ public interface IInferenceRuntime
     /// <summary>
     /// Reads a model artifact's metadata without loading its weights.
     /// </summary>
-    /// <param name="modelPath">Path to the primary model artifact.</param>
+    /// <param name="artifacts">The files the model consists of.</param>
     /// <param name="cancellationToken">Cancels the inspection.</param>
     /// <returns>Static facts about the model.</returns>
-    ValueTask<ModelInfo> InspectModelAsync(string modelPath, CancellationToken cancellationToken = default);
+    /// <remarks>
+    /// The projector is part of <paramref name="artifacts"/> because it is the only thing that says
+    /// a model is multimodal. The weights file declares nothing about a vision or audio encoder, so
+    /// a capability derived from it alone is false for every model that has one.
+    /// </remarks>
+    ValueTask<ModelInfo> InspectModelAsync(ModelArtifacts artifacts, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Predicts the memory cost of loading a model under the given options.
@@ -49,13 +54,13 @@ public interface IInferenceRuntime
     /// Launches a worker for a model and waits until it is ready to serve.
     /// </summary>
     /// <param name="model">Identity of the model being loaded.</param>
-    /// <param name="modelPath">Path to the primary model artifact.</param>
+    /// <param name="artifacts">The files the worker is given.</param>
     /// <param name="options">Load options the worker is started with.</param>
     /// <param name="cancellationToken">Cancels the launch and tears down any partially started process.</param>
     /// <returns>A worker that is ready to accept requests.</returns>
     ValueTask<IInferenceWorker> StartWorkerAsync(
         ModelId model,
-        string modelPath,
+        ModelArtifacts artifacts,
         ModelLoadOptions options,
         CancellationToken cancellationToken = default);
 }

@@ -40,8 +40,10 @@ internal sealed class ScriptedRuntime : IInferenceRuntime
     public ValueTask<HardwareProfile?> ProbeHardwareAsync(CancellationToken cancellationToken = default)
         => ValueTask.FromResult(Hardware);
 
-    public ValueTask<ModelInfo> InspectModelAsync(string modelPath, CancellationToken cancellationToken = default)
-        => ValueTask.FromResult(_models[modelPath]);
+    public ValueTask<ModelInfo> InspectModelAsync(
+        ModelArtifacts artifacts,
+        CancellationToken cancellationToken = default)
+        => ValueTask.FromResult(_models[artifacts.ModelPath]);
 
     public MemoryEstimate EstimateMemory(ModelInfo model, ModelLoadOptions options, HardwareProfile hardware)
     {
@@ -61,7 +63,7 @@ internal sealed class ScriptedRuntime : IInferenceRuntime
 
     public ValueTask<IInferenceWorker> StartWorkerAsync(
         ModelId model,
-        string modelPath,
+        ModelArtifacts artifacts,
         ModelLoadOptions options,
         CancellationToken cancellationToken = default)
     {
@@ -72,7 +74,7 @@ internal sealed class ScriptedRuntime : IInferenceRuntime
             throw _launchFailures.Dequeue();
         }
 
-        var info = _models[modelPath];
+        var info = _models[artifacts.ModelPath];
         var firstDevice = Hardware is { Devices.Count: > 0 } profile ? profile.Devices[0].Id : "CUDA0";
         var measured = Measure?.Invoke(info, options)
             ?? new Dictionary<string, ulong>(StringComparer.Ordinal)

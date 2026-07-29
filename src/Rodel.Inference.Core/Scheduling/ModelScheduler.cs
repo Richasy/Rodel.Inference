@@ -109,18 +109,19 @@ public sealed class ModelScheduler : IAsyncDisposable
     /// Produces a worker for a model, loading and unloading as required.
     /// </summary>
     /// <param name="model">Identity of the model to serve.</param>
-    /// <param name="modelPath">Path to the primary model artifact.</param>
+    /// <param name="artifacts">The files the model consists of.</param>
     /// <param name="options">How the model should be loaded.</param>
     /// <param name="cancellationToken">Cancels waiting, loading and the launch.</param>
     /// <returns>A lease the caller disposes when it is finished with the worker.</returns>
     public async Task<ModelLease> AcquireAsync(
         ModelId model,
-        string modelPath,
+        ModelArtifacts artifacts,
         ModelLoadOptions options,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(model);
-        ArgumentException.ThrowIfNullOrWhiteSpace(modelPath);
+        ArgumentNullException.ThrowIfNull(artifacts);
+        ArgumentException.ThrowIfNullOrWhiteSpace(artifacts.ModelPath);
         ArgumentNullException.ThrowIfNull(options);
         ObjectDisposedException.ThrowIf(_disposed, this);
 
@@ -156,7 +157,7 @@ public sealed class ModelScheduler : IAsyncDisposable
                 await PruneAsync().ConfigureAwait(false);
 
                 var hardware = await _runtime.ProbeHardwareAsync(cancellationToken).ConfigureAwait(false);
-                var info = await _runtime.InspectModelAsync(modelPath, cancellationToken).ConfigureAwait(false);
+                var info = await _runtime.InspectModelAsync(artifacts, cancellationToken).ConfigureAwait(false);
 
                 AdmissionPlan plan;
                 if (hardware is null)
@@ -200,7 +201,7 @@ public sealed class ModelScheduler : IAsyncDisposable
                     continue;
                 }
 
-                return await LoadAsync(model, modelPath, options, info, hardware, plan, cancellationToken)
+                return await LoadAsync(model, artifacts, options, info, hardware, plan, cancellationToken)
                     .ConfigureAwait(false);
             }
         }
@@ -450,7 +451,7 @@ public sealed class ModelScheduler : IAsyncDisposable
     }
     private async Task<ModelLease> LoadAsync(
         ModelId model,
-        string modelPath,
+        ModelArtifacts artifacts,
         ModelLoadOptions options,
         ModelInfo info,
         HardwareProfile? hardware,
@@ -464,7 +465,7 @@ public sealed class ModelScheduler : IAsyncDisposable
         var launched = options;
         try
         {
-            worker = await _runtime.StartWorkerAsync(model, modelPath, options, cancellationToken)
+            worker = await _runtime.StartWorkerAsync(model, artifacts, options, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (Exception failure) when (failure is not OperationCanceledException)
@@ -481,7 +482,7 @@ public sealed class ModelScheduler : IAsyncDisposable
             try
             {
                 worker = await _runtime
-                    .StartWorkerAsync(model, modelPath, remedy.Options, cancellationToken)
+                    .StartWorkerAsync(model, artifacts, remedy.Options, cancellationToken)
                     .ConfigureAwait(false);
             }
             catch (Exception retried) when (retried is not OperationCanceledException)

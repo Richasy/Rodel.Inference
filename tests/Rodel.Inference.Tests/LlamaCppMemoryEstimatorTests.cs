@@ -63,7 +63,9 @@ internal sealed class EstimatingRuntime : IInferenceRuntime
     public ValueTask<HardwareProfile?> ProbeHardwareAsync(CancellationToken cancellationToken = default) =>
         ValueTask.FromResult<HardwareProfile?>(_hardware);
 
-    public ValueTask<ModelInfo> InspectModelAsync(string modelPath, CancellationToken cancellationToken = default) =>
+    public ValueTask<ModelInfo> InspectModelAsync(
+        ModelArtifacts artifacts,
+        CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
     public MemoryEstimate EstimateMemory(ModelInfo model, ModelLoadOptions options, HardwareProfile hardware)
@@ -74,7 +76,7 @@ internal sealed class EstimatingRuntime : IInferenceRuntime
 
     public ValueTask<IInferenceWorker> StartWorkerAsync(
         ModelId model,
-        string modelPath,
+        ModelArtifacts artifacts,
         ModelLoadOptions options,
         CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
