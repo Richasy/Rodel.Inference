@@ -63,9 +63,12 @@ public sealed class FileLogWriter : IDisposable
     /// <summary>Why the log file could not be opened, or null when it was.</summary>
     /// <remarks>
     /// Reported rather than thrown, and read back by <c>rin doctor</c>. A logging channel that fails
-    /// silently is indistinguishable from one that has nothing to say.
+    /// silently is indistinguishable from one that has nothing to say — which is why this is
+    /// refreshed on every reopen and not only on the first. A roll that cannot reopen the file stops
+    /// every subsequent write, and reporting the *first* open forever would have <c>doctor</c> call
+    /// the log healthy while nothing had reached it since the last rotation.
     /// </remarks>
-    public string? Failure { get; }
+    public string? Failure { get; private set; }
 
     /// <summary>The file being written.</summary>
     public string Path => _options.Path;
@@ -179,7 +182,7 @@ public sealed class FileLogWriter : IDisposable
             // file is reopened either way and simply keeps growing until the next attempt.
         }
 
-        Open();
+        Failure = Open();
     }
 
     private string Generation(int index) => string.Create(

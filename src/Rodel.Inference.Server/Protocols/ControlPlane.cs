@@ -213,8 +213,18 @@ internal static class ControlPlane
         // The note is written after the routes exist and removed on the way out, so a client that
         // finds it is looking at something that was at least intended to answer. Liveness is still
         // the handshake's job, which is why nothing here tries to detect a stale file.
-        await DaemonRegistration.WriteAsync(options.ConnectableEndpoint, cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
+        //
+        // The result is reported. Writing it can legitimately fail — an unprivileged foreground run
+        // on a machine where %ProgramData% has not been prepared — and the daemon serves perfectly
+        // well without it, but a client on a non-default port then finds nothing, concludes nothing
+        // is running, and loads a second copy of the same weights. Silence here costs device memory
+        // somewhere else.
+        if (!await DaemonRegistration
+            .WriteAsync(options.ConnectableEndpoint, cancellationToken: cancellationToken)
+            .ConfigureAwait(false))
+        {
+            ServerLog.DiscoveryNoteUnavailable(log, DaemonRegistration.DefaultPath);
+        }
 
         try
         {

@@ -53,6 +53,13 @@ internal static partial class RuntimeLog
             + "of this process: {Reason}")]
     public static partial void WorkerNotSupervised(ILogger logger, int processId, string reason);
 
+    [LoggerMessage(
+        EventId = 1106,
+        Level = LogLevel.Warning,
+        Message = "Payload {Payload} enumerated no devices although {Accelerator} was detected; "
+            + "trying the next candidate.")]
+    public static partial void PayloadSawNoDevices(ILogger logger, string payload, string accelerator);
+
     /// <summary>
     /// Reported when an already-installed backend is used because the requested build could not be
     /// obtained.

@@ -118,6 +118,40 @@ public sealed class FileLogTests
     }
 
     [TestMethod]
+    public void Write_KeepsReportingTheChannelsHealthAcrossARoll()
+    {
+        // Failure is what `rin doctor` reads, and it used to be assigned once in the constructor
+        // while Roll() discarded the result of reopening. A log that stopped receiving writes after
+        // its first rotation would still have reported healthy.
+        var path = Path.Combine(_root, "rin.log");
+        using var writer = new FileLogWriter(new FileLogOptions
+        {
+            Path = path,
+            MaxBytes = 128,
+            MaxGenerations = 2,
+        });
+
+        for (var i = 0; i < 40; i++)
+        {
+            writer.Write(new string('x', 64));
+        }
+
+        writer.Write("after the roll");
+
+        Assert.IsNull(writer.Failure, "reopening succeeded, so nothing should be reported");
+
+        // Shared for reading and writing: the writer still holds the file, which is the whole point
+        // of the log being tailable while the daemon runs.
+        using var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var text = new StreamReader(reader);
+
+        StringAssert.Contains(
+            text.ReadToEnd(),
+            "after the roll",
+            "a write after a roll has to reach the current file");
+    }
+
+    [TestMethod]
     public void Failure_IsReportedRatherThanThrown()
     {
         // A daemon that will not start because it cannot keep a diary is worse than one that starts

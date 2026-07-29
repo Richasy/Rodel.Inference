@@ -414,6 +414,16 @@ internal static class RunCommand
                 case InferenceEvent.Failed failure:
                     Console.WriteLine();
                     Console.WriteLine($"  x {failure.Error.Kind}: {failure.Error.Message}");
+
+                    // The backend's own explanation, not just the classification. Dropping it is
+                    // the defect the pitfalls file records against the server's error writer:
+                    // a caller was told "'…' failed to start." while the worker had already said
+                    // which release asset was missing.
+                    if (failure.Error.Detail is { Length: > 0 } detail)
+                    {
+                        Console.WriteLine($"    {detail}");
+                    }
+
                     return true;
             }
         }
