@@ -85,7 +85,7 @@ internal sealed class ChatMessageDto
     public string Role { get; set; } = "user";
 
     [JsonPropertyName("content")]
-    public string Content { get; set; } = string.Empty;
+    public ChatContentDto Content { get; set; } = ChatContentDto.FromText(string.Empty);
 
     [JsonPropertyName("tool_call_id")]
     public string? ToolCallId { get; set; }
@@ -575,7 +575,80 @@ public sealed class LlamaServerWorker : IInferenceWorker
         }
     }
 
-    private static ChatRequestDto BuildRequest(InferenceRequest request)
+    /// <summary>
+    /// Renders a message's content parts into the shape the worker parses.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A message whose parts are all text is rendered as a bare string, exactly as it was before
+    /// media existed. Anything else becomes an array in the caller's order, because where an image
+    /// sits relative to the text around it is part of the question.
+    /// </para>
+    /// <para>
+    /// Media arrives here as bytes and leaves as base64. Upstream accepts a <c>data:</c> URI, a
+    /// bare base64 string, an <c>http(s)://</c> URL it will fetch itself, and a <c>file://</c> path;
+    /// only the first is used. The two remote forms are refused at the wire surface — a URL handed
+    /// through would make the worker fetch it, which is the SSRF that vLLM
+    /// (<see href="https://github.com/vllm-project/vllm/security/advisories/GHSA-3f6c-7fw2-ppm4">GHSA-3f6c-7fw2-ppm4</see>)
+    /// and llama-cpp-python both shipped, and upstream offers no switch to turn it off.
+    /// </para>
+    /// </remarks>
+    private static ChatContentDto BuildContent(IReadOnlyList<ContentPart> content)
+    {
+        if (!content.Any(part => part is ContentPart.Image or ContentPart.Audio))
+        {
+            return ChatContentDto.FromText(
+                string.Concat(content.OfType<ContentPart.Text>().Select(part => part.Value)));
+        }
+
+        var parts = new List<ChatPartDto>(content.Count);
+
+        foreach (var part in content)
+        {
+            parts.Add(part switch
+            {
+                ContentPart.Text text => new ChatPartDto { Type = "text", Text = text.Value },
+                ContentPart.Image image => new ChatPartDto
+                {
+                    Type = "image_url",
+                    Url = $"data:{image.MediaType};base64,{Convert.ToBase64String(image.Data.Span)}",
+                },
+                ContentPart.Audio audio => new ChatPartDto
+                {
+                    Type = "input_audio",
+                    Data = Convert.ToBase64String(audio.Data.Span),
+                    Format = AudioFormat(audio.MediaType),
+                },
+                _ => throw new NotSupportedException($"Unknown content part '{part.GetType().Name}'."),
+            });
+        }
+
+        return ChatContentDto.FromParts(parts);
+    }
+
+    /// <summary>Maps an audio media type onto the container token the shape asks for.</summary>
+    /// <remarks>
+    /// Upstream reads the bytes and ignores this, so an unrecognised type is answered with the
+    /// commonest container rather than refused: the request would work either way, and refusing it
+    /// here would reject audio the worker can actually decode.
+    /// </remarks>
+    private static string AudioFormat(string mediaType) => mediaType switch
+    {
+        "audio/mpeg" or "audio/mp3" => "mp3",
+        _ => "wav",
+    };
+
+    /// <summary>
+    /// Builds the request the worker is sent.
+    /// </summary>
+    /// <remarks>
+    /// Internal rather than private so the bytes can be asserted directly. What reaches the worker
+    /// is the thing that was wrong — an image was parsed correctly and then dropped here — and a
+    /// test of the translator alone would have stayed green through all of it.
+    /// </remarks>
+    /// <param name="request">The canonical request.</param>
+    /// <returns>The worker-shaped payload.</returns>
+    internal static ChatRequestDto BuildRequest(InferenceRequest request)
     {
         var payload = new ChatRequestDto();
 
@@ -590,7 +663,7 @@ public sealed class LlamaServerWorker : IInferenceWorker
                     ChatRole.Tool => "tool",
                     _ => "user",
                 },
-                Content = string.Concat(message.Content.OfType<ContentPart.Text>().Select(t => t.Value)),
+                Content = BuildContent(message.Content),
                 ToolCallId = message.ToolCallId,
             };
 

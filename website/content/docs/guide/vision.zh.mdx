@@ -1,0 +1,123 @@
+---
+title: 图像与音频
+description: 向多模态模型发送图片、哪些模型能读图，以及本服务为什么绝不替你去取 URL。
+---
+
+多模态模型能在读你的文字时一并看图。llama.cpp 把视觉编码器放在一个单独的文件里——**投影器**，以
+`mmproj-*.gguf` 的名字发布在权重旁边——所以只有把那个文件一起拉下来，模型才看得见图。
+
+## 拉一个能看见的模型
+
+仓库发布了投影器时，`rin pull` 会自动一并抓取：
+
+```
+> rin pull hf:ggml-org/SmolVLM-256M-Instruct-GGUF:Q8_0
+
+  Fetching
+    SmolVLM-256M-Instruct-Q8_0.gguf        [====================] 100%  167 MB
+    mmproj-SmolVLM-256M-Instruct-Q8_0.gguf [====================] 100%   99 MB
+    sha256 verified
+  Stored
+    hf:ggml-org/SmolVLM-256M-Instruct-GGUF:Q8_0
+    266 MB · 2 file(s)
+```
+
+`rin fit` 报告模型的能力，只有当投影器确实带着视觉编码器时才会出现 `vision`：
+
+```
+> rin fit hf:ggml-org/SmolVLM-256M-Instruct-GGUF:Q8_0
+
+  Model
+    hf:ggml-org/SmolVLM-256M-Instruct-GGUF:Q8_0 · llama · Q8_0 · 266 MB
+    30 layers · trained context 8192 · chat, completion, vision, structuredoutput
+```
+
+<Callout type="info">
+这个体积把投影器算进去了，因为它和权重一起加载，而且在没有关闭卸载的情况下会落到同一个设备上。
+不算它的计划会低估每一次多模态加载。
+</Callout>
+
+## 发送图片
+
+图片以 **base64 data URI** 附上。在 OpenAI Chat Completions 面上：
+
+```
+> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{
+    "model": "hf:ggml-org/SmolVLM-256M-Instruct-GGUF:Q8_0",
+    "messages": [{"role": "user", "content": [
+      {"type": "text", "text": "What shape and colour is in this image?"},
+      {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KG..."}}
+    ]}]}'
+
+{"choices":[{"message":{"role":"assistant","content":" Red"},"finish_reason":"stop"}],
+ "usage":{"prompt_tokens":91,"completion_tokens":2,"total_tokens":93}}
+```
+
+图片会计入 `prompt_tokens`。这个数字是判断图片是否真的送到了的最快方式：同一个请求去掉图片只花
+23 个 token，多出来的 68 个就是那张图。
+
+### 三个协议面的写法各不相同
+
+| 协议面 | 形状 |
+|---|---|
+| `POST /v1/chat/completions` | `{"type":"image_url","image_url":{"url":"data:…"}}` —— 嵌套对象 |
+| `POST /v1/responses` | `{"type":"input_image","image_url":"data:…"}` —— 扁平字符串 |
+| `POST /v1/messages` | `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"…"}}` |
+
+三个面接受的媒体类型都是 `image/jpeg`、`image/png`、`image/gif` 和 `image/webp`。`detail` 会被读取
+并忽略——llama.cpp 没有对应概念——而且不会因为取值不认识就拒绝请求。
+
+## 音频
+
+对于投影器声明了音频编码器的模型，Chat Completions 面也能带音频：
+
+```json
+{"type": "input_audio", "input_audio": {"data": "<base64>", "format": "wav"}}
+```
+
+`format` 取 `wav` 或 `mp3`。Responses 与 Anthropic 面都没有音频块，所以音频只在 Chat Completions 上。
+
+<Callout type="warn">
+音频已经实现并有断言，但**没有**在真实音频模型上跑过——开发这台机器上没有。图像是端到端验证过的。
+</Callout>
+
+## 为什么 URL 会被拒绝
+
+发送 `{"url": "https://example.com/cat.png"}` 会得到 `400`：
+
+```
+remote image URLs are not fetched by this server. Download the image and send it as a base64
+data URI, for example 'data:image/png;base64,...'.
+```
+
+这是有意为之。`llama-server` **确实**会去下载交给它的任何 URL，而且没有任何开关能关掉；把你的 URL
+原样转发过去，就等于让这台机器发出一个由你指定目的地的请求——这是服务端请求伪造。这个洞被踩过很多次：
+vLLM 出过
+（[GHSA-3f6c-7fw2-ppm4](https://github.com/vllm-project/vllm/security/advisories/GHSA-3f6c-7fw2-ppm4)，
+靠加域名白名单修复），llama-cpp-python 至今未修，LMDeploy 有 CVE-2026-63764。本地推理服务没有任何理由
+替调用方去访问网络。`file://` 出于同样、而且更糟的理由一并拒绝。
+
+## 模型看不见时
+
+拉取时没有投影器的模型，会在启动任何 worker 之前就拒绝请求：
+
+```
+> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{"model":"unsloth/Qwen3-0.6B-GGUF:Q4_K_M", …}'
+
+{"error":{"message":"'unsloth/Qwen3-0.6B-GGUF:Q4_K_M' cannot read images: it was pulled without a
+multimodal projector. Pull a repository that publishes an 'mmproj-*.gguf' beside its weights.",
+"type":"invalid_request_error"}}
+```
+
+<Callout type="info">
+提前拒绝比看上去重要。`llama-server` 对这种情况回的是 HTTP **500** `server_error`——等于告诉客户端
+"你自己的请求是服务端的错"——而且要等到加载了好几秒、占掉了设备显存之后，才为一个注定不可能成功的请求
+给出这个答案。
+</Callout>
+
+## 限制
+
+请求体上限是 256 MB。base64 会在文件体积上再加约三分之一，而多轮对话每次请求都会重放此前的每一张图，
+所以框架大约 28 MB 的默认值比听起来更容易撞到。
+
+每一条消息都会被扫描图片，而不只是最后一条，所以针对两轮之前那张图的追问是能用的。

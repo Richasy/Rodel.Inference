@@ -260,17 +260,58 @@ internal sealed class ClientSession : IInferenceSession
         return wire;
     }
 
-    private static WireMessage ToWire(ChatMessage message)
+    /// <summary>
+    /// Renders content parts for the wire, as a string when nothing but text is present.
+    /// </summary>
+    /// <remarks>
+    /// The client half of the same rule the daemon applies to its worker: media has to travel, and
+    /// a text-only conversation must keep producing the bytes it always did. Without this an
+    /// application using the package in client mode could attach an image and have it discarded on
+    /// the way out, which is the defect this feature exists to remove wearing a different hat.
+    /// </remarks>
+    private static WireContent ToWireContent(IReadOnlyList<ContentPart> content)
     {
-        var text = new StringBuilder();
-        foreach (var part in message.Content)
+        if (!content.Any(part => part is ContentPart.Image or ContentPart.Audio))
         {
-            if (part is ContentPart.Text piece)
+            var text = new StringBuilder();
+            foreach (var part in content)
             {
-                text.Append(piece.Value);
+                if (part is ContentPart.Text piece)
+                {
+                    text.Append(piece.Value);
+                }
             }
+
+            return WireContent.FromText(text.ToString());
         }
 
+        var parts = new List<WirePart>(content.Count);
+
+        foreach (var part in content)
+        {
+            parts.Add(part switch
+            {
+                ContentPart.Text text => new WirePart { Type = "text", Text = text.Value },
+                ContentPart.Image image => new WirePart
+                {
+                    Type = "image_url",
+                    Url = $"data:{image.MediaType};base64,{Convert.ToBase64String(image.Data.Span)}",
+                },
+                ContentPart.Audio audio => new WirePart
+                {
+                    Type = "input_audio",
+                    Data = Convert.ToBase64String(audio.Data.Span),
+                    Format = audio.MediaType is "audio/mpeg" or "audio/mp3" ? "mp3" : "wav",
+                },
+                _ => throw new NotSupportedException($"Unknown content part '{part.GetType().Name}'."),
+            });
+        }
+
+        return WireContent.FromParts(parts);
+    }
+
+    private static WireMessage ToWire(ChatMessage message)
+    {
         var wire = new WireMessage
         {
             Role = message.Role switch
@@ -280,7 +321,7 @@ internal sealed class ClientSession : IInferenceSession
                 ChatRole.Tool => "tool",
                 _ => "user",
             },
-            Content = text.ToString(),
+            Content = ToWireContent(message.Content),
             ToolCallId = message.ToolCallId,
         };
 

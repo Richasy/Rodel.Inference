@@ -39,6 +39,13 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   failure**. It cost a full debugging cycle here: `--reranking` never reached the worker and the
   symptom was a 501 from `llama-server`, which reads as a backend problem. Use the `edit` tool;
   reserve PowerShell for single-token renames via `-replace`.
+- **DON'T** pass a relative path to `[IO.File]::ReadAllText` / `WriteAllText` from PowerShell.
+  `[IO.File]` resolves against the **process** working directory, which `Set-Location` does not
+  change, so the write lands wherever the shell was started. With several worktrees checked out that
+  is not a missing-file error — the same relative path **exists in the primary checkout**, so the
+  edit silently succeeds in the wrong tree while the intended file stays untouched. That happened
+  three times in one session here and dirtied `main`. Use absolute paths, and check
+  `git -C <primary> status` if a `-replace` appears not to have taken.
 
 ## C# language
 
@@ -986,8 +993,69 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   otherwise would have bought a second executable to host a worker that `rin.exe` can host itself.
   Same family as the `Microsoft.Extensions.Logging.EventLog` entry above.
 
-## Proxies, mirrors and restricted networks
+## Multimodal input
 
+- **DO** read a model's modalities from the **projector**, never from the weights. Measured by
+  dumping both GGUF headers of `ggml-org/SmolVLM-256M-Instruct-GGUF`: the weights carry no vision
+  key at all, while the projector carries `clip.has_vision_encoder`, `clip.vision.block_count` and
+  `clip.projector_type`. This repository derived `ModelCapabilities.Vision` from
+  `<arch>.vision.block_count` on the weights, so the flag could not be raised for any real
+  multimodal model and `rin fit` reported a vision model as `chat, completion, structuredoutput`.
+  llama.cpp's own rule is `server_model_meta::update_caps`: no `mmproj` means `{false, false}`,
+  otherwise `mtmd_get_cap_from_file` reads exactly those two keys.
+  (`src/Rodel.Inference.Runtime.LlamaCpp/Gguf/GgufProjector.cs`)
+- **DO** read `clip.has_audio_encoder` as a **boolean**, not as a presence test. A vision-only
+  projector declares it as `false` rather than omitting it, so presence would report it as able to
+  hear.
+- **DO** check that an optional parameter is actually supplied by its only caller.
+  `LlamaServerArguments.Build` took `string? projectorPath = null` and **no call site ever passed
+  one**, so `--mmproj` never reached a worker while every part around it looked complete — the
+  projector was downloaded, stored in the manifest, resolved to a path, and then destructured into
+  a variable `RunCommand` never used. A defaulted parameter cannot be seen to be missing; grep for
+  the call, not for the signature.
+- **DON'T** forward a caller's image URL to `llama-server`. It downloads `http(s)://` with
+  `common_remote_get_content` and reads `file://` when `--media-path` is set, and **there is no
+  switch to turn either off**, so passing one through makes this machine issue a request the caller
+  chose the destination of. vLLM shipped that as
+  [GHSA-3f6c-7fw2-ppm4](https://github.com/vllm-project/vllm/security/advisories/GHSA-3f6c-7fw2-ppm4)
+  and fixed it with a domain allow-list, llama-cpp-python's `_load_image` still calls
+  `urllib.request.urlopen` on the raw string, and LMDeploy carries CVE-2026-63764. Accept `data:`
+  only. (`src/Rodel.Inference.Server/Protocols/MediaContent.cs`)
+- **DO** refuse media a model cannot accept **before** launching a worker, and distinguish "no
+  projector" from "a projector with the wrong encoder". Upstream answers both with HTTP **500**
+  `server_error` and the same sentence, because `mtmd_init_from_file` returns null either way and
+  the real cause ("mismatch between text model and mmproj") appears only in the worker's log — so a
+  client is told its own request was the server's fault, after paying for a load.
+- **DO** keep a text-only message's `content` a JSON **string**, and use an array only when the
+  message carries media. `llama-server` accepts both, and emitting an array unconditionally changes
+  the bytes of every request the project already sends. Preserve the caller's order rather than
+  grouping by kind: where an image sits relative to the words around it is part of the question.
+- **DO** charge the projector's bytes to the memory estimate the moment you start loading it.
+  Enabling `--mmproj` puts a file on the device the estimator was never told about, so fixing the
+  delivery without this swaps a silent drop for a silent under-prediction. Measured: SmolVLM-256M
+  goes from 167 MB to 266 MB.
+- **DO** raise `Kestrel.Limits.MaxRequestBodySize`. The default is 30,000,000 bytes, base64 costs a
+  third on top of the file, and a multi-turn conversation replays every earlier image on every
+  request — so the limit arrives far sooner than its size suggests and the failure is a bare 413
+  that names nothing.
+- **DON'T** read only the last message when looking for images. A client replays the whole
+  conversation, and Anthropic documents that a follow-up may refer to a picture from an earlier
+  turn without resending it.
+- **DO** accept and ignore `detail`, including a value you do not recognise. llama.cpp has no
+  equivalent, and OpenAI has already extended the field once — `original` was added after `auto`,
+  `low` and `high`.
+- **DO** split a data URI on the **first** comma and require the header to end with `;base64`, then
+  decode with whitespace trimmed. Rejecting the standard `data:image/png;base64,` prefix outright is
+  LM Studio [#1752](https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/1752) and
+  [#1027](https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/1027), and a client that
+  line-wrapped its payload has sent nothing wrong.
+- **DON'T** let a test invent the metadata it asserts against. The test covering the capability rule
+  built a synthetic model file carrying `gemma3.vision.block_count` — a key no published model
+  writes there — so it stayed green for as long as the rule was wrong. This is the second instance
+  in this repository, after the invented numeric Qualcomm vendor identifier; both times the fixture
+  tested the fixture. Take the shape from a real artifact.
+
+## Proxies, mirrors and restricted networks
 - **DON'T** add a proxy setting **for traffic that leaves this machine**. Measured on Windows: a
   plain `HttpClient` already follows the system proxy including PAC, honours `HTTPS_PROXY` **and**
   `https_proxy`, and applies `NO_PROXY` — `DefaultProxy` switches from `HttpWindowsProxy` to

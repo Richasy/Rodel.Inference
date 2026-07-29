@@ -173,6 +173,16 @@ public sealed class GgufMetadata
     /// <returns>True when the key exists.</returns>
     public bool Contains(string key) => Resolve(key) is not null;
 
+    /// <summary>Gets a boolean value, resolving the architecture prefix.</summary>
+    /// <param name="key">Key, without the architecture prefix.</param>
+    /// <returns>The value, or null when the key is absent or is not a boolean.</returns>
+    /// <remarks>
+    /// Separate from <see cref="Contains"/> because a declared <c>false</c> is a real answer. A
+    /// projector for a vision-only model carries <c>clip.has_audio_encoder</c> set to false, so
+    /// presence alone would report it as able to hear.
+    /// </remarks>
+    public bool? GetBool(string key) => Resolve(key) as bool?;
+
     /// <summary>Gets the element count of an array value, resolving the architecture prefix.</summary>
     /// <param name="key">Key, without the architecture prefix.</param>
     /// <returns>The element count, or null when the key is absent or is not an array.</returns>

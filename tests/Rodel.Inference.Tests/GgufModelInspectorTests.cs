@@ -5,10 +5,16 @@ namespace Rodel.Inference.Tests;
 [TestClass]
 public sealed class GgufModelInspectorTests
 {
-    private static ModelInfo Describe(GgufBuilder builder)
+    private static ModelInfo Describe(GgufBuilder builder, ProjectorCapabilities projector = default)
     {
         using var stream = builder.Stream();
-        return GgufModelInspector.Describe(GgufMetadata.Read(stream), 1024);
+        return GgufModelInspector.Describe(GgufMetadata.Read(stream), 1024, projector);
+    }
+
+    private static ProjectorCapabilities Projector(GgufBuilder builder)
+    {
+        using var stream = builder.Stream();
+        return GgufProjector.Describe(GgufMetadata.Read(stream));
     }
 
     [TestMethod]
@@ -225,16 +231,79 @@ public sealed class GgufModelInspectorTests
     }
 
     [TestMethod]
-    public void Describe_DetectsVisionAndAudioTowers()
+    public void Describe_ReportsNoModalityForAModelWithNoProjector()
     {
+        // The weights never declare an encoder they do not contain. Measured on
+        // ggml-org/SmolVLM-256M-Instruct-GGUF: its model file carries no vision key of any kind,
+        // while its projector carries clip.has_vision_encoder and clip.vision.block_count.
+        var info = Describe(GgufBuilder.Model("llama"));
+
+        Assert.IsFalse(info.Capabilities.HasFlag(ModelCapabilities.Vision));
+        Assert.IsFalse(info.Capabilities.HasFlag(ModelCapabilities.Audio));
+    }
+
+    [TestMethod]
+    public void Describe_IgnoresAVisionKeyOnTheWeightsThemselves()
+    {
+        // Pins the rule this replaced. A capability read from the main model was a flag nothing
+        // could raise for a real multimodal model, and the test that covered it invented a key no
+        // published model writes there.
         var builder = GgufBuilder.Model("gemma3");
         builder.UInt32Value("gemma3.vision.block_count", 27);
         builder.UInt32Value("gemma3.audio.block_count", 12);
 
         var info = Describe(builder);
 
+        Assert.IsFalse(info.Capabilities.HasFlag(ModelCapabilities.Vision));
+        Assert.IsFalse(info.Capabilities.HasFlag(ModelCapabilities.Audio));
+    }
+
+    [TestMethod]
+    public void Describe_TakesTheModalitiesFromTheProjector()
+    {
+        var info = Describe(GgufBuilder.Model("llama"), new ProjectorCapabilities(Vision: true, Audio: true));
+
         Assert.IsTrue(info.Capabilities.HasFlag(ModelCapabilities.Vision));
         Assert.IsTrue(info.Capabilities.HasFlag(ModelCapabilities.Audio));
+    }
+
+    [TestMethod]
+    public void Projector_ReadsTheEncodersItDeclares()
+    {
+        var builder = new GgufBuilder();
+        builder.String("general.architecture", "clip");
+        builder.BoolValue("clip.has_vision_encoder", true);
+        builder.BoolValue("clip.has_audio_encoder", true);
+
+        var caps = Projector(builder);
+
+        Assert.IsTrue(caps.Vision);
+        Assert.IsTrue(caps.Audio);
+    }
+
+    [TestMethod]
+    public void Projector_ReadsADeclaredFalseAsAnAnswer()
+    {
+        // A vision-only projector writes clip.has_audio_encoder as false rather than omitting it,
+        // so presence alone would report it as able to hear.
+        var builder = new GgufBuilder();
+        builder.String("general.architecture", "clip");
+        builder.BoolValue("clip.has_vision_encoder", true);
+        builder.BoolValue("clip.has_audio_encoder", false);
+
+        var caps = Projector(builder);
+
+        Assert.IsTrue(caps.Vision);
+        Assert.IsFalse(caps.Audio);
+    }
+
+    [TestMethod]
+    public void Projector_ReportsNothingWhenThereIsNoProjector()
+    {
+        var caps = GgufProjector.Read(null);
+
+        Assert.IsFalse(caps.Vision);
+        Assert.IsFalse(caps.Audio);
     }
 
     [TestMethod]
@@ -262,7 +331,7 @@ public sealed class GgufModelInspectorTests
             var path = Path.Combine(directory.FullName, "model-00003-of-00005.gguf");
             File.WriteAllBytes(path, GgufBuilder.Model().Build());
 
-            var error = Assert.ThrowsExactly<GgufFormatException>(() => GgufModelInspector.Inspect(path));
+            var error = Assert.ThrowsExactly<GgufFormatException>(() => GgufModelInspector.Inspect(new ModelArtifacts(path)));
 
             StringAssert.Contains(error.Message, "shard 3");
             StringAssert.Contains(error.Message, "-00001-of-00005.gguf");
@@ -290,7 +359,7 @@ public sealed class GgufModelInspectorTests
             File.WriteAllBytes(Path.Combine(directory.FullName, "model-00002-of-00003.gguf"), new byte[5000]);
             File.WriteAllBytes(Path.Combine(directory.FullName, "model-00003-of-00003.gguf"), new byte[7000]);
 
-            var info = GgufModelInspector.Inspect(first);
+            var info = GgufModelInspector.Inspect(new ModelArtifacts(first));
 
             Assert.AreEqual((ulong)head.Length + 5000 + 7000, info.FileSizeBytes);
         }
@@ -313,7 +382,7 @@ public sealed class GgufModelInspectorTests
             File.WriteAllBytes(first, builder.Build());
             File.WriteAllBytes(Path.Combine(directory.FullName, "model-00002-of-00003.gguf"), new byte[10]);
 
-            var error = Assert.ThrowsExactly<GgufFormatException>(() => GgufModelInspector.Inspect(first));
+            var error = Assert.ThrowsExactly<GgufFormatException>(() => GgufModelInspector.Inspect(new ModelArtifacts(first)));
 
             StringAssert.Contains(error.Message, "model-00003-of-00003.gguf");
         }
@@ -333,7 +402,7 @@ public sealed class GgufModelInspectorTests
             var path = Path.Combine(directory.FullName, "model.gguf");
             File.WriteAllBytes(path, bytes);
 
-            var info = GgufModelInspector.Inspect(path);
+            var info = GgufModelInspector.Inspect(new ModelArtifacts(path));
 
             Assert.AreEqual((ulong)bytes.Length, info.FileSizeBytes);
         }

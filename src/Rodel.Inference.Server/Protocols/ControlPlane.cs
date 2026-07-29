@@ -122,7 +122,17 @@ internal static class ControlPlane
         // none of the MVC, Razor or configuration providers the default host wires up, which cost
         // startup time and drag reflection into a NativeAOT publish.
         var builder = WebApplication.CreateSlimBuilder();
-        builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(options.Address, options.Port));
+        builder.WebHost.ConfigureKestrel(kestrel =>
+        {
+            kestrel.Listen(options.Address, options.Port);
+
+            // Kestrel's default is 30,000,000 bytes, and base64 inflates an image by a third — so a
+            // 22 MB photograph is already over the line, and a multi-turn conversation replays
+            // every earlier image on every request. The failure is a bare 413 that names nothing.
+            // A local server has no reason to be stingy here: this is loopback by default, and the
+            // body is read straight into a request that was going to hold it anyway.
+            kestrel.Limits.MaxRequestBodySize = MaxRequestBodyBytes;
+        });
 
         // Information, not Warning. Everything below was already wired to a source that never spoke:
         // the console provider comes with the slim builder, and AddWindowsService brings the Windows
@@ -318,13 +328,13 @@ internal static class ControlPlane
         });
 
         app.MapPost("/v1/chat/completions", (HttpContext http, CancellationToken token) =>
-            ChatAsync(http, scheduler, context, token));
+            ChatAsync(http, scheduler, runtime, context, token));
 
         app.MapPost("/v1/messages", (HttpContext http, CancellationToken token) =>
-            MessagesAsync(http, scheduler, context, token));
+            MessagesAsync(http, scheduler, runtime, context, token));
 
         app.MapPost("/v1/responses", (HttpContext http, CancellationToken token) =>
-            ResponsesAsync(http, scheduler, context, token));
+            ResponsesAsync(http, scheduler, runtime, context, token));
 
         app.MapPost("/v1/embeddings", (HttpContext http, CancellationToken token) =>
             EmbedAsync(http, scheduler, context, token));
@@ -436,7 +446,7 @@ internal static class ControlPlane
         try
         {
             var lease = await scheduler
-                .AcquireAsync(model.Id, model.Path, new ModelLoadOptions(), cancellationToken)
+                .AcquireAsync(model.Id, model.Artifacts, new ModelLoadOptions(), cancellationToken)
                 .ConfigureAwait(false);
 
             lease.Dispose();
@@ -574,7 +584,7 @@ internal static class ControlPlane
         // model with no classification head still produces a number for every document, and the
         // caller cannot tell that its ranking is noise. This is the whole reason the capability is
         // detected from the tensor names rather than assumed.
-        var info = await runtime.InspectModelAsync(model.Path, cancellationToken).ConfigureAwait(false);
+        var info = await runtime.InspectModelAsync(model.Artifacts, cancellationToken).ConfigureAwait(false);
         if (!info.Capabilities.HasFlag(ModelCapabilities.Reranking))
         {
             await WriteErrorAsync(
@@ -594,7 +604,7 @@ internal static class ControlPlane
         try
         {
             lease = await scheduler
-                .AcquireAsync(model.Id, model.Path, options, cancellationToken)
+                .AcquireAsync(model.Id, model.Artifacts, options, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (ModelLoadException failure)
@@ -690,7 +700,7 @@ internal static class ControlPlane
         try
         {
             lease = await scheduler
-                .AcquireAsync(model.Id, model.Path, options, cancellationToken)
+                .AcquireAsync(model.Id, model.Artifacts, options, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (ModelLoadException failure)
@@ -719,9 +729,78 @@ internal static class ControlPlane
         }
     }
 
+    /// <summary>
+    /// Refuses media a model cannot accept, before a worker is launched.
+    /// </summary>
+    /// <param name="request">The canonical request, already parsed.</param>
+    /// <param name="model">The stored model, with the projector it was pulled with.</param>
+    /// <param name="runtime">The backend, which knows how to read a model's modalities.</param>
+    /// <param name="cancellationToken">Cancels the inspection.</param>
+    /// <returns>The refusal, or null when the request may proceed.</returns>
+    /// <remarks>
+    /// <para>
+    /// Refused here rather than downstream, for the same reason a rerank request for a model with
+    /// no classification head is: by the time the worker answers, several seconds and a device
+    /// allocation have been spent on a request that was never going to work. Upstream's own answer
+    /// is worse than late — <c>llama-server</c> reports "image input is not supported" as HTTP
+    /// <b>500</b> <c>server_error</c>, which tells a client its own request was the server's fault.
+    /// </para>
+    /// <para>
+    /// The inspection happens only when the request actually carries media, so a text conversation
+    /// pays nothing for this.
+    /// </para>
+    /// </remarks>
+    private static async Task<string?> RefuseUnsupportedMediaAsync(
+        InferenceRequest request,
+        LocatedModel model,
+        IInferenceRuntime runtime,
+        CancellationToken cancellationToken)
+    {
+        var images = false;
+        var audio = false;
+
+        foreach (var message in request.Messages)
+        {
+            foreach (var part in message.Content)
+            {
+                images |= part is ContentPart.Image;
+                audio |= part is ContentPart.Audio;
+            }
+        }
+
+        if (!images && !audio)
+        {
+            return null;
+        }
+
+        var info = await runtime.InspectModelAsync(model.Artifacts, cancellationToken).ConfigureAwait(false);
+
+        if (images && !info.Capabilities.HasFlag(ModelCapabilities.Vision))
+        {
+            return model.Artifacts.HasProjector
+                ? $"'{model.Id.Name}' has a projector, but it carries no vision encoder, so it "
+                    + "cannot read an image."
+                : $"'{model.Id.Name}' cannot read images: it was pulled without a multimodal "
+                    + "projector. Pull a repository that publishes an 'mmproj-*.gguf' beside its "
+                    + "weights.";
+        }
+
+        if (audio && !info.Capabilities.HasFlag(ModelCapabilities.Audio))
+        {
+            return model.Artifacts.HasProjector
+                ? $"'{model.Id.Name}' has a projector, but it carries no audio encoder, so it "
+                    + "cannot listen to a recording."
+                : $"'{model.Id.Name}' cannot accept audio: it was pulled without a multimodal "
+                    + "projector.";
+        }
+
+        return null;
+    }
+
     private static async Task ChatAsync(
         HttpContext http,
         ModelScheduler scheduler,
+        IInferenceRuntime runtime,
         CommandContext context,
         CancellationToken cancellationToken)
     {
@@ -778,11 +857,18 @@ internal static class ControlPlane
             return;
         }
 
+        if (await RefuseUnsupportedMediaAsync(request, model, runtime, cancellationToken)
+            .ConfigureAwait(false) is { } unsupported)
+        {
+            await WriteErrorAsync(http, InferenceErrorKind.InvalidRequest, unsupported).ConfigureAwait(false);
+            return;
+        }
+
         ModelLease lease;
         try
         {
             lease = await scheduler
-                .AcquireAsync(model.Id, model.Path, new ModelLoadOptions(), cancellationToken)
+                .AcquireAsync(model.Id, model.Artifacts, new ModelLoadOptions(), cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (ModelLoadException failure)
@@ -886,6 +972,7 @@ internal static class ControlPlane
     private static async Task MessagesAsync(
         HttpContext http,
         ModelScheduler scheduler,
+        IInferenceRuntime runtime,
         CommandContext context,
         CancellationToken cancellationToken)
     {
@@ -940,11 +1027,19 @@ internal static class ControlPlane
             return;
         }
 
+        if (await RefuseUnsupportedMediaAsync(request, model, runtime, cancellationToken)
+            .ConfigureAwait(false) is { } unsupported)
+        {
+            await WriteMessagesErrorAsync(http, InferenceErrorKind.InvalidRequest, unsupported)
+                .ConfigureAwait(false);
+            return;
+        }
+
         ModelLease lease;
         try
         {
             lease = await scheduler
-                .AcquireAsync(model.Id, model.Path, new ModelLoadOptions(), cancellationToken)
+                .AcquireAsync(model.Id, model.Artifacts, new ModelLoadOptions(), cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (ModelLoadException failure)
@@ -1005,6 +1100,7 @@ internal static class ControlPlane
     private static async Task ResponsesAsync(
         HttpContext http,
         ModelScheduler scheduler,
+        IInferenceRuntime runtime,
         CommandContext context,
         CancellationToken cancellationToken)
     {
@@ -1066,11 +1162,18 @@ internal static class ControlPlane
             return;
         }
 
+        if (await RefuseUnsupportedMediaAsync(request, model, runtime, cancellationToken)
+            .ConfigureAwait(false) is { } unsupported)
+        {
+            await WriteErrorAsync(http, InferenceErrorKind.InvalidRequest, unsupported).ConfigureAwait(false);
+            return;
+        }
+
         ModelLease lease;
         try
         {
             lease = await scheduler
-                .AcquireAsync(model.Id, model.Path, new ModelLoadOptions(), cancellationToken)
+                .AcquireAsync(model.Id, model.Artifacts, new ModelLoadOptions(), cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (ModelLoadException failure)
@@ -1183,6 +1286,16 @@ internal static class ControlPlane
 
     /// <summary>Where a handler records the model it resolved, so a failure can name it.</summary>
     private const string ModelKey = "rodel.model";
+
+    /// <summary>How large a request body may be, in bytes.</summary>
+    /// <remarks>
+    /// Kestrel's own default is 30,000,000, which an image conversation passes almost immediately:
+    /// base64 costs a third on top of the file, and a multi-turn exchange replays every earlier
+    /// picture on every request. 256 MB is chosen to sit above OpenAI's documented per-image
+    /// limits with room for a conversation of them, and below anything that would let one caller
+    /// exhaust a machine's memory by accident.
+    /// </remarks>
+    private const long MaxRequestBodyBytes = 256L * 1024 * 1024;
 
     /// <summary>
     /// The full explanation of a failure, for the log rather than for the caller.

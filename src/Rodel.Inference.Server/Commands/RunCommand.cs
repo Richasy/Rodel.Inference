@@ -73,6 +73,7 @@ internal static class RunCommand
         }
 
         var (manifest, modelPath, projectorPath, _) = prepared;
+        var artifacts = new ModelArtifacts(modelPath, projectorPath);
 
         var options = new ModelLoadOptions { ContextLength = contextLength, GpuLayers = gpuLayers };
         var model = new ModelId { Name = reference.ToString(), Digest = manifest.GetModelLayer().Digest };
@@ -81,7 +82,7 @@ internal static class RunCommand
             context.Payloads,
             new LlamaCppRuntimeOptions { PayloadRootPath = context.Paths.LlamaCppPayloads });
 
-        var predicted = await ShowPlanAsync(runtime, reporter, manifest, modelPath, options, cancellationToken)
+        var predicted = await ShowPlanAsync(runtime, reporter, manifest, artifacts, options, cancellationToken)
             .ConfigureAwait(false);
 
         // Looked for only when it could be used. A run that pinned a load option is going to own its
@@ -120,7 +121,7 @@ internal static class RunCommand
             }
 
             return await RunPrivatelyAsync(
-                runtime, reporter, model, modelPath, options, prompt, predicted, cancellationToken)
+                runtime, reporter, model, artifacts, options, prompt, predicted, cancellationToken)
                 .ConfigureAwait(false);
         }
         finally
@@ -144,7 +145,7 @@ internal static class RunCommand
         LlamaCppRuntime runtime,
         ConsoleReporter reporter,
         ModelId model,
-        string modelPath,
+        ModelArtifacts artifacts,
         ModelLoadOptions options,
         string? prompt,
         ulong predicted,
@@ -159,7 +160,7 @@ internal static class RunCommand
         var startedAt = DateTimeOffset.UtcNow;
         try
         {
-            lease = await scheduler.AcquireAsync(model, modelPath, options, cancellationToken)
+            lease = await scheduler.AcquireAsync(model, artifacts, options, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (ModelLoadException ex)
@@ -253,7 +254,7 @@ internal static class RunCommand
         LlamaCppRuntime runtime,
         ConsoleReporter reporter,
         ModelManifest manifest,
-        string modelPath,
+        ModelArtifacts artifacts,
         ModelLoadOptions options,
         CancellationToken cancellationToken)
     {
@@ -262,7 +263,7 @@ internal static class RunCommand
         ModelInfo info;
         try
         {
-            info = await runtime.InspectModelAsync(modelPath, cancellationToken).ConfigureAwait(false);
+            info = await runtime.InspectModelAsync(artifacts, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is GgufFormatException or IOException)
         {

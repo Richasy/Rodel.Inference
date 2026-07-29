@@ -64,7 +64,7 @@ internal static class PullCommand
         reporter.Section("Stored");
         reporter.Detail($"{reference}");
         reporter.Detail($"{ConsoleReporter.Format(acquired.Manifest.TotalSizeBytes)} · "
-            + $"{acquired.Manifest.ModelLayers.Count} file(s) · {acquired.ModelPath}");
+            + $"{acquired.Manifest.Layers.Count} file(s) · {acquired.ModelPath}");
 
         if (acquired.WasAlreadyStored)
         {

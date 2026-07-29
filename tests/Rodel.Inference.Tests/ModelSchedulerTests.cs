@@ -12,8 +12,8 @@ namespace Rodel.Inference.Tests;
 [TestClass]
 public sealed class ModelSchedulerTests
 {
-    private const string SmallPath = @"C:\models\small.gguf";
-    private const string LargePath = @"C:\models\large.gguf";
+    private static readonly ModelArtifacts Small = new(@"C:\models\small.gguf");
+    private static readonly ModelArtifacts Large = new(@"C:\models\large.gguf");
 
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
 
@@ -24,8 +24,8 @@ public sealed class ModelSchedulerTests
             Hardware = SchedulerFixtures.Gpu(freeBytes, totalBytes: 24 * SchedulerFixtures.Gib),
         };
 
-        runtime.Register(SmallPath, SchedulerFixtures.Model(2 * SchedulerFixtures.Gib));
-        runtime.Register(LargePath, SchedulerFixtures.Model(23 * SchedulerFixtures.Gib));
+        runtime.Register(Small.ModelPath, SchedulerFixtures.Model(2 * SchedulerFixtures.Gib));
+        runtime.Register(Large.ModelPath, SchedulerFixtures.Model(23 * SchedulerFixtures.Gib));
         return runtime;
     }
 
@@ -37,8 +37,8 @@ public sealed class ModelSchedulerTests
         var runtime = Runtime();
         await using var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
 
-        using (var first = await scheduler.AcquireAsync(SchedulerFixtures.Id("a"), SmallPath, new ModelLoadOptions()))
-        using (var second = await scheduler.AcquireAsync(SchedulerFixtures.Id("a"), SmallPath, new ModelLoadOptions()))
+        using (var first = await scheduler.AcquireAsync(SchedulerFixtures.Id("a"), Small, new ModelLoadOptions()))
+        using (var second = await scheduler.AcquireAsync(SchedulerFixtures.Id("a"), Small, new ModelLoadOptions()))
         {
             Assert.AreSame(first.Worker, second.Worker);
             Assert.AreEqual(AdmissionOutcome.Reuse, second.Plan.Outcome);
@@ -56,8 +56,8 @@ public sealed class ModelSchedulerTests
         await using var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
         var model = SchedulerFixtures.Id("a");
 
-        using var first = await scheduler.AcquireAsync(model, SmallPath, new ModelLoadOptions { ContextLength = 4096 });
-        using var second = await scheduler.AcquireAsync(model, SmallPath, new ModelLoadOptions { ContextLength = 8192 });
+        using var first = await scheduler.AcquireAsync(model, Small, new ModelLoadOptions { ContextLength = 4096 });
+        using var second = await scheduler.AcquireAsync(model, Small, new ModelLoadOptions { ContextLength = 8192 });
 
         Assert.AreNotSame(first.Worker, second.Worker);
         Assert.AreEqual(2, scheduler.Residents.Count);
@@ -72,12 +72,12 @@ public sealed class ModelSchedulerTests
 
         using var first = await scheduler.AcquireAsync(
             model,
-            SmallPath,
+            Small,
             new ModelLoadOptions { KeepAlive = TimeSpan.FromMinutes(5) });
 
         using var second = await scheduler.AcquireAsync(
             model,
-            SmallPath,
+            Small,
             new ModelLoadOptions { KeepAlive = TimeSpan.FromHours(24) });
 
         Assert.AreSame(first.Worker, second.Worker);
@@ -92,12 +92,12 @@ public sealed class ModelSchedulerTests
         await using var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
         var model = SchedulerFixtures.Id("a");
 
-        using (var lease = await scheduler.AcquireAsync(model, SmallPath, new ModelLoadOptions()))
+        using (var lease = await scheduler.AcquireAsync(model, Small, new ModelLoadOptions()))
         {
             ((FakeWorker)lease.Worker).IsHealthy = false;
         }
 
-        using var next = await scheduler.AcquireAsync(model, SmallPath, new ModelLoadOptions());
+        using var next = await scheduler.AcquireAsync(model, Small, new ModelLoadOptions());
 
         Assert.AreEqual(2, runtime.Launched.Count);
         Assert.AreNotEqual(AdmissionOutcome.Reuse, next.Plan.Outcome);
@@ -114,7 +114,7 @@ public sealed class ModelSchedulerTests
 
         var lease = await scheduler.AcquireAsync(
             SchedulerFixtures.Id("a"),
-            SmallPath,
+            Small,
             new ModelLoadOptions { KeepAlive = TimeSpan.FromMinutes(5) });
 
         var worker = (FakeWorker)lease.Worker;
@@ -136,7 +136,7 @@ public sealed class ModelSchedulerTests
 
         using var lease = await scheduler.AcquireAsync(
             SchedulerFixtures.Id("a"),
-            SmallPath,
+            Small,
             new ModelLoadOptions { KeepAlive = TimeSpan.FromSeconds(1) });
 
         time.Advance(TimeSpan.FromHours(1));
@@ -153,7 +153,7 @@ public sealed class ModelSchedulerTests
 
         var lease = await scheduler.AcquireAsync(
             SchedulerFixtures.Id("a"),
-            SmallPath,
+            Small,
             new ModelLoadOptions { KeepAlive = TimeSpan.Zero });
 
         var worker = (FakeWorker)lease.Worker;
@@ -171,7 +171,7 @@ public sealed class ModelSchedulerTests
 
         var lease = await scheduler.AcquireAsync(
             SchedulerFixtures.Id("a"),
-            SmallPath,
+            Small,
             new ModelLoadOptions { KeepAlive = TimeSpan.FromSeconds(-1) });
 
         var worker = (FakeWorker)lease.Worker;
@@ -190,12 +190,12 @@ public sealed class ModelSchedulerTests
         await using var scheduler = new ModelScheduler(runtime, time);
         var options = new ModelLoadOptions { KeepAlive = TimeSpan.FromMinutes(5) };
 
-        var first = await scheduler.AcquireAsync(SchedulerFixtures.Id("a"), SmallPath, options);
+        var first = await scheduler.AcquireAsync(SchedulerFixtures.Id("a"), Small, options);
         var worker = (FakeWorker)first.Worker;
         first.Dispose();
 
         time.Advance(TimeSpan.FromMinutes(4));
-        var second = await scheduler.AcquireAsync(SchedulerFixtures.Id("a"), SmallPath, options);
+        var second = await scheduler.AcquireAsync(SchedulerFixtures.Id("a"), Small, options);
         second.Dispose();
 
         time.Advance(TimeSpan.FromMinutes(4));
@@ -213,7 +213,7 @@ public sealed class ModelSchedulerTests
         var runtime = Runtime();
         await using var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
 
-        var small = await scheduler.AcquireAsync(SchedulerFixtures.Id("small"), SmallPath, new ModelLoadOptions());
+        var small = await scheduler.AcquireAsync(SchedulerFixtures.Id("small"), Small, new ModelLoadOptions());
         var evicted = (FakeWorker)small.Worker;
         small.Dispose();
 
@@ -223,7 +223,7 @@ public sealed class ModelSchedulerTests
             22 * SchedulerFixtures.Gib,
             totalBytes: 24 * SchedulerFixtures.Gib);
 
-        using var large = await scheduler.AcquireAsync(SchedulerFixtures.Id("large"), LargePath, new ModelLoadOptions());
+        using var large = await scheduler.AcquireAsync(SchedulerFixtures.Id("large"), Large, new ModelLoadOptions());
 
         Assert.AreEqual(AdmissionOutcome.Evict, large.Plan.Outcome);
         await evicted.Disposed.WaitAsync(Patience);
@@ -238,14 +238,14 @@ public sealed class ModelSchedulerTests
         var runtime = Runtime();
         await using var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
 
-        var busy = await scheduler.AcquireAsync(SchedulerFixtures.Id("small"), SmallPath, new ModelLoadOptions());
+        var busy = await scheduler.AcquireAsync(SchedulerFixtures.Id("small"), Small, new ModelLoadOptions());
         var held = (FakeWorker)busy.Worker;
 
         runtime.Hardware = SchedulerFixtures.Gpu(
             22 * SchedulerFixtures.Gib,
             totalBytes: 24 * SchedulerFixtures.Gib);
 
-        var pending = scheduler.AcquireAsync(SchedulerFixtures.Id("large"), LargePath, new ModelLoadOptions());
+        var pending = scheduler.AcquireAsync(SchedulerFixtures.Id("large"), Large, new ModelLoadOptions());
 
         // That the wait is correct rather than merely slow is asserted on the pure policy
         // (Decide_WaitsWhenOnlyABusyModelHoldsTheMemory); here the point is that the worker serving
@@ -266,10 +266,10 @@ public sealed class ModelSchedulerTests
         var runtime = Runtime();
         var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
 
-        var first = await scheduler.AcquireAsync(SchedulerFixtures.Id("a"), SmallPath, new ModelLoadOptions());
+        var first = await scheduler.AcquireAsync(SchedulerFixtures.Id("a"), Small, new ModelLoadOptions());
         var second = await scheduler.AcquireAsync(
             SchedulerFixtures.Id("b"),
-            SmallPath,
+            Small,
             new ModelLoadOptions { ContextLength = 4096 });
 
         first.Dispose();
@@ -291,7 +291,7 @@ public sealed class ModelSchedulerTests
 
         using var lease = await scheduler.AcquireAsync(
             SchedulerFixtures.Id("a"),
-            SmallPath,
+            Small,
             new ModelLoadOptions { ContextLength = 8192 });
 
         Assert.AreEqual(2, runtime.Attempts.Count);
@@ -311,7 +311,7 @@ public sealed class ModelSchedulerTests
         runtime.FailNextLaunch();
 
         await Assert.ThrowsExactlyAsync<ModelLoadException>(() =>
-            scheduler.AcquireAsync(SchedulerFixtures.Id("a"), SmallPath, new ModelLoadOptions()));
+            scheduler.AcquireAsync(SchedulerFixtures.Id("a"), Small, new ModelLoadOptions()));
 
         Assert.AreEqual(1, runtime.Attempts.Count);
     }
@@ -327,7 +327,7 @@ public sealed class ModelSchedulerTests
         var failure = await Assert.ThrowsExactlyAsync<ModelLoadException>(() =>
             scheduler.AcquireAsync(
                 SchedulerFixtures.Id("a"),
-                SmallPath,
+                Small,
                 new ModelLoadOptions { ContextLength = 8192 }));
 
         Assert.AreEqual(2, runtime.Attempts.Count);
@@ -344,10 +344,10 @@ public sealed class ModelSchedulerTests
         runtime.FailNextLaunch();
 
         await Assert.ThrowsExactlyAsync<ModelLoadException>(() =>
-            scheduler.AcquireAsync(SchedulerFixtures.Id("a"), SmallPath, new ModelLoadOptions()));
+            scheduler.AcquireAsync(SchedulerFixtures.Id("a"), Small, new ModelLoadOptions()));
 
         var refused = await Assert.ThrowsExactlyAsync<ModelLoadException>(() =>
-            scheduler.AcquireAsync(SchedulerFixtures.Id("a"), SmallPath, new ModelLoadOptions()));
+            scheduler.AcquireAsync(SchedulerFixtures.Id("a"), Small, new ModelLoadOptions()));
 
         // Still one attempt: the second request never reached the runtime.
         Assert.AreEqual(1, runtime.Attempts.Count);
@@ -356,7 +356,7 @@ public sealed class ModelSchedulerTests
         time.Advance(CrashBackoff.Delay(1));
         using var recovered = await scheduler.AcquireAsync(
             SchedulerFixtures.Id("a"),
-            SmallPath,
+            Small,
             new ModelLoadOptions());
 
         Assert.AreEqual(2, runtime.Attempts.Count);
@@ -371,17 +371,17 @@ public sealed class ModelSchedulerTests
         runtime.FailNextLaunch();
 
         await Assert.ThrowsExactlyAsync<ModelLoadException>(() =>
-            scheduler.AcquireAsync(SchedulerFixtures.Id("a"), SmallPath, new ModelLoadOptions()));
+            scheduler.AcquireAsync(SchedulerFixtures.Id("a"), Small, new ModelLoadOptions()));
 
         time.Advance(CrashBackoff.Delay(1));
-        var lease = await scheduler.AcquireAsync(SchedulerFixtures.Id("a"), SmallPath, new ModelLoadOptions());
+        var lease = await scheduler.AcquireAsync(SchedulerFixtures.Id("a"), Small, new ModelLoadOptions());
         lease.Dispose();
         await scheduler.DisposeAsync();
 
         var fresh = new ModelScheduler(runtime, time);
         runtime.FailNextLaunch();
         await Assert.ThrowsExactlyAsync<ModelLoadException>(() =>
-            fresh.AcquireAsync(SchedulerFixtures.Id("a"), SmallPath, new ModelLoadOptions()));
+            fresh.AcquireAsync(SchedulerFixtures.Id("a"), Small, new ModelLoadOptions()));
 
         await fresh.DisposeAsync();
         Assert.AreEqual(3, runtime.Attempts.Count);
@@ -396,7 +396,7 @@ public sealed class ModelSchedulerTests
 
         using var lease = await scheduler.AcquireAsync(
             SchedulerFixtures.Id("a"),
-            SmallPath,
+            Small,
             new ModelLoadOptions());
 
         Assert.AreEqual(AdmissionOutcome.Load, lease.Plan.Outcome);

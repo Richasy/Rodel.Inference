@@ -49,6 +49,15 @@ internal sealed class GgufBuilder
         return this;
     }
 
+    public GgufBuilder BoolValue(string key, bool value)
+    {
+        WriteKey(key);
+        WriteUInt32(_keyValues, 7);
+        _keyValues.Add(value ? (byte)1 : (byte)0);
+        _keyValueCount++;
+        return this;
+    }
+
     public GgufBuilder UInt32Array(string key, params uint[] values)
     {
         WriteKey(key);

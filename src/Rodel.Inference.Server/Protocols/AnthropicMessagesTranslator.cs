@@ -479,6 +479,52 @@ internal static class AnthropicMessagesTranslator
                 case "redacted_thinking":
                     break;
 
+                case "image":
+                    var source = block.TryGetProperty("source", out var origin)
+                        && origin.ValueKind is JsonValueKind.Object
+                            ? origin
+                            : default;
+
+                    var sourceType = source.ValueKind is JsonValueKind.Object
+                        && source.TryGetProperty("type", out var kind)
+                            ? kind.GetString()
+                            : null;
+
+                    switch (sourceType)
+                    {
+                        case "base64":
+                            if (!MediaContent.TryReadImageData(
+                                source.TryGetProperty("media_type", out var media) ? media.GetString() : null,
+                                source.TryGetProperty("data", out var data) ? data.GetString() : null,
+                                out var picture,
+                                out var rejected))
+                            {
+                                return rejected;
+                            }
+
+                            parts.Add(picture);
+                            break;
+
+                        // Accepted by the shape and refused on purpose. Fetching it would make this
+                        // machine issue a request chosen by the caller, which is the SSRF that vLLM
+                        // and llama-cpp-python both shipped; upstream's own server does fetch it and
+                        // offers no way to stop.
+                        case "url":
+                            return "'url' image sources are not fetched by this server. Send the "
+                                + "image as a base64 source instead.";
+
+                        case "file":
+                            return "'file' image sources are not supported: this server stores no "
+                                + "files. Send the image as a base64 source instead.";
+
+                        default:
+                            return sourceType is { Length: > 0 }
+                                ? $"'{sourceType}' image sources are not supported."
+                                : "an 'image' block needs a 'source' with a 'type'.";
+                    }
+
+                    break;
+
                 case "tool_use":
                     calls ??= [];
                     calls.Add(new ToolCall(
