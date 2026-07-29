@@ -214,6 +214,10 @@ another thing to document and catch.
   attached engine knows the model by name only.
 - Images and audio are not carried. The daemon's request reader accepts text parts, so anything else
   would be accepted and silently not reach the model — a wrong answer rather than a missing feature.
+  **Update (ADR 0023, 2026-07-29):** no longer true. The daemon reads image and audio parts, and
+  both facade modes carry them; a text-only message is still sent as a plain string, so the bytes of
+  a text-only conversation are unchanged. Media a model cannot accept is refused before a worker is
+  launched rather than dropped.
 - `CachedPromptTokens` is not on the OpenAI usage shape and is lost in Client mode.
 - A response that ends without `data: [DONE]` is reported as a failure, not as a normal stop. A
   service that dies mid-stream otherwise looks exactly like a model that finished, which is the worst
