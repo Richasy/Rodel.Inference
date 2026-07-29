@@ -121,6 +121,52 @@ running a model.** This keeps the index from becoming a single point of failure.
 **Staleness is always disclosed.** A cached index past its TTL is used, and its age is stated. Stale
 recommendations must never be presented as current.
 
+> **Update.** The separation this section describes has been made structural rather than
+> conventional: **a short name is no longer executable at all.** `ModelResolver` takes no index, so
+> nothing on the path that runs a model can consult one; `rin run`, `rin pull` and `rin fit` refuse a
+> short name and print the qualified references it names today, each as a command that can be run as
+> written. `rin search` and `rin doctor` print the same runnable form rather than the alias alone.
+>
+> The reason is that the previous arrangement made this ADR's own promise conditional. "The index
+> optimises discovery; it is never a prerequisite for running a model" was true of a *qualified*
+> reference and false of a short name, and a short name was the form the documentation put in front
+> of new users first. The index was therefore a prerequisite for the advertised path.
+>
+> **A short name is a promise this project has no standing to make.** We do not host models. An alias
+> is one crawl's conclusion about third-party repositories, and it moves with download rankings and
+> with the crawl's own parameters. Measured while making this change, at `--top 12`
+> `qwen3.6-27b` resolved to `unsloth/Qwen3.6-27B-MTP-GGUF` — a different artifact from the plain
+> repository, reached by changing nothing but the crawl depth. Pinning HF commits and blob digests
+> below (ADR 0001 D7) while the top-level name drifts is a guarantee that stops where it is most
+> visible.
+>
+> **RamaLama is the same position and the same answer.** It is by the Podman authors, hosts no models
+> and pulls from Hugging Face and ModelScope; `transports/transport_factory.py` ends in a hard error
+> for a name that is neither an alias nor prefixed with a transport. Its `shortnames.conf` is also
+> the evidence for going further: the file's own header calls the TheBloke repositories "legacy and
+> may be outdated" while `codellama` and `llama2` still point at them. That is D1's decay, in the
+> nearest comparable project, in the file that is supposed to prevent it.
+>
+> **The alternatives are printed and nothing is prompted for.** This is winget's shape — `Multiple
+> packages found matching input criteria. Please refine the input.`, the matching rows, and a
+> non-zero exit, pinned by winget's own end-to-end test asserting
+> `ERROR_MULTIPLE_APPLICATIONS_FOUND`. Podman is the counter-example: its `enforcing` mode prompts
+> through `promptui.Select`, and the prompt is what broke — `containers/podman` #16629 in tmux and
+> the VS Code terminal where `IsTerminal()` reports false, #11489 in a non-interactive VM shell, and
+> #12320 for Docker-compatible API clients. One resolution serves an interactive `rin run`, a
+> scriptable `rin pull` and the SDK, which can never prompt; deciding by whether standard output is a
+> terminal would mean a command that works in a shell and fails in CI.
+>
+> **What discovery keeps.** `rin search` and `rin doctor` still answer "which model", which is the
+> question a newcomer actually has and the one ollama has never answered — a `search` command has
+> been open there since #2387 and #10046. Only the last step changes: the answer is a reference the
+> user pastes, which persists in their history and their scripts, rather than a selection that
+> evaporates. The index failing now degrades discovery instead of blocking a run.
+>
+> **Rejected with it:** pinning a resolved alias locally on first use, which needs a rule for what
+> happens when the index later disagrees — a rule that would exist only to disambiguate the
+> optimisation that created it.
+
 ---
 
 ## D4 — Two registries: Hugging Face and ModelScope

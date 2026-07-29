@@ -73,7 +73,7 @@ internal static partial class ControlPlane
             await WriteErrorAsync(
                 http,
                 InferenceErrorKind.ModelNotFound,
-                $"'{modelName}' is not in the store. Pull it first with: rin pull {modelName}")
+                $"'{modelName}' is not in the store. {ModelLocator.DescribeHowToGet(modelName)}")
                 .ConfigureAwait(false);
             return;
         }
@@ -185,7 +185,7 @@ internal static partial class ControlPlane
             await WriteErrorAsync(
                 http,
                 InferenceErrorKind.ModelNotFound,
-                $"'{modelName}' is not in the store. Pull it first with: rin run {modelName}")
+                $"'{modelName}' is not in the store. {ModelLocator.DescribeHowToGet(modelName)}")
                 .ConfigureAwait(false);
             return;
         }
@@ -350,7 +350,7 @@ internal static partial class ControlPlane
             await WriteErrorAsync(
                 http,
                 InferenceErrorKind.ModelNotFound,
-                $"'{modelName}' is not in the store. Pull it first with: rin run {modelName}")
+                $"'{modelName}' is not in the store. {ModelLocator.DescribeHowToGet(modelName)}")
                 .ConfigureAwait(false);
             return;
         }
@@ -520,7 +520,7 @@ internal static partial class ControlPlane
             await WriteMessagesErrorAsync(
                 http,
                 InferenceErrorKind.ModelNotFound,
-                $"'{modelName}' is not in the store. Pull it first with: rin pull {modelName}")
+                $"'{modelName}' is not in the store. {ModelLocator.DescribeHowToGet(modelName)}")
                 .ConfigureAwait(false);
             return;
         }
@@ -655,7 +655,7 @@ internal static partial class ControlPlane
             await WriteErrorAsync(
                 http,
                 InferenceErrorKind.ModelNotFound,
-                $"'{modelName}' is not in the store. Pull it first with: rin pull {modelName}")
+                $"'{modelName}' is not in the store. {ModelLocator.DescribeHowToGet(modelName)}")
                 .ConfigureAwait(false);
             return;
         }

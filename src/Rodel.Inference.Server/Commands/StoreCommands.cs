@@ -314,23 +314,31 @@ internal static class DoctorCommand
         }
         else
         {
-            Console.WriteLine($"    {"NAME",-34} {"QUANT",-8} {"DOWNLOAD",9} {"LOADED",9}");
-
+            // The runnable form, not the short name. A recommendation the reader cannot act on is
+            // worse than none, and under ADR 0002 D3 a short name does not run.
             foreach (var fit in survey.Fits.Take(10))
             {
-                Console.WriteLine($"    {fit.Alias,-34} {fit.Quantization,-8} "
-                    + $"{ConsoleReporter.Format(fit.DownloadBytes),9} "
-                    + $"{ConsoleReporter.Format((long)fit.FootprintBytes),9}");
+                Console.WriteLine();
+                Console.WriteLine($"    {fit.Alias}  ·  {fit.Quantization}  ·  "
+                    + $"{ConsoleReporter.Format(fit.DownloadBytes)} to fetch, "
+                    + $"{ConsoleReporter.Format((long)fit.FootprintBytes)} loaded");
+                Console.WriteLine($"      rin run {fit.Reference}:{fit.Quantization}");
             }
 
             if (survey.Fits.Count > 10)
             {
+                Console.WriteLine();
                 Console.WriteLine($"    and {survey.Fits.Count - 10} more · rin search <text>");
             }
         }
 
         // Said rather than silently dropped. A catalogue that quietly removes what a machine cannot
         // use leaves the user with no way to tell that anything was removed.
+        if (survey.TooLarge > 0 || survey.Unmeasured > 0)
+        {
+            Console.WriteLine();
+        }
+
         if (survey.TooLarge > 0)
         {
             Console.WriteLine($"    {survey.TooLarge} more need more memory than this machine has free");

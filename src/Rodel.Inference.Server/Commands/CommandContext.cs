@@ -67,33 +67,24 @@ internal sealed class CommandContext : IDisposable
     public HttpClient Http => _http;
 
     /// <summary>
-    /// Resolves a reference, consulting the index only when the reference needs it.
+    /// Resolves a qualified reference against the registries.
     /// </summary>
     /// <remarks>
-    /// A qualified reference never touches the index, so a registry outage or a firewall cannot
-    /// stop a user who named a repository directly. An alias does need it, and the refresh there is
-    /// interval-guarded and non-fatal: a failure falls back to the cached copy and then to the
-    /// snapshot built into this release.
+    /// The index is not consulted, and cannot be: resolution takes a qualified reference only, so a
+    /// registry outage, a stale crawl or a firewall cannot stop a user who named a repository. Short
+    /// names are refused by the command layer, which has an index to name alternatives from.
     /// </remarks>
     /// <param name="reference">The reference to resolve.</param>
     /// <param name="cancellationToken">Cancels resolution.</param>
-    /// <returns>The resolution, and the index state when one was consulted.</returns>
-    public async Task<(ModelResolution? Resolution, IndexState? Index)> ResolveAsync(
+    /// <returns>The resolution, or null when no registry has the repository.</returns>
+    public async Task<ModelResolution?> ResolveAsync(
         ModelReference reference,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(reference);
 
-        if (reference.IsQualified)
-        {
-            var direct = new ModelResolver(Sources);
-            return (await direct.ResolveAsync(reference, cancellationToken).ConfigureAwait(false), null);
-        }
-
-        var state = await Index.GetAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
-        var resolver = new ModelResolver(Sources, state.Index);
-
-        return (await resolver.ResolveAsync(reference, cancellationToken).ConfigureAwait(false), state);
+        var resolver = new ModelResolver(Sources);
+        return await resolver.ResolveAsync(reference, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

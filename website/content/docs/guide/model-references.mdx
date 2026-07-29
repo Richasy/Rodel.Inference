@@ -21,48 +21,97 @@ a prerequisite for running a model.
 
 ## Short names
 
-A name without a slash is a **short name**, and it resolves through the model index:
+A name without a slash is a **short name**. Short names name models in `rin search` and
+`rin doctor` — they are **not executable**:
 
-```powershell
-rin run qwen3.6-27b            # the model, quantization chosen for you
-rin run qwen3.6-27b:Q5_K_M     # the model, a quantization you chose
+```
+> rin run qwen3.6-27b
+
+  Model
+  x 'qwen3.6-27b' is a short name. Short names are not executable.
+
+    Today the index names hf:unsloth/Qwen3.6-27B-MTP-GGUF for it:
+
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF                 the default quantization
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:IQ2_XXS         8.9 GB
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:IQ2_M           10.3 GB
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:Q2_K_XL         11.2 GB
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:IQ3_XXS         11.4 GB
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:Q3_K_S          11.7 GB
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:Q3_K_M          12.9 GB
+
+    That name is one crawl's conclusion about a third-party registry, and a refresh
+    can point it somewhere else — so it is not run for you · 9 models · cached · 2 minute(s) old
 ```
 
-A short name is the model's own name, lowercased. Whatever follows the colon is **always a
-quantization** — the same thing it means on a fully qualified reference. There is no third segment
-and no separate `--quant` option, because one symbol meaning two things is how you end up unable to
-tell what you are about to download.
+Every line is a command you can run as written. Whatever follows the colon is **always a
+quantization**, and it carries over, so `rin run qwen3.6-27b:IQ2_M` offers exactly that one.
+
+<Callout type="warn" title="Why a short name is not run for you">
+  We do not host models. A short name is one crawl's conclusion about somebody else's repositories,
+  and it moves with download rankings and with the crawl's own settings — at `--top 12`,
+  `qwen3.6-27b` reaches `unsloth/Qwen3.6-27B-MTP-GGUF`, a different artifact from the plain
+  repository, reached by changing nothing but how deep the crawl went. Pinning commits and digests
+  underneath while the top-level name drifts is a guarantee that stops where you can see it.
+
+  The qualified reference you paste stays in your shell history, your scripts and your notes, and it
+  means the same thing next year.
+</Callout>
 
 Find one with `rin search`:
 
 ```
 > rin search qwen3
 
-  NAME                                    SIZE  QUANTIZATIONS
-  qwen3-14b                             8.4 GB  Q4_K_M, Q5_0, Q5_K_M, Q6_K, Q8_0
-  qwen3-30b-a3b                         8.4 GB  IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M, Q3_K_S
-  qwen3-8b                              4.7 GB  Q4_K_M, Q5_0, Q5_K_M, Q6_K, Q8_0
-  qwen3-coder-30b-a3b-instruct          8.3 GB  BF16, IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M
-  qwen3.6-27b                           8.9 GB  BF16, IQ4_NL, IQ4_XS, Q3_K_M, Q3_K_S, Q4_0
+  qwen3-30b-a3b  ·  from 8.4 GB  ·  IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M, Q3_K_S
+    rin run ms:unsloth/Qwen3-30B-A3B-GGUF
 
-  27 models · cached · 13 minute(s) old
+  qwen3-coder-30b-a3b-instruct  ·  from 8.3 GB  ·  BF16, IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M
+    rin run hf:unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF
+
+  qwen3.6-27b  ·  from 8.9 GB  ·  BF16, IQ4_NL, IQ4_XS, Q3_K_M, Q3_K_S, Q4_0
+    rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF
+
+  9 models · cached · 1 minute(s) old
 ```
 
-A name the index does not hold fails with the near misses rather than a guess:
+A name the index does not hold names the near misses rather than guessing:
 
 ```
 > rin run qwen3.6
 
   Model
-  x 'qwen3.6' is not in the model index. Did you mean: qwen3.6-27b, qwen3.6-35b-a3b?
+  x 'qwen3.6' is not a name the model index carries.
+
+    Close matches: qwen3.6-27b
+
+    See what those name:          rin search qwen3.6
+    Or name a repository:         rin run hf:owner/repository:QUANT
 ```
+
+### Nothing is prompted for
+
+The alternatives are printed and the command exits; you are never asked to pick from a menu. This
+is winget's shape — it prints the matching rows, says `Please refine the input.` and exits non-zero.
+
+<Callout type="info" title="The prompt is the part that breaks">
+  Podman's `enforcing` short-name mode does prompt, and that is where its failures are: inside tmux
+  and the VS Code terminal, where the terminal check reports false
+  ([#16629](https://github.com/containers/podman/issues/16629)); in a non-interactive VM shell
+  ([#11489](https://github.com/containers/podman/issues/11489)); and for API clients
+  ([#12320](https://github.com/containers/podman/issues/12320)).
+
+  One resolution serves an interactive `rin run`, a scriptable `rin pull` and the SDK, which can
+  never prompt. If it changed behaviour based on whether output is a terminal, a command that worked
+  in your shell would fail in CI.
+</Callout>
 
 ## The index is never a prerequisite
 
-The index makes short names possible. It is never required to run a model:
+The index answers "which model". It is never required to run one:
 
-- a **fully qualified** reference never consults it at all;
-- a short name uses the copy cached on disk, refreshed at most every twelve hours;
+- **nothing that runs a model consults it** — resolution takes qualified references only;
+- `rin search` and `rin doctor` use the copy cached on disk, refreshed at most every twelve hours;
 - if that refresh fails, the previous copy is used and the failure is printed;
 - if there is no cached copy, the snapshot built into the release is used;
 - **the age is always shown**, so a stale answer is never presented as a current one.
@@ -70,8 +119,8 @@ The index makes short names possible. It is never required to run a model:
 <Callout type="warn" title="Why this matters">
   Tools that couple discovery to execution fail hard. During one registry incident, ollama users
   could not run models **already on their disks**, because every run re-validated over the network
-  ([#8873](https://github.com/ollama/ollama/issues/8873), 78 reactions). Here, losing the network
-  costs you newer recommendations and nothing else.
+  ([#8873](https://github.com/ollama/ollama/issues/8873), 78 reactions). Here, losing the index
+  costs you recommendations and nothing else — every model you can name still runs.
 </Callout>
 
 Refresh it on demand, and see its age in `rin doctor`:

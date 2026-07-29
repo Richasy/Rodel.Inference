@@ -299,7 +299,7 @@ token 数组输入（`"input": [[1,2,3]]`）是规范的一部分，这里会被
 ```
 > curl -s http://127.0.0.1:11922/v1/chat/completions -d '{"model":"nope:latest","messages":[{"role":"user","content":"hi"}]}'
 
-{"error":{"message":"'nope:latest' is not in the store. Pull it first with: rin run nope:latest","type":"not_found_error","param":null,"code":null}}
+{"error":{"message":"'nope:latest' is not in the store. 'nope' is a short name, which is not executable. Find what it names with: rin search nope","type":"not_found_error","param":null,"code":null}}
 ```
 
 | 状况 | 状态码 | `type` |

@@ -103,7 +103,7 @@ internal static partial class ControlPlane
             await WriteErrorAsync(
                 http,
                 InferenceErrorKind.ModelNotFound,
-                $"'{id}' is not in the store. Pull it first with: rin pull {id}").ConfigureAwait(false);
+                $"'{id}' is not in the store. {ModelLocator.DescribeHowToGet(id)}").ConfigureAwait(false);
             return;
         }
 
@@ -156,7 +156,7 @@ internal static partial class ControlPlane
             await WriteErrorAsync(
                 http,
                 InferenceErrorKind.ModelNotFound,
-                $"'{request.Model}' is not in the store. Pull it first with: rin pull {request.Model}")
+                $"'{request.Model}' is not in the store. {ModelLocator.DescribeHowToGet(request.Model)}")
                 .ConfigureAwait(false);
             return;
         }

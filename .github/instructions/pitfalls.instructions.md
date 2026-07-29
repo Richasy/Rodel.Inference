@@ -1197,6 +1197,38 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 
 ## Model discovery and the index
 
+- **DON'T** let a name you do not control decide what gets run. A short name here is one crawl's
+  conclusion about third-party repositories, and it moves with download rankings **and with the
+  crawl's own settings**: measured at `--top 12`, `qwen3.6-27b` reached
+  `unsloth/Qwen3.6-27B-MTP-GGUF` rather than the plain repository, changing nothing but how deep the
+  crawl went. Pinning HF commits and blob digests underneath (ADR 0001 D7) while the top-level name
+  drifts is a guarantee that stops exactly where the user can see it. RamaLama is the same position
+  — no hosting, pulls from Hugging Face and ModelScope — and its `shortnames.conf` header calls the
+  TheBloke repositories "legacy and may be outdated" while `codellama` and `llama2` still point at
+  them. Resolve qualified references only, and make a short name a discovery aid that prints what it
+  names. (`src/Rodel.Inference.Core/Sources/ModelResolver.cs`)
+- **DO** print the alternatives and refuse; **DON'T** prompt for a choice. winget's is the shape to
+  copy — the matching rows, `Please refine the input.`, and a non-zero exit, pinned by its own
+  end-to-end test asserting `ERROR_MULTIPLE_APPLICATIONS_FOUND`. Podman's `enforcing` mode prompts
+  through `promptui.Select` instead, and the prompt is where its failures are:
+  [#16629](https://github.com/containers/podman/issues/16629) inside tmux and the VS Code terminal
+  where `IsTerminal()` reports false,
+  [#11489](https://github.com/containers/podman/issues/11489) in a non-interactive VM shell, and
+  [#12320](https://github.com/containers/podman/issues/12320) for Docker-compatible API clients. One
+  resolution serves an interactive `rin run`, a scriptable `rin pull` and the SDK, which can never
+  prompt. (`src/Rodel.Inference.Server/Commands/ShortNameRefusal.cs`)
+- **DO** name the near misses when a name is unknown. RamaLama shipped the hard error without them
+  and had to add `ramalama info` afterwards ([#1263](https://github.com/containers/ramalama/issues/1263)),
+  because users had no way to discover which names were valid.
+- **DO** make every recommendation a command that can be run as written. `rin search` and
+  `rin doctor` printed the alias alone, which was the executable form right up until it was not —
+  so the moment short names stopped running, both commands were advertising something that fails.
+  A recommendation the reader cannot act on is worse than none.
+- **DON'T** interpolate the caller's model name into "how to get it" advice. Seven call sites built
+  `Pull it first with: rin pull {name}` from whatever arrived, so a short name sent the reader to a
+  command that now refuses — one failure pointing at the next. The advice has to be derived from the
+  same rule that decides what is acceptable, in one place, next to the lookup it accompanies.
+  (`src/Rodel.Inference.Core/Store/ModelLocator.cs`)
 - **DO** measure how much of a GGUF file a header parse needs before choosing a prefix size.
   Measured with this repository's own parser against five real models: 0.25, 1 and **4 MB failed for
   every one**, and 16 MB succeeded for every one — a 0.6B model needs as much as a 27B one, because

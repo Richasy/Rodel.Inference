@@ -13,7 +13,7 @@ rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local] [--mo
 
 | 选项 | 含义 |
 |---|---|
-| `<model>` | 模型引用：短名字如 `qwen3.6-27b`，或仓库如 `hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0`。 |
+| `<model>` | 模型引用：仓库形式，如 `hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0`。短名字不被接受 —— 见[模型引用](/docs/guide/model-references)。 |
 | `--ctx` | 上下文长度（token）。省略则由后端决定。 |
 | `--gpu-layers` | 卸载到 GPU 的层数。省略则自动探测；`0` 表示强制 CPU。 |
 | `--prompt`、`-p` | 执行单次提问后退出，不进入会话。 |
@@ -113,16 +113,21 @@ hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0    409 MB  b5f37287   apache-2.0
 
 ## `rin search`
 
-按短名字查找模型，读的是缓存索引。离线可用。
+按短名字查找模型，读的是缓存索引。离线可用。每条结果都带上可运行的限定引用，因为短名字本身不能运行。
 
 ```
 > rin search qwen3
 
-  NAME                                    SIZE  QUANTIZATIONS
-  qwen3-14b                             8.4 GB  Q4_K_M, Q5_0, Q5_K_M, Q6_K, Q8_0
-  qwen3.6-27b                           8.9 GB  BF16, IQ4_NL, IQ4_XS, Q3_K_M, Q3_K_S, Q4_0
+  qwen3-30b-a3b  ·  from 8.4 GB  ·  IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M, Q3_K_S
+    rin run ms:unsloth/Qwen3-30B-A3B-GGUF
 
-  27 models · cached · 13 minute(s) old
+  qwen3-coder-30b-a3b-instruct  ·  from 8.3 GB  ·  BF16, IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M
+    rin run hf:unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF
+
+  qwen3.6-27b  ·  from 8.9 GB  ·  BF16, IQ4_NL, IQ4_XS, Q3_K_M, Q3_K_S, Q4_0
+    rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF
+
+  9 models · cached · 1 minute(s) old
 ```
 
 SIZE 列是可选量化中最小的那个。最后一行是索引的来源与年龄，每次都会打印 —— 过期的答案绝不会被当成
@@ -201,20 +206,26 @@ rin config set --index <url>
 
 ```
   Devices
-    Vulkan0    Quadro P620 · 1.8 GB free of 2.1 GB
+    CUDA0      NVIDIA GeForce RTX 4090 · 22.5 GB free of 24.0 GB
 
   Runs on this machine · fully on device at 8192 context
-    NAME                               QUANT     DOWNLOAD    LOADED
-    deepseek-r1-distill-qwen-1.5b      Q4_K_XL     1.1 GB    1.4 GB
-    embeddinggemma-300m                Q8_0        318 MB    533 MB
-    5 more need more memory than this machine has free
+
+    gemma-4-26b-a4b-it  ·  Q5_K_S  ·  17.6 GB to fetch, 21.4 GB loaded
+      rin run hf:unsloth/gemma-4-26B-A4B-it-GGUF:Q5_K_S
+
+    deepseek-r1-distill-qwen-1.5b  ·  BF16  ·  3.3 GB to fetch, 3.6 GB loaded
+      rin run ms:unsloth/DeepSeek-R1-Distill-Qwen-1.5B-GGUF:BF16
+
+    embeddinggemma-300m  ·  Q8_0  ·  318 MB to fetch, 533 MB loaded
+      rin run hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0
+
     2 could not be priced; the index has no header for them
 
     Ordered by size, not by merit: this reports what fits, never what is good.
 ```
 
-`DOWNLOAD` 是下载体积，`LOADED` 是加载后预计占用。每个模型只出现一次，取能装下的最大量化 ——
-同一个模型的六种量化不是六个答案。
+每条推荐都带上运行它的命令，因此不需要事后再把短名字翻译一遍。前一个数字是下载体积，后一个是加载后
+预计占用。每个模型只出现一次，取能装下的最大量化 —— 同一个模型的六种量化不是六个答案。
 
 <Callout type="info" title="不会有东西被悄悄拿掉">
   装不下的模型会被计数而不是丢弃，索引读不到形状的模型同样如此。一个悄悄移除机器用不了的条目的目录，

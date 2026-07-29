@@ -109,74 +109,40 @@ public sealed class ModelResolverTests
     }
 
     [TestMethod]
-    public async Task ResolveAsync_RefusesAnAliasTheIndexDoesNotHold()
+    public async Task ResolveAsync_RefusesAShortName()
     {
-        // Guessing at a repository from a short name would be exactly the curated-catalogue
-        // behaviour ADR 0002 rejects, so it fails with an actionable message instead.
+        // A short name is one crawl's conclusion about a third-party registry, so nothing that runs
+        // a model is allowed to depend on it. The refusal names the executable form.
         var resolver = new ModelResolver([]);
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await resolver.ResolveAsync(ModelReference.Parse("qwen3.6-27b")));
 
-        StringAssert.Contains(error.Message, "rin index refresh");
+        StringAssert.Contains(error.Message, "short names are not executable");
+        StringAssert.Contains(error.Message, "hf:owner/repository:QUANT");
+        StringAssert.Contains(error.Message, "rin search qwen3.6-27b");
     }
 
     [TestMethod]
-    public void Expand_RewritesAnAliasIntoTheRepositoryItNames()
+    public async Task ResolveAsync_RefusesAShortNameCarryingAQuantization()
     {
-        var resolver = new ModelResolver([], Index());
+        // The tag does not qualify anything: `qwen3.6-27b:Q5_K_M` still names no repository.
+        var resolver = new ModelResolver([]);
 
-        Assert.AreEqual(
-            "hf:unsloth/Qwen3.6-27B-GGUF",
-            resolver.Expand(ModelReference.Parse("qwen3.6-27b")).ToString());
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await resolver.ResolveAsync(ModelReference.Parse("qwen3.6-27b:Q5_K_M")));
     }
 
     [TestMethod]
-    public void Expand_CarriesTheQuantizationThrough()
+    public async Task ResolveAsync_NeedsNoIndexForAQualifiedReference()
     {
-        // The tag means the same thing on an alias as on a qualified reference, which is why there
-        // is no third segment and no separate quantization option.
-        var resolver = new ModelResolver([], Index());
+        // The point of the whole arrangement: resolution has no index to consult, so a registry
+        // outage or a stale crawl cannot stop somebody who named a repository. Reaching the
+        // registry and finding nothing is a null, which is a different outcome from a refusal.
+        var resolver = new ModelResolver([]);
 
-        Assert.AreEqual(
-            "hf:unsloth/Qwen3.6-27B-GGUF:Q5_K_M",
-            resolver.Expand(ModelReference.Parse("qwen3.6-27b:Q5_K_M")).ToString());
+        Assert.IsNull(await resolver.ResolveAsync(ModelReference.Parse("hf:someone/Whatever-GGUF:Q8_0")));
     }
-
-    [TestMethod]
-    public void Expand_LeavesAQualifiedReferenceAlone()
-    {
-        // A qualified reference must never depend on the index, so a registry outage cannot stop
-        // somebody who named a repository directly.
-        var resolver = new ModelResolver([], ModelIndex.Empty);
-        var reference = ModelReference.Parse("hf:someone/Whatever-GGUF:Q8_0");
-
-        Assert.AreSame(reference, resolver.Expand(reference));
-    }
-
-    [TestMethod]
-    public void Expand_SuggestsNearbyAliases()
-    {
-        var resolver = new ModelResolver([], Index());
-
-        var error = Assert.ThrowsExactly<InvalidOperationException>(() =>
-            resolver.Expand(ModelReference.Parse("qwen3.6")));
-
-        StringAssert.Contains(error.Message, "qwen3.6-27b");
-    }
-
-    private static ModelIndex Index() => new(
-        ModelIndex.CurrentSchemaVersion,
-        DateTimeOffset.UtcNow,
-        [
-            new IndexedModel(
-                "qwen3.6-27b",
-                "hf",
-                "unsloth/Qwen3.6-27B-GGUF",
-                "Qwen/Qwen3.6-27B",
-                "apache-2.0",
-                [new IndexedQuantization("Q4_K_M", "Qwen3.6-27B-Q4_K_M.gguf", 1024)]),
-        ]);
 
     [TestMethod]
     public void SelectShards_ReturnsEveryShardInOrder()

@@ -5,9 +5,17 @@ namespace Rodel.Inference.Core;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Resolution never depends on a curated catalogue. A qualified reference names a repository
-/// directly and is looked up as given; only the quantization choice applies any preference, and
-/// that choice is between files of the same weights. See ADR 0002 D3.
+/// Resolution never depends on a curated catalogue, and <b>only a qualified reference resolves at
+/// all</b>. A short name is a discovery aid rather than an address: it is whatever one crawl of a
+/// third-party registry concluded, and it can name a different repository after the next refresh.
+/// Nothing that runs a model is allowed to depend on that. See ADR 0002 D3.
+/// </para>
+/// <para>
+/// This is the arrangement RamaLama reaches from the same position — it does not host models
+/// either, and <c>transports/transport_factory.py</c> ends in a hard error for a name that is
+/// neither an alias nor prefixed with a transport. Their own <c>shortnames.conf</c> is the reason
+/// to go further and refuse aliases outright: its header calls the TheBloke repositories "legacy
+/// and may be outdated" while <c>codellama</c> and <c>llama2</c> still point at them.
 /// </para>
 /// </remarks>
 public sealed class ModelResolver
@@ -27,114 +35,58 @@ public sealed class ModelResolver
     ];
 
     private readonly IReadOnlyList<IModelSource> _sources;
-    private readonly ModelIndex _index;
 
     /// <summary>Creates a resolver.</summary>
     /// <param name="sources">Registries to resolve against, in preference order.</param>
-    /// <param name="index">
-    /// The index used to resolve short aliases. Omitted, only qualified references resolve.
-    /// </param>
-    public ModelResolver(IReadOnlyList<IModelSource> sources, ModelIndex? index = null)
+    public ModelResolver(IReadOnlyList<IModelSource> sources)
     {
         ArgumentNullException.ThrowIfNull(sources);
         _sources = sources;
-        _index = index ?? ModelIndex.Empty;
-    }
-
-    /// <summary>
-    /// Rewrites an alias into the qualified reference it names.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// An alias names a model, and the tag after it is a quantization — exactly as it is on a
-    /// qualified reference. One meaning for one symbol is why there is no third segment and no
-    /// separate quantization option: ollama's <c>:4b</c> denotes a size variant whose quantization
-    /// its library team chose, which is why a user cannot tell what they are about to download
-    /// without inspecting the result afterwards.
-    /// </para>
-    /// <para>
-    /// Failing names the alternatives. llama.cpp lists a repository's GGUF files when a requested
-    /// quantization is absent (<c>download.cpp</c>, <c>list_available_gguf_files</c>), and that is
-    /// the difference between a dead end and a next step.
-    /// </para>
-    /// </remarks>
-    /// <param name="reference">The reference to expand.</param>
-    /// <returns>The qualified reference, or the original when it was already qualified.</returns>
-    /// <exception cref="InvalidOperationException">The alias is not in the index.</exception>
-    public ModelReference Expand(ModelReference reference)
-    {
-        ArgumentNullException.ThrowIfNull(reference);
-
-        if (reference.IsQualified)
-        {
-            return reference;
-        }
-
-        var model = _index.Find(reference.Name)
-            ?? throw new InvalidOperationException(Explain(reference.Name));
-
-        return ModelReference.Parse(
-            reference.Tag is null
-                ? $"{model.Source}:{model.Repository}"
-                : $"{model.Source}:{model.Repository}:{reference.Tag}");
-    }
-
-    /// <summary>Explains an alias that did not resolve, and what to try instead.</summary>
-    /// <param name="alias">The alias as written.</param>
-    /// <returns>The message.</returns>
-    private string Explain(string alias)
-    {
-        if (_index.Models.Count == 0)
-        {
-            return $"'{alias}' is a short name and no model index is available. Refresh it with "
-                + "'rin index refresh', or name a repository directly, as in "
-                + "hf:owner/repository:QUANT.";
-        }
-
-        var near = _index.Models
-            .Where(m => m.Alias.StartsWith(alias, StringComparison.OrdinalIgnoreCase)
-                || m.Alias.Contains(alias, StringComparison.OrdinalIgnoreCase))
-            .Select(m => m.Alias)
-            .Take(5)
-            .ToList();
-
-        return near.Count > 0
-            ? $"'{alias}' is not in the model index. Did you mean: {string.Join(", ", near)}?"
-            : $"'{alias}' is not in the model index. Search it with 'rin search {alias}', or name a "
-                + "repository directly, as in hf:owner/repository:QUANT.";
     }
 
     /// <summary>
     /// Resolves a reference to a repository and the file to fetch.
     /// </summary>
+    /// <remarks>
+    /// A short name is refused rather than expanded. The refusal is a distinct outcome from a null
+    /// return, which means the repository was not found in any registry: collapsing the two would
+    /// tell somebody who typed a name the index does not carry that their repository does not
+    /// exist.
+    /// </remarks>
     /// <param name="reference">The reference to resolve.</param>
     /// <param name="cancellationToken">Cancels resolution.</param>
     /// <returns>The resolution, or null when the repository could not be found.</returns>
-    /// <exception cref="InvalidOperationException">The reference is an alias the index does not hold.</exception>
+    /// <exception cref="InvalidOperationException">The reference is a short name.</exception>
     public async ValueTask<ModelResolution?> ResolveAsync(
         ModelReference reference,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(reference);
 
-        var qualified = Expand(reference);
-
-        foreach (var source in SelectSources(qualified.Source))
+        if (!reference.IsQualified)
         {
-            var artifact = await source.GetArtifactAsync(qualified.Name, cancellationToken).ConfigureAwait(false);
+            throw new InvalidOperationException(
+                $"'{reference}' is a short name, and short names are not executable. Name a "
+                + "repository directly, as in hf:owner/repository:QUANT, or find one with "
+                + $"'rin search {reference.Name}'.");
+        }
+
+        foreach (var source in SelectSources(reference.Source))
+        {
+            var artifact = await source.GetArtifactAsync(reference.Name, cancellationToken).ConfigureAwait(false);
             if (artifact is null)
             {
                 continue;
             }
 
-            var file = SelectFile(artifact, qualified.Tag);
+            var file = SelectFile(artifact, reference.Tag);
             if (file is null)
             {
                 // The repository exists and the quantization does not. Substituting a different one
                 // would hand back weights the caller did not ask for, so this names what is there
                 // instead — llama.cpp answers the same situation by listing the repository's GGUF
                 // files (common/download.cpp, list_available_gguf_files).
-                if (qualified.Tag is { } requested)
+                if (reference.Tag is { } requested)
                 {
                     var available = ListQuantizations(artifact);
                     throw new InvalidOperationException(

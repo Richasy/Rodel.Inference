@@ -64,7 +64,7 @@ internal static class RunCommand
         Console.WriteLine();
 
         var prepared = await ModelAcquisition
-            .AcquireAsync(context, reporter, reference, cancellationToken)
+            .AcquireAsync(context, reporter, reference, "run", cancellationToken)
             .ConfigureAwait(false);
 
         if (prepared is null)

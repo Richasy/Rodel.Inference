@@ -20,29 +20,55 @@ rin run unsloth/Qwen3.6-27B-GGUF             # 任一注册表
 
 ## 短名字
 
-不含斜杠的名字是**短名字**，通过模型索引解析：
+不含斜杠的名字是**短名字**。短名字用于在 `rin search` 和 `rin doctor` 里指代模型，它们**不可执行**：
 
-```powershell
-rin run qwen3.6-27b            # 模型，量化由工具选择
-rin run qwen3.6-27b:Q5_K_M     # 模型，量化由你指定
+```
+> rin run qwen3.6-27b
+
+  Model
+  x 'qwen3.6-27b' is a short name. Short names are not executable.
+
+    Today the index names hf:unsloth/Qwen3.6-27B-MTP-GGUF for it:
+
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF                 the default quantization
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:IQ2_XXS         8.9 GB
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:IQ2_M           10.3 GB
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:Q2_K_XL         11.2 GB
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:IQ3_XXS         11.4 GB
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:Q3_K_S          11.7 GB
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:Q3_K_M          12.9 GB
+
+    That name is one crawl's conclusion about a third-party registry, and a refresh
+    can point it somewhere else — so it is not run for you · 9 models · cached · 2 minute(s) old
 ```
 
-短名字就是模型自己的名字（小写）。冒号后面**永远是量化** —— 与完全限定引用里的含义完全一致。没有第三段，
-也没有单独的 `--quant` 开关：一个符号表示两种东西，最终结果就是你没法知道自己将要下载什么。
+每一行都是可以照抄执行的命令。冒号后面**永远是量化**，并且会被带过去，所以
+`rin run qwen3.6-27b:IQ2_M` 只会给出那一个。
+
+<Callout type="warn" title="为什么短名字不替你运行">
+  我们不托管模型。短名字只是某一次爬取对别人仓库得出的结论，它会随下载量排名变化，也会随爬取自身的
+  参数变化 —— 在 `--top 12` 下，`qwen3.6-27b` 指向 `unsloth/Qwen3.6-27B-MTP-GGUF`，一个和普通仓库
+  不同的产物，而改变的只是爬取的深度。底层把 commit 和摘要钉死、顶层名字却在漂移，这种保证恰恰断在
+  你看得见的地方。
+
+  你粘贴下来的限定引用会留在 shell 历史、脚本和笔记里，明年它仍然是同一个东西。
+</Callout>
 
 用 `rin search` 查找：
 
 ```
 > rin search qwen3
 
-  NAME                                    SIZE  QUANTIZATIONS
-  qwen3-14b                             8.4 GB  Q4_K_M, Q5_0, Q5_K_M, Q6_K, Q8_0
-  qwen3-30b-a3b                         8.4 GB  IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M, Q3_K_S
-  qwen3-8b                              4.7 GB  Q4_K_M, Q5_0, Q5_K_M, Q6_K, Q8_0
-  qwen3-coder-30b-a3b-instruct          8.3 GB  BF16, IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M
-  qwen3.6-27b                           8.9 GB  BF16, IQ4_NL, IQ4_XS, Q3_K_M, Q3_K_S, Q4_0
+  qwen3-30b-a3b  ·  from 8.4 GB  ·  IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M, Q3_K_S
+    rin run ms:unsloth/Qwen3-30B-A3B-GGUF
 
-  27 models · cached · 13 minute(s) old
+  qwen3-coder-30b-a3b-instruct  ·  from 8.3 GB  ·  BF16, IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M
+    rin run hf:unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF
+
+  qwen3.6-27b  ·  from 8.9 GB  ·  BF16, IQ4_NL, IQ4_XS, Q3_K_M, Q3_K_S, Q4_0
+    rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF
+
+  9 models · cached · 1 minute(s) old
 ```
 
 索引里没有的名字，会给出相近项而不是猜一个：
@@ -51,15 +77,35 @@ rin run qwen3.6-27b:Q5_K_M     # 模型，量化由你指定
 > rin run qwen3.6
 
   Model
-  x 'qwen3.6' is not in the model index. Did you mean: qwen3.6-27b, qwen3.6-35b-a3b?
+  x 'qwen3.6' is not a name the model index carries.
+
+    Close matches: qwen3.6-27b
+
+    See what those name:          rin search qwen3.6
+    Or name a repository:         rin run hf:owner/repository:QUANT
 ```
+
+### 不会弹出让你选
+
+备选项被打印出来，命令随即退出；不会有菜单要你挑。这正是 winget 的做法 —— 它列出匹配的行，
+提示 `Please refine the input.`，然后以非零码退出。
+
+<Callout type="info" title="出问题的正是「弹出选择」这一步">
+  Podman 的 `enforcing` 短名模式确实会弹出选择，而它的故障也正在那里：在 tmux 和 VS Code 集成终端里，
+  终端检测返回 false（[#16629](https://github.com/containers/podman/issues/16629)）；在非交互的
+  VM shell 里（[#11489](https://github.com/containers/podman/issues/11489)）；以及对 API 客户端
+  （[#12320](https://github.com/containers/podman/issues/12320)）。
+
+  同一套解析要同时服务交互式的 `rin run`、可脚本化的 `rin pull`，以及**永远不可能弹窗**的 SDK。
+  如果它按「输出是不是终端」改变行为，那么在你 shell 里能跑的命令，到 CI 里就会挂。
+</Callout>
 
 ## 索引永远不是前置条件
 
-索引让短名字成为可能，但运行模型从不依赖它：
+索引回答的是「哪个模型」。运行模型从不需要它：
 
-- **完全限定**的引用根本不查索引；
-- 短名字使用磁盘上的缓存副本，最多每 12 小时刷新一次；
+- **任何运行模型的代码路径都不查索引** —— 解析只接受限定引用；
+- `rin search` 和 `rin doctor` 使用磁盘上的缓存副本，最多每 12 小时刷新一次；
 - 刷新失败时继续用旧副本，并把失败原因打印出来；
 - 没有缓存副本时，使用发行版内置的快照；
 - **年龄永远显示**，所以过期的答案不会被当成最新的呈现。
@@ -67,8 +113,8 @@ rin run qwen3.6-27b:Q5_K_M     # 模型，量化由你指定
 <Callout type="warn" title="为什么这很重要">
   把「发现」和「执行」耦合在一起的工具会硬崩。某次注册表故障期间，ollama 用户连**磁盘上已经下载好的**
   模型都跑不了，因为每次运行都要联网重新校验
-  （[#8873](https://github.com/ollama/ollama/issues/8873)，78 reactions）。在这里，断网只会让你拿不到
-  更新的推荐，仅此而已。
+  （[#8873](https://github.com/ollama/ollama/issues/8873)，78 reactions）。在这里，丢掉索引只会让你
+  拿不到推荐，仅此而已 —— 每一个你能叫出名字的模型都照样能跑。
 </Callout>
 
 可以手动刷新，年龄也会出现在 `rin doctor` 里：

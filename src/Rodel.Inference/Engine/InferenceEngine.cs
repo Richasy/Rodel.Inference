@@ -299,6 +299,6 @@ public sealed class InferenceEngine : IAsyncDisposable
 
         throw new ModelLoadException(new InferenceError(
             InferenceErrorKind.ModelNotFound,
-            $"'{model}' is not available. {where} {known} Add it with: rin run {model}"));
+            $"'{model}' is not available. {where} {known} {ModelLocator.DescribeHowToGet(model)}"));
     }
 }
