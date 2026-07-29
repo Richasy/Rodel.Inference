@@ -121,16 +121,16 @@ rin backend ls
   Selected
     the newest installed build; the newest upstream one when none is installed
 
-  Installed
-    b10181   win-cpu-x64                45 MB  verified
-    b10180   win-cpu-x64                45 MB  verified
-  * b10176   win-cuda-13.3-x64         178 MB  verified
+  Installed                                                1 build(s) · 178 MB
+    BUILD     VARIANT              SIZE  VERIFIED
+    ✓ b10181  win-cuda-13.3-x64  178 MB  verified
+    C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama
 
-    267 MB in total · C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama
-    pin one with: rin backend use <build> · reclaim one with: rin backend rm <build>
+    pin one with  rin backend use <build>
+    reclaim one with  rin backend rm <build>
 ```
 
-`*` marks the build a model load would launch right now.
+`✓` marks the build a model load would launch right now.
 
 ### What is installed is what runs
 
@@ -259,23 +259,38 @@ something absent:
 
 ```
   Backend
-    accelerators Cuda, Vulkan
-    candidates   win-cuda-13.3-x64, win-vulkan-x64, win-cpu-x64
-    selected     b10180, pinned (llamaCppBuild)
-    llama.cpp b10180 · win-cpu-x64
-    at C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama\b10180-win-cpu-x64
-    verified  sha256:55d092fa5cd85e996ac556d00f427b313267dc27a18f8eb3f6ad3530782d41e0
-    x this build has no accelerator support although Cuda, Vulkan was detected;
-      models will run in system memory · rin backend ls
+    accelerators  Cuda, Vulkan
+    candidates    win-cuda-13.3-x64, win-vulkan-x64, win-cpu-x64
+    selected      b10180, pinned (llamaCppBuild)
+    ✓ llama.cpp b10180 win-cpu-x64
+    at        C:\Users\you\AppDa...rence\runtimes\llama\b10180-win-cpu-x64
+    verified  sha256:55d092fa5cd85...f427b313267dc27a18f8eb3f6ad3530782d41e0
+    ✗ this build has no accelerator support although Cuda, Vulkan was detected
+      models will run in system memory  rin backend ls
+
   Devices
-    Cuda, Vulkan detected, but b10180 is a win-cpu-x64 build and has no
-    accelerator support · pick one that does: rin backend ls
+    ✗ Cuda, Vulkan detected, but b10180 is a win-cpu-x64 build with no
+      accelerator support
+      pick one that has it  rin backend ls
 ```
 
 A backend that cannot use an accelerator the machine has costs an order of magnitude and is otherwise
 indistinguishable from the machine simply being slow, so it is stated rather than left to be noticed
 — the failure [ollama #14258](https://github.com/ollama/ollama/issues/14258) documents across three
 separate silent code paths.
+
+Note that the *Devices* line does not blame a driver here. A CPU build enumerating no accelerator is
+not the same situation as an accelerated build that sees nothing, and sending somebody to update a
+driver that is fine would be worse than saying nothing.
+
+A pin that cannot be honoured is reported too, rather than being quietly replaced:
+
+```
+    selected      b10180, pinned (llamaCppBuild)
+    ✗ Build b10180 is pinned but could not be obtained for this machine, and a
+      pinned build is never substituted. b10181 is installed and would be used if
+      the pin were cleared: rin backend use --latest
+```
 
 A local build reports `verified local`, which is deliberately a third word beside `verified <digest>`
 and `unknown`: there is no release digest that could ever be compared against, and a check that is

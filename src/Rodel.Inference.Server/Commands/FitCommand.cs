@@ -1,6 +1,8 @@
 using Rodel.Inference.Core;
 using Rodel.Inference.Runtime.LlamaCpp;
 
+using Spectre.Console;
+
 namespace Rodel.Inference.Server;
 
 /// <summary>
@@ -78,27 +80,6 @@ internal static class FitCommand
         var hardware = await runtime.ProbeHardwareAsync(cancellationToken).ConfigureAwait(false)
             ?? new HardwareProfile([], 0, 0, "unknown");
 
-        Console.WriteLine();
-        reporter.Section("Model");
-        reporter.Detail($"{reference} · {model.Architecture} · {model.Quantization ?? "unknown"} · "
-            + $"{ConsoleReporter.Format((long)model.FileSizeBytes)}");
-        reporter.Detail($"{model.BlockCount} layers · trained context {model.TrainedContextLength} · "
-            + $"{Describe(model.Capabilities)}");
-
-        reporter.Section("Hardware");
-        if (hardware.Devices.Count == 0)
-        {
-            reporter.Detail("no accelerator visible; everything runs on the CPU");
-        }
-
-        foreach (var device in hardware.Devices)
-        {
-            reporter.Detail($"{device.Id} · {device.Name} · "
-                + $"{ConsoleReporter.Format((long)device.FreeMemoryBytes)} free of "
-                + $"{ConsoleReporter.Format((long)device.TotalMemoryBytes)}"
-                + (device.IsIntegrated ? " · integrated" : string.Empty));
-        }
-
         var options = new ModelLoadOptions
         {
             ContextLength = contextLength,
@@ -107,41 +88,73 @@ internal static class FitCommand
 
         var plan = ModelFitPlanner.Plan(runtime, model, options, hardware);
         var resolvedContext = LlamaCppMemoryEstimator.ResolveContextLength(model, options);
+        var glyphs = reporter.Glyphs;
 
-        reporter.Section("Plan");
-        reporter.Detail($"ctx {resolvedContext} · parallel {options.ParallelSequences} · "
-            + $"KV {Describe(options.KvCacheType)}");
-        reporter.Detail($"weights {ConsoleReporter.Format((long)plan.Estimate.WeightsBytes)} + "
-            + $"KV {ConsoleReporter.Format((long)plan.Estimate.KvCacheBytes)} + "
-            + $"compute {ConsoleReporter.Format((long)plan.Estimate.ComputeBufferBytes)} = "
-            + $"{ConsoleReporter.Format((long)plan.Estimate.TotalBytes)}");
+        // The device the plan was priced against, so the bars and the verdict describe one budget
+        // rather than an aggregate that no single card has to satisfy.
+        var device = hardware.Devices.Count > 0 ? hardware.Devices[0] : null;
+        var capacity = device?.FreeMemoryBytes ?? hardware.FreeSystemMemoryBytes;
+
+        reporter.Blank();
+        reporter.Section(reference.ToString(), ConsoleReporter.Format((long)model.FileSizeBytes));
+        reporter.Rich($"[grey]{Markup.Escape(model.Architecture)} {glyphs.Separator} "
+            + $"{Markup.Escape(model.Quantization ?? "unknown quantization")} {glyphs.Separator} "
+            + $"{model.BlockCount} layers {glyphs.Separator} trained context {model.TrainedContextLength}[/]");
+        reporter.Rich($"[grey]{Markup.Escape(Describe(model.Capabilities, glyphs))}[/]");
+
+        reporter.Blank();
+        reporter.Section("Memory", $"ctx {resolvedContext} {glyphs.Separator} "
+            + $"parallel {options.ParallelSequences} {glyphs.Separator} KV {Describe(options.KvCacheType)}");
+
+        MemoryView.Write(reporter, plan.Estimate, capacity, device is null ? "host memory" : "free");
+
+        reporter.Blank();
+        if (device is not null)
+        {
+            reporter.Section(device.Id, Markup.Escape(device.Name)
+                + (device.IsIntegrated ? $" {glyphs.Separator} integrated" : string.Empty));
+        }
+        else
+        {
+            reporter.Section("CPU", "no accelerator visible");
+        }
 
         if (plan.Fits)
         {
-            reporter.Detail($"{plan.Estimate.GpuLayers}/{model.BlockCount} layers on device · fits");
-            Console.WriteLine();
+            reporter.Success($"fits {glyphs.Separator} {plan.Estimate.GpuLayers}/{model.BlockCount} layers on device");
+            reporter.Blank();
             return 0;
         }
 
-        reporter.Detail($"x {plan.Estimate.GpuLayers}/{model.BlockCount} layers fit on device, "
-            + $"{ConsoleReporter.Format((long)plan.Estimate.HostBytes)} would spill to host memory");
+        reporter.Failure($"does not fit {glyphs.Separator} {plan.Estimate.GpuLayers}/{model.BlockCount} layers "
+            + $"on device {glyphs.Separator} {ConsoleReporter.Format((long)plan.Estimate.HostBytes)} spills to host");
+
+        reporter.Blank();
+        reporter.Section("What you can do", null);
 
         if (plan.Remedies.Count == 0)
         {
-            reporter.Section("What you can do");
-            reporter.Detail("no single change makes this model fit on this hardware");
-            Console.WriteLine();
+            reporter.Rich("[grey]No single change makes this model fit on this hardware.[/]");
+            reporter.Blank();
             return 1;
         }
 
-        reporter.Section("What you can do");
+        // Each remedy is shown as what to type, what it would then cost, and what it costs you —
+        // the third column being the one that stops a suggestion reading as a free win.
+        var remedies = new List<ConsoleRow>();
         foreach (var remedy in plan.Remedies)
         {
-            reporter.Detail($"{remedy.Summary,-22} {ConsoleReporter.Format((long)remedy.Estimate.DeviceBytes),9}  "
-                + remedy.Cost);
+            var fits = remedy.Estimate.DeviceBytes <= capacity;
+            remedies.Add(ConsoleRow.Of(
+                ConsoleCell.Left($"[blue]{Markup.Escape(remedy.Summary)}[/]"),
+                ConsoleCell.Right(ConsoleReporter.Format((long)remedy.Estimate.DeviceBytes)),
+                ConsoleCell.Left(fits
+                    ? $"[green]{glyphs.Ok} fits[/] [grey]{glyphs.Separator} {Markup.Escape(remedy.Cost)}[/]"
+                    : $"[yellow]{glyphs.Warn} still spills[/] [grey]{glyphs.Separator} {Markup.Escape(remedy.Cost)}[/]")));
         }
 
-        Console.WriteLine();
+        reporter.Columns(remedies);
+        reporter.Blank();
         return 1;
     }
 
@@ -152,6 +165,33 @@ internal static class FitCommand
         _ => "f16",
     };
 
-    private static string Describe(ModelCapabilities capabilities) =>
-        capabilities is ModelCapabilities.None ? "no declared capabilities" : capabilities.ToString().ToLowerInvariant();
+    /// <summary>
+    /// Names a model's capabilities in words a reader recognises.
+    /// </summary>
+    /// <remarks>
+    /// The enum's own <c>ToString</c> produces <c>structuredoutput</c>, which is not a phrase; the
+    /// flags are spelled out and separated by the same mark the rest of the output uses.
+    /// </remarks>
+    private static string Describe(ModelCapabilities capabilities, ConsoleGlyphs glyphs)
+    {
+        if (capabilities is ModelCapabilities.None)
+        {
+            return "no declared capabilities";
+        }
+
+        var names = new List<string>();
+        if (capabilities.HasFlag(ModelCapabilities.Chat)) { names.Add("chat"); }
+        if (capabilities.HasFlag(ModelCapabilities.Completion)) { names.Add("completion"); }
+        if (capabilities.HasFlag(ModelCapabilities.Tools)) { names.Add("tools"); }
+        if (capabilities.HasFlag(ModelCapabilities.StructuredOutput)) { names.Add("structured output"); }
+        if (capabilities.HasFlag(ModelCapabilities.Reasoning)) { names.Add("reasoning"); }
+        if (capabilities.HasFlag(ModelCapabilities.Vision)) { names.Add("vision"); }
+        if (capabilities.HasFlag(ModelCapabilities.Audio)) { names.Add("audio"); }
+        if (capabilities.HasFlag(ModelCapabilities.Embedding)) { names.Add("embedding"); }
+        if (capabilities.HasFlag(ModelCapabilities.Reranking)) { names.Add("reranking"); }
+
+        return names.Count == 0
+            ? capabilities.ToString().ToLowerInvariant()
+            : string.Join($" {glyphs.Separator} ", names);
+    }
 }

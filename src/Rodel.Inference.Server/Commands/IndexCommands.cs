@@ -2,6 +2,8 @@ using System.Text.Json;
 
 using Rodel.Inference.Core;
 
+using Spectre.Console;
+
 namespace Rodel.Inference.Server;
 
 /// <summary>Builds the published index by crawling the registries.</summary>
@@ -119,20 +121,22 @@ internal static class SearchCommand
         using var context = await CommandContext.CreateAsync(cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
+        var reporter = new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
+        var glyphs = reporter.Glyphs;
         var state = await context.Index.GetAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
         var matches = state.Index.Search(query);
 
-        Console.WriteLine();
+        reporter.Blank();
         if (matches.Count == 0)
         {
-            Console.WriteLine($"  Nothing in the index matches '{query}'.");
-            Console.WriteLine($"  {state}");
-            Console.WriteLine();
-            Console.WriteLine("  Any repository can still be named directly:");
-            Console.WriteLine("    rin run hf:owner/repository:Q4_K_M");
-            Console.WriteLine();
+            reporter.Section($"Nothing matches '{query}'", Markup.Escape(state.ToString()));
+            reporter.Blank();
+            reporter.Note("Any repository can still be named directly: rin run hf:owner/repository:Q4_K_M");
+            reporter.Blank();
             return 0;
         }
+
+        reporter.Section($"{matches.Count} match(es) for '{query}'", Markup.Escape(state.ToString()));
 
         // The qualified reference, not the short name. A short name is not executable, so printing
         // one alone would answer "which model" while withholding the only form that runs.
@@ -141,15 +145,13 @@ internal static class SearchCommand
             var smallest = model.Quantizations.Min(q => q.SizeBytes);
             var tags = string.Join(", ", model.Quantizations.Select(q => q.Tag).Take(6));
 
-            Console.WriteLine();
-            Console.WriteLine($"  {model.Alias}  ·  from {ConsoleReporter.Format(smallest)}  ·  {tags}");
-            Console.WriteLine($"    rin run {model.Source}:{model.Repository}");
+            reporter.Blank();
+            reporter.Section(model.Alias, $"from {ConsoleReporter.Format(smallest)}");
+            reporter.Rich($"[blue]rin run {Markup.Escape($"{model.Source}:{model.Repository}")}[/]");
+            reporter.Rich($"[grey]{Markup.Escape(tags)}[/]");
         }
 
-        Console.WriteLine();
-        Console.WriteLine($"  {state}");
-        Console.WriteLine();
-
+        reporter.Blank();
         return 0;
     }
 }

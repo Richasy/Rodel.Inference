@@ -2,6 +2,8 @@ using Rodel.Inference.Core;
 using Rodel.Inference.Payloads;
 using Rodel.Inference.Runtime.LlamaCpp;
 
+using Spectre.Console;
+
 namespace Rodel.Inference.Server;
 
 /// <summary>
@@ -36,19 +38,25 @@ internal static class BackendCommand
         using var context = await CommandContext.CreateAsync(cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
-        Console.WriteLine();
-        Console.WriteLine("  Selected");
-        Console.WriteLine($"    {DescribeSelection(context.Backend)}");
+        var reporter = new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
+        var glyphs = reporter.Glyphs;
+
+        reporter.Blank();
+        reporter.Section("Selected", null);
+        reporter.Rich($"[grey]{Markup.Escape(DescribeSelection(context.Backend))}[/]");
 
         var installed = context.Payloads.ListInstalled();
 
-        Console.WriteLine();
-        Console.WriteLine("  Installed");
+        reporter.Blank();
+        reporter.Section("Installed", installed.Count == 0
+            ? null
+            : $"{installed.Count} build(s) {glyphs.Separator} "
+                + $"{ConsoleReporter.Format(installed.Sum(entry => entry.SizeBytes))}");
 
         if (installed.Count == 0)
         {
-            Console.WriteLine("    nothing yet; a backend is fetched the first time a model runs");
-            Console.WriteLine();
+            reporter.Rich("[grey]nothing yet; a backend is fetched the first time a model runs[/]");
+            reporter.Blank();
             return 0;
         }
 
@@ -56,22 +64,40 @@ internal static class BackendCommand
             ? await ActiveDirectoryAsync(context, cancellationToken).ConfigureAwait(false)
             : null;
 
+        var rows = new List<ConsoleRow>
+        {
+            ConsoleRow.Of(
+                ConsoleCell.Left("[grey]BUILD[/]"),
+                ConsoleCell.Left("[grey]VARIANT[/]"),
+                ConsoleCell.Right("[grey]SIZE[/]"),
+                ConsoleCell.Left("[grey]VERIFIED[/]")),
+        };
+
         foreach (var entry in installed)
         {
-            var mark = string.Equals(entry.Payload.Directory, active, StringComparison.OrdinalIgnoreCase)
-                ? "*"
-                : " ";
+            var isActive = string.Equals(
+                entry.Payload.Directory,
+                active,
+                StringComparison.OrdinalIgnoreCase);
 
-            Console.WriteLine(
-                $"  {mark} {entry.Payload.Build,-8} {entry.Payload.Id,-22} "
-                + $"{FormatSize(entry.SizeBytes),9}  {DescribeVerification(entry.Payload.Directory)}");
+            rows.Add(ConsoleRow.Of(
+                ConsoleCell.Left(isActive
+                    ? $"[green]{glyphs.Ok}[/] {Markup.Escape(entry.Payload.Build)}"
+                    : $"  {Markup.Escape(entry.Payload.Build)}"),
+                ConsoleCell.Left($"[grey]{Markup.Escape(entry.Payload.Id.ToString())}[/]"),
+                ConsoleCell.Right(ConsoleReporter.Format(entry.SizeBytes)),
+                ConsoleCell.Left(DescribeVerification(entry.Payload.Directory) == "verified"
+                    ? "[grey]verified[/]"
+                    : "[yellow]unknown[/]")));
         }
 
-        Console.WriteLine();
-        Console.WriteLine($"    {FormatSize(installed.Sum(entry => entry.SizeBytes))} in total"
-            + $" · {context.Paths.LlamaCppPayloads}");
-        Console.WriteLine("    pin one with: rin backend use <build> · reclaim one with: rin backend rm <build>");
-        Console.WriteLine();
+        reporter.Columns(rows);
+        reporter.Path(context.Paths.LlamaCppPayloads);
+
+        reporter.Blank();
+        reporter.Rich("pin one with  [blue]rin backend use <build>[/]");
+        reporter.Rich("reclaim one with  [blue]rin backend rm <build>[/]");
+        reporter.Blank();
         return 0;
     }
 
@@ -218,7 +244,7 @@ internal static class BackendCommand
             }
         }
 
-        Console.WriteLine($"{FormatSize(freed)} reclaimed.");
+        Console.WriteLine($"{ConsoleReporter.Format(freed)} reclaimed.");
         return 0;
     }
 
@@ -303,12 +329,4 @@ internal static class BackendCommand
             return null;
         }
     }
-
-    /// <summary>Formats a byte count the way the rest of the CLI does.</summary>
-    private static string FormatSize(long bytes) => bytes switch
-    {
-        >= 1024L * 1024 * 1024 => $"{bytes / (1024.0 * 1024 * 1024):N1} GB",
-        >= 1024L * 1024 => $"{bytes / (1024.0 * 1024):N0} MB",
-        _ => $"{bytes / 1024.0:N0} KB",
-    };
 }

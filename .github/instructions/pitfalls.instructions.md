@@ -1667,3 +1667,48 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 - **DON'T** keep an option whose implementation was left behind. Dropping `EmojiPass.cs` (it needs a
   Sprout source generator) left `MarkdownParseOptions.Emoji` as a flag that silently did nothing,
   which is worse than no flag: it documents a behaviour the code cannot deliver.
+
+## Laying out console output
+
+- **DON'T** use `Grid` or `Table` for a listing whose output may be redirected. Both pad the final
+  column out to the column width, and that padding is trailing whitespace in every file the output
+  is piped to. Lay the columns out and trim each line.
+  (`src/Rodel.Inference.Server/Commands/ConsoleLayout.cs`)
+- **DO** measure a column with `RemoveMarkup().GetCellWidth()`, never `string.Length`. The first
+  counts a wide character as the two cells it occupies, so a Chinese device or model name keeps the
+  later columns aligned; `Length` puts every one of those rows out by the number of wide characters.
+- **DO** distinguish a bar's bands by **glyph** and a verdict by its **mark**, using colour only to
+  reinforce them. Spectre's own `BreakdownChart` was tried first and rejected here: its segments
+  differ only by colour, so rendered without one it is a single undifferentiated bar. Same rule the
+  tray icon already records — colour alone fails for roughly eight percent of men, and a redirected
+  file has none at all.
+- **DO** carry an ASCII fallback keyed off `Profile.Capabilities.Unicode`, and make it three shapes
+  rather than three shades (`#`, `=`, `-`) for the same reason.
+- **DO** subtract one more column than seems necessary when wrapping. A line that exactly fills the
+  console still costs a wrap, because the cursor has already moved on, so the available width is
+  `width - indent - 1`. Getting this wrong produces a break one word from the end and reads as a
+  bug in the text rather than in the arithmetic.
+- **DON'T** trust a trim to survive the console. `TrimEnd` runs on the logical string; Spectre wraps
+  it afterwards and re-introduces trailing whitespace when it breaks at a space. A long unbreakable
+  value is worse still — the console emits the indent, a line break, and then the broken value,
+  leaving a line that looks blank. Shorten such values through the middle instead.
+- **DO** keep a styled span whole when it fits on a line, because the styled spans in this CLI are
+  overwhelmingly commands the reader is being told to type, and `rin serve` split across a line
+  break cannot be copied. **DON'T** keep one whole regardless of length: a long styled sentence then
+  overflows and the console breaks it anywhere. Too long to fit is broken at a space with the style
+  re-applied to each piece.
+- **DON'T** wrap a whole sentence in one span and then expect it to wrap. The first attempt at the
+  rule above put `[grey]…[/]` around the entire sentence, which made the sentence a single
+  unbreakable unit and defeated the wrapping completely. Apply the style to each line after
+  wrapping, not around the text before it.
+- **DO** draw a memory bar against the **budget** rather than against the model's own total. The
+  question is whether it fits, and read that way an oversized KV cache is visible before any number
+  has been compared. Against the model's total it would merely restate the numbers beside it.
+- **DON'T** colour a difference that is within a few per cent. `rin run` reports the measured
+  allocation against the prediction, and naming a 2 % gap as a discrepancy trains the reader to
+  ignore the line on the day the estimate is genuinely wrong.
+- **DO** give a reporter its own `IAnsiConsole` over the `TextWriter` it was handed rather than the
+  global `AnsiConsole`, or none of the above can be asserted.
+- **DO** check the rules by writing the output to a file and counting. Escape bytes, trailing
+  whitespace and over-width lines are all invisible on a terminal, which is exactly why they survive
+  a visual review — and three defects in this layout were found that way and no other.
