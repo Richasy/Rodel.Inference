@@ -68,4 +68,28 @@ public static class ModelLocator
                     ? store.Blobs.GetPath(projector.Digest)
                     : null));
     }
+
+    /// <summary>
+    /// Says how to obtain a model that is not in the store.
+    /// </summary>
+    /// <remarks>
+    /// Beside <see cref="LocateAsync"/> for the same reason it is in Core: the advice has to match
+    /// what the tool will actually accept, and a copy per surface is a copy that can disagree. A
+    /// short name cannot be pulled (ADR 0002 D3), so advising it would send the reader to a command
+    /// that refuses — which is what every one of these messages used to do.
+    /// </remarks>
+    /// <param name="name">The model reference as written by the caller.</param>
+    /// <returns>One sentence naming a command that works.</returns>
+    public static string DescribeHowToGet(string name)
+    {
+        if (!ModelReference.TryParse(name, out var reference))
+        {
+            return "Name a repository to pull, as in: rin pull hf:owner/repository:QUANT";
+        }
+
+        return reference.IsQualified
+            ? $"Pull it first with: rin pull {name}"
+            : $"'{reference.Name}' is a short name, which is not executable. Find what it names "
+                + $"with: rin search {reference.Name}";
+    }
 }

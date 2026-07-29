@@ -34,6 +34,31 @@ internal sealed class ConsoleReporter
     public void Failure(string text) => _writer.WriteLine($"  x {text}");
 
     /// <summary>
+    /// Writes a refusal: a marked first line, then indented detail, blank lines kept blank.
+    /// </summary>
+    /// <param name="lines">The composed refusal.</param>
+    public void Refusal(IReadOnlyList<string> lines)
+    {
+        ArgumentNullException.ThrowIfNull(lines);
+
+        for (var i = 0; i < lines.Count; i++)
+        {
+            if (i == 0)
+            {
+                Failure(lines[i]);
+            }
+            else if (lines[i].Length == 0)
+            {
+                _writer.WriteLine();
+            }
+            else
+            {
+                Detail(lines[i]);
+            }
+        }
+    }
+
+    /// <summary>
     /// Draws a file's transfer progress.
     /// </summary>
     /// <remarks>

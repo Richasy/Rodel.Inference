@@ -13,7 +13,8 @@ internal enum FitPlacement
 }
 
 /// <summary>One model-and-quantization priced against this machine.</summary>
-/// <param name="Alias">The short name to run it by.</param>
+/// <param name="Alias">The short name the index carries for it, for recognition only.</param>
+/// <param name="Reference">The qualified reference that runs it.</param>
 /// <param name="Quantization">Which quantization was priced.</param>
 /// <param name="DownloadBytes">What it costs to fetch.</param>
 /// <param name="FootprintBytes">What it is predicted to occupy once loaded.</param>
@@ -21,6 +22,7 @@ internal enum FitPlacement
 /// <param name="ContextLength">The context length it was priced at.</param>
 internal sealed record MachineFit(
     string Alias,
+    string Reference,
     string Quantization,
     long DownloadBytes,
     ulong FootprintBytes,
@@ -124,6 +126,7 @@ internal static class MachineFitPlanner
 
                 best = new MachineFit(
                     model.Alias,
+                    $"{model.Source}:{model.Repository}",
                     quantization.Tag,
                     quantization.SizeBytes,
                     footprint,

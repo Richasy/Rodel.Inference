@@ -29,14 +29,30 @@ internal static class ModelAcquisition
     /// <param name="context">Store, registries and index.</param>
     /// <param name="reporter">Where progress and provenance are written.</param>
     /// <param name="reference">The model to acquire.</param>
+    /// <param name="command">The command being run, named in the refusal a short name produces.</param>
     /// <param name="cancellationToken">Cancels the acquisition; partial files are kept.</param>
     /// <returns>The stored model, or null when it could not be acquired.</returns>
     public static async Task<AcquiredModel?> AcquireAsync(
         CommandContext context,
         ConsoleReporter reporter,
         ModelReference reference,
+        string command,
         CancellationToken cancellationToken)
     {
+        // Refused before the store is consulted, so the answer does not depend on what happens to be
+        // on this machine. Nothing can be stored under a short name either, because nothing can be
+        // fetched by one.
+        if (!reference.IsQualified)
+        {
+            var state = await context.Index
+                .GetAsync(cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+
+            reporter.Section("Model");
+            reporter.Refusal(ShortNameRefusal.Compose(reference, state, command));
+            return null;
+        }
+
         // A model already in the store needs no network at all, which is what makes the second run
         // instant even offline — and what makes a repeated pull a stated no-op rather than a
         // re-download.
@@ -57,10 +73,9 @@ internal static class ModelAcquisition
         reporter.Section("Model");
 
         ModelResolution? resolution;
-        IndexState? index;
         try
         {
-            (resolution, index) = await context.ResolveAsync(reference, cancellationToken).ConfigureAwait(false);
+            resolution = await context.ResolveAsync(reference, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception failure) when (failure is InvalidOperationException or HttpRequestException)
         {
@@ -70,18 +85,6 @@ internal static class ModelAcquisition
             // IndexBuildCommand has always caught the same class and printed one line.
             reporter.Failure(failure.Message);
             return null;
-        }
-
-        // Where the short name came from, and how old that answer is. A stale index presented as
-        // current is the failure ADR 0002 D3 forbids, and the age is the only thing that
-        // distinguishes them.
-        if (index is not null)
-        {
-            reporter.Detail($"index · {index}");
-            if (index.Failure is { } stale)
-            {
-                reporter.Detail($"index refresh failed: {stale}");
-            }
         }
 
         if (resolution is null)

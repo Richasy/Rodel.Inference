@@ -32,13 +32,25 @@ internal static class FitCommand
             .CreateAsync(modelsDirectory, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
+        // A short name is refused here too, rather than reported as absent from the store. It is
+        // absent, but saying so would advise fetching it — and the fetch would refuse in turn.
+        if (!reference.IsQualified)
+        {
+            var state = await context.Index
+                .GetAsync(cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+
+            reporter.Refusal(ShortNameRefusal.Compose(reference, state, "pull"));
+            return 1;
+        }
+
         // Fitting describes a model this machine already holds. Downloading one to answer a question
         // about whether it would fit is the opposite of the point.
         var manifest = await context.Store.ReadAsync(reference, cancellationToken).ConfigureAwait(false);
         if (manifest is null || !context.Store.Blobs.Contains(manifest.GetModelLayer().Digest))
         {
             reporter.Failure($"'{reference}' is not in the store.");
-            reporter.Detail($"fetch it first with: rin run {reference}");
+            reporter.Detail($"fetch it first with: rin pull {reference}");
             return 1;
         }
 

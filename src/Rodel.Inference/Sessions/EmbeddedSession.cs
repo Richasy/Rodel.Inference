@@ -129,5 +129,5 @@ internal sealed class EmbeddedSession : IInferenceSession
         => await ModelLocator.LocateAsync(_store, model, cancellationToken).ConfigureAwait(false)
             ?? throw new ModelLoadException(new InferenceError(
                 InferenceErrorKind.ModelNotFound,
-                $"'{model}' is not in the store. Pull it first with: rin run {model}"));
+                $"'{model}' is not in the store. {ModelLocator.DescribeHowToGet(model)}"));
 }

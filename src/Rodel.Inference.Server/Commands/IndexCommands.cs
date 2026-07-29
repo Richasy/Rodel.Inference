@@ -134,14 +134,16 @@ internal static class SearchCommand
             return 0;
         }
 
-        Console.WriteLine($"  {"NAME",-34} {"SIZE",9}  QUANTIZATIONS");
-
+        // The qualified reference, not the short name. A short name is not executable, so printing
+        // one alone would answer "which model" while withholding the only form that runs.
         foreach (var model in matches)
         {
             var smallest = model.Quantizations.Min(q => q.SizeBytes);
             var tags = string.Join(", ", model.Quantizations.Select(q => q.Tag).Take(6));
 
-            Console.WriteLine($"  {model.Alias,-34} {ConsoleReporter.Format(smallest),9}  {tags}");
+            Console.WriteLine();
+            Console.WriteLine($"  {model.Alias}  ·  from {ConsoleReporter.Format(smallest)}  ·  {tags}");
+            Console.WriteLine($"    rin run {model.Source}:{model.Repository}");
         }
 
         Console.WriteLine();

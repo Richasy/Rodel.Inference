@@ -45,7 +45,7 @@ internal static class PullCommand
         try
         {
             acquired = await ModelAcquisition
-                .AcquireAsync(context, reporter, reference, cancellationToken)
+                .AcquireAsync(context, reporter, reference, "pull", cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException)

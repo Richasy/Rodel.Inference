@@ -13,7 +13,7 @@ rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local] [--mo
 
 | Option | Meaning |
 |---|---|
-| `<model>` | Model reference: a short name like `qwen3.6-27b`, or a repository like `hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0`. |
+| `<model>` | Model reference: a repository like `hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0`. Short names are not accepted — see [Model references](/docs/guide/model-references). |
 | `--ctx` | Context length in tokens. Omit to let the backend decide. |
 | `--gpu-layers` | Layers to offload. Omit to auto-detect; `0` forces CPU. |
 | `--prompt`, `-p` | Run one prompt and exit instead of starting a session. |
@@ -118,19 +118,25 @@ hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0    409 MB  b5f37287   apache-2.0
 
 ## `rin search`
 
-Find models by short name, from the cached index. Works offline.
+Find models by short name, from the cached index. Works offline. Each result carries the qualified
+reference that runs it, because a short name does not.
 
 ```
 > rin search qwen3
 
-  NAME                                    SIZE  QUANTIZATIONS
-  qwen3-14b                             8.4 GB  Q4_K_M, Q5_0, Q5_K_M, Q6_K, Q8_0
-  qwen3.6-27b                           8.9 GB  BF16, IQ4_NL, IQ4_XS, Q3_K_M, Q3_K_S, Q4_0
+  qwen3-30b-a3b  ·  from 8.4 GB  ·  IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M, Q3_K_S
+    rin run ms:unsloth/Qwen3-30B-A3B-GGUF
 
-  27 models · cached · 13 minute(s) old
+  qwen3-coder-30b-a3b-instruct  ·  from 8.3 GB  ·  BF16, IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M
+    rin run hf:unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF
+
+  qwen3.6-27b  ·  from 8.9 GB  ·  BF16, IQ4_NL, IQ4_XS, Q3_K_M, Q3_K_S, Q4_0
+    rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF
+
+  9 models · cached · 1 minute(s) old
 ```
 
-The size column is the smallest quantization on offer. The last line is the index's origin and age,
+The size is the smallest quantization on offer. The last line is the index's origin and age,
 which is printed every time — a stale answer is never presented as a current one.
 
 ## `rin index`
@@ -209,21 +215,28 @@ backend can see, **where the logs are**, and **what this machine can actually ru
 
 ```
   Devices
-    Vulkan0    Quadro P620 · 1.8 GB free of 2.1 GB
+    CUDA0      NVIDIA GeForce RTX 4090 · 22.5 GB free of 24.0 GB
 
   Runs on this machine · fully on device at 8192 context
-    NAME                               QUANT     DOWNLOAD    LOADED
-    deepseek-r1-distill-qwen-1.5b      Q4_K_XL     1.1 GB    1.4 GB
-    embeddinggemma-300m                Q8_0        318 MB    533 MB
-    5 more need more memory than this machine has free
+
+    gemma-4-26b-a4b-it  ·  Q5_K_S  ·  17.6 GB to fetch, 21.4 GB loaded
+      rin run hf:unsloth/gemma-4-26B-A4B-it-GGUF:Q5_K_S
+
+    deepseek-r1-distill-qwen-1.5b  ·  BF16  ·  3.3 GB to fetch, 3.6 GB loaded
+      rin run ms:unsloth/DeepSeek-R1-Distill-Qwen-1.5B-GGUF:BF16
+
+    embeddinggemma-300m  ·  Q8_0  ·  318 MB to fetch, 533 MB loaded
+      rin run hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0
+
     2 could not be priced; the index has no header for them
 
     Ordered by size, not by merit: this reports what fits, never what is good.
 ```
 
-`DOWNLOAD` is what it costs to fetch; `LOADED` is what it is predicted to occupy once running. Each
-model appears once, at the largest quantization that fits — six quantizations of one model are not
-six answers.
+Each recommendation carries the command that runs it, so nothing has to be translated from a short
+name afterwards. The first figure is what it costs to fetch; the second is what it is predicted to
+occupy once running. Each model appears once, at the largest quantization that fits — six
+quantizations of one model are not six answers.
 
 <Callout type="info" title="Nothing is hidden">
   Models that do not fit are counted, not dropped, and so are models whose shape the index could not

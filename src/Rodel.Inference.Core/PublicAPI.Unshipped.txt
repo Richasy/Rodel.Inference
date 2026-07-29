@@ -518,8 +518,7 @@ Rodel.Inference.Core.ModelResolution.Source.get -> Rodel.Inference.Core.IModelSo
 Rodel.Inference.Core.ModelResolution.Source.init -> void
 Rodel.Inference.Core.ModelResolution.TotalSizeBytes.get -> long
 Rodel.Inference.Core.ModelResolver
-Rodel.Inference.Core.ModelResolver.Expand(Rodel.Inference.ModelReference! reference) -> Rodel.Inference.ModelReference!
-Rodel.Inference.Core.ModelResolver.ModelResolver(System.Collections.Generic.IReadOnlyList<Rodel.Inference.Core.IModelSource!>! sources, Rodel.Inference.Core.ModelIndex? index = null) -> void
+Rodel.Inference.Core.ModelResolver.ModelResolver(System.Collections.Generic.IReadOnlyList<Rodel.Inference.Core.IModelSource!>! sources) -> void
 Rodel.Inference.Core.ModelResolver.ResolveAsync(Rodel.Inference.ModelReference! reference, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Core.ModelResolution?>
 Rodel.Inference.Core.ModelScheduler
 Rodel.Inference.Core.ModelScheduler.AcquireAsync(Rodel.Inference.ModelId! model, Rodel.Inference.ModelArtifacts! artifacts, Rodel.Inference.ModelLoadOptions! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Rodel.Inference.Core.ModelLease!>!
@@ -742,6 +741,7 @@ static Rodel.Inference.Core.ModelLayer.operator !=(Rodel.Inference.Core.ModelLay
 static Rodel.Inference.Core.ModelLayer.operator ==(Rodel.Inference.Core.ModelLayer? left, Rodel.Inference.Core.ModelLayer? right) -> bool
 static Rodel.Inference.Core.ModelListing.operator !=(Rodel.Inference.Core.ModelListing? left, Rodel.Inference.Core.ModelListing? right) -> bool
 static Rodel.Inference.Core.ModelListing.operator ==(Rodel.Inference.Core.ModelListing? left, Rodel.Inference.Core.ModelListing? right) -> bool
+static Rodel.Inference.Core.ModelLocator.DescribeHowToGet(string! name) -> string!
 static Rodel.Inference.Core.ModelLocator.LocateAsync(Rodel.Inference.Core.ModelStore! store, string! name, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Core.LocatedModel?>
 static Rodel.Inference.Core.ModelManifest.operator !=(Rodel.Inference.Core.ModelManifest? left, Rodel.Inference.Core.ModelManifest? right) -> bool
 static Rodel.Inference.Core.ModelManifest.operator ==(Rodel.Inference.Core.ModelManifest? left, Rodel.Inference.Core.ModelManifest? right) -> bool
