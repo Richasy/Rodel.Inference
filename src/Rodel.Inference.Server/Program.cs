@@ -37,25 +37,7 @@ internal static class Program
             cancellation.Cancel();
         };
 
-        var root = new RootCommand($"{ProductName} — local model inference service and CLI.");
-
-        root.Subcommands.Add(BuildRunCommand(cancellation.Token));
-        root.Subcommands.Add(BuildPullCommand(cancellation.Token));
-        root.Subcommands.Add(BuildFitCommand(cancellation.Token));
-        root.Subcommands.Add(BuildListCommand(cancellation.Token));
-        root.Subcommands.Add(BuildSearchCommand(cancellation.Token));
-        root.Subcommands.Add(BuildIndexCommand(cancellation.Token));
-        root.Subcommands.Add(BuildRemoveCommand(cancellation.Token));
-        root.Subcommands.Add(BuildDoctorCommand(cancellation.Token));
-        root.Subcommands.Add(BuildProbeCommand(cancellation.Token));
-        root.Subcommands.Add(BuildConfigCommand(cancellation.Token));
-        root.Subcommands.Add(BuildServeCommand(cancellation.Token));
-        root.Subcommands.Add(BuildPsCommand(cancellation.Token));
-
-        if (OperatingSystem.IsWindows())
-        {
-            root.Subcommands.Add(BuildServiceCommand(cancellation.Token));
-        }
+        var root = BuildRootCommand(cancellation.Token);
 
         try
         {
@@ -65,6 +47,41 @@ internal static class Program
         {
             return 130;
         }
+    }
+
+    /// <summary>
+    /// Builds the whole command surface.
+    /// </summary>
+    /// <remarks>
+    /// Separate from <see cref="Main"/> so a test can read the surface back without running
+    /// anything. Command names, option names, aliases and defaults are what a user types and what
+    /// a script depends on, and nothing else in this repository would notice one of them changing.
+    /// </remarks>
+    /// <param name="cancellationToken">Cancels whatever the invoked command does.</param>
+    /// <returns>The root command, with every subcommand registered.</returns>
+    internal static RootCommand BuildRootCommand(CancellationToken cancellationToken)
+    {
+        var root = new RootCommand($"{ProductName} — local model inference service and CLI.");
+
+        root.Subcommands.Add(BuildRunCommand(cancellationToken));
+        root.Subcommands.Add(BuildPullCommand(cancellationToken));
+        root.Subcommands.Add(BuildFitCommand(cancellationToken));
+        root.Subcommands.Add(BuildListCommand(cancellationToken));
+        root.Subcommands.Add(BuildSearchCommand(cancellationToken));
+        root.Subcommands.Add(BuildIndexCommand(cancellationToken));
+        root.Subcommands.Add(BuildRemoveCommand(cancellationToken));
+        root.Subcommands.Add(BuildDoctorCommand(cancellationToken));
+        root.Subcommands.Add(BuildProbeCommand(cancellationToken));
+        root.Subcommands.Add(BuildConfigCommand(cancellationToken));
+        root.Subcommands.Add(BuildServeCommand(cancellationToken));
+        root.Subcommands.Add(BuildPsCommand(cancellationToken));
+
+        if (OperatingSystem.IsWindows())
+        {
+            root.Subcommands.Add(BuildServiceCommand(cancellationToken));
+        }
+
+        return root;
     }
 
     /// <summary>

@@ -1,0 +1,386 @@
+#nullable enable
+const Rodel.Inference.Runtime.Onnx.NpuDetection.ComputeAcceleratorClassGuid = "{f01a9d53-3ff6-48d2-9f97-c8a7004be10c}" -> string!
+const Rodel.Inference.Runtime.Onnx.NpuDetection.DescriptionValue = "DriverDesc" -> string!
+const Rodel.Inference.Runtime.Onnx.NpuDetection.DriverDateValue = "DriverDate" -> string!
+const Rodel.Inference.Runtime.Onnx.NpuDetection.DriverVersionValue = "DriverVersion" -> string!
+const Rodel.Inference.Runtime.Onnx.NpuDetection.HardwareIdValue = "MatchingDeviceId" -> string!
+const Rodel.Inference.Runtime.Onnx.NpuDetection.ProviderValue = "ProviderName" -> string!
+const Rodel.Inference.Runtime.Onnx.OnnxPayloadStore.RuntimeLibraryName = "onnxruntime.dll" -> string!
+const Rodel.Inference.Runtime.Onnx.OnnxProbeDocument.CurrentSchemaVersion = 1 -> int
+const Rodel.Inference.Runtime.Onnx.OnnxProbeRunner.RegistrationMarker = "rin-probe-registering:" -> string!
+const Rodel.Inference.Runtime.Onnx.WindowsMlPackages.ExecutionProviderCategory = "com.microsoft.windowsmlruntime.executionprovider" -> string!
+const Rodel.Inference.Runtime.Onnx.WindowsMlPackages.SharedRuntimeNamePrefix = "WindowsWorkload.WinMLShared." -> string!
+override Rodel.Inference.Runtime.Onnx.EpSelection.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.Onnx.EpSelection.GetHashCode() -> int
+override Rodel.Inference.Runtime.Onnx.EpSelection.ToString() -> string!
+override Rodel.Inference.Runtime.Onnx.NpuDevice.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.Onnx.NpuDevice.GetHashCode() -> int
+override Rodel.Inference.Runtime.Onnx.NpuDevice.ToString() -> string!
+override Rodel.Inference.Runtime.Onnx.OnnxEpDevice.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.Onnx.OnnxEpDevice.GetHashCode() -> int
+override Rodel.Inference.Runtime.Onnx.OnnxEpDevice.ToString() -> string!
+override Rodel.Inference.Runtime.Onnx.OnnxPayload.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.Onnx.OnnxPayload.GetHashCode() -> int
+override Rodel.Inference.Runtime.Onnx.OnnxPayload.ToString() -> string!
+override Rodel.Inference.Runtime.Onnx.OnnxPayloadId.GetHashCode() -> int
+override Rodel.Inference.Runtime.Onnx.OnnxPayloadId.ToString() -> string!
+override Rodel.Inference.Runtime.Onnx.OnnxProbe.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.Onnx.OnnxProbe.GetHashCode() -> int
+override Rodel.Inference.Runtime.Onnx.OnnxProbe.ToString() -> string!
+override Rodel.Inference.Runtime.Onnx.OnnxProbeAsset.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.Onnx.OnnxProbeAsset.GetHashCode() -> int
+override Rodel.Inference.Runtime.Onnx.OnnxProbeAsset.ToString() -> string!
+override Rodel.Inference.Runtime.Onnx.OnnxProbeMachine.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.Onnx.OnnxProbeMachine.GetHashCode() -> int
+override Rodel.Inference.Runtime.Onnx.OnnxProbeMachine.ToString() -> string!
+override Rodel.Inference.Runtime.Onnx.OnnxProbePayload.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.Onnx.OnnxProbePayload.GetHashCode() -> int
+override Rodel.Inference.Runtime.Onnx.OnnxProbePayload.ToString() -> string!
+override Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage.GetHashCode() -> int
+override Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage.ToString() -> string!
+override Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime.GetHashCode() -> int
+override Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime.ToString() -> string!
+override Rodel.Inference.Runtime.Onnx.WindowsMlManifest.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.Onnx.WindowsMlManifest.GetHashCode() -> int
+override Rodel.Inference.Runtime.Onnx.WindowsMlManifest.ToString() -> string!
+override Rodel.Inference.Runtime.Onnx.WindowsMlProvider.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.Onnx.WindowsMlProvider.GetHashCode() -> int
+override Rodel.Inference.Runtime.Onnx.WindowsMlProvider.ToString() -> string!
+override Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration.GetHashCode() -> int
+override Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration.ToString() -> string!
+override Rodel.Inference.Runtime.Onnx.WindowsMlRuntime.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.Onnx.WindowsMlRuntime.GetHashCode() -> int
+override Rodel.Inference.Runtime.Onnx.WindowsMlRuntime.ToString() -> string!
+Rodel.Inference.Runtime.Onnx.EpSelection
+Rodel.Inference.Runtime.Onnx.EpSelection.<Clone>$() -> Rodel.Inference.Runtime.Onnx.EpSelection!
+Rodel.Inference.Runtime.Onnx.EpSelection.Chosen.get -> bool
+Rodel.Inference.Runtime.Onnx.EpSelection.Deconstruct(out Rodel.Inference.Runtime.Onnx.EpSelectionOutcome Outcome, out Rodel.Inference.Runtime.Onnx.OnnxEpDevice? Device, out string! Reason) -> void
+Rodel.Inference.Runtime.Onnx.EpSelection.Device.get -> Rodel.Inference.Runtime.Onnx.OnnxEpDevice?
+Rodel.Inference.Runtime.Onnx.EpSelection.Device.init -> void
+Rodel.Inference.Runtime.Onnx.EpSelection.EpSelection(Rodel.Inference.Runtime.Onnx.EpSelectionOutcome Outcome, Rodel.Inference.Runtime.Onnx.OnnxEpDevice? Device, string! Reason) -> void
+Rodel.Inference.Runtime.Onnx.EpSelection.Equals(Rodel.Inference.Runtime.Onnx.EpSelection? other) -> bool
+Rodel.Inference.Runtime.Onnx.EpSelection.Outcome.get -> Rodel.Inference.Runtime.Onnx.EpSelectionOutcome
+Rodel.Inference.Runtime.Onnx.EpSelection.Outcome.init -> void
+Rodel.Inference.Runtime.Onnx.EpSelection.Reason.get -> string!
+Rodel.Inference.Runtime.Onnx.EpSelection.Reason.init -> void
+Rodel.Inference.Runtime.Onnx.EpSelectionOutcome
+Rodel.Inference.Runtime.Onnx.EpSelectionOutcome.Cpu = 2 -> Rodel.Inference.Runtime.Onnx.EpSelectionOutcome
+Rodel.Inference.Runtime.Onnx.EpSelectionOutcome.Gpu = 1 -> Rodel.Inference.Runtime.Onnx.EpSelectionOutcome
+Rodel.Inference.Runtime.Onnx.EpSelectionOutcome.NothingOffered = 4 -> Rodel.Inference.Runtime.Onnx.EpSelectionOutcome
+Rodel.Inference.Runtime.Onnx.EpSelectionOutcome.NotProbed = 5 -> Rodel.Inference.Runtime.Onnx.EpSelectionOutcome
+Rodel.Inference.Runtime.Onnx.EpSelectionOutcome.Npu = 0 -> Rodel.Inference.Runtime.Onnx.EpSelectionOutcome
+Rodel.Inference.Runtime.Onnx.EpSelectionOutcome.NpuPresentButUnusable = 3 -> Rodel.Inference.Runtime.Onnx.EpSelectionOutcome
+Rodel.Inference.Runtime.Onnx.EpSelector
+Rodel.Inference.Runtime.Onnx.NpuDetection
+Rodel.Inference.Runtime.Onnx.NpuDevice
+Rodel.Inference.Runtime.Onnx.NpuDevice.<Clone>$() -> Rodel.Inference.Runtime.Onnx.NpuDevice!
+Rodel.Inference.Runtime.Onnx.NpuDevice.Deconstruct(out string! Description, out Rodel.Inference.Runtime.Onnx.NpuVendor Vendor, out int VendorId, out string? Provider, out string? DriverVersion, out string? DriverDate, out string? HardwareId) -> void
+Rodel.Inference.Runtime.Onnx.NpuDevice.Description.get -> string!
+Rodel.Inference.Runtime.Onnx.NpuDevice.Description.init -> void
+Rodel.Inference.Runtime.Onnx.NpuDevice.DriverDate.get -> string?
+Rodel.Inference.Runtime.Onnx.NpuDevice.DriverDate.init -> void
+Rodel.Inference.Runtime.Onnx.NpuDevice.DriverVersion.get -> string?
+Rodel.Inference.Runtime.Onnx.NpuDevice.DriverVersion.init -> void
+Rodel.Inference.Runtime.Onnx.NpuDevice.Equals(Rodel.Inference.Runtime.Onnx.NpuDevice? other) -> bool
+Rodel.Inference.Runtime.Onnx.NpuDevice.HardwareId.get -> string?
+Rodel.Inference.Runtime.Onnx.NpuDevice.HardwareId.init -> void
+Rodel.Inference.Runtime.Onnx.NpuDevice.NpuDevice(string! Description, Rodel.Inference.Runtime.Onnx.NpuVendor Vendor, int VendorId, string? Provider, string? DriverVersion, string? DriverDate, string? HardwareId) -> void
+Rodel.Inference.Runtime.Onnx.NpuDevice.Provider.get -> string?
+Rodel.Inference.Runtime.Onnx.NpuDevice.Provider.init -> void
+Rodel.Inference.Runtime.Onnx.NpuDevice.Vendor.get -> Rodel.Inference.Runtime.Onnx.NpuVendor
+Rodel.Inference.Runtime.Onnx.NpuDevice.Vendor.init -> void
+Rodel.Inference.Runtime.Onnx.NpuDevice.VendorId.get -> int
+Rodel.Inference.Runtime.Onnx.NpuDevice.VendorId.init -> void
+Rodel.Inference.Runtime.Onnx.NpuRegistry
+Rodel.Inference.Runtime.Onnx.NpuVendor
+Rodel.Inference.Runtime.Onnx.NpuVendor.Amd = 3 -> Rodel.Inference.Runtime.Onnx.NpuVendor
+Rodel.Inference.Runtime.Onnx.NpuVendor.Intel = 2 -> Rodel.Inference.Runtime.Onnx.NpuVendor
+Rodel.Inference.Runtime.Onnx.NpuVendor.Nvidia = 4 -> Rodel.Inference.Runtime.Onnx.NpuVendor
+Rodel.Inference.Runtime.Onnx.NpuVendor.Qualcomm = 1 -> Rodel.Inference.Runtime.Onnx.NpuVendor
+Rodel.Inference.Runtime.Onnx.NpuVendor.Unknown = 0 -> Rodel.Inference.Runtime.Onnx.NpuVendor
+Rodel.Inference.Runtime.Onnx.OnnxDeviceEnumerator
+Rodel.Inference.Runtime.Onnx.OnnxDeviceType
+Rodel.Inference.Runtime.Onnx.OnnxDeviceType.Cpu = 0 -> Rodel.Inference.Runtime.Onnx.OnnxDeviceType
+Rodel.Inference.Runtime.Onnx.OnnxDeviceType.Gpu = 1 -> Rodel.Inference.Runtime.Onnx.OnnxDeviceType
+Rodel.Inference.Runtime.Onnx.OnnxDeviceType.Npu = 2 -> Rodel.Inference.Runtime.Onnx.OnnxDeviceType
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.<Clone>$() -> Rodel.Inference.Runtime.Onnx.OnnxEpDevice!
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.Deconstruct(out string! ExecutionProvider, out string? ExecutionProviderVendor, out Rodel.Inference.Runtime.Onnx.OnnxDeviceType DeviceType, out string? DeviceVendor, out int DeviceVendorId, out int DeviceId, out string? Description, out System.Collections.Generic.IReadOnlyDictionary<string!, string!>! Metadata, out System.Collections.Generic.IReadOnlyDictionary<string!, string!>! ProviderMetadata) -> void
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.Description.get -> string?
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.Description.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.DeviceId.get -> int
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.DeviceId.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.DeviceType.get -> Rodel.Inference.Runtime.Onnx.OnnxDeviceType
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.DeviceType.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.DeviceVendor.get -> string?
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.DeviceVendor.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.DeviceVendorId.get -> int
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.DeviceVendorId.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.Equals(Rodel.Inference.Runtime.Onnx.OnnxEpDevice? other) -> bool
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.ExecutionProvider.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.ExecutionProvider.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.ExecutionProviderVendor.get -> string?
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.ExecutionProviderVendor.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.Metadata.get -> System.Collections.Generic.IReadOnlyDictionary<string!, string!>!
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.Metadata.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.OnnxEpDevice(string! ExecutionProvider, string? ExecutionProviderVendor, Rodel.Inference.Runtime.Onnx.OnnxDeviceType DeviceType, string? DeviceVendor, int DeviceVendorId, int DeviceId, string? Description, System.Collections.Generic.IReadOnlyDictionary<string!, string!>! Metadata, System.Collections.Generic.IReadOnlyDictionary<string!, string!>! ProviderMetadata) -> void
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.ProviderMetadata.get -> System.Collections.Generic.IReadOnlyDictionary<string!, string!>!
+Rodel.Inference.Runtime.Onnx.OnnxEpDevice.ProviderMetadata.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxIrCeiling
+Rodel.Inference.Runtime.Onnx.OnnxNativeLoader
+Rodel.Inference.Runtime.Onnx.OnnxPayload
+Rodel.Inference.Runtime.Onnx.OnnxPayload.<Clone>$() -> Rodel.Inference.Runtime.Onnx.OnnxPayload!
+Rodel.Inference.Runtime.Onnx.OnnxPayload.Deconstruct(out Rodel.Inference.Runtime.Onnx.OnnxPayloadId Id, out string! Version, out string! Directory, out string! NativeDirectory) -> void
+Rodel.Inference.Runtime.Onnx.OnnxPayload.Directory.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxPayload.Directory.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxPayload.Equals(Rodel.Inference.Runtime.Onnx.OnnxPayload? other) -> bool
+Rodel.Inference.Runtime.Onnx.OnnxPayload.Id.get -> Rodel.Inference.Runtime.Onnx.OnnxPayloadId
+Rodel.Inference.Runtime.Onnx.OnnxPayload.Id.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxPayload.NativeDirectory.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxPayload.NativeDirectory.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxPayload.OnnxPayload(Rodel.Inference.Runtime.Onnx.OnnxPayloadId Id, string! Version, string! Directory, string! NativeDirectory) -> void
+Rodel.Inference.Runtime.Onnx.OnnxPayload.Version.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxPayload.Version.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxPayloadId
+Rodel.Inference.Runtime.Onnx.OnnxPayloadId.Arch.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxPayloadId.Arch.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxPayloadId.Deconstruct(out string! Arch, out string! Flavour) -> void
+Rodel.Inference.Runtime.Onnx.OnnxPayloadId.Equals(Rodel.Inference.Runtime.Onnx.OnnxPayloadId other) -> bool
+Rodel.Inference.Runtime.Onnx.OnnxPayloadId.Flavour.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxPayloadId.Flavour.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxPayloadId.IsAccelerated.get -> bool
+Rodel.Inference.Runtime.Onnx.OnnxPayloadId.OnnxPayloadId() -> void
+Rodel.Inference.Runtime.Onnx.OnnxPayloadId.OnnxPayloadId(string! Arch, string! Flavour) -> void
+Rodel.Inference.Runtime.Onnx.OnnxPayloadId.ToAssetName(string! version) -> string!
+Rodel.Inference.Runtime.Onnx.OnnxPayloadResolver
+Rodel.Inference.Runtime.Onnx.OnnxPayloadStore
+Rodel.Inference.Runtime.Onnx.OnnxPayloadStore.Find(Rodel.Inference.Runtime.Onnx.OnnxPayloadId id, string! version) -> Rodel.Inference.Runtime.Onnx.OnnxPayload?
+Rodel.Inference.Runtime.Onnx.OnnxPayloadStore.FindBestInstalled(System.Collections.Generic.IEnumerable<Rodel.Inference.Runtime.Onnx.OnnxPayloadId>! candidates, string? version) -> Rodel.Inference.Runtime.Onnx.OnnxPayload?
+Rodel.Inference.Runtime.Onnx.OnnxPayloadStore.GetInstallDirectory(Rodel.Inference.Runtime.Onnx.OnnxPayloadId id, string! version) -> string!
+Rodel.Inference.Runtime.Onnx.OnnxPayloadStore.GetLatestVersionAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<string!>
+Rodel.Inference.Runtime.Onnx.OnnxPayloadStore.InstallAsync(Rodel.Inference.Runtime.Onnx.OnnxPayloadId id, string! version, System.IProgress<long>? progress = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Runtime.Onnx.OnnxPayload!>
+Rodel.Inference.Runtime.Onnx.OnnxPayloadStore.OnnxPayloadStore(System.Net.Http.HttpClient! http, string! rootPath) -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbe
+Rodel.Inference.Runtime.Onnx.OnnxProbe.<Clone>$() -> Rodel.Inference.Runtime.Onnx.OnnxProbe!
+Rodel.Inference.Runtime.Onnx.OnnxProbe.AvailableProviders.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Rodel.Inference.Runtime.Onnx.OnnxProbe.AvailableProviders.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbe.CapturedAt.get -> System.DateTimeOffset
+Rodel.Inference.Runtime.Onnx.OnnxProbe.CapturedAt.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbe.Devices.get -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.Onnx.OnnxEpDevice!>!
+Rodel.Inference.Runtime.Onnx.OnnxProbe.Devices.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbe.Equals(Rodel.Inference.Runtime.Onnx.OnnxProbe? other) -> bool
+Rodel.Inference.Runtime.Onnx.OnnxProbe.ExecutionProviderPackages.get -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage!>!
+Rodel.Inference.Runtime.Onnx.OnnxProbe.ExecutionProviderPackages.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbe.Machine.get -> Rodel.Inference.Runtime.Onnx.OnnxProbeMachine!
+Rodel.Inference.Runtime.Onnx.OnnxProbe.Machine.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbe.NeuralProcessors.get -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.Onnx.NpuDevice!>!
+Rodel.Inference.Runtime.Onnx.OnnxProbe.NeuralProcessors.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbe.OnnxProbe() -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbe.Payload.get -> Rodel.Inference.Runtime.Onnx.OnnxProbePayload?
+Rodel.Inference.Runtime.Onnx.OnnxProbe.Payload.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbe.Problems.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Rodel.Inference.Runtime.Onnx.OnnxProbe.Problems.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbe.Runtime.get -> Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime?
+Rodel.Inference.Runtime.Onnx.OnnxProbe.Runtime.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbe.SchemaVersion.get -> int
+Rodel.Inference.Runtime.Onnx.OnnxProbe.SchemaVersion.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbe.Status.get -> Rodel.Inference.Runtime.Onnx.OnnxProbeStatus
+Rodel.Inference.Runtime.Onnx.OnnxProbe.Status.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeAsset
+Rodel.Inference.Runtime.Onnx.OnnxProbeAsset.<Clone>$() -> Rodel.Inference.Runtime.Onnx.OnnxProbeAsset!
+Rodel.Inference.Runtime.Onnx.OnnxProbeAsset.Deconstruct(out string! Name, out string? Digest, out long SizeBytes) -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeAsset.Digest.get -> string?
+Rodel.Inference.Runtime.Onnx.OnnxProbeAsset.Digest.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeAsset.Equals(Rodel.Inference.Runtime.Onnx.OnnxProbeAsset? other) -> bool
+Rodel.Inference.Runtime.Onnx.OnnxProbeAsset.Name.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxProbeAsset.Name.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeAsset.OnnxProbeAsset(string! Name, string? Digest, long SizeBytes) -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeAsset.SizeBytes.get -> long
+Rodel.Inference.Runtime.Onnx.OnnxProbeAsset.SizeBytes.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeDocument
+Rodel.Inference.Runtime.Onnx.OnnxProbeMachine
+Rodel.Inference.Runtime.Onnx.OnnxProbeMachine.<Clone>$() -> Rodel.Inference.Runtime.Onnx.OnnxProbeMachine!
+Rodel.Inference.Runtime.Onnx.OnnxProbeMachine.Deconstruct(out string! OperatingSystem, out string! OsArchitecture, out string! ProcessArchitecture, out int ProcessorCount) -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeMachine.Equals(Rodel.Inference.Runtime.Onnx.OnnxProbeMachine? other) -> bool
+Rodel.Inference.Runtime.Onnx.OnnxProbeMachine.OnnxProbeMachine(string! OperatingSystem, string! OsArchitecture, string! ProcessArchitecture, int ProcessorCount) -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeMachine.OperatingSystem.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxProbeMachine.OperatingSystem.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeMachine.OsArchitecture.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxProbeMachine.OsArchitecture.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeMachine.ProcessArchitecture.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxProbeMachine.ProcessArchitecture.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeMachine.ProcessorCount.get -> int
+Rodel.Inference.Runtime.Onnx.OnnxProbeMachine.ProcessorCount.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbePayload
+Rodel.Inference.Runtime.Onnx.OnnxProbePayload.<Clone>$() -> Rodel.Inference.Runtime.Onnx.OnnxProbePayload!
+Rodel.Inference.Runtime.Onnx.OnnxProbePayload.Assets.get -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.Onnx.OnnxProbeAsset!>!
+Rodel.Inference.Runtime.Onnx.OnnxProbePayload.Assets.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbePayload.Deconstruct(out string! Id, out string! Version, out string! Directory, out System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.Onnx.OnnxProbeAsset!>! Assets) -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbePayload.Directory.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxProbePayload.Directory.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbePayload.Equals(Rodel.Inference.Runtime.Onnx.OnnxProbePayload? other) -> bool
+Rodel.Inference.Runtime.Onnx.OnnxProbePayload.Id.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxProbePayload.Id.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbePayload.OnnxProbePayload(string! Id, string! Version, string! Directory, System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.Onnx.OnnxProbeAsset!>! Assets) -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbePayload.Version.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxProbePayload.Version.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage
+Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage.<Clone>$() -> Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage!
+Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage.Deconstruct(out string! Provider, out string! Package, out string! PackageVersion, out string! LibraryPath, out string? Problem) -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage.Equals(Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage? other) -> bool
+Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage.LibraryPath.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage.LibraryPath.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage.OnnxProbeProviderPackage(string! Provider, string! Package, string! PackageVersion, string! LibraryPath, string? Problem) -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage.Package.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage.Package.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage.PackageVersion.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage.PackageVersion.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage.Problem.get -> string?
+Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage.Problem.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage.Provider.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage.Provider.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeRunner
+Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime
+Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime.<Clone>$() -> Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime!
+Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime.Deconstruct(out Rodel.Inference.Runtime.Onnx.OnnxRuntimeSource Source, out string! Version, out string! Directory, out string? Package, out int? MaxIrVersion) -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime.Directory.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime.Directory.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime.Equals(Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime? other) -> bool
+Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime.MaxIrVersion.get -> int?
+Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime.MaxIrVersion.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime.OnnxProbeRuntime(Rodel.Inference.Runtime.Onnx.OnnxRuntimeSource Source, string! Version, string! Directory, string? Package, int? MaxIrVersion = null) -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime.Package.get -> string?
+Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime.Package.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime.Source.get -> Rodel.Inference.Runtime.Onnx.OnnxRuntimeSource
+Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime.Source.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime.Version.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime.Version.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxProbeStatus
+Rodel.Inference.Runtime.Onnx.OnnxProbeStatus.Enumerated = 0 -> Rodel.Inference.Runtime.Onnx.OnnxProbeStatus
+Rodel.Inference.Runtime.Onnx.OnnxProbeStatus.LoadFailed = 2 -> Rodel.Inference.Runtime.Onnx.OnnxProbeStatus
+Rodel.Inference.Runtime.Onnx.OnnxProbeStatus.NoRuntime = 1 -> Rodel.Inference.Runtime.Onnx.OnnxProbeStatus
+Rodel.Inference.Runtime.Onnx.OnnxProbeStatus.WorkerFailed = 3 -> Rodel.Inference.Runtime.Onnx.OnnxProbeStatus
+Rodel.Inference.Runtime.Onnx.OnnxRuntimeSource
+Rodel.Inference.Runtime.Onnx.OnnxRuntimeSource.Payload = 0 -> Rodel.Inference.Runtime.Onnx.OnnxRuntimeSource
+Rodel.Inference.Runtime.Onnx.OnnxRuntimeSource.WindowsMl = 1 -> Rodel.Inference.Runtime.Onnx.OnnxRuntimeSource
+Rodel.Inference.Runtime.Onnx.WindowsMlCatalog
+Rodel.Inference.Runtime.Onnx.WindowsMlCatalog.Problems.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Rodel.Inference.Runtime.Onnx.WindowsMlCatalog.Providers.get -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.Onnx.WindowsMlProvider!>!
+Rodel.Inference.Runtime.Onnx.WindowsMlCatalog.Runtime.get -> Rodel.Inference.Runtime.Onnx.WindowsMlRuntime?
+Rodel.Inference.Runtime.Onnx.WindowsMlManifest
+Rodel.Inference.Runtime.Onnx.WindowsMlManifest.<Clone>$() -> Rodel.Inference.Runtime.Onnx.WindowsMlManifest!
+Rodel.Inference.Runtime.Onnx.WindowsMlManifest.Architecture.get -> string!
+Rodel.Inference.Runtime.Onnx.WindowsMlManifest.Architecture.init -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlManifest.Deconstruct(out string! Name, out string! Version, out string! Architecture, out System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration!>! Providers) -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlManifest.Equals(Rodel.Inference.Runtime.Onnx.WindowsMlManifest? other) -> bool
+Rodel.Inference.Runtime.Onnx.WindowsMlManifest.Name.get -> string!
+Rodel.Inference.Runtime.Onnx.WindowsMlManifest.Name.init -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlManifest.Providers.get -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration!>!
+Rodel.Inference.Runtime.Onnx.WindowsMlManifest.Providers.init -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlManifest.Version.get -> string!
+Rodel.Inference.Runtime.Onnx.WindowsMlManifest.Version.init -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlManifest.WindowsMlManifest(string! Name, string! Version, string! Architecture, System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration!>! Providers) -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlPackages
+Rodel.Inference.Runtime.Onnx.WindowsMlProvider
+Rodel.Inference.Runtime.Onnx.WindowsMlProvider.<Clone>$() -> Rodel.Inference.Runtime.Onnx.WindowsMlProvider!
+Rodel.Inference.Runtime.Onnx.WindowsMlProvider.Deconstruct(out string! ProviderName, out string! RegistrationName, out string! LibraryPath, out string! LibraryDirectory, out string! Package, out string! PackageVersion) -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlProvider.Equals(Rodel.Inference.Runtime.Onnx.WindowsMlProvider? other) -> bool
+Rodel.Inference.Runtime.Onnx.WindowsMlProvider.LibraryDirectory.get -> string!
+Rodel.Inference.Runtime.Onnx.WindowsMlProvider.LibraryDirectory.init -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlProvider.LibraryPath.get -> string!
+Rodel.Inference.Runtime.Onnx.WindowsMlProvider.LibraryPath.init -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlProvider.Package.get -> string!
+Rodel.Inference.Runtime.Onnx.WindowsMlProvider.Package.init -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlProvider.PackageVersion.get -> string!
+Rodel.Inference.Runtime.Onnx.WindowsMlProvider.PackageVersion.init -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlProvider.ProviderName.get -> string!
+Rodel.Inference.Runtime.Onnx.WindowsMlProvider.ProviderName.init -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlProvider.RegistrationName.get -> string!
+Rodel.Inference.Runtime.Onnx.WindowsMlProvider.RegistrationName.init -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlProvider.WindowsMlProvider(string! ProviderName, string! RegistrationName, string! LibraryPath, string! LibraryDirectory, string! Package, string! PackageVersion) -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration
+Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration.<Clone>$() -> Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration!
+Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration.Deconstruct(out string! Id, out string! ProviderName, out string! PublicFolder, out string! LibraryFile) -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration.Equals(Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration? other) -> bool
+Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration.Id.get -> string!
+Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration.Id.init -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration.LibraryFile.get -> string!
+Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration.LibraryFile.init -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration.ProviderName.get -> string!
+Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration.ProviderName.init -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration.PublicFolder.get -> string!
+Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration.PublicFolder.init -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration.WindowsMlProviderDeclaration(string! Id, string! ProviderName, string! PublicFolder, string! LibraryFile) -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlRuntime
+Rodel.Inference.Runtime.Onnx.WindowsMlRuntime.<Clone>$() -> Rodel.Inference.Runtime.Onnx.WindowsMlRuntime!
+Rodel.Inference.Runtime.Onnx.WindowsMlRuntime.Deconstruct(out string! Package, out string! PackageVersion, out string! Directory) -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlRuntime.Directory.get -> string!
+Rodel.Inference.Runtime.Onnx.WindowsMlRuntime.Directory.init -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlRuntime.Equals(Rodel.Inference.Runtime.Onnx.WindowsMlRuntime? other) -> bool
+Rodel.Inference.Runtime.Onnx.WindowsMlRuntime.Package.get -> string!
+Rodel.Inference.Runtime.Onnx.WindowsMlRuntime.Package.init -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlRuntime.PackageVersion.get -> string!
+Rodel.Inference.Runtime.Onnx.WindowsMlRuntime.PackageVersion.init -> void
+Rodel.Inference.Runtime.Onnx.WindowsMlRuntime.WindowsMlRuntime(string! Package, string! PackageVersion, string! Directory) -> void
+static Rodel.Inference.Runtime.Onnx.EpSelection.operator !=(Rodel.Inference.Runtime.Onnx.EpSelection? left, Rodel.Inference.Runtime.Onnx.EpSelection? right) -> bool
+static Rodel.Inference.Runtime.Onnx.EpSelection.operator ==(Rodel.Inference.Runtime.Onnx.EpSelection? left, Rodel.Inference.Runtime.Onnx.EpSelection? right) -> bool
+static Rodel.Inference.Runtime.Onnx.EpSelector.Select(Rodel.Inference.Runtime.Onnx.OnnxProbe! probe) -> Rodel.Inference.Runtime.Onnx.EpSelection!
+static Rodel.Inference.Runtime.Onnx.NpuDetection.FromRegistrations(System.Collections.Generic.IEnumerable<System.Collections.Generic.IReadOnlyDictionary<string!, string!>!>! registrations) -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.Onnx.NpuDevice!>!
+static Rodel.Inference.Runtime.Onnx.NpuDetection.MapVendor(int vendorId) -> Rodel.Inference.Runtime.Onnx.NpuVendor
+static Rodel.Inference.Runtime.Onnx.NpuDetection.MapVendor(string? token) -> Rodel.Inference.Runtime.Onnx.NpuVendor
+static Rodel.Inference.Runtime.Onnx.NpuDetection.ReadVendorId(string? hardwareId) -> int
+static Rodel.Inference.Runtime.Onnx.NpuDetection.ReadVendorToken(string? hardwareId) -> string?
+static Rodel.Inference.Runtime.Onnx.NpuDevice.operator !=(Rodel.Inference.Runtime.Onnx.NpuDevice? left, Rodel.Inference.Runtime.Onnx.NpuDevice? right) -> bool
+static Rodel.Inference.Runtime.Onnx.NpuDevice.operator ==(Rodel.Inference.Runtime.Onnx.NpuDevice? left, Rodel.Inference.Runtime.Onnx.NpuDevice? right) -> bool
+static Rodel.Inference.Runtime.Onnx.NpuRegistry.ReadRegistrations() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyDictionary<string!, string!>!>!
+static Rodel.Inference.Runtime.Onnx.OnnxDeviceEnumerator.GetVersion() -> string!
+static Rodel.Inference.Runtime.Onnx.OnnxDeviceEnumerator.ListAvailableProviders() -> System.Collections.Generic.IReadOnlyList<string!>!
+static Rodel.Inference.Runtime.Onnx.OnnxDeviceEnumerator.ListDevices() -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.Onnx.OnnxEpDevice!>!
+static Rodel.Inference.Runtime.Onnx.OnnxDeviceEnumerator.MeasureIrCeiling() -> int?
+static Rodel.Inference.Runtime.Onnx.OnnxDeviceEnumerator.RegisterProvider(string! registrationName, string! libraryPath) -> void
+static Rodel.Inference.Runtime.Onnx.OnnxEpDevice.operator !=(Rodel.Inference.Runtime.Onnx.OnnxEpDevice? left, Rodel.Inference.Runtime.Onnx.OnnxEpDevice? right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxEpDevice.operator ==(Rodel.Inference.Runtime.Onnx.OnnxEpDevice? left, Rodel.Inference.Runtime.Onnx.OnnxEpDevice? right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxIrCeiling.Measure(System.Func<byte[]!, bool>! tryLoad) -> int?
+static Rodel.Inference.Runtime.Onnx.OnnxIrCeiling.ReadModelVersion(string! modelPath) -> int?
+static Rodel.Inference.Runtime.Onnx.OnnxNativeLoader.AddSearchDirectory(string! nativeDirectory) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxPayload.operator !=(Rodel.Inference.Runtime.Onnx.OnnxPayload? left, Rodel.Inference.Runtime.Onnx.OnnxPayload? right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxPayload.operator ==(Rodel.Inference.Runtime.Onnx.OnnxPayload? left, Rodel.Inference.Runtime.Onnx.OnnxPayload? right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxPayloadId.operator !=(Rodel.Inference.Runtime.Onnx.OnnxPayloadId left, Rodel.Inference.Runtime.Onnx.OnnxPayloadId right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxPayloadId.operator ==(Rodel.Inference.Runtime.Onnx.OnnxPayloadId left, Rodel.Inference.Runtime.Onnx.OnnxPayloadId right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxPayloadId.Parse(string! value) -> Rodel.Inference.Runtime.Onnx.OnnxPayloadId
+static Rodel.Inference.Runtime.Onnx.OnnxPayloadId.Plain(string! arch) -> Rodel.Inference.Runtime.Onnx.OnnxPayloadId
+static Rodel.Inference.Runtime.Onnx.OnnxPayloadResolver.ProcessArchitecture.get -> System.Runtime.InteropServices.Architecture
+static Rodel.Inference.Runtime.Onnx.OnnxPayloadResolver.Resolve(System.Runtime.InteropServices.Architecture architecture) -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.Onnx.OnnxPayloadId>!
+static Rodel.Inference.Runtime.Onnx.OnnxPayloadStore.FindNativeDirectory(string! directory) -> string?
+static Rodel.Inference.Runtime.Onnx.OnnxProbe.operator !=(Rodel.Inference.Runtime.Onnx.OnnxProbe? left, Rodel.Inference.Runtime.Onnx.OnnxProbe? right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxProbe.operator ==(Rodel.Inference.Runtime.Onnx.OnnxProbe? left, Rodel.Inference.Runtime.Onnx.OnnxProbe? right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxProbeAsset.operator !=(Rodel.Inference.Runtime.Onnx.OnnxProbeAsset? left, Rodel.Inference.Runtime.Onnx.OnnxProbeAsset? right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxProbeAsset.operator ==(Rodel.Inference.Runtime.Onnx.OnnxProbeAsset? left, Rodel.Inference.Runtime.Onnx.OnnxProbeAsset? right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxProbeDocument.Read(string! json) -> Rodel.Inference.Runtime.Onnx.OnnxProbe!
+static Rodel.Inference.Runtime.Onnx.OnnxProbeDocument.Write(Rodel.Inference.Runtime.Onnx.OnnxProbe! probe) -> string!
+static Rodel.Inference.Runtime.Onnx.OnnxProbeMachine.operator !=(Rodel.Inference.Runtime.Onnx.OnnxProbeMachine? left, Rodel.Inference.Runtime.Onnx.OnnxProbeMachine? right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxProbeMachine.operator ==(Rodel.Inference.Runtime.Onnx.OnnxProbeMachine? left, Rodel.Inference.Runtime.Onnx.OnnxProbeMachine? right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxProbePayload.operator !=(Rodel.Inference.Runtime.Onnx.OnnxProbePayload? left, Rodel.Inference.Runtime.Onnx.OnnxProbePayload? right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxProbePayload.operator ==(Rodel.Inference.Runtime.Onnx.OnnxProbePayload? left, Rodel.Inference.Runtime.Onnx.OnnxProbePayload? right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage.operator !=(Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage? left, Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage? right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage.operator ==(Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage? left, Rodel.Inference.Runtime.Onnx.OnnxProbeProviderPackage? right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxProbeRunner.DescribeMachine(System.TimeProvider? timeProvider = null) -> Rodel.Inference.Runtime.Onnx.OnnxProbe!
+static Rodel.Inference.Runtime.Onnx.OnnxProbeRunner.RunInWorker(Rodel.Inference.Runtime.Onnx.OnnxPayload? payload, System.Collections.Generic.IReadOnlyCollection<string!>? skip = null, System.TimeProvider? timeProvider = null) -> Rodel.Inference.Runtime.Onnx.OnnxProbe!
+static Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime.operator !=(Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime? left, Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime? right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime.operator ==(Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime? left, Rodel.Inference.Runtime.Onnx.OnnxProbeRuntime? right) -> bool
+static Rodel.Inference.Runtime.Onnx.WindowsMlCatalog.Read(System.Runtime.InteropServices.Architecture process) -> Rodel.Inference.Runtime.Onnx.WindowsMlCatalog!
+static Rodel.Inference.Runtime.Onnx.WindowsMlManifest.operator !=(Rodel.Inference.Runtime.Onnx.WindowsMlManifest? left, Rodel.Inference.Runtime.Onnx.WindowsMlManifest? right) -> bool
+static Rodel.Inference.Runtime.Onnx.WindowsMlManifest.operator ==(Rodel.Inference.Runtime.Onnx.WindowsMlManifest? left, Rodel.Inference.Runtime.Onnx.WindowsMlManifest? right) -> bool
+static Rodel.Inference.Runtime.Onnx.WindowsMlPackages.IsSharedRuntime(Rodel.Inference.Runtime.Onnx.WindowsMlManifest! manifest) -> bool
+static Rodel.Inference.Runtime.Onnx.WindowsMlPackages.MatchesArchitecture(Rodel.Inference.Runtime.Onnx.WindowsMlManifest! manifest, System.Runtime.InteropServices.Architecture process) -> bool
+static Rodel.Inference.Runtime.Onnx.WindowsMlPackages.ParseManifest(string! manifestXml) -> Rodel.Inference.Runtime.Onnx.WindowsMlManifest?
+static Rodel.Inference.Runtime.Onnx.WindowsMlProvider.operator !=(Rodel.Inference.Runtime.Onnx.WindowsMlProvider? left, Rodel.Inference.Runtime.Onnx.WindowsMlProvider? right) -> bool
+static Rodel.Inference.Runtime.Onnx.WindowsMlProvider.operator ==(Rodel.Inference.Runtime.Onnx.WindowsMlProvider? left, Rodel.Inference.Runtime.Onnx.WindowsMlProvider? right) -> bool
+static Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration.operator !=(Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration? left, Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration? right) -> bool
+static Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration.operator ==(Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration? left, Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration? right) -> bool
+static Rodel.Inference.Runtime.Onnx.WindowsMlRuntime.operator !=(Rodel.Inference.Runtime.Onnx.WindowsMlRuntime? left, Rodel.Inference.Runtime.Onnx.WindowsMlRuntime? right) -> bool
+static Rodel.Inference.Runtime.Onnx.WindowsMlRuntime.operator ==(Rodel.Inference.Runtime.Onnx.WindowsMlRuntime? left, Rodel.Inference.Runtime.Onnx.WindowsMlRuntime? right) -> bool
+~override Rodel.Inference.Runtime.Onnx.OnnxPayloadId.Equals(object obj) -> bool

@@ -1,0 +1,85 @@
+#nullable enable
+const Rodel.Inference.Payloads.PayloadRecord.FileName = "rin-payload.json" -> string!
+override Rodel.Inference.Payloads.PayloadCheck.Equals(object? obj) -> bool
+override Rodel.Inference.Payloads.PayloadCheck.GetHashCode() -> int
+override Rodel.Inference.Payloads.PayloadCheck.ToString() -> string!
+override Rodel.Inference.Payloads.Release.Equals(object? obj) -> bool
+override Rodel.Inference.Payloads.Release.GetHashCode() -> int
+override Rodel.Inference.Payloads.Release.ToString() -> string!
+override Rodel.Inference.Payloads.ReleaseAsset.Equals(object? obj) -> bool
+override Rodel.Inference.Payloads.ReleaseAsset.GetHashCode() -> int
+override Rodel.Inference.Payloads.ReleaseAsset.ToString() -> string!
+Rodel.Inference.Payloads.PayloadAssetRecord
+Rodel.Inference.Payloads.PayloadAssetRecord.Asset.get -> string?
+Rodel.Inference.Payloads.PayloadAssetRecord.Asset.set -> void
+Rodel.Inference.Payloads.PayloadAssetRecord.Digest.get -> string?
+Rodel.Inference.Payloads.PayloadAssetRecord.Digest.set -> void
+Rodel.Inference.Payloads.PayloadAssetRecord.PayloadAssetRecord() -> void
+Rodel.Inference.Payloads.PayloadAssetRecord.SizeBytes.get -> long
+Rodel.Inference.Payloads.PayloadAssetRecord.SizeBytes.set -> void
+Rodel.Inference.Payloads.PayloadCheck
+Rodel.Inference.Payloads.PayloadCheck.<Clone>$() -> Rodel.Inference.Payloads.PayloadCheck!
+Rodel.Inference.Payloads.PayloadCheck.Deconstruct(out Rodel.Inference.Payloads.PayloadIntegrity Outcome, out string! Explanation) -> void
+Rodel.Inference.Payloads.PayloadCheck.Equals(Rodel.Inference.Payloads.PayloadCheck? other) -> bool
+Rodel.Inference.Payloads.PayloadCheck.Explanation.get -> string!
+Rodel.Inference.Payloads.PayloadCheck.Explanation.init -> void
+Rodel.Inference.Payloads.PayloadCheck.Outcome.get -> Rodel.Inference.Payloads.PayloadIntegrity
+Rodel.Inference.Payloads.PayloadCheck.Outcome.init -> void
+Rodel.Inference.Payloads.PayloadCheck.PayloadCheck(Rodel.Inference.Payloads.PayloadIntegrity Outcome, string! Explanation) -> void
+Rodel.Inference.Payloads.PayloadCheck.Verified.get -> bool
+Rodel.Inference.Payloads.PayloadFetcher
+Rodel.Inference.Payloads.PayloadFetcher.InstallAsync(Rodel.Inference.Payloads.ReleaseAsset! asset, string! destination, System.IProgress<long>? progress = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Payloads.PayloadAssetRecord!>
+Rodel.Inference.Payloads.PayloadFetcher.PayloadFetcher(System.Net.Http.HttpClient! http) -> void
+Rodel.Inference.Payloads.PayloadIntegrity
+Rodel.Inference.Payloads.PayloadIntegrity.DigestMismatch = 4 -> Rodel.Inference.Payloads.PayloadIntegrity
+Rodel.Inference.Payloads.PayloadIntegrity.MalformedDigest = 2 -> Rodel.Inference.Payloads.PayloadIntegrity
+Rodel.Inference.Payloads.PayloadIntegrity.NoDigest = 1 -> Rodel.Inference.Payloads.PayloadIntegrity
+Rodel.Inference.Payloads.PayloadIntegrity.ShortTransfer = 3 -> Rodel.Inference.Payloads.PayloadIntegrity
+Rodel.Inference.Payloads.PayloadIntegrity.Verified = 0 -> Rodel.Inference.Payloads.PayloadIntegrity
+Rodel.Inference.Payloads.PayloadRecord
+Rodel.Inference.Payloads.PayloadRecord.Assets.get -> System.Collections.Generic.List<Rodel.Inference.Payloads.PayloadAssetRecord!>!
+Rodel.Inference.Payloads.PayloadRecord.Assets.set -> void
+Rodel.Inference.Payloads.PayloadRecord.InstalledAt.get -> System.DateTimeOffset
+Rodel.Inference.Payloads.PayloadRecord.InstalledAt.set -> void
+Rodel.Inference.Payloads.PayloadRecord.PayloadRecord() -> void
+Rodel.Inference.Payloads.PayloadVerification
+Rodel.Inference.Payloads.Release
+Rodel.Inference.Payloads.Release.<Clone>$() -> Rodel.Inference.Payloads.Release!
+Rodel.Inference.Payloads.Release.Assets.get -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Payloads.ReleaseAsset!>!
+Rodel.Inference.Payloads.Release.Assets.init -> void
+Rodel.Inference.Payloads.Release.Deconstruct(out string! Tag, out System.Collections.Generic.IReadOnlyList<Rodel.Inference.Payloads.ReleaseAsset!>! Assets) -> void
+Rodel.Inference.Payloads.Release.DescribeAssets() -> string!
+Rodel.Inference.Payloads.Release.Equals(Rodel.Inference.Payloads.Release? other) -> bool
+Rodel.Inference.Payloads.Release.Find(string! name) -> Rodel.Inference.Payloads.ReleaseAsset?
+Rodel.Inference.Payloads.Release.Release(string! Tag, System.Collections.Generic.IReadOnlyList<Rodel.Inference.Payloads.ReleaseAsset!>! Assets) -> void
+Rodel.Inference.Payloads.Release.Tag.get -> string!
+Rodel.Inference.Payloads.Release.Tag.init -> void
+Rodel.Inference.Payloads.ReleaseAsset
+Rodel.Inference.Payloads.ReleaseAsset.<Clone>$() -> Rodel.Inference.Payloads.ReleaseAsset!
+Rodel.Inference.Payloads.ReleaseAsset.Deconstruct(out string! Name, out System.Uri! Url, out long SizeBytes, out string? Digest) -> void
+Rodel.Inference.Payloads.ReleaseAsset.Digest.get -> string?
+Rodel.Inference.Payloads.ReleaseAsset.Digest.init -> void
+Rodel.Inference.Payloads.ReleaseAsset.Equals(Rodel.Inference.Payloads.ReleaseAsset? other) -> bool
+Rodel.Inference.Payloads.ReleaseAsset.Name.get -> string!
+Rodel.Inference.Payloads.ReleaseAsset.Name.init -> void
+Rodel.Inference.Payloads.ReleaseAsset.ReleaseAsset(string! Name, System.Uri! Url, long SizeBytes, string? Digest) -> void
+Rodel.Inference.Payloads.ReleaseAsset.SizeBytes.get -> long
+Rodel.Inference.Payloads.ReleaseAsset.SizeBytes.init -> void
+Rodel.Inference.Payloads.ReleaseAsset.Url.get -> System.Uri!
+Rodel.Inference.Payloads.ReleaseAsset.Url.init -> void
+Rodel.Inference.Payloads.ReleaseCatalog
+Rodel.Inference.Payloads.ReleaseCatalog.GetByTagAsync(string! tag, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Payloads.Release!>
+Rodel.Inference.Payloads.ReleaseCatalog.GetLatestAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Payloads.Release!>
+Rodel.Inference.Payloads.ReleaseCatalog.ReleaseCatalog(System.Net.Http.HttpClient! http, string! repository) -> void
+static Rodel.Inference.Payloads.PayloadCheck.operator !=(Rodel.Inference.Payloads.PayloadCheck? left, Rodel.Inference.Payloads.PayloadCheck? right) -> bool
+static Rodel.Inference.Payloads.PayloadCheck.operator ==(Rodel.Inference.Payloads.PayloadCheck? left, Rodel.Inference.Payloads.PayloadCheck? right) -> bool
+static Rodel.Inference.Payloads.PayloadRecord.Read(string! directory) -> Rodel.Inference.Payloads.PayloadRecord?
+static Rodel.Inference.Payloads.PayloadRecord.WriteAsync(string! directory, System.Collections.Generic.IReadOnlyList<Rodel.Inference.Payloads.PayloadAssetRecord!>! assets, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+static Rodel.Inference.Payloads.PayloadVerification.Check(string? declaredDigest, long declaredSize, string! actualDigest, long actualSize) -> Rodel.Inference.Payloads.PayloadCheck!
+static Rodel.Inference.Payloads.PayloadVerification.IsWellFormed(string? digest) -> bool
+static Rodel.Inference.Payloads.PayloadVerification.Normalize(string! digest) -> string!
+static Rodel.Inference.Payloads.PayloadVerification.Remedy(Rodel.Inference.Payloads.PayloadIntegrity outcome) -> string!
+static Rodel.Inference.Payloads.Release.operator !=(Rodel.Inference.Payloads.Release? left, Rodel.Inference.Payloads.Release? right) -> bool
+static Rodel.Inference.Payloads.Release.operator ==(Rodel.Inference.Payloads.Release? left, Rodel.Inference.Payloads.Release? right) -> bool
+static Rodel.Inference.Payloads.ReleaseAsset.operator !=(Rodel.Inference.Payloads.ReleaseAsset? left, Rodel.Inference.Payloads.ReleaseAsset? right) -> bool
+static Rodel.Inference.Payloads.ReleaseAsset.operator ==(Rodel.Inference.Payloads.ReleaseAsset? left, Rodel.Inference.Payloads.ReleaseAsset? right) -> bool

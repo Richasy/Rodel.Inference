@@ -50,4 +50,11 @@
     <!-- Test stack. MSTest matches the Sprout house style. -->
     <PackageVersion Include="MSTest" Version="4.3.2" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- Analyzer only, referenced by every packable project through Directory.Build.targets. It
+         turns each package's public API into a checked-in text file, so a removal or a signature
+         change fails the build instead of reaching a consumer. Carries no runtime dependency. -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.6.0" />
+  </ItemGroup>
 </Project>
