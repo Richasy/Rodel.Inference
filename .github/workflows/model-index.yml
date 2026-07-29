@@ -1,8 +1,11 @@
-# Publishes the model index that short names resolve against.
+# Publishes the model index that `rin search` and `rin doctor` answer from.
 #
-# The crawl lives here rather than in the client for the reason ADR 0002 D3 gives: fetching per
-# query would couple every installed client to registry API shapes and rate limits, and an upstream
-# change would break all of them at once. Here it breaks one scheduled job.
+# Discovery only: short names are not executable (ADR 0002 D3), so nothing this job produces is on
+# the path that runs a model. A failure here costs recommendations, never inference.
+#
+# The crawl lives here rather than in the client for the reason that ADR gives: fetching per query
+# would couple every installed client to registry API shapes and rate limits, and an upstream change
+# would break all of them at once. Here it breaks one scheduled job.
 #
 # The artifact is attached to a rolling release so clients can fetch it with a conditional request:
 # GitHub serves an entity tag for a release asset, and an unchanged index then costs one round trip
