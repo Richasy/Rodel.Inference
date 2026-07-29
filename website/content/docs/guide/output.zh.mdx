@@ -78,6 +78,70 @@ o service installed
 
 同一条规则也适用于进度条、小节标题和警告：颜色和重绘只属于终端，重定向的流拿到的是一整行一整行的文本。
 
+## 命令输出的排版
+
+所有命令共用同一套排版，所以 `rin fit`、`rin doctor`、`rin list` 读起来像同一个程序。
+
+```
+> rin list
+
+    MODEL                                         SIZE  REVISION  LICENCE
+    hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0            409 MB  b5f37287  apache-2.0
+    hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0   318 MB  0f741b5a  not declared
+    hf:gpustack/bge-reranker-v2-m3-GGUF:Q4_K_M  418 MB  3093af03  apache-2.0
+    hf:unsloth/Qwen3.5-9B-GGUF:latest           6.1 GB  3885219b  apache-2.0
+
+    4 model(s) · 7.3 GB on disk
+```
+
+列宽是按内容量出来的，所以一个很长的模型引用只会把那一列撑宽，而不会把后面所有列顶歪。蓝色显示的
+都是你可以直接敲的命令。
+
+### 显存是画出来的，不是加出来的
+
+`rin fit` 和 `rin run` 展示同一张图，因为那本来就是同一个预测：
+
+```
+> rin fit hf:unsloth/Qwen3.5-9B-GGUF:latest
+
+  hf:unsloth/Qwen3.5-9B-GGUF:latest                                     6.1 GB
+    qwen35 · Q4_K_M · 32 layers · trained context 262144
+    chat · completion · tools · structured output · reasoning · vision
+
+  Memory                                      ctx 262144 · parallel 1 · KV f16
+    weights    6.1 GB  ████████······················
+    KV cache  32.0 GB  ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
+    compute    120 MB  ▒·····························
+    total     38.3 GB  of 22.5 GB free
+
+  CUDA0                                                NVIDIA GeForce RTX 4090
+  ✗ does not fit · 18/32 layers on device · 16.7 GB spills to host
+
+  What you can do
+    --ctx 65536      14.3 GB  ✓ fits · remembers 65536 tokens instead of 262144
+    --kv-cache q4_0  15.3 GB  ✓ fits · quarters the attention cache, noticeable
+                              quality loss
+    --gpu-layers 18  21.6 GB  ✓ fits
+                              · runs 14 of 32 layers on the CPU, much slower
+```
+
+条形是**对着设备的可用显存**画的，而不是对着模型自身的总量。因为要回答的问题是"放不放得下"，所以
+过大的注意力缓存——这是模型放不下的最常见原因——在你比较任何数字之前就已经看见了。
+
+<Callout type="info">
+  每个色带有自己的**字符**而非只有自己的颜色，每种结论有自己的**标记**。所以这套输出在没有颜色的
+  终端里、在文件里、以及对约 8% 分不清红绿的男性读者，依然成立。在画不出方块字符的控制台上，条形会
+  回退成 `#`、`=`、`-`——那是三种形状，而不是三种深浅。
+</Callout>
+
+### 预测 vs 实测
+
+当后端报告了它真实分配的显存时，`rin run` 会在预估旁边加一段 **Measured**：每个设备各占多少，以及与
+预测之间的差值（带正负号）。
+
+只有偏差超过一成时才会用颜色标出来。相差几个百分点属于吻合，把它说成"异常"只会训练你忽略这一行——
+而恰恰在预估真正出错的那天，这一行才是要看的。
+
 ## 下载进度
 
 `rin pull` 会显示每个文件的传输：进度条、百分比、已完成字节数和当前速率。

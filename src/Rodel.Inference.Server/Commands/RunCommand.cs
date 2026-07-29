@@ -1,6 +1,8 @@
 using Rodel.Inference.Core;
 using Rodel.Inference.Runtime.LlamaCpp;
 
+using Spectre.Console;
+
 namespace Rodel.Inference.Server;
 
 /// <summary>Streams one turn, printing it, and reports whether it failed.</summary>
@@ -100,8 +102,9 @@ internal static class RunCommand
                 attachable?.Endpoint,
                 serviceHasModel: attachable is not null);
 
-            reporter.Section("Worker");
-            reporter.Detail(placement.Explanation);
+            reporter.Blank();
+            reporter.Section("Worker", placement.Target is RunTarget.Attached ? "attached" : "private");
+            reporter.Note(Markup.Escape(placement.Explanation));
 
             if (placement.Target is RunTarget.Attached && attachable is not null)
             {
@@ -182,7 +185,7 @@ internal static class RunCommand
         using (lease)
         {
             var worker = lease.Worker;
-            reporter.Detail($"ready in {(DateTimeOffset.UtcNow - startedAt).TotalSeconds:F1}s");
+            reporter.Success($"ready in {(DateTimeOffset.UtcNow - startedAt).TotalSeconds:F1}s");
 
             // Only when the scheduler did something worth knowing about. On a plain load that fits,
             // the line would repeat what the plan above already said.
@@ -224,21 +227,41 @@ internal static class RunCommand
         }
 
         var measured = metrics.DeviceMemoryBytes.Values.Aggregate(0UL, (sum, bytes) => sum + bytes);
+        var glyphs = reporter.Glyphs;
 
+        reporter.Blank();
+        reporter.Section("Measured", predicted == 0
+            ? null
+            : $"predicted {ConsoleReporter.Format((long)predicted)}");
+
+        var rows = new List<ConsoleRow>();
         foreach (var (device, bytes) in metrics.DeviceMemoryBytes.OrderBy(p => p.Key, StringComparer.Ordinal))
         {
-            reporter.Detail($"{device} holds {ConsoleReporter.Format((long)bytes)}");
+            rows.Add(ConsoleRow.Of(
+                ConsoleCell.Left(Markup.Escape(device)),
+                ConsoleCell.Right(ConsoleReporter.Format((long)bytes)),
+                ConsoleCell.Left("[grey]held[/]")));
         }
 
-        if (predicted == 0)
+        if (predicted > 0)
         {
-            return;
+            // Stated as a signed difference rather than as two numbers to subtract. An estimator
+            // that is quietly wrong is what spilled a tenth of a model to the CPU in ollama #17099,
+            // and it is only ever noticed if the gap is put in front of the reader.
+            var over = measured > predicted;
+            var difference = over ? measured - predicted : predicted - measured;
+            var share = predicted == 0 ? 0 : difference * 100.0 / predicted;
+
+            // A prediction within a tenth is agreement; naming it as a discrepancy would train the
+            // reader to ignore the line that matters when it is genuinely wrong.
+            var colour = share < 10 ? "grey" : "yellow";
+            rows.Add(ConsoleRow.Of(
+                ConsoleCell.Left("[bold]difference[/]"),
+                ConsoleCell.Right($"[{colour}]{(over ? "+" : "-")}{ConsoleReporter.Format((long)difference)}[/]"),
+                ConsoleCell.Left($"[grey]{share:F0}% {(over ? "more" : "less")} than predicted[/]")));
         }
 
-        var difference = measured > predicted ? measured - predicted : predicted - measured;
-        var direction = measured > predicted ? "more" : "less";
-        reporter.Detail($"predicted {ConsoleReporter.Format((long)predicted)} on device · "
-            + $"{ConsoleReporter.Format((long)difference)} {direction} than predicted");
+        reporter.Columns(rows);
     }
 
     /// <summary>
@@ -258,7 +281,7 @@ internal static class RunCommand
         ModelLoadOptions options,
         CancellationToken cancellationToken)
     {
-        reporter.Section("Plan");
+        var glyphs = reporter.Glyphs;
 
         ModelInfo info;
         try
@@ -269,8 +292,9 @@ internal static class RunCommand
         {
             // A model this reader cannot describe can still be one the worker loads, so this
             // degrades to the size we do know rather than failing the run.
-            reporter.Detail($"weights {ConsoleReporter.Format(manifest.TotalSizeBytes)} · "
-                + $"not predictable: {ex.Message}");
+            reporter.Blank();
+            reporter.Section("Plan", ConsoleReporter.Format(manifest.TotalSizeBytes));
+            reporter.Rich($"[yellow]{glyphs.Warn}[/] [grey]not predictable: {Markup.Escape(ex.Message)}[/]");
             return 0;
         }
 
@@ -279,20 +303,26 @@ internal static class RunCommand
 
         var plan = ModelFitPlanner.Plan(runtime, info, options, hardware);
         var context = LlamaCppMemoryEstimator.ResolveContextLength(info, options);
+        var device = hardware.Devices.Count > 0 ? hardware.Devices[0] : null;
+        var capacity = device?.FreeMemoryBytes ?? hardware.FreeSystemMemoryBytes;
 
-        reporter.Detail($"{info.Architecture} · {info.BlockCount} layers · ctx {context}");
-        reporter.Detail($"weights {ConsoleReporter.Format((long)plan.Estimate.WeightsBytes)} + "
-            + $"KV {ConsoleReporter.Format((long)plan.Estimate.KvCacheBytes)} + "
-            + $"compute {ConsoleReporter.Format((long)plan.Estimate.ComputeBufferBytes)} = "
-            + $"{ConsoleReporter.Format((long)plan.Estimate.TotalBytes)}");
+        reporter.Blank();
+        reporter.Section("Plan", $"{Markup.Escape(info.Architecture)} {glyphs.Separator} "
+            + $"{info.BlockCount} layers {glyphs.Separator} ctx {context}");
 
+        // The same picture rin fit draws, from the same estimate. A user who priced this model
+        // before running it should recognise it rather than have to re-read it.
+        MemoryView.Write(reporter, plan.Estimate, capacity,
+            device is null ? "host memory" : $"free on {device.Id}");
+
+        reporter.Blank();
         if (plan.Fits)
         {
-            reporter.Detail($"{plan.Estimate.GpuLayers}/{info.BlockCount} layers on device");
+            reporter.Success($"{plan.Estimate.GpuLayers}/{info.BlockCount} layers on device");
             return plan.Estimate.DeviceBytes;
         }
 
-        reporter.Detail($"{plan.Estimate.GpuLayers}/{info.BlockCount} layers fit on device, "
+        reporter.Warning($"{plan.Estimate.GpuLayers}/{info.BlockCount} layers fit on device, "
             + $"{ConsoleReporter.Format((long)plan.Estimate.HostBytes)} spills to host memory");
 
         if (plan.Remedies.Count == 0)
@@ -300,12 +330,15 @@ internal static class RunCommand
             return plan.Estimate.DeviceBytes;
         }
 
-        reporter.Section("What you can do");
-        foreach (var remedy in plan.Remedies)
-        {
-            reporter.Detail($"{remedy.Summary,-22} {ConsoleReporter.Format((long)remedy.Estimate.DeviceBytes),9}  "
-                + remedy.Cost);
-        }
+        reporter.Blank();
+        reporter.Section("What you can do", null);
+        reporter.Columns(
+        [
+            .. plan.Remedies.Select(remedy => ConsoleRow.Of(
+                ConsoleCell.Left($"[blue]{Markup.Escape(remedy.Summary)}[/]"),
+                ConsoleCell.Right(ConsoleReporter.Format((long)remedy.Estimate.DeviceBytes)),
+                ConsoleCell.Left($"[grey]{Markup.Escape(remedy.Cost)}[/]"))),
+        ]);
 
         return plan.Estimate.DeviceBytes;
     }
