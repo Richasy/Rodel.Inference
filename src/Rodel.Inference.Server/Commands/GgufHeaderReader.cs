@@ -20,19 +20,6 @@ namespace Rodel.Inference.Server;
 /// </remarks>
 public sealed class GgufHeaderReader : IModelHeaderReader
 {
-    /// <summary>
-    /// How much of a file to read on the first attempt.
-    /// </summary>
-    /// <remarks>
-    /// Measured: 4 MB is never enough and 16 MB was enough for every model tried.
-    /// </remarks>
-    public const int DefaultPrefixBytes = 16 * 1024 * 1024;
-
-    /// <summary>
-    /// How much to read on a second attempt, for a model with an unusually large vocabulary.
-    /// </summary>
-    public const int LargePrefixBytes = 64 * 1024 * 1024;
-
     /// <inheritdoc />
     public IndexedFit? Read(ReadOnlySpan<byte> prefix)
     {

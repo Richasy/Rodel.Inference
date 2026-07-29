@@ -444,7 +444,9 @@ public sealed class AnthropicMessagesTranslatorTests
         // Taken from the published error reference. 529 rather than 503 for a load failure: it is
         // the status assigned to "temporarily overloaded" and the one the SDKs retry.
         Assert.AreEqual(status, AnthropicError.StatusOf(kind));
-        Assert.AreEqual(type, AnthropicError.Envelope(kind, "message").Error.Type);
+        Assert.AreEqual(
+            type,
+            AnthropicError.Envelope(new InferenceError(kind, "message")).Error.Type);
     }
 
     // ---- Cancellation --------------------------------------------------------------------------

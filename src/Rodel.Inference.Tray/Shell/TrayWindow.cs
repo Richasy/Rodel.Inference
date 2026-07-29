@@ -146,23 +146,6 @@ internal sealed unsafe class TrayWindow : IDisposable
     /// <summary>Asks the message loop to end.</summary>
     public void Quit() => Win32.PostMessage(_window, Win32.WM_CLOSE, 0, 0);
 
-    /// <summary>
-    /// Delivers a callback as though the Shell had sent it.
-    /// </summary>
-    /// <param name="wparam">The packed screen point.</param>
-    /// <param name="lparam">The packed notification and icon id.</param>
-    /// <remarks>
-    /// The routing from a raw message to a decoded callback is otherwise only exercised by a real
-    /// Shell on a real desktop. Sending the message the Shell would send covers it on a hidden
-    /// window with nothing installed.
-    /// </remarks>
-    public void DispatchCallbackForTesting(nuint wparam, nint lparam)
-        => Win32.SendMessage(_window, Win32.TrayCallbackMessage, wparam, lparam);
-
-    /// <summary>Delivers the Explorer-restart broadcast as though the Shell had sent it.</summary>
-    public void DispatchTaskbarCreatedForTesting()
-        => Win32.SendMessage(_window, _taskbarCreated, 0, 0);
-
     /// <inheritdoc/>
     public void Dispose()
     {

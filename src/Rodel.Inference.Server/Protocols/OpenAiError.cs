@@ -45,13 +45,6 @@ internal static class OpenAiError
         return single.Length <= Limit ? single : single[..Limit] + "...";
     }
 
-    /// <summary>Builds an envelope for a rejection that never reached a worker.</summary>
-    /// <param name="kind">How to classify it.</param>
-    /// <param name="message">What to tell the caller.</param>
-    /// <returns>The envelope.</returns>
-    public static ErrorEnvelopeDto Envelope(InferenceErrorKind kind, string message)
-        => new() { Error = new ErrorBodyDto { Message = message, Type = TypeOf(kind) } };
-
     /// <summary>The HTTP status a failure is reported with.</summary>
     /// <param name="kind">The classification.</param>
     /// <returns>The status code.</returns>
