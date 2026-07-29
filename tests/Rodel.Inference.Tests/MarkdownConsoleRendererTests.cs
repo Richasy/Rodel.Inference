@@ -227,4 +227,40 @@ public sealed class MarkdownConsoleRendererTests
     {
         Assert.AreEqual(0, MarkdownConsoleRenderer.Render(MarkdownDocument.Parse(string.Empty)).Count);
     }
+
+    // ---- Wrapping ------------------------------------------------------------------------------
+
+    [TestMethod]
+    public void Render_WrapsALongParagraph_ToTheConsoleWidth()
+    {
+        // Wordwrap is the first thing ollama#6374 reported broken by styling tokens as they stream.
+        // Rendering a finished block hands the whole paragraph to the layout engine, which is what
+        // makes wrapping work at all.
+        var text = string.Join(' ', Enumerable.Repeat("word", 60));
+
+        var output = Plain(text, width: 40);
+
+        var lines = output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.IsTrue(lines.Length > 1, "a 60-word paragraph must not be one line at width 40");
+        foreach (var line in lines)
+        {
+            Assert.IsTrue(line.TrimEnd().Length <= 40, $"line exceeded the width: '{line}'");
+        }
+    }
+
+    [TestMethod]
+    public void Render_DoesNotSplitAWordAcrossLines()
+    {
+        var text = string.Join(' ', Enumerable.Repeat("indivisible", 20));
+
+        var output = Plain(text, width: 40);
+
+        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            foreach (var word in line.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            {
+                Assert.AreEqual("indivisible", word.Trim(), output);
+            }
+        }
+    }
 }
