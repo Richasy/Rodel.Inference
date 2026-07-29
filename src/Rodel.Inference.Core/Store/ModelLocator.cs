@@ -3,11 +3,7 @@ namespace Rodel.Inference.Core;
 /// <summary>A model in the store, ready to be handed to the scheduler.</summary>
 /// <param name="Id">Its identity, name and digest together.</param>
 /// <param name="Artifacts">The files it consists of, weights and projector together.</param>
-public readonly record struct LocatedModel(ModelId Id, ModelArtifacts Artifacts)
-{
-    /// <summary>Where the weights are on disk.</summary>
-    public string Path => Artifacts.ModelPath;
-}
+public readonly record struct LocatedModel(ModelId Id, ModelArtifacts Artifacts);
 
 /// <summary>
 /// Turns the model name in a request into something that can actually be loaded.

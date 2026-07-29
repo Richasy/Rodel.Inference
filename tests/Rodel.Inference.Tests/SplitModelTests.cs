@@ -275,8 +275,8 @@ public sealed class SplitModelTests
         var located = await ModelLocator.LocateAsync(store, "hf:unsloth/Kimi-K2-GGUF:IQ1_S");
 
         Assert.IsNotNull(located);
-        StringAssert.EndsWith(located.Value.Path, "-00001-of-00003.gguf");
-        Assert.IsTrue(File.Exists(located.Value.Path));
+        StringAssert.EndsWith(located.Value.Artifacts.ModelPath, "-00001-of-00003.gguf");
+        Assert.IsTrue(File.Exists(located.Value.Artifacts.ModelPath));
 
         Directory.Delete(root, recursive: true);
     }

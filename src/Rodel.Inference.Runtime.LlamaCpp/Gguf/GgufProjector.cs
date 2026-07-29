@@ -9,9 +9,6 @@ public readonly record struct ProjectorCapabilities(bool Vision, bool Audio)
 {
     /// <summary>A model with no projector, which is text-only whatever its weights are called.</summary>
     public static ProjectorCapabilities None => default;
-
-    /// <summary>Whether the projector adds any modality at all.</summary>
-    public bool Any => Vision || Audio;
 }
 
 /// <summary>

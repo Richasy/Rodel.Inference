@@ -279,7 +279,6 @@ public sealed class GgufModelInspectorTests
 
         Assert.IsTrue(caps.Vision);
         Assert.IsTrue(caps.Audio);
-        Assert.IsTrue(caps.Any);
     }
 
     [TestMethod]
@@ -305,7 +304,6 @@ public sealed class GgufModelInspectorTests
 
         Assert.IsFalse(caps.Vision);
         Assert.IsFalse(caps.Audio);
-        Assert.IsFalse(caps.Any);
     }
 
     [TestMethod]
