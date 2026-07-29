@@ -47,6 +47,24 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Rich console output for the CLI: download progress, hierarchical plan/device information,
+         and the tables a rendered Markdown answer needs. The rendering half only - Spectre.Console.Cli
+         declares IsAotCompatible=false and this executable publishes with NativeAOT, but nothing here
+         wants it either, because commands are parsed by System.CommandLine.
+
+         Measured on net10 win-x64: publishes with zero IL warnings and costs 1.95 MB over a bare
+         NativeAOT binary, and it emits no escape sequences at all when stdout is redirected - which
+         is the defect ollama still carries in #16785 / #16840, terminal cursor codes written into a
+         file by `ollama run ... > out.txt`. -->
+    <PackageVersion Include="Spectre.Console" Version="0.51.1" />
+
+    <!-- The test console from the same release: it renders to a string with a fixed width and a
+         controllable capability profile, which is how "writes no escape sequences when stdout is
+         not a terminal" can be asserted at all. -->
+    <PackageVersion Include="Spectre.Console.Testing" Version="0.51.1" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Test stack. MSTest matches the Sprout house style. -->
     <PackageVersion Include="MSTest" Version="4.3.2" />
   </ItemGroup>

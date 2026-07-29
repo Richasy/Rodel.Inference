@@ -1,0 +1,108 @@
+---
+title: 读懂输出
+description: rin 如何渲染回答、为什么要等一个块写完，以及重定向时会有什么不同。
+---
+
+`rin run` 会把模型的回答按 Markdown 渲染——标题、列表、表格、围栏代码块和 GitHub 提示框——因为模型写出来
+的本来就是 Markdown。而把同一条命令重定向到文件，你拿到的是原样的 Markdown 本身。
+
+## 一个回答长什么样
+
+```
+> rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+
+>>> How do I deploy this?
+
+── Deploying the model ─────────────────────────────────────────────────────────
+
+Serve Qwen3-0.6B locally in three steps. See the guide for detail.
+
+── Steps ───────────────────────────────────────────────────────────────────────
+
+1. Pull the weights with rin pull
+2. Check what fits with rin fit
+3. Start a conversation
+
+x backend payload verified
+o service installed
+
+╭────────┬─────────┬────────╮
+│ device │ holds   │ layers │
+├────────┼─────────┼────────┤
+│ CUDA0  │ 6.1 GB  │  29/29 │
+│ CPU    │ 83.2 MB │      - │
+╰────────┴─────────┴────────╯
+
+╭─csharp───────────────────────────────────────────────────────────────────────╮
+│ var engine = await InferenceEngine.CreateAsync();                            │
+│ var reply = await engine.Chat("hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0", "Hello");  │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+╭─WARNING──────────────────────────────────────────────────────────────────────╮
+│ A model that spills to host memory runs about seven times slower.            │
+╰──────────────────────────────────────────────────────────────────────────────╯
+```
+
+## 为什么回答是一块一块出现的
+
+文字在一个块写完时出现，而不是一个字一个字地出现。
+
+<Callout type="info">
+  终端无法修改已经打印出去的行，而 Markdown 也无法逐 token 判定：三个反引号在闭合之前不是代码块，一行竖线
+  在分隔行到达之前不是表格。边流边给每个 token 上样式，结果就是表格永远认不出来、长行换行还会错乱——上游
+  那次同样的尝试正是因此被作者自己撤回的（[ollama#6374](https://github.com/ollama/ollama/pull/6374)：
+  "breaks wordwrap, and doesn't render multi-line things at all - e.g. tables"）。
+
+  所以一个块会被held 到它可以被证明写完为止。代价是等一个块——实际上就是一段话——换来的是每一种构造都能
+  正确地、只渲染一次。
+</Callout>
+
+如果回答在某个块的中途就停了，它仍然会被打印出来。为了保住排版而把内容扣下不发，等于丢失答案，那是更糟的
+结果。
+
+## 重定向
+
+把输出送到任何不是终端的地方，`rin` 就只写纯文本——不带转义序列，也完全不画框：
+
+```
+> rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 "Explain KV cache" > answer.md
+```
+
+`answer.md` 里就是模型生成时的原始 Markdown——可以直接阅读、提交，或交给下一个工具处理。
+
+<Callout type="warn">
+  这是刻意为之，而且并非行业惯例。`ollama run model "prompt" > out.txt` 会把 `\x1b[K` 这类终端光标控制码
+  写进文件，因为输出不是终端时它的宽度查询失败了，却照画不误
+  （[ollama#16785](https://github.com/ollama/ollama/issues/16785)）。一个混着控制字符的文件是没法用的。
+</Callout>
+
+同一条规则也适用于进度条、小节标题和警告：颜色和重绘只属于终端，重定向的流拿到的是一整行一整行的文本。
+
+## 下载进度
+
+`rin pull` 会显示每个文件的传输：进度条、百分比、已完成字节数和当前速率。
+
+```
+> rin pull hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+
+  Fetching
+    Qwen3-0.6B-Q4_0.gguf [====================] 100%  409 MB  22 MB/s
+```
+
+<Callout type="info">
+  进度条永不后退。传输确实可能合法地从零重来——服务器忽略 range 请求时会返回整个响应体——但百分比下降会被
+  读作"白干了"，这正是 [ollama#8484](https://github.com/ollama/ollama/issues/8484)，32 个 reactions、66 条
+  评论。最高水位按**文件**记录，所以分片模型的每个分片各有各的进度。
+</Callout>
+
+中断下载后重新开始会从断点续传，已经下载的部分不会再下一次。
+
+重定向时，同一次传输每 10% 输出一行，这样 CI 日志是可读的，而不会被重绘刷满。
+
+## 支持的 Markdown
+
+CommonMark 加上 GitHub 扩展：标题、强调、删除线、行内代码、链接、图片（显示为其 alt 文本，因为终端无法显示
+图片）、无序与有序列表、任务列表、块引用、GitHub 提示框（`[!NOTE]`、`[!TIP]`、`[!IMPORTANT]`、
+`[!WARNING]`、`[!CAUTION]`）、带列对齐的表格、带语言标注的围栏代码块、分隔线以及脚注。
+
+回答里的原始 HTML 会被跳过而不是打印出来，因为终端无法渲染它，标签本身只会是噪音。

@@ -1,5 +1,7 @@
 using Rodel.Inference.Core;
 
+using Spectre.Console;
+
 namespace Rodel.Inference.Server;
 
 /// <summary>
@@ -10,12 +12,22 @@ namespace Rodel.Inference.Server;
 /// hang. Showing the stages, and the provenance of what is about to run, is the experience decision
 /// recorded in the roadmap: the user should never have to guess why a model is slow or what was
 /// actually loaded.
+/// <para>
+/// Rendering goes through a Spectre console built over the same <see cref="TextWriter"/> the
+/// reporter was given, rather than the global <c>AnsiConsole</c>. Keeping the writer as the seam is
+/// what lets the rules below be asserted at all — a global would make the output untestable — and
+/// the ANSI support is pinned off for a redirected stream, so no escape byte can reach a file. That
+/// is the defect ollama still carries in
+/// <see href="https://github.com/ollama/ollama/issues/16785">#16785</see>.
+/// </para>
 /// </remarks>
 internal sealed class ConsoleReporter
 {
     private readonly TextWriter _writer;
+    private readonly IAnsiConsole _console;
     private readonly bool _interactive;
     private string? _currentFile;
+    private DateTimeOffset? _startedAt;
     private int _lastPercent = -1;
     private int _highWaterPercent = -1;
 
@@ -23,15 +35,21 @@ internal sealed class ConsoleReporter
     {
         _writer = writer;
         _interactive = interactive;
+        _console = AnsiConsole.Create(new AnsiConsoleSettings
+        {
+            Out = new AnsiConsoleOutput(writer),
+            Ansi = interactive ? AnsiSupport.Detect : AnsiSupport.No,
+            ColorSystem = ColorSystemSupport.Detect,
+        });
     }
 
-    public void Section(string name) => _writer.WriteLine($"  {name}");
+    public void Section(string name) => _console.MarkupLine($"  [bold]{Markup.Escape(name)}[/]");
 
-    public void Detail(string text) => _writer.WriteLine($"    {text}");
+    public void Detail(string text) => _console.MarkupLine($"    {Markup.Escape(text)}");
 
-    public void Warning(string text) => _writer.WriteLine($"  ! {text}");
+    public void Warning(string text) => _console.MarkupLine($"  [yellow]![/] {Markup.Escape(text)}");
 
-    public void Failure(string text) => _writer.WriteLine($"  x {text}");
+    public void Failure(string text) => _console.MarkupLine($"  [red]x[/] {Markup.Escape(text)}");
 
     /// <summary>
     /// Writes a refusal: a marked first line, then indented detail, blank lines kept blank.
@@ -90,6 +108,7 @@ internal sealed class ConsoleReporter
             _currentFile = progress.Path;
             _lastPercent = -1;
             _highWaterPercent = -1;
+            _startedAt = DateTimeOffset.UtcNow;
         }
 
         if (percent < _highWaterPercent)
@@ -106,12 +125,19 @@ internal sealed class ConsoleReporter
 
         _lastPercent = percent;
 
-        var bar = new string('=', percent / 5).PadRight(20);
-        var line = $"    {progress.Path} [{bar}] {percent,3}%  {Format(progress.BytesCompleted)}";
+        var filled = percent / 5;
+        var bar = $"[green]{new string('=', filled)}[/]{new string(' ', 20 - filled)}";
+        var size = Format(progress.BytesCompleted);
+        var rate = Rate(progress.BytesCompleted);
+        var line = $"    {Markup.Escape(progress.Path)} [[{bar}]] [bold]{percent,3}%[/]  [grey]{size}{rate}[/]";
 
         if (_interactive)
         {
-            _writer.Write('\r' + line);
+            // A carriage return rather than a live region: the bar is one line that overwrites
+            // itself, so a terminal resize cannot desynchronise a line count the way a re-rendered
+            // multi-line region does.
+            _writer.Write('\r');
+            _console.Markup(line);
             if (percent >= 100)
             {
                 _writer.WriteLine();
@@ -119,8 +145,30 @@ internal sealed class ConsoleReporter
         }
         else if (percent % 10 == 0)
         {
-            _writer.WriteLine(line);
+            _console.MarkupLine(line);
         }
+    }
+
+    /// <summary>
+    /// Formats the transfer rate, once enough time has passed for it to mean anything.
+    /// </summary>
+    /// <remarks>
+    /// The single most useful comment ever written about ollama's downloads has 116 reactions and
+    /// says a stalled transfer resumes at full speed if restarted
+    /// (<see href="https://github.com/ollama/ollama/issues/1736">#1736</see>). Nobody can act on
+    /// that without being able to see the transfer slow down.
+    /// </remarks>
+    private string Rate(long bytesCompleted)
+    {
+        if (_startedAt is not { } started)
+        {
+            return string.Empty;
+        }
+
+        var elapsed = (DateTimeOffset.UtcNow - started).TotalSeconds;
+        return elapsed < 1 || bytesCompleted <= 0
+            ? string.Empty
+            : $"  {Format((long)(bytesCompleted / elapsed))}/s";
     }
 
     public void EndProgress()
@@ -131,6 +179,7 @@ internal sealed class ConsoleReporter
         }
 
         _currentFile = null;
+        _startedAt = null;
         _lastPercent = -1;
         _highWaterPercent = -1;
     }
