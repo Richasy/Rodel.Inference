@@ -15,8 +15,22 @@ public sealed class ModelLoadException : InvalidOperationException
 {
     /// <summary>Initializes a new instance of the <see cref="ModelLoadException"/> class.</summary>
     /// <param name="error">The classified failure.</param>
+    public ModelLoadException(InferenceError error)
+        : this(error, null)
+    {
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="ModelLoadException"/> class.</summary>
+    /// <param name="error">The classified failure.</param>
     /// <param name="innerException">The failure that caused it, when there was one.</param>
-    public ModelLoadException(InferenceError error, Exception? innerException = null)
+    /// <remarks>
+    /// Two overloads rather than one with a defaulted argument. An optional parameter on a type
+    /// that also carries wider overloads is <c>RS0027</c>: the default is baked into every caller's
+    /// compiled code, so adding a parameter later silently gives already-compiled callers a
+    /// different overload from recompiled ones. The BCL's exception constructors avoid optional
+    /// parameters for the same reason.
+    /// </remarks>
+    public ModelLoadException(InferenceError error, Exception? innerException)
         : base(error?.Message, innerException)
         => Error = error ?? throw new ArgumentNullException(nameof(error));
 

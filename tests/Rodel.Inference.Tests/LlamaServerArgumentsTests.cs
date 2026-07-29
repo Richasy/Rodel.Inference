@@ -8,6 +8,63 @@ public sealed class LlamaServerArgumentsTests
     private static string Join(IReadOnlyList<string> arguments) => string.Join(' ', arguments);
 
     [TestMethod]
+    public void BaseCaseProducesExactlyThisCommandLine()
+    {
+        // The whole list, in order, not a substring. Everything else in this file asserts that a
+        // flag is present, which cannot see a flag that was ADDED — and a new default silently
+        // changes how every worker on every machine is launched.
+        string[] expected =
+        [
+            "--model", "m.gguf",
+            "--host", "127.0.0.1",
+            "--port", "51234",
+            "--api-key", "token",
+            "--jinja",
+            "--log-verbosity", "4",
+        ];
+
+        var arguments = LlamaServerArguments.Build("m.gguf", 51234, "token", new ModelLoadOptions());
+
+        CollectionAssert.AreEqual(
+            expected,
+            arguments.ToArray(),
+            "The default worker command line changed. Every model on every machine starts with "
+            + "this, so the change belongs in the pull request body: "
+            + Join(arguments));
+    }
+
+    [TestMethod]
+    public void EveryExplicitOptionProducesExactlyThisCommandLine()
+    {
+        string[] expected =
+        [
+            "--model", "m.gguf",
+            "--host", "127.0.0.1",
+            "--port", "1",
+            "--api-key", "t",
+            "--jinja",
+            "--log-verbosity", "4",
+            "--mmproj", "mmproj.gguf",
+            "--ctx-size", "8192",
+            "--parallel", "4",
+            "--n-gpu-layers", "28",
+            "--batch-size", "512",
+        ];
+
+        var options = new ModelLoadOptions
+        {
+            ContextLength = 8192,
+            ParallelSequences = 4,
+            GpuLayers = 28,
+            BatchSize = 512,
+        };
+
+        var arguments = LlamaServerArguments.Build("m.gguf", 1, "t", options, "mmproj.gguf");
+
+        CollectionAssert.AreEqual(expected, arguments.ToArray(), Join(arguments));
+    }
+
+    [TestMethod]
     public void BindsToLoopbackAndRequiresAToken()
     {
         // A worker is an implementation detail of this host, never a service on the network.

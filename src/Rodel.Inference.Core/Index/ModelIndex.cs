@@ -140,11 +140,18 @@ public sealed record ModelIndex(
 }
 
 /// <summary>Serialization for the index document.</summary>
+/// <remarks>
+/// Internal, like every other <see cref="JsonSerializerContext"/> in this repository. A context is
+/// serialization plumbing, and the twenty-four members the generator hangs off it are not an API a
+/// consumer of the package should see or be prevented from breaking. What crosses the assembly
+/// boundary is <see cref="ModelIndexJson.Write"/>, which is a <see cref="JsonTypeInfo{T}"/> and
+/// says nothing about how it was produced.
+/// </remarks>
 [JsonSourceGenerationOptions(
     WriteIndented = true,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(ModelIndex))]
-public sealed partial class ModelIndexJsonContext : JsonSerializerContext;
+internal sealed partial class ModelIndexJsonContext : JsonSerializerContext;
 
 /// <summary>
 /// The options the index is written with.

@@ -59,6 +59,56 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 - **DO** scope analyzer relaxations with a folder-level `.editorconfig` rather than a project
   property. `CA1707` (no underscores in member names) fights the `Method_Scenario` test-naming
   convention, so it is disabled in `tests/.editorconfig` only — production code keeps the rule.
+- **DON'T** probe extra analyzer rules with `-p:AnalysisMode=All`. `Directory.Build.props` sets
+  `AnalysisLevel=latest-Recommended`, and the level's mode suffix **overrides** `AnalysisMode`
+  entirely, so the probe reports 0 warnings and reads as a clean bill of health. The working knob is
+  `-p:AnalysisLevel=latest-All` (add `-p:TreatWarningsAsErrors=false`), which reports 1570 warnings
+  here — of which exactly one is a dead conditional.
+- **DON'T** delete a branch because `CA1508` says its condition is always true; read why first. The
+  single CA1508 in this repository is `OnnxProbeRunner.RunInWorker`, and it fires because a bare
+  `null` in one arm of a nullable **value tuple** makes Roslyn track the whole struct as null while
+  a sibling arm writes `(string?)shared.Package` explicitly. Deleting the `else` would disable every
+  ONNX probe on every machine; the fix is one token, `(string?)null`.
+- **DO** wire an analyzer that depends on `IsPackable` from `Directory.Build.targets`, never from
+  `Directory.Build.props`. Props is imported before the project body, so `'$(IsPackable)' == 'true'`
+  is never true there and the analyzer silently applies to nothing.
+- **DON'T** expect `dotnet format analyzers` to fix a diagnostic in a project whose build is failing;
+  it is a fixed point that never converges. Populate the first API baseline while the tree still
+  builds, then hand-edit the handful of entries that follow a real API change.
+
+## Pinning a contract
+
+- **DO** read the raw bytes before believing a rendered string is a defect. `rin serve --help`
+  displays `****** callers must present.` through the agent's own output channel, and the source
+  reads `"Bearer token callers must present."` — a secret-redaction layer masked the words. Running
+  the published binary "to verify" reproduced the artifact rather than the code, because the output
+  travelled the same channel; `[IO.File]::ReadAllLines` and a character-code dump settled it in one
+  command. Same family as the `$_.ErrorDetails.Message` entry below, where PowerShell rendered `'`
+  as `\u0027` and it looked exactly like a JSON encoder leaking.
+- **DO** subtract the four invisible roots before believing a reference graph. A member is reached
+  with no `call` naming it when it is a `const` or enum member (a literal load — no `ldsfld` is ever
+  emitted), a static constructor, an implementation of an interface or an override of a base type
+  declared **outside** the repository's own assemblies (DI, `Microsoft.Extensions.Logging`, ASP.NET
+  and `System.Text.Json` dispatch those), or a delegate's `Invoke`/`BeginInvoke`. Measured here:
+  1123 "unreferenced" members became **103** once those four were excluded.
+- **DO** assert a complete argument list, never a substring. `LlamaServerArgumentsTests` asserted
+  `--jinja` and `--log-verbosity 4` were present, which cannot see a flag that was **added** — and a
+  new default changes how every worker on every machine starts.
+- **DO** enumerate a closed set by reflection when pinning a catalogue. The log events and the
+  canonical `InferenceEvent` variants are asserted as complete sets, so adding one fails until it has
+  been considered — which is the only reason three `[LoggerMessage]` events that no code ever called
+  are visible at all.
+- **DON'T** pin prose. Event message templates, option descriptions and help text can be improved
+  without breaking anyone; the event number, level, structured field names, option names, aliases and
+  defaults cannot.
+- **DO** expect the first run of a new pin to fail, and treat that as the point. Three of the pins
+  added here failed against reasonable assumptions: the OpenAI unauthorized envelope reports
+  `authentication_error` rather than `invalid_request_error`, the worker command line passes
+  `--model` rather than a positional argument and places `--mmproj` **before** `--ctx-size`, and
+  `rin config` has one subcommand rather than three.
+- **DO** normalize a `RootCommand`'s name when snapshotting a command tree. It takes its name from
+  the executable, so the same assertion reads `rin` in production and `Rodel.Inference.Tests` under
+  the test host.
 
 ## Native worker supervision
 

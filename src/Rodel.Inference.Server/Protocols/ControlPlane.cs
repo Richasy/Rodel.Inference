@@ -267,7 +267,22 @@ internal static class ControlPlane
         }
     }
 
-    private static void MapRoutes(
+    /// <summary>
+    /// Registers every route the daemon answers, in the order they are declared.
+    /// </summary>
+    /// <remarks>
+    /// Internal rather than private so a test can read the resulting endpoint table back. The set
+    /// of routes, their patterns and their order are a contract with every client, and neither
+    /// upstream reference project has anything that fails when a route disappears — ollama
+    /// <see href="https://github.com/ollama/ollama/issues/3053">#3053</see> is an endpoint that
+    /// silently stopped answering, and llama.cpp's own router has no compile-time check that a
+    /// declared handler was actually wired.
+    /// </remarks>
+    /// <param name="app">The application to register on.</param>
+    /// <param name="scheduler">The scheduler handlers lease workers from.</param>
+    /// <param name="runtime">The backend handlers inspect models with.</param>
+    /// <param name="context">The store and paths handlers read.</param>
+    internal static void MapRoutes(
         WebApplication app,
         ModelScheduler scheduler,
         LlamaCppRuntime runtime,
@@ -1218,7 +1233,12 @@ internal static class ControlPlane
         }
     }
 
-    private static bool IsAuthorized(HttpContext http, string key)
+    /// <summary>Decides whether a request carries the configured key, in either spelling.</summary>
+    /// <remarks>Internal so a test can pin both spellings; the daemon calls it from middleware.</remarks>
+    /// <param name="http">The request.</param>
+    /// <param name="key">The configured key.</param>
+    /// <returns><see langword="true"/> when the request is authorized.</returns>
+    internal static bool IsAuthorized(HttpContext http, string key)
     {
         // Two spellings of one secret. The Anthropic SDKs authenticate with x-api-key and never
         // send an Authorization header, so a daemon that only reads the bearer token would answer
@@ -1244,7 +1264,9 @@ internal static class ControlPlane
     /// recover from misparsing: an Anthropic SDK handed the OpenAI shape finds no <c>error.type</c>
     /// where it looks for one.
     /// </remarks>
-    private static async Task WriteUnauthorizedAsync(HttpContext http)
+    /// <param name="http">The request to refuse.</param>
+    /// <returns>A task that completes when the refusal has been written.</returns>
+    internal static async Task WriteUnauthorizedAsync(HttpContext http)
     {
         const string Message = "A valid API key is required, as 'x-api-key' or a bearer token.";
 
