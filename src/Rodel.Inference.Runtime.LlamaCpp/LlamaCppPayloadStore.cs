@@ -165,6 +165,116 @@ public sealed class LlamaCppPayloadStore
         return null;
     }
 
+    /// <summary>An installed payload and what it occupies.</summary>
+    /// <param name="Payload">The payload.</param>
+    /// <param name="SizeBytes">What its directory holds.</param>
+    public sealed record InstalledPayload(LlamaCppPayload Payload, long SizeBytes);
+
+    /// <summary>
+    /// Lists every payload installed under the root, newest build first.
+    /// </summary>
+    /// <remarks>
+    /// Unlike <see cref="FindAllInstalled"/> this is not filtered by what this machine could run:
+    /// an inventory exists to show what is taking up space, including a payload for hardware that
+    /// has since been removed. Nothing here reclaims anything — LM Studio
+    /// <see href="https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/2089">#2089</see> is
+    /// somebody asking for exactly this list and being unable to see it.
+    /// </remarks>
+    /// <returns>The installed payloads, newest build first.</returns>
+    public IReadOnlyList<InstalledPayload> ListInstalled()
+    {
+        if (!Directory.Exists(_rootPath))
+        {
+            return [];
+        }
+
+        var found = new List<(long Build, InstalledPayload Entry)>();
+
+        foreach (var directory in Directory.EnumerateDirectories(_rootPath))
+        {
+            var name = Path.GetFileName(directory);
+            var build = ParseBuildNumber(name);
+            if (build == 0 || FindServerExecutable(directory) is not { } server)
+            {
+                continue;
+            }
+
+            // The name is `<build>-<id>`, and the identifier is whatever follows the first hyphen.
+            // Parsed back rather than reconstructed, so a payload this build does not know how to
+            // compose a name for still appears in the inventory.
+            var separator = name.IndexOf('-', StringComparison.Ordinal);
+            var id = separator < 0 ? string.Empty : name[(separator + 1)..];
+
+            found.Add((
+                build,
+                new InstalledPayload(
+                    new LlamaCppPayload(ParseId(id), name[..Math.Max(separator, 0)], directory, server),
+                    MeasureDirectory(directory))));
+        }
+
+        return [.. found.OrderByDescending(entry => entry.Build).Select(entry => entry.Entry)];
+    }
+
+    /// <summary>Reads a rendered payload identifier back into its parts.</summary>
+    /// <param name="id">The rendered identifier, for example <c>win-cuda-13.3-x64</c>.</param>
+    /// <returns>The identifier.</returns>
+    private static LlamaCppPayloadId ParseId(string id)
+    {
+        var parts = id.Split('-');
+        return parts.Length switch
+        {
+            0 => new LlamaCppPayloadId(string.Empty, string.Empty, string.Empty),
+            1 => new LlamaCppPayloadId(parts[0], string.Empty, string.Empty),
+            2 => new LlamaCppPayloadId(parts[0], string.Empty, parts[1]),
+            _ => new LlamaCppPayloadId(parts[0], string.Join('-', parts[1..^1]), parts[^1]),
+        };
+    }
+
+    /// <summary>Adds up what a directory holds.</summary>
+    private static long MeasureDirectory(string directory)
+    {
+        try
+        {
+            return new DirectoryInfo(directory)
+                .EnumerateFiles("*", SearchOption.AllDirectories)
+                .Sum(file => file.Length);
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
+    }
+
+    /// <summary>
+    /// Removes an installed payload.
+    /// </summary>
+    /// <param name="directory">The payload directory, as reported by <see cref="ListInstalled"/>.</param>
+    /// <returns>Whether anything was removed.</returns>
+    /// <remarks>
+    /// Explicit only. Keeping an old build is the entire reason several can coexist — every
+    /// upstream regression that had to be waited out was survived by running the previous build
+    /// (ollama <see href="https://github.com/ollama/ollama/issues/13529">#13529</see>,
+    /// <see href="https://github.com/ollama/ollama/issues/11299">#11299</see>) — so a rule that
+    /// deleted old builds automatically would delete exactly what this arrangement is for.
+    /// </remarks>
+    public bool Remove(string directory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+
+        var full = Path.GetFullPath(directory);
+
+        // Confined to the payload root. The directory name reaches this from a command line, and a
+        // path that escapes the root is the traversal the model store already refuses.
+        if (!full.StartsWith(_rootPath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            || !Directory.Exists(full))
+        {
+            return false;
+        }
+
+        Directory.Delete(full, recursive: true);
+        return true;
+    }
+
     /// <summary>
     /// Reads the build number out of an install directory name such as <c>b10107-win-cpu-x64</c>.
     /// </summary>

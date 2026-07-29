@@ -1195,6 +1195,105 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   enumerates no devices. The loop already had the second behaviour; an install failure aborted the
   whole search, so a missing CUDA asset was never allowed to become a Vulkan or CPU run.
 
+## Choosing which backend build runs
+
+- **DON'T** ask upstream "what is the newest build?" on the load path. It makes the same machine run
+  different code on different days, and couples running a model to reaching a network service — the
+  coupling ollama [#8873](https://github.com/ollama/ollama/issues/8873) is (78 reactions, 191
+  comments), where a registry incident stopped people running models **already on their disks**. It
+  is also wrong in practice: measured, upstream `b10180` published only `win-cpu-x64` and
+  `win-cpu-arm64` among sixteen assets, so the candidate walk fell past CUDA and Vulkan onto the CPU
+  payload and ran an RTX 4090 in system memory while a complete, verified `b10176` CUDA payload sat
+  on disk. Prefer what is **installed**; reach the feed only when nothing is.
+  (`src/Rodel.Inference.Runtime.LlamaCpp/LlamaCppRuntime.cs`)
+- **DO** notice that a fallback loop's *last* candidate is accepted unconditionally. The CPU payload
+  is last precisely because it always works, so a build that publishes no accelerated asset makes
+  every earlier candidate `continue` and the CPU one succeed — and no fallback warning fires,
+  because nothing fell through. Forensics beat inspection here: the plan printed `28/28 layers on
+  device` while `/ps` reported `device_memory_bytes: {}` and the worker's path ended in
+  `b10180-win-cpu-x64`.
+- **DON'T** write a lock file to record "the build first used". It adds a fourth state that behaves
+  identically to "use what is installed", needs a write on the load path a `LocalService` should not
+  perform, and needs a rule for what happens when the locked build is deleted. **The directory
+  listing is the lock.**
+- **DO** use a stated build verbatim, and fail loudly when it cannot be obtained. ollama's
+  `OLLAMA_LLM_LIBRARY` is the counter-example in code: `discover/runner.go:100` skips every
+  directory whose name does not match, behind a `slog.Debug` invisible at the default level, so a
+  value naming nothing produces a silent CPU run. Its valid values are undiscoverable too —
+  [#3891](https://github.com/ollama/ollama/issues/3891) — and its own documentation calls the
+  feature "Experimental".
+- **DO** keep the fallback for an **unstated** build while refusing it for a stated one. They look
+  contradictory and are not: a release tagged before its binaries upload must not stop all inference
+  (ADR 0012's update), but somebody who named a build did not ask for a substitute.
+- **DO** separate "the directory does not exist" from "it holds no server" from "it will not run".
+  Three remedies, so three messages; one "failed to start" is the defect this file already records
+  against the server's error writer.
+- **DON'T** read a build number out of a directory name a user chose. `llama-server --version` exits
+  0 in ~88 ms and prints `version: 10176 (f5b9bd39b)` — note **no `b` prefix**, while release tags
+  carry one. Reading it means a rebuilt directory reports its new number with nothing to re-save,
+  and it validates at **write time**, where the user can still fix it. A custom build that is
+  silently ignored is LM Studio's drop-in backend behaviour, and it presents as the default backend
+  running with nothing said.
+- **DON'T** derive "this build has no accelerator support" from a payload identifier that has no
+  backend token. Measured on real hardware: pointing `--path` at a directory holding the CUDA
+  payload made `doctor` print *this build has no accelerator support* two lines above a device probe
+  listing the RTX 4090, because `LocalBackendBuild.LocalId` carries an empty backend segment and
+  `IsAccelerated` is false for it. **An asset name is a claim; the absence of one is not the
+  opposite claim** — asserting it is Foundry Local
+  [#792](https://github.com/microsoft/Foundry-Local/issues/792) reproduced from the other direction.
+  Restrict the warning to payloads chosen by asset name and let the device probe answer for the rest.
+- **DON'T** keep offering "usually a driver older than the backend's CUDA version" once a CPU build
+  can be selected. A CPU payload enumerates nothing because that is what it is, and that explanation
+  sends somebody to update a driver that is fine. **DON'T** promise "the next candidate is tried on
+  the next run" either when something was pinned — a pinned build is used verbatim, so no other
+  candidate is ever tried.
+- **DO** say out loud that an accelerator was detected and is about to go unused. ollama says it
+  nowhere: [#14258](https://github.com/ollama/ollama/issues/14258) documents three separate silent
+  code paths, and [#15918](https://github.com/ollama/ollama/issues/15918) is an entire model on the
+  CPU at 766% and 101 °C with the only evidence behind a debug flag. It costs an order of magnitude
+  and is otherwise indistinguishable from the machine being slow.
+- **DON'T** prune old builds automatically, and **DON'T** add a "keep the last N" setting. The
+  reason several coexist is that upstream regressions are survived by going back to one — ollama
+  [#13529](https://github.com/ollama/ollama/issues/13529) (a vendor sync renamed a tensor and models
+  stopped loading), [#11299](https://github.com/ollama/ollama/issues/11299),
+  [#16415](https://github.com/ollama/ollama/issues/16415) (34 → 5 tokens per second on a raised
+  driver floor), [#16698](https://github.com/ollama/ollama/issues/16698), and LM Studio
+  [#351](https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/351) (a ROCm upgrade that
+  silently corrupted output). An automatic pruner deletes exactly what the arrangement is for.
+- **DO** print each installed build's size. LM Studio
+  [#2089](https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/2089) is open with no response
+  and its literal request is an inventory; measured here, one CUDA payload is 177.6 MB and three
+  builds reached 267 MB with nothing having asked for them.
+- **DO** refuse to remove the build that is pinned. Derived, not invented: removing it leaves a
+  configuration naming something absent, which is every "the selected runtime is missing" report
+  upstream — LM Studio [#294](https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/294),
+  [#317](https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/317), Jan
+  [#5704](https://github.com/janhq/jan/issues/5704).
+- **DO** resolve the backend through one function for both `doctor` and a load. They used to differ —
+  the probe accepted any installed build while the load demanded the newest — and the result was one
+  command printing `not installed yet; it is fetched on first run` two lines above device data that
+  could only have come from the payload it had just called absent.
+- **DON'T** let a probe report "no devices" because the *pinned* build has not been downloaded yet.
+  Measured: pinning `b10181` before fetching it made a run print `Cuda, Vulkan detected but unusable
+  by this backend` and `0/28 layers fit on device`, then load all 28 layers onto the card seconds
+  later — `b10181` publishes a full Windows asset set and was simply not on disk. **"Does this
+  machine have a device" is a question about the hardware**, so any installed payload answers it;
+  what *runs* stays pinned. This was introduced while fixing the plan-versus-worker disagreement
+  above, which is how easy it is to recreate.
+- **DO** catch the start failure when probing a payload's executable. `Process.Start` throws
+  `Win32Exception` for a file that is not a valid application, and an unstartable payload has to be
+  a rejected candidate rather than an exception out of the whole probe. This is a real state: the
+  upstream binaries are unsigned and security products truncate or quarantine them (ADR 0012 D5,
+  llama.cpp [#15874](https://github.com/ggml-org/llama.cpp/issues/15874)).
+- **DO** grep the **call sites** of an options property before believing it works.
+  `LlamaCppRuntimeOptions.Build` existed, was documented, and was set by **none** of its six
+  construction sites. Same family as the `--mmproj` entry above: a property nothing assigns cannot
+  be seen to be missing.
+- **DON'T** let a published index recommend a backend build. ADR 0002 D3 said it would and nothing
+  ever implemented it; it is withdrawn rather than built. The index is a discovery layer, and the
+  rule that a name you do not control must not decide what gets **run** applies with more force to a
+  number that decides which binary **executes**.
+
 ## Model discovery and the index
 
 - **DON'T** let a name you do not control decide what gets run. A short name here is one crawl's

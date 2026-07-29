@@ -109,10 +109,204 @@ Under the runtimes directory, one directory per build and variant, so several ca
 machine can fall back from an accelerated build to CPU without downloading again. See
 [storage](/docs/guide/storage) for how to move it.
 
-## When the newest build cannot be fetched
+## Choosing which build runs
 
-The daemon prefers the newest upstream build, and falls back to the newest one already installed when
-it cannot get that. The fallback is reported in [the log](/docs/guide/logs):
+Several builds coexist on disk, and you decide which one is used.
+
+```powershell
+rin backend ls
+```
+
+```
+  Selected
+    the newest installed build; the newest upstream one when none is installed
+
+  Installed
+    b10181   win-cpu-x64                45 MB  verified
+    b10180   win-cpu-x64                45 MB  verified
+  * b10176   win-cuda-13.3-x64         178 MB  verified
+
+    267 MB in total · C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama
+    pin one with: rin backend use <build> · reclaim one with: rin backend rm <build>
+```
+
+`*` marks the build a model load would launch right now.
+
+### What is installed is what runs
+
+An installed backend is used **without asking upstream anything**. This matters for two reasons.
+
+The first is reproducibility: asking "what is the newest build?" on every load means the same machine
+runs different code on different days, and couples running a model to reaching a network service.
+That coupling is [ollama #8873](https://github.com/ollama/ollama/issues/8873), a registry incident
+during which people could not run models that were already on their disks.
+
+The second is that it was measured to be actively wrong:
+
+<Callout type="warn" title="Measured on an RTX 4090">
+  Upstream tagged `b10180` publishing **only** the Windows CPU archives — no CUDA, no Vulkan. Taking
+  "the newest build" therefore walked past CUDA and Vulkan, landed on the CPU payload, and ran a
+  4090 in system memory while a complete, verified `b10176` CUDA payload sat on disk. The plan
+  printed `28/28 layers on device` while `/ps` reported no device memory at all.
+</Callout>
+
+Upgrading is now something you ask for:
+
+```powershell
+rin backend use --latest
+```
+
+### Pinning a build
+
+A backend update can break a machine that was working, and everywhere else the only recovery is to
+downgrade the whole application — [a vendor sync that renamed a tensor so models stopped
+loading](https://github.com/ollama/ollama/issues/13529), [a startup-time
+regression](https://github.com/ollama/ollama/issues/11299), [34 to 5 tokens per second because a new
+backend raised the driver floor](https://github.com/ollama/ollama/issues/16415), [a runner that
+stopped releasing its cache](https://github.com/ollama/ollama/issues/16698), and [silently corrupted
+output after a runtime upgrade](https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/351).
+
+```powershell
+rin backend use b10176
+```
+
+```
+Pinned to b10176.
+  it is already installed
+
+Saved to C:\Users\you\AppData\Local\Rodel.Inference\config.json
+```
+
+A build that is not installed yet is fetched on the next model load. The pin is honoured literally:
+
+<Callout title="A pinned build is never substituted">
+  If the pinned build cannot be obtained, the load **fails** and says so, naming the build that would
+  run if the pin were cleared. Quietly running something else is what makes a pin worthless — in
+  ollama, naming a backend library that does not exist skips every candidate behind a debug-level log
+  line and lands on the CPU with [nothing reported at
+  all](https://github.com/ollama/ollama/issues/3891).
+</Callout>
+
+This is the one place the behaviour differs from an unpinned load, which *does* fall back — precisely
+so that a release tagged before its binaries finish uploading cannot stop all inference.
+
+### Using your own build
+
+Point at the directory holding a `llama-server` you compiled:
+
+```powershell
+rin backend use --path C:\src\llama.cpp\build\bin
+```
+
+```
+Using your build at C:\src\llama.cpp\build\bin
+  it reports b10176
+  C:\src\llama.cpp\build\bin\llama-server.exe
+
+  This build is not verified and cannot be: it has no digest published
+  by a release API to compare against. rin doctor reports it as local.
+
+Saved to C:\Users\you\AppData\Local\Rodel.Inference\config.json
+```
+
+The build number comes from running `llama-server --version`, not from the directory name, so a
+directory you rebuild reports its new number with nothing to re-save.
+
+The directory is checked **when you set it**, rather than at the next model load, and the two ways it
+can be wrong are reported separately because the remedies differ:
+
+```
+  x The llama.cpp build directory 'C:\nope\does\not\exist' does not exist. Point at the directory
+    holding your compiled llama-server.exe, or clear it with: rin backend use --latest
+    the setting was not saved
+```
+
+```
+  x The llama.cpp build directory 'C:\src\llama.cpp' holds no llama-server.exe. A llama.cpp build
+    puts it in the build directory's bin subdirectory.
+    the setting was not saved
+```
+
+Nothing about your directory is copied, recorded or reclaimed. It belongs to you; this project only
+reads it.
+
+### Reclaiming disk space
+
+Builds are never removed automatically, and that is deliberate: the reason several coexist is that
+you may need to go back to one, so a rule that deleted old builds would delete exactly what this
+arrangement is for.
+
+```powershell
+rin backend rm b10180
+```
+
+```
+Removed b10180 win-cpu-x64
+45 MB reclaimed.
+```
+
+The build currently pinned is refused, because removing it would leave the configuration naming
+something absent:
+
+```
+  x b10176 is pinned, so removing it would leave nothing to run.
+    pin another build first, or: rin backend use --latest
+```
+
+### Seeing which build is in effect
+
+`rin doctor` reports the resolution and the setting behind it:
+
+```
+  Backend
+    accelerators Cuda, Vulkan
+    candidates   win-cuda-13.3-x64, win-vulkan-x64, win-cpu-x64
+    selected     b10180, pinned (llamaCppBuild)
+    llama.cpp b10180 · win-cpu-x64
+    at C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama\b10180-win-cpu-x64
+    verified  sha256:55d092fa5cd85e996ac556d00f427b313267dc27a18f8eb3f6ad3530782d41e0
+    x this build has no accelerator support although Cuda, Vulkan was detected;
+      models will run in system memory · rin backend ls
+  Devices
+    Cuda, Vulkan detected, but b10180 is a win-cpu-x64 build and has no
+    accelerator support · pick one that does: rin backend ls
+```
+
+A backend that cannot use an accelerator the machine has costs an order of magnitude and is otherwise
+indistinguishable from the machine simply being slow, so it is stated rather than left to be noticed
+— the failure [ollama #14258](https://github.com/ollama/ollama/issues/14258) documents across three
+separate silent code paths.
+
+A local build reports `verified local`, which is deliberately a third word beside `verified <digest>`
+and `unknown`: there is no release digest that could ever be compared against, and a check that is
+silently skipped is worse than one that says what it did.
+
+### Where the settings live
+
+Both are in `config.json` only:
+
+| Setting | What it does |
+|---|---|
+| `llamaCppBuild` | Pins a build, for example `b10176`. |
+| `llamaCppPath` | A directory holding your own `llama-server`. Takes precedence over the pin. |
+
+There is no environment variable for either, for the same reason the [model index
+endpoint](/docs/guide/network) has none: no standard variable already names this, so a new one would
+have to be discovered before it could be used — and the file is the tier a service running as another
+account can still read.
+
+Resolution is one ordered list:
+
+1. `llamaCppPath` — your own build
+2. `llamaCppBuild` — the pinned build
+3. the newest installed build
+4. the newest upstream build, fetched only when nothing is installed
+
+## When a build cannot be fetched
+
+A machine with nothing installed has to fetch one, and so does a pin naming a build that is not on
+disk yet. When that fetch fails and nothing was pinned, the newest installed build is used instead
+and the fallback is reported in [the log](/docs/guide/logs):
 
 ```
 warn  Rodel.Inference.Backend[1107]  Using the installed backend b10145 because b10156 could not be
@@ -129,4 +323,7 @@ warn  Rodel.Inference.Backend[1107]  Using the installed backend b10145 because 
 
 A candidate that cannot be fetched also no longer stops the search: the next candidate is tried,
 exactly as one that installs and then turns out to see no devices already was.
+
+**A pinned build does not fall back.** It is the one case where failing is the right answer, because
+somebody stated which build they wanted and a substitute is not it.
 

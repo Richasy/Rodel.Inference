@@ -97,9 +97,194 @@ rin doctor
 在 runtimes 目录下，每个 build 与变体一个目录，因此多个可以共存，机器也能从加速构建回落到 CPU 而不必重新
 下载。如何移动它见[存储位置](/zh/docs/guide/storage)。
 
-## 拿不到最新构建时
+## 选择跑哪个构建
 
-守护进程优先使用上游最新的 build；拿不到时，回退到本机已装的最新那个。回退这件事会记进[日志](/zh/docs/guide/logs)：
+磁盘上可以并存多个构建，用哪一个由你决定。
+
+```powershell
+rin backend ls
+```
+
+```
+  Selected
+    the newest installed build; the newest upstream one when none is installed
+
+  Installed
+    b10181   win-cpu-x64                45 MB  verified
+    b10180   win-cpu-x64                45 MB  verified
+  * b10176   win-cuda-13.3-x64         178 MB  verified
+
+    267 MB in total · C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama
+    pin one with: rin backend use <build> · reclaim one with: rin backend rm <build>
+```
+
+`*` 标记的是此刻加载模型会真正启动的那一个。
+
+### 装了什么，就跑什么
+
+已安装的后端会被直接使用，**不会去问上游任何事**。这一点有两个理由。
+
+第一是可复现性：每次加载都问一次「最新的 build 是哪个」，意味着同一台机器在不同的日子跑的是不同的代码，
+并且把「跑模型」耦合到了「能连上某个网络服务」。这种耦合就是
+[ollama #8873](https://github.com/ollama/ollama/issues/8873) —— 一次注册表故障期间，用户连**磁盘上已有的
+模型**都跑不了。
+
+第二是它被实测证明会给出错误结果：
+
+<Callout type="warn" title="在 RTX 4090 上实测">
+  上游打出的 `b10180` **只**发布了 Windows CPU 归档 —— 没有 CUDA，没有 Vulkan。于是「取最新构建」这条路
+  越过 CUDA 与 Vulkan，落到 CPU payload 上，让一块 4090 在系统内存里跑模型，而磁盘上明明躺着完整且已校验的
+  `b10176` CUDA payload。同一次运行的 plan 打印的是 `28/28 layers on device`，`/ps` 报告的显存占用却是空的。
+</Callout>
+
+升级从此是一件你主动要求的事：
+
+```powershell
+rin backend use --latest
+```
+
+### 钉住一个构建
+
+后端升级可能把一台本来好好的机器搞坏，而在其它地方，唯一的补救手段是把整个应用降级 ——
+[一次上游同步改了张量命名，模型再也加载不了](https://github.com/ollama/ollama/issues/13529)、
+[启动耗时回归](https://github.com/ollama/ollama/issues/11299)、
+[新后端抬高了驱动门槛，34 tokens/s 掉到 5](https://github.com/ollama/ollama/issues/16415)、
+[某个 runner 不再释放缓存](https://github.com/ollama/ollama/issues/16698)，以及
+[runtime 升级后输出静默损坏](https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/351)。
+
+```powershell
+rin backend use b10176
+```
+
+```
+Pinned to b10176.
+  it is already installed
+
+Saved to C:\Users\you\AppData\Local\Rodel.Inference\config.json
+```
+
+还没装的 build 会在下一次加载模型时取回。钉住是被逐字执行的：
+
+<Callout title="钉住的构建绝不会被替换">
+  如果钉住的 build 拿不到，加载会**失败**并说明原因，同时指出「若解除钉住则会使用哪一个」。悄悄换成别的东西
+  会让钉住这件事完全失去意义 —— 在 ollama 里，指定一个不存在的后端库会让每个候选都被跳过，只留下一行 debug
+  级别的日志，最后落到 CPU 上，[什么都不报](https://github.com/ollama/ollama/issues/3891)。
+</Callout>
+
+这是唯一一处行为与「未钉住的加载」不同的地方 —— 后者**确实**会回退，正是为了让一个「tag 已打、二进制还没传完」
+的 release 无法让所有推理停摆。
+
+### 使用你自己的构建
+
+指向那个存放着你自己编译出的 `llama-server` 的目录：
+
+```powershell
+rin backend use --path C:\src\llama.cpp\build\bin
+```
+
+```
+Using your build at C:\src\llama.cpp\build\bin
+  it reports b10176
+  C:\src\llama.cpp\build\bin\llama-server.exe
+
+  This build is not verified and cannot be: it has no digest published
+  by a release API to compare against. rin doctor reports it as local.
+
+Saved to C:\Users\you\AppData\Local\Rodel.Inference\config.json
+```
+
+build 号来自实际运行 `llama-server --version`，而不是目录名，所以你重新编译过的目录会自动报出新的号码，
+不需要重新保存任何设置。
+
+这个目录在你**设置它的时候**就会被检查，而不是等到下一次加载模型；它可能出错的两种方式被分开报告，因为
+补救办法不同：
+
+```
+  x The llama.cpp build directory 'C:\nope\does\not\exist' does not exist. Point at the directory
+    holding your compiled llama-server.exe, or clear it with: rin backend use --latest
+    the setting was not saved
+```
+
+```
+  x The llama.cpp build directory 'C:\src\llama.cpp' holds no llama-server.exe. A llama.cpp build
+    puts it in the build directory's bin subdirectory.
+    the setting was not saved
+```
+
+你的目录不会被复制、不会被记录、也不会被回收。它是你的，这个项目只读它。
+
+### 回收磁盘空间
+
+构建**永远不会**被自动删除，这是刻意的：多个构建能够并存的全部理由就是你可能需要退回某一个，所以一条
+「自动删除旧构建」的规则，删掉的恰恰是这套安排存在的意义。
+
+```powershell
+rin backend rm b10180
+```
+
+```
+Removed b10180 win-cpu-x64
+45 MB reclaimed.
+```
+
+当前被钉住的那个会被拒绝删除，因为删掉它会让配置指向一个不存在的东西：
+
+```
+  x b10176 is pinned, so removing it would leave nothing to run.
+    pin another build first, or: rin backend use --latest
+```
+
+### 看清当前生效的是哪一个
+
+`rin doctor` 会报告解析结果，以及背后是哪个设置决定的：
+
+```
+  Backend
+    accelerators Cuda, Vulkan
+    candidates   win-cuda-13.3-x64, win-vulkan-x64, win-cpu-x64
+    selected     b10180, pinned (llamaCppBuild)
+    llama.cpp b10180 · win-cpu-x64
+    at C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama\b10180-win-cpu-x64
+    verified  sha256:55d092fa5cd85e996ac556d00f427b313267dc27a18f8eb3f6ad3530782d41e0
+    x this build has no accelerator support although Cuda, Vulkan was detected;
+      models will run in system memory · rin backend ls
+  Devices
+    Cuda, Vulkan detected, but b10180 is a win-cpu-x64 build and has no
+    accelerator support · pick one that does: rin backend ls
+```
+
+一个用不上本机加速器的后端，代价是一个数量级，而且从表现上无法和「这台机器就是慢」区分开来，所以它被明确
+说出来，而不是留给你自己去发现 —— 这正是
+[ollama #14258](https://github.com/ollama/ollama/issues/14258) 记录的失败：三条各自独立的代码路径，全都
+一声不吭。
+
+本地构建报告的是 `verified local`。这刻意是与 `verified <digest>`、`unknown` 并列的**第三个词**：它根本
+不存在任何可供比对的 release digest，而一项被静默跳过的检查，比一项如实说明自己做了什么的检查更糟。
+
+### 设置存在哪里
+
+两个设置都只在 `config.json` 里：
+
+| 设置 | 作用 |
+|---|---|
+| `llamaCppBuild` | 钉住一个 build，例如 `b10176`。 |
+| `llamaCppPath` | 存放你自己的 `llama-server` 的目录。优先级高于钉住。 |
+
+两者都**没有**对应的环境变量，理由和[模型索引端点](/zh/docs/guide/network)没有环境变量是同一个：没有任何
+已有的标准变量指代这件事，新造一个就意味着它必须先被发现才能被使用 —— 而配置文件才是那个「服务以另一个
+账户运行时依然读得到」的层级。
+
+解析是一条有序列表：
+
+1. `llamaCppPath` —— 你自己的构建
+2. `llamaCppBuild` —— 钉住的构建
+3. 本机已安装的最新构建
+4. 上游最新的构建，仅在什么都没装时才去取
+
+## 拿不到某个构建时
+
+一台什么都没装的机器必须去取一个，钉住了一个尚未落盘的 build 时也一样。当这次获取失败、且没有钉住任何东西
+时，会改用本机已装的最新构建，并把这次回退记进[日志](/zh/docs/guide/logs)：
 
 ```
 warn  Rodel.Inference.Backend[1107]  Using the installed backend b10145 because b10156 could not be
@@ -113,4 +298,6 @@ warn  Rodel.Inference.Backend[1107]  Using the installed backend b10145 because 
 </Callout>
 
 拿不到的候选也不再中止整个搜索：会继续试下一个候选 —— 和「装好了却看不到任何设备」的候选早就享有的待遇一致。
+
+**钉住的构建不会回退。** 那是唯一一处「失败才是正确答案」的情况，因为有人明确说了他要哪一个构建，而替代品不是它。
 

@@ -49,6 +49,7 @@ public sealed class LogCatalogueTests
             ["WorkerNotSupervised"] = (1104, LogLevel.Warning, ["ProcessId", "Reason"]),
             ["PayloadSawNoDevices"] = (1106, LogLevel.Warning, ["Payload", "Accelerator"]),
             ["PayloadFallback"] = (1107, LogLevel.Warning, ["Installed", "Requested", "Reason"]),
+            ["BackendNotAccelerated"] = (1108, LogLevel.Warning, ["Build", "Payload", "Accelerator"]),
         };
 
     [TestMethod]

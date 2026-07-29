@@ -121,6 +121,17 @@ running a model.** This keeps the index from becoming a single point of failure.
 **Staleness is always disclosed.** A cached index past its TTL is used, and its age is stated. Stale
 recommendations must never be presented as current.
 
+> **Update (2026-07-29).** The sentence "The index also carries the recommended llama.cpp build
+> number" is **withdrawn**. Measured while building backend selection: `ModelIndex` has no such
+> field and never had one, so this was a claim nothing implemented.
+>
+> It is withdrawn rather than built. The index is a **discovery** layer, not a resolution one, and a
+> build number decides which binary *executes* — so the rule this repository already applies to
+> model names, that a name you do not control must not decide what gets run, applies with more force
+> here, not less. It would also be a fifth precedence tier answering a question four tiers already
+> answer. Backend builds are selected from what is installed and from two settings the user owns;
+> see [ADR 0025](0025-backend-build-selection.md).
+
 > **Update.** The separation this section describes has been made structural rather than
 > conventional: **a short name is no longer executable at all.** `ModelResolver` takes no index, so
 > nothing on the path that runs a model can consult one; `rin run`, `rin pull` and `rin fit` refuse a

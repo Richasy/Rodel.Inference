@@ -1,4 +1,10 @@
 #nullable enable
+~override Rodel.Inference.Core.DownloadProgress.Equals(object obj) -> bool
+~override Rodel.Inference.Core.DownloadProgress.ToString() -> string
+~override Rodel.Inference.Core.GgufShard.Equals(object obj) -> bool
+~override Rodel.Inference.Core.GgufShard.ToString() -> string
+~override Rodel.Inference.Core.LocatedModel.Equals(object obj) -> bool
+~override Rodel.Inference.Core.LocatedModel.ToString() -> string
 const Rodel.Inference.Core.DaemonEndpoint.DefaultPort = 11922 -> int
 const Rodel.Inference.Core.DaemonEndpoint.ServiceName = "rodel-inference" -> string!
 const Rodel.Inference.Core.DaemonEndpoint.WindowsServiceName = "RodelInference" -> string!
@@ -449,10 +455,10 @@ Rodel.Inference.Core.ModelListing.Source.init -> void
 Rodel.Inference.Core.ModelLoadException
 Rodel.Inference.Core.ModelLoadException.Error.get -> Rodel.Inference.InferenceError!
 Rodel.Inference.Core.ModelLoadException.ModelLoadException() -> void
-Rodel.Inference.Core.ModelLoadException.ModelLoadException(Rodel.Inference.InferenceError! error) -> void
 Rodel.Inference.Core.ModelLoadException.ModelLoadException(Rodel.Inference.InferenceError! error, System.Exception? innerException) -> void
-Rodel.Inference.Core.ModelLoadException.ModelLoadException(string! message) -> void
+Rodel.Inference.Core.ModelLoadException.ModelLoadException(Rodel.Inference.InferenceError! error) -> void
 Rodel.Inference.Core.ModelLoadException.ModelLoadException(string! message, System.Exception! innerException) -> void
+Rodel.Inference.Core.ModelLoadException.ModelLoadException(string! message) -> void
 Rodel.Inference.Core.ModelLocator
 Rodel.Inference.Core.ModelManifest
 Rodel.Inference.Core.ModelManifest.<Clone>$() -> Rodel.Inference.Core.ModelManifest!
@@ -655,6 +661,10 @@ Rodel.Inference.Core.StoreConfiguration.<Clone>$() -> Rodel.Inference.Core.Store
 Rodel.Inference.Core.StoreConfiguration.Equals(Rodel.Inference.Core.StoreConfiguration? other) -> bool
 Rodel.Inference.Core.StoreConfiguration.HuggingFaceEndpoint.get -> string?
 Rodel.Inference.Core.StoreConfiguration.HuggingFaceEndpoint.init -> void
+Rodel.Inference.Core.StoreConfiguration.LlamaCppBuild.get -> string?
+Rodel.Inference.Core.StoreConfiguration.LlamaCppBuild.init -> void
+Rodel.Inference.Core.StoreConfiguration.LlamaCppPath.get -> string?
+Rodel.Inference.Core.StoreConfiguration.LlamaCppPath.init -> void
 Rodel.Inference.Core.StoreConfiguration.ModelIndexEndpoint.get -> string?
 Rodel.Inference.Core.StoreConfiguration.ModelIndexEndpoint.init -> void
 Rodel.Inference.Core.StoreConfiguration.ModelsPath.get -> string?
@@ -786,9 +796,3 @@ static Rodel.Inference.Core.StorePaths.ExpandHome(string! root) -> Rodel.Inferen
 static Rodel.Inference.Core.StorePaths.LoadConfigurationAsync(string? path = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Core.StoreConfiguration?>
 static Rodel.Inference.Core.StorePaths.Resolve(string? modelsOverride = null, string? runtimesOverride = null, Rodel.Inference.Core.StoreConfiguration? configuration = null, System.Func<string!, string?>? environment = null) -> Rodel.Inference.Core.StorePaths!
 static Rodel.Inference.Core.StorePaths.SaveConfigurationAsync(Rodel.Inference.Core.StoreConfiguration! configuration, string? path = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
-~override Rodel.Inference.Core.DownloadProgress.Equals(object obj) -> bool
-~override Rodel.Inference.Core.DownloadProgress.ToString() -> string
-~override Rodel.Inference.Core.GgufShard.Equals(object obj) -> bool
-~override Rodel.Inference.Core.GgufShard.ToString() -> string
-~override Rodel.Inference.Core.LocatedModel.Equals(object obj) -> bool
-~override Rodel.Inference.Core.LocatedModel.ToString() -> string
