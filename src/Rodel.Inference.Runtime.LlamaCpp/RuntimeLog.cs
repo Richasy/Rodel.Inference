@@ -38,12 +38,6 @@ internal static partial class RuntimeLog
         Message = "Worker for {Model} did not become ready and was terminated.")]
     public static partial void WorkerLaunchFailed(ILogger logger, string model, Exception failure);
 
-    [LoggerMessage(
-        EventId = 1103,
-        Level = LogLevel.Information,
-        Message = "Worker {ProcessId} exited with code {ExitCode}.")]
-    public static partial void WorkerExited(ILogger logger, int processId, int exitCode);
-
     /// <summary>
     /// Reported when a worker could not be enrolled in the job that reaps it.
     /// </summary>
@@ -58,19 +52,6 @@ internal static partial class RuntimeLog
         Message = "Worker {ProcessId} is not held by a job object and will survive an abnormal exit "
             + "of this process: {Reason}")]
     public static partial void WorkerNotSupervised(ILogger logger, int processId, string reason);
-
-    [LoggerMessage(
-        EventId = 1105,
-        Level = LogLevel.Information,
-        Message = "Device probe reported {DeviceCount} device(s) from payload {Payload}.")]
-    public static partial void DevicesProbed(ILogger logger, int deviceCount, string payload);
-
-    [LoggerMessage(
-        EventId = 1106,
-        Level = LogLevel.Warning,
-        Message = "Payload {Payload} enumerated no devices although {Accelerator} was detected; "
-            + "trying the next candidate.")]
-    public static partial void PayloadSawNoDevices(ILogger logger, string payload, string accelerator);
 
     /// <summary>
     /// Reported when an already-installed backend is used because the requested build could not be

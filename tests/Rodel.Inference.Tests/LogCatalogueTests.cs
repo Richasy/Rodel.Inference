@@ -45,10 +45,7 @@ public sealed class LogCatalogueTests
             ["WorkerLaunching"] = (1100, LogLevel.Information, ["Model", "Payload", "Port"]),
             ["WorkerReady"] = (1101, LogLevel.Information, ["ProcessId", "Model", "ElapsedMs"]),
             ["WorkerLaunchFailed"] = (1102, LogLevel.Error, ["Model"]),
-            ["WorkerExited"] = (1103, LogLevel.Information, ["ProcessId", "ExitCode"]),
             ["WorkerNotSupervised"] = (1104, LogLevel.Warning, ["ProcessId", "Reason"]),
-            ["DevicesProbed"] = (1105, LogLevel.Information, ["DeviceCount", "Payload"]),
-            ["PayloadSawNoDevices"] = (1106, LogLevel.Warning, ["Payload", "Accelerator"]),
             ["PayloadFallback"] = (1107, LogLevel.Warning, ["Installed", "Requested", "Reason"]),
         };
 

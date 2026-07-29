@@ -84,13 +84,10 @@ internal static unsafe partial class Win32
     public const uint WS_POPUP = 0x80000000;
     public const uint WS_EX_TOOLWINDOW = 0x00000080;
 
-    public const uint IMAGE_ICON = 1;
     public const int SM_CXSMICON = 49;
 
-    public const uint SEE_MASK_NOCLOSEPROCESS = 0x00000040;
     public const uint SEE_MASK_FLAG_NO_UI = 0x00000400;
     public const int SW_HIDE = 0;
-    public const int SW_SHOWNORMAL = 1;
 
     /// <summary>The user dismissed the elevation prompt.</summary>
     public const int ERROR_CANCELLED = 1223;
@@ -142,9 +139,6 @@ internal static unsafe partial class Win32
     [LibraryImport("user32.dll", EntryPoint = "PostMessageW", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool PostMessage(nint window, uint message, nuint wparam, nint lparam);
-
-    [LibraryImport("user32.dll", EntryPoint = "SendMessageW")]
-    public static partial nint SendMessage(nint window, uint message, nuint wparam, nint lparam);
 
     [LibraryImport("user32.dll", EntryPoint = "SetTimer", SetLastError = true)]
     public static partial nuint SetTimer(nint window, nuint id, uint interval, nint callback);
