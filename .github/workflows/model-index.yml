@@ -43,7 +43,12 @@ jobs:
         run: >
           dotnet run --project src/Rodel.Inference.Server/Rodel.Inference.Server.csproj
           -c Release --no-build --
-          index build --top ${{ inputs.top || '500' }} --out model-index.json
+          index build --top ${{ inputs.top || '500' }} --out "$GITHUB_WORKSPACE/model-index.json"
+        # An absolute path, because `dotnet run --project` runs the application with its working
+        # directory set to the *project* directory. A relative `--out` lands in
+        # src/Rodel.Inference.Server/ and every later step looks in the workspace root, so the crawl
+        # reports "Wrote model-index.json." and the next step fails with FileNotFoundError.
+        #
         # Each admitted model has 16 MB of its header read over a range request, which is what lets
         # `rin doctor` say what a machine can run before anything is downloaded. That dominates the
         # runtime: measured at --top 40, a crawl took 8m24s against 2m28s without it.
