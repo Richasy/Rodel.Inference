@@ -155,6 +155,25 @@ public sealed class ConsoleLayoutTests
     }
 
     [TestMethod]
+    public void Wrapped_BreaksASpanTooLongToKeepWhole()
+    {
+        // Keeping a styled span whole regardless of length would push it past the edge and let the
+        // console break it anywhere. Too long to fit means it is broken deliberately, at a space,
+        // with its style re-applied to each piece.
+        var text = "[grey]" + string.Join(' ', Enumerable.Repeat("word", 40)) + "[/]";
+
+        var lines = LinesOf(Render([ConsoleLayout.Wrapped(text, indent: 4, width: 40)]))
+            .Where(l => l.Trim().Length > 0)
+            .ToArray();
+
+        Assert.IsTrue(lines.Length > 1, "the span should have been broken");
+        foreach (var line in lines)
+        {
+            Assert.IsTrue(line.Length <= 40, $"line exceeded the width: '{line}'");
+        }
+    }
+
+    [TestMethod]
     public void Commands_StylesThisCliSOwnCommands()
     {
         var marked = ConsoleLayout.Commands("start one with: rin serve --port 11922");

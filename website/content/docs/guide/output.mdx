@@ -86,6 +86,74 @@ to another tool.
 The same rule covers progress bars, section headings and warnings: colour and redraws are for a
 terminal, and a redirected stream gets whole lines instead.
 
+## How the commands are laid out
+
+Every command shares one layout, so `rin fit`, `rin doctor` and `rin list` read as the same program.
+
+```
+> rin list
+
+    MODEL                                         SIZE  REVISION  LICENCE
+    hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0            409 MB  b5f37287  apache-2.0
+    hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0   318 MB  0f741b5a  not declared
+    hf:gpustack/bge-reranker-v2-m3-GGUF:Q4_K_M  418 MB  3093af03  apache-2.0
+    hf:unsloth/Qwen3.5-9B-GGUF:latest           6.1 GB  3885219b  apache-2.0
+
+    4 model(s) · 7.3 GB on disk
+```
+
+Columns are measured from what is in them, so a long model reference widens the column instead of
+pushing every later one out of line. Anything printed in blue is a command you can type.
+
+### Memory is drawn, not summed
+
+`rin fit` and `rin run` show the same prediction, because it is the same prediction:
+
+```
+> rin fit hf:unsloth/Qwen3.5-9B-GGUF:latest
+
+  hf:unsloth/Qwen3.5-9B-GGUF:latest                                     6.1 GB
+    qwen35 · Q4_K_M · 32 layers · trained context 262144
+    chat · completion · tools · structured output · reasoning · vision
+
+  Memory                                      ctx 262144 · parallel 1 · KV f16
+    weights    6.1 GB  ████████······················
+    KV cache  32.0 GB  ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
+    compute    120 MB  ▒·····························
+    total     38.3 GB  of 22.5 GB free
+
+  CUDA0                                                NVIDIA GeForce RTX 4090
+  ✗ does not fit · 18/32 layers on device · 16.7 GB spills to host
+
+  What you can do
+    --ctx 65536      14.3 GB  ✓ fits · remembers 65536 tokens instead of 262144
+    --kv-cache q4_0  15.3 GB  ✓ fits · quarters the attention cache, noticeable
+                              quality loss
+    --gpu-layers 18  21.6 GB  ✓ fits
+                              · runs 14 of 32 layers on the CPU, much slower
+```
+
+The bars are drawn against the **device's free memory**, not against the model's own total. The
+question is whether it fits, so an oversized attention cache — much the most common reason a model
+does not — is visible before any number has been compared.
+
+<Callout type="info">
+  Each band has its own glyph rather than its own colour, and each verdict its own mark. The output
+  therefore still works in a terminal with no colour, in a file, and for the roughly eight percent
+  of men who cannot separate red from green. On a console that cannot draw the block characters the
+  bars fall back to `#`, `=` and `-`, which are three shapes rather than three shades.
+</Callout>
+
+### What was predicted, against what happened
+
+Where the backend reports what it really allocated, `rin run` adds a **Measured** section next to
+the estimate: how much each device holds, and the difference from the prediction as a signed
+number.
+
+The gap is only called out in colour once it passes a tenth. A prediction that is within a few per
+cent is agreement, and naming it as a discrepancy would teach you to ignore the line on the day the
+estimate is genuinely wrong.
+
 ## Download progress
 
 `rin pull` shows each file's transfer with a bar, a percentage, the bytes so far and the current

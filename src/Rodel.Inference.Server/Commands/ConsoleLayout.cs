@@ -185,7 +185,7 @@ internal static partial class ConsoleLayout
         var builder = new System.Text.StringBuilder();
         var lineWidth = 0;
 
-        foreach (var word in Units(markup))
+        foreach (var word in Units(markup, available))
         {
             var wordWidth = Width(word);
 
@@ -211,14 +211,21 @@ internal static partial class ConsoleLayout
     /// Splits marked-up text into the units a line break may fall between.
     /// </summary>
     /// <remarks>
-    /// A styled span is one unit, so <c>[blue]rin serve[/]</c> never breaks across two lines. That
-    /// matters because the styled spans in this CLI's output are overwhelmingly commands the reader
-    /// is being told to type, and a command split over a line break cannot be copied.
+    /// A styled span is kept whole where it can be, so <c>[blue]rin serve[/]</c> never breaks across
+    /// two lines — the styled spans in this CLI's output are overwhelmingly commands the reader is
+    /// being told to type, and a command split over a line break cannot be copied.
+    /// <para>
+    /// A span too long to fit a line is broken at its spaces instead, with its style re-applied to
+    /// each piece. Keeping it whole regardless would push a long styled sentence past the edge and
+    /// then let the console break it anywhere, which is worse than breaking it deliberately.
+    /// </para>
     /// </remarks>
-    private static IEnumerable<string> Units(string markup)
+    private static IEnumerable<string> Units(string markup, int available)
     {
         var builder = new System.Text.StringBuilder();
         var depth = 0;
+        var openedAt = -1;
+        string? tag = null;
 
         for (var i = 0; i < markup.Length; i++)
         {
@@ -241,10 +248,51 @@ internal static partial class ConsoleLayout
                     continue;
                 }
 
-                var tag = markup[(i + 1)..close];
-                depth += tag == "/" ? -1 : 1;
+                var name = markup[(i + 1)..close];
+                if (name == "/")
+                {
+                    depth--;
+                }
+                else
+                {
+                    if (depth == 0)
+                    {
+                        tag = name;
+                        openedAt = builder.Length;
+                    }
+
+                    depth++;
+                }
+
                 builder.Append(markup, i, close - i + 1);
                 i = close;
+
+                if (depth == 0 && tag is not null)
+                {
+                    var span = builder.ToString(openedAt, builder.Length - openedAt);
+                    if (Width(span) > available)
+                    {
+                        // Too long to keep whole: hand back the prefix, then the span's own words
+                        // each carrying the style, so the break falls at a space rather than
+                        // wherever the console's edge happens to land.
+                        var prefix = builder.ToString(0, openedAt);
+                        if (prefix.Length > 0)
+                        {
+                            yield return prefix;
+                        }
+
+                        foreach (var piece in span.RemoveMarkup().Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            yield return $"[{tag}]{piece}[/]";
+                        }
+
+                        builder.Clear();
+                    }
+
+                    tag = null;
+                    openedAt = -1;
+                }
+
                 continue;
             }
 
