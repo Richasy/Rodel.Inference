@@ -19,9 +19,13 @@ namespace Rodel.Inference;
 /// that keeps only the result stops every tool conversation after the first call.
 /// </para>
 /// <para>
-/// Non-text content is dropped rather than approximated. The daemon's own request reader accepts
-/// text parts only, so pretending an image reached the model would be a silent wrong answer rather
-/// than a missing feature.
+/// Media travels. An image or an audio clip attached to a message becomes the canonical content
+/// part for it, and <c>ClientSession</c> writes it onto the wire as the <c>image_url</c> or
+/// <c>input_audio</c> part the daemon reads — the client half of the rule the daemon applies to its
+/// worker. A message carrying only text is still translated to a plain string, so the bytes of a
+/// text-only conversation are unchanged. Anything the daemon cannot accept is refused rather than
+/// quietly dropped, because a model answering confidently about a picture it never received is a
+/// wrong answer rather than a missing feature.
 /// </para>
 /// </remarks>
 internal static class ChatRequestTranslator

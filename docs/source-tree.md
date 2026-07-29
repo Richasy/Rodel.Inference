@@ -18,7 +18,10 @@ Contains only contracts and the data they exchange: `IInferenceRuntime`, `IInfer
 ### `src/Rodel.Inference.Core`
 
 Orchestration that is independent of any particular backend: the content-addressed model store,
-the scheduler, worker supervision, and the canonical-stream-to-protocol translation helpers.
+the scheduler, worker supervision, daemon discovery and the machine-fit planner.
+
+**Not** the protocol translators — those live in `Server/Protocols/`, because rendering a wire format
+is the daemon's job and ADR 0005 makes each surface a separate renderer rather than a shared helper.
 
 Depends on Abstractions plus the `Microsoft.Extensions` DI, logging and options abstractions —
 never on a concrete backend.
@@ -28,8 +31,26 @@ never on a concrete backend.
 One backend. Resolves which upstream llama.cpp release payload matches the machine, acquires it,
 launches `llama-server`, and adapts its HTTP surface to the canonical event stream.
 
-A second backend (ONNX Runtime for NPUs) will be a sibling project with the same shape. If a type
-here would be useful to that sibling, it belongs in Core or Abstractions instead.
+Depends on Abstractions and `Rodel.Inference.Payloads`, and **not** on Core. That is load-bearing: an
+adapter for a Core abstraction — `IModelHeaderReader`, for instance — cannot live here, and belongs
+in the Server, which references both.
+
+### `src/Rodel.Inference.Runtime.OnnxRuntimeGenAI`
+
+The second backend, and the reason the rule above is written down. Today it reports what a machine
+can run ONNX models on; inference through it is deferred (ADR 0022). It has the same shape as its
+sibling and the same dependencies, so a type useful to both belongs in Core or Abstractions rather
+than in either of them.
+
+### `src/Rodel.Inference.Payloads`
+
+What the two backends must agree about when they fetch a native payload: the release catalogue and
+the digest verification. Extracted from `Runtime.LlamaCpp` when the ONNX backend arrived, because
+the alternative was either a second copy of the verification rules or a backend referencing a
+sibling backend.
+
+Depends on nothing but the BCL — deliberately not even Abstractions, so the one thing that must
+never differ between two backends cannot acquire a reason to.
 
 ### `src/Rodel.Inference`
 
@@ -83,8 +104,14 @@ and stays below the warning gate.
 area root; do not create a folder for one file.
 
 **Split a file that outgrows roughly 1000 lines** into same-named `partial` siblings by sub-feature
-(`Scheduler.Placement.cs`, `Scheduler.Eviction.cs`). Cite a member by its symbol with the bare
-primary file as the class anchor — the partials share the class.
+(`ControlPlane.Hosting.cs`, `ControlPlane.Models.cs`). Cite a member by its symbol with the bare
+primary file as the class anchor — the partials share the class. Anything whose **order** is
+behaviour stays in the primary file: `ControlPlane.cs` keeps every route registration, in sequence,
+because middleware ordering and catch-all precedence are not visible in a diff that moves them.
+
+**Every packable project carries `PublicAPI.Shipped.txt` and `PublicAPI.Unshipped.txt`.** They sit
+at the project root, are wired by `Directory.Build.targets` on `IsPackable`, and are the reason a
+removal or a signature change fails the build rather than a consumer (ADR 0024).
 
 **Protocol adapters get one file per protocol.** OpenAI Chat Completions, OpenAI Responses and
 Anthropic Messages each translate the canonical stream independently; sharing code between them
@@ -98,8 +125,10 @@ tends to make one protocol's quirk leak into another.
 | is a data type exchanged across that contract | `Abstractions/`, beside the contract |
 | decides *which* model runs *where* | `Core/`, `Scheduling/` |
 | reads or writes the model store | `Core/`, `Store/` |
-| translates the canonical stream to or from a wire format | `Core/`, `Protocols/` |
+| translates the canonical stream to or from a wire format | `Server/`, `Protocols/` |
 | knows a backend's command line, HTTP shape or payload naming | that backend's project |
+| verifies a downloaded native payload, or reads a release catalogue | `Payloads/` |
+| adapts a backend's format to an abstraction declared in `Core` | `Server/` — a backend project cannot see `Core` |
 | is the API a NuGet consumer binds to, or adapts to `Microsoft.Extensions.AI` | `Rodel.Inference/` |
 | composes the object graph or defines an endpoint | `Server/` |
 | decides what the notification area shows, or touches Win32 | `Tray/` |
