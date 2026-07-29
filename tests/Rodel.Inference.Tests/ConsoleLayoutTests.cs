@@ -119,6 +119,57 @@ public sealed class ConsoleLayoutTests
         Assert.AreEqual(start, lines[1].Length - lines[1].TrimStart().Length, $"continuation not aligned: '{lines[1]}'");
     }
 
+    [TestMethod]
+    public void Wrapped_NeverBreaksACommandAcrossLines()
+    {
+        // A styled span is one unit, and the styled spans in this CLI are overwhelmingly commands
+        // the reader is being told to type. Split over a line break, one cannot be copied.
+        var text = ConsoleLayout.Commands(
+            "running in a private worker: no service is running. Start one with: rin serve");
+
+        var lines = LinesOf(Render([ConsoleLayout.Wrapped(text, indent: 4, width: 80, style: "grey")]))
+            .Where(l => l.Trim().Length > 0)
+            .ToArray();
+
+        Assert.IsTrue(lines.Length > 1, "the sentence should have wrapped");
+        Assert.IsTrue(
+            lines.Any(l => l.Contains("rin serve", StringComparison.Ordinal)),
+            string.Join(" | ", lines));
+    }
+
+    [TestMethod]
+    public void Wrapped_IndentsEveryContinuationLine()
+    {
+        var text = string.Join(' ', Enumerable.Repeat("word", 40));
+
+        var lines = LinesOf(Render([ConsoleLayout.Wrapped(text, indent: 4, width: 40, style: "grey")]))
+            .Where(l => l.Trim().Length > 0)
+            .ToArray();
+
+        Assert.IsTrue(lines.Length > 1);
+        foreach (var line in lines)
+        {
+            Assert.AreEqual(4, line.Length - line.TrimStart().Length, $"lost the indent: '{line}'");
+            Assert.AreEqual(line.TrimEnd(), line, $"line ended in whitespace: '{line}'");
+        }
+    }
+
+    [TestMethod]
+    public void Commands_StylesThisCliSOwnCommands()
+    {
+        var marked = ConsoleLayout.Commands("start one with: rin serve --port 11922");
+
+        StringAssert.Contains(marked, "[blue]rin serve --port 11922[/]");
+    }
+
+    [TestMethod]
+    public void Commands_LeavesOrdinaryProseAlone()
+    {
+        const string Prose = "the model was already in the store";
+
+        Assert.AreEqual(Prose, ConsoleLayout.Commands(Prose));
+    }
+
     // ---- Long values ---------------------------------------------------------------------------
 
     [TestMethod]

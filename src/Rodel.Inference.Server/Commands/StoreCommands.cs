@@ -372,18 +372,19 @@ internal static class DoctorCommand
         }
 
         const int Context = 8192;
+        var reporter = new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
         var survey = MachineFitPlanner.Take(runtime, index, hardware, Context);
 
         var where = survey.Placement is FitPlacement.Device
             ? $"fully on device at {Context} context"
-            : $"in system memory at {Context} context · no accelerator visible";
+            : $"in system memory at {Context} context, no accelerator visible";
 
-        Console.WriteLine();
-        Console.WriteLine($"  Runs on this machine · {where}");
+        reporter.Blank();
+        reporter.Section("Runs on this machine", where);
 
         if (survey.Fits.Count == 0)
         {
-            Console.WriteLine("    nothing in the index fits on this machine");
+            reporter.Rich("[grey]nothing in the index fits on this machine[/]");
         }
         else
         {
@@ -391,17 +392,17 @@ internal static class DoctorCommand
             // worse than none, and under ADR 0002 D3 a short name does not run.
             foreach (var fit in survey.Fits.Take(10))
             {
-                Console.WriteLine();
-                Console.WriteLine($"    {fit.Alias}  ·  {fit.Quantization}  ·  "
+                reporter.Blank();
+                reporter.Section(fit.Alias, $"{Markup.Escape(fit.Quantization)} {reporter.Glyphs.Separator} "
                     + $"{ConsoleReporter.Format(fit.DownloadBytes)} to fetch, "
                     + $"{ConsoleReporter.Format((long)fit.FootprintBytes)} loaded");
-                Console.WriteLine($"      rin run {fit.Reference}:{fit.Quantization}");
+                reporter.Rich($"[blue]rin run {Markup.Escape($"{fit.Reference}:{fit.Quantization}")}[/]");
             }
 
             if (survey.Fits.Count > 10)
             {
-                Console.WriteLine();
-                Console.WriteLine($"    and {survey.Fits.Count - 10} more · rin search <text>");
+                reporter.Blank();
+                reporter.Note($"and {survey.Fits.Count - 10} more: rin search <text>");
             }
         }
 

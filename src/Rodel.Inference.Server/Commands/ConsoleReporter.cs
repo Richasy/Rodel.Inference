@@ -75,6 +75,18 @@ internal sealed class ConsoleReporter
     public void Rich(string markup) => _console.Write(ConsoleLayout.Line("    " + markup));
 
     /// <summary>
+    /// Writes a dimmed sentence, wrapped so its continuation stays indented.
+    /// </summary>
+    /// <remarks>
+    /// An explanation is a sentence, and left to the console it wraps to column zero — which broke
+    /// the command <c>rin serve</c> across two lines in the middle of the advice to run it.
+    /// </remarks>
+    /// <param name="markup">The marked-up text.</param>
+    public void Note(string markup) =>
+        _console.Write(ConsoleLayout.Wrapped(
+            ConsoleLayout.Commands(markup), indent: 4, width: Width, style: "grey"));
+
+    /// <summary>
     /// Writes a path or URL, shortened through the middle when it cannot fit.
     /// </summary>
     /// <param name="value">The path or URL.</param>

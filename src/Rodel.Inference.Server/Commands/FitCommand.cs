@@ -106,25 +106,7 @@ internal static class FitCommand
         reporter.Section("Memory", $"ctx {resolvedContext} {glyphs.Separator} "
             + $"parallel {options.ParallelSequences} {glyphs.Separator} KV {Describe(options.KvCacheType)}");
 
-        var breakdown = new List<ConsoleRow>
-        {
-            Component("weights", plan.Estimate.WeightsBytes, capacity, glyphs.Primary, glyphs.Empty, "green"),
-            Component("KV cache", plan.Estimate.KvCacheBytes, capacity, glyphs.Secondary, glyphs.Empty, "yellow"),
-            Component("compute", plan.Estimate.ComputeBufferBytes, capacity, glyphs.Tertiary, glyphs.Empty, "blue"),
-        };
-
-        // The total is stated against the budget rather than drawn: when it exceeds the device a bar
-        // would simply be full, and "of 22.5 GB free" is the fact that a full bar cannot express.
-        var overflows = plan.Estimate.TotalBytes > capacity;
-        breakdown.Add(ConsoleRow.Of(
-            ConsoleCell.Left("[bold]total[/]"),
-            ConsoleCell.Right(overflows
-                ? $"[bold red]{ConsoleReporter.Format((long)plan.Estimate.TotalBytes)}[/]"
-                : $"[bold]{ConsoleReporter.Format((long)plan.Estimate.TotalBytes)}[/]"),
-            ConsoleCell.Left($"[grey]of {ConsoleReporter.Format((long)capacity)} "
-                + (device is null ? "host memory" : "free") + "[/]")));
-
-        reporter.Columns(breakdown);
+        MemoryView.Write(reporter, plan.Estimate, capacity, device is null ? "host memory" : "free");
 
         reporter.Blank();
         if (device is not null)
@@ -174,27 +156,6 @@ internal static class FitCommand
         reporter.Columns(remedies);
         reporter.Blank();
         return 1;
-    }
-
-    /// <summary>
-    /// Builds one row of the memory breakdown: what it is, how much, and how much of the budget.
-    /// </summary>
-    /// <remarks>
-    /// The bar is drawn against the device's free memory rather than against the model's own total,
-    /// because the question being answered is "will this fit", not "what fraction of the model is
-    /// the cache". Reading it, an oversized KV cache is visible before any number is compared.
-    /// </remarks>
-    private static ConsoleRow Component(
-        string name, ulong bytes, ulong capacity, char fill, char empty, string colour)
-    {
-        var bar = ConsoleLayout.Bar(bytes, capacity, fill, empty);
-        var over = bytes > capacity;
-        return ConsoleRow.Of(
-            ConsoleCell.Left(name),
-            ConsoleCell.Right(over
-                ? $"[red]{ConsoleReporter.Format((long)bytes)}[/]"
-                : ConsoleReporter.Format((long)bytes)),
-            ConsoleCell.Left($"[{(over ? "red" : colour)}]{bar}[/]"));
     }
 
     private static string Describe(KvCacheType type) => type switch

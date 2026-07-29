@@ -1,5 +1,7 @@
 using Rodel.Inference.Core;
 
+using Spectre.Console;
+
 namespace Rodel.Inference.Server;
 
 /// <summary>Shows and changes where things are stored.</summary>
@@ -10,40 +12,69 @@ internal static class ConfigCommand
         using var context = await CommandContext.CreateAsync(cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
-        Console.WriteLine();
-        Console.WriteLine("  Paths");
-        Console.WriteLine($"    models    {context.Paths.Models}");
-        Console.WriteLine($"    runtimes  {context.Paths.Runtimes}");
-        Console.WriteLine($"    config    {context.Paths.ConfigurationPath}"
-            + (File.Exists(context.Paths.ConfigurationPath) ? string.Empty : " (not created yet)"));
+        var reporter = new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
+        var configured = File.Exists(context.Paths.ConfigurationPath);
 
-        Console.WriteLine();
-        Console.WriteLine("  Registry");
-        Console.WriteLine($"    huggingface  {context.HuggingFace}");
-        Console.WriteLine("    modelscope   https://modelscope.cn/ (default)");
-        Console.WriteLine($"    index        {context.ModelIndexEndpoint}");
+        reporter.Blank();
+        reporter.Section("Paths", configured ? null : "no config file yet");
+        reporter.Columns(
+        [
+            Setting("models", context.Paths.Models.ToString(), reporter.Width),
+            Setting("runtimes", context.Paths.Runtimes.ToString(), reporter.Width),
+            Setting("config", context.Paths.ConfigurationPath
+                + (configured ? string.Empty : " (not created yet)"), reporter.Width),
+        ]);
 
-        Console.WriteLine();
-        Console.WriteLine("  Precedence");
-        Console.WriteLine("    1  --models-dir / --runtimes-dir");
-        Console.WriteLine("    2  RODEL_INFERENCE_MODELS / RODEL_INFERENCE_RUNTIMES");
-        Console.WriteLine("    3  config.json");
-        Console.WriteLine("    4  default");
-        Console.WriteLine();
-        Console.WriteLine("    Each path resolves on its own, so the two can come from different");
-        Console.WriteLine("    sources. To place both under one root: rin config set --home <path>");
-        Console.WriteLine();
-        Console.WriteLine("    The registry endpoint follows the same order, minus the command line:");
-        Console.WriteLine("    HF_ENDPOINT, then config.json, then the public hub.");
-        Console.WriteLine();
-        Console.WriteLine("    The model index endpoint is config.json only: no standard variable");
-        Console.WriteLine("    names it, and a new one would have to be discovered to be used.");
+        reporter.Blank();
+        reporter.Section("Registry", null);
+        reporter.Columns(
+        [
+            Setting("huggingface", context.HuggingFace.ToString(), reporter.Width),
+            Setting("modelscope", "https://modelscope.cn/ (default)", reporter.Width),
+            Setting("index", context.ModelIndexEndpoint.ToString(), reporter.Width),
+        ]);
+
+        // One ordered list, because precedence is one fact. It used to be described in prose as
+        // well, and the prose and the resolver disagreed — the defect this repository records
+        // against itself in the storage-paths work.
+        reporter.Blank();
+        reporter.Section("Precedence", "highest first");
+        reporter.Columns(
+        [
+            Tier(1, "--models-dir / --runtimes-dir", "command line"),
+            Tier(2, "RODEL_INFERENCE_MODELS / RODEL_INFERENCE_RUNTIMES", "environment"),
+            Tier(3, "config.json", "this machine"),
+            Tier(4, "built-in", "default"),
+        ]);
+
+        reporter.Blank();
+        reporter.Note("Each path resolves on its own, so the two can come from different sources. "
+            + "To place both under one root: rin config set --home <path>");
+        reporter.Blank();
+        reporter.Note("The registry endpoint follows the same order minus the command line: "
+            + "HF_ENDPOINT, then config.json, then the public hub.");
+        reporter.Blank();
+        reporter.Note("The model index endpoint is config.json only: no standard variable names it, "
+            + "and a new one would have to be discovered to be used.");
 
         var problems = ReportProblems(context.Paths);
 
-        Console.WriteLine();
+        reporter.Blank();
         return problems ? 1 : 0;
     }
+
+    /// <summary>Lays out one setting: what it is, and the value in force.</summary>
+    private static ConsoleRow Setting(string name, string value, int width) =>
+        ConsoleRow.Of(
+            ConsoleCell.Left(name),
+            ConsoleCell.Left($"[grey]{Markup.Escape(ConsoleLayout.Ellipsis(value, Math.Max(24, width - 20)))}[/]"));
+
+    /// <summary>Lays out one precedence tier.</summary>
+    private static ConsoleRow Tier(int rank, string what, string where) =>
+        ConsoleRow.Of(
+            ConsoleCell.Right($"[grey]{rank}[/]"),
+            ConsoleCell.Left(Markup.Escape(what)),
+            ConsoleCell.Left($"[grey]{Markup.Escape(where)}[/]"));
 
     public static async Task<int> SetAsync(
         string? modelsPath,

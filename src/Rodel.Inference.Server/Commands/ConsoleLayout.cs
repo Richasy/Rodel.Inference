@@ -22,7 +22,7 @@ namespace Rodel.Inference.Server;
 /// line is trimmed before it is written.
 /// </para>
 /// </remarks>
-internal static class ConsoleLayout
+internal static partial class ConsoleLayout
 {
     /// <summary>The content width the right-hand metadata of a heading aligns to.</summary>
     private const int MaxContent = 78;
@@ -119,7 +119,7 @@ internal static class ConsoleLayout
             hanging += widths[i] + gap;
         }
 
-        var available = width is { } w ? Math.Max(16, w - hanging) : int.MaxValue;
+        var available = width is { } w ? Math.Max(16, w - hanging - 1) : int.MaxValue;
 
         var lines = new List<IRenderable>(rows.Count);
         foreach (var row in rows)
@@ -185,7 +185,7 @@ internal static class ConsoleLayout
         var builder = new System.Text.StringBuilder();
         var lineWidth = 0;
 
-        foreach (var word in markup.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        foreach (var word in Units(markup))
         {
             var wordWidth = Width(word);
 
@@ -205,6 +205,67 @@ internal static class ConsoleLayout
         }
 
         return builder.ToString();
+    }
+
+    /// <summary>
+    /// Splits marked-up text into the units a line break may fall between.
+    /// </summary>
+    /// <remarks>
+    /// A styled span is one unit, so <c>[blue]rin serve[/]</c> never breaks across two lines. That
+    /// matters because the styled spans in this CLI's output are overwhelmingly commands the reader
+    /// is being told to type, and a command split over a line break cannot be copied.
+    /// </remarks>
+    private static IEnumerable<string> Units(string markup)
+    {
+        var builder = new System.Text.StringBuilder();
+        var depth = 0;
+
+        for (var i = 0; i < markup.Length; i++)
+        {
+            var c = markup[i];
+
+            if (c == '[')
+            {
+                // An escaped bracket is content, not a tag.
+                if (i + 1 < markup.Length && markup[i + 1] == '[')
+                {
+                    builder.Append("[[");
+                    i++;
+                    continue;
+                }
+
+                var close = markup.IndexOf(']', i);
+                if (close < 0)
+                {
+                    builder.Append(c);
+                    continue;
+                }
+
+                var tag = markup[(i + 1)..close];
+                depth += tag == "/" ? -1 : 1;
+                builder.Append(markup, i, close - i + 1);
+                i = close;
+                continue;
+            }
+
+            if (c == ' ' && depth == 0)
+            {
+                if (builder.Length > 0)
+                {
+                    yield return builder.ToString();
+                    builder.Clear();
+                }
+
+                continue;
+            }
+
+            builder.Append(c);
+        }
+
+        if (builder.Length > 0)
+        {
+            yield return builder.ToString();
+        }
     }
 
     /// <summary>
@@ -240,6 +301,71 @@ internal static class ConsoleLayout
         // Wrapped in Rows because a bare Markup does not terminate its line, so the next block would
         // continue on the same one.
         new Rows(new Markup(markup.TrimEnd()));
+
+    /// <summary>
+    /// Writes a sentence, breaking it at words so its continuation keeps the indent.
+    /// </summary>
+    /// <remarks>
+    /// Left to the console a long line wraps to column zero, which reads as a new paragraph rather
+    /// than a continuation — and it will happily put the break inside the command it is telling the
+    /// reader to type.
+    /// <para>
+    /// The style is applied to each resulting line rather than around the whole sentence, because a
+    /// span is treated as unbreakable: one wrapped around everything would make the whole sentence
+    /// a single unit and defeat the wrapping entirely.
+    /// </para>
+    /// </remarks>
+    /// <param name="markup">The marked-up text.</param>
+    /// <param name="indent">Spaces before the first line, and before every continuation.</param>
+    /// <param name="width">The console width to break within.</param>
+    /// <param name="style">A style to apply to each line, or null for none.</param>
+    /// <returns>The wrapped text, with no trailing whitespace on any line.</returns>
+    public static IRenderable Wrapped(string markup, int indent, int width, string? style = null)
+    {
+        // One column short of the width: a line that exactly fills the console still costs a wrap,
+        // because the cursor has already moved on by the time the next character is written.
+        var available = Math.Max(16, width - indent - 1);
+        var wrapped = Wrap(markup, available, indent);
+
+        if (style is null)
+        {
+            return Line(new string(' ', indent) + wrapped);
+        }
+
+        var padding = new string(' ', indent);
+        var lines = wrapped.Split('\n')
+            .Select(line => padding + $"[{style}]{line.TrimStart()}[/]");
+
+        return new Rows(lines.Select(Line));
+    }
+
+    /// <summary>
+    /// Marks up any command the text tells the reader to type.
+    /// </summary>
+    /// <remarks>
+    /// Two things at once, and they are the same thing: the command becomes visible as something to
+    /// act on, and because a styled span is never broken across a line, it stays copyable. The
+    /// alternative was every call site marking its own commands, which is the sort of rule that gets
+    /// followed for a while.
+    /// </remarks>
+    /// <param name="text">Plain text, already escaped.</param>
+    /// <returns>The text with each command styled.</returns>
+    public static string Commands(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        return CommandPattern().Replace(text, match => $"[blue]{match.Value}[/]");
+    }
+
+    /// <summary>
+    /// Matches this CLI's own commands where they are quoted in prose.
+    /// </summary>
+    /// <remarks>
+    /// Deliberately narrow: the executable's name followed by a subcommand and its arguments, up to
+    /// the end of the sentence. Anything looser starts styling ordinary words that happen to follow
+    /// the word "rin".
+    /// </remarks>
+    [System.Text.RegularExpressions.GeneratedRegex(@"\brin(?: [a-z][\w-]*)+(?: [^\s.,;]+)*")]
+    private static partial System.Text.RegularExpressions.Regex CommandPattern();
 
     /// <summary>The rendered width of marked-up text, counting a wide character as two cells.</summary>
     /// <param name="markup">The text, which may contain markup tags.</param>
