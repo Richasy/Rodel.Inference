@@ -70,6 +70,13 @@ internal static partial class ServerLog
     public static partial void LogFileUnavailable(ILogger logger, string path, string reason);
 
     [LoggerMessage(
+        EventId = 1006,
+        Level = LogLevel.Warning,
+        Message = "Could not record this daemon's endpoint at {Path}; clients that look for it "
+            + "will conclude nothing is running and host their own engine.")]
+    public static partial void DiscoveryNoteUnavailable(ILogger logger, string path);
+
+    [LoggerMessage(
         EventId = 1010,
         Level = LogLevel.Warning,
         Message = "{Route} for {Model} failed: {Kind} — {Reason}")]

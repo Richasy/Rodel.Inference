@@ -36,6 +36,7 @@ public sealed class LogCatalogueTests
             ["AcceleratorProbeFailed"] = (1003, LogLevel.Warning, []),
             ["Stopping"] = (1004, LogLevel.Information, []),
             ["LogFileUnavailable"] = (1005, LogLevel.Warning, ["Path", "Reason"]),
+            ["DiscoveryNoteUnavailable"] = (1006, LogLevel.Warning, ["Path"]),
             ["RequestFailed"] = (1010, LogLevel.Warning, ["Route", "Model", "Kind", "Reason"]),
         };
 
@@ -46,6 +47,7 @@ public sealed class LogCatalogueTests
             ["WorkerReady"] = (1101, LogLevel.Information, ["ProcessId", "Model", "ElapsedMs"]),
             ["WorkerLaunchFailed"] = (1102, LogLevel.Error, ["Model"]),
             ["WorkerNotSupervised"] = (1104, LogLevel.Warning, ["ProcessId", "Reason"]),
+            ["PayloadSawNoDevices"] = (1106, LogLevel.Warning, ["Payload", "Accelerator"]),
             ["PayloadFallback"] = (1107, LogLevel.Warning, ["Installed", "Requested", "Reason"]),
         };
 

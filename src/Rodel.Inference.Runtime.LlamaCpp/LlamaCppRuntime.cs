@@ -223,8 +223,22 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
 
         RuntimeLog.WorkerLaunching(_logger, model.Name, payload.Directory, port);
 
-        var process = Process.Start(startInfo)
-            ?? throw new InvalidOperationException($"Could not start '{payload.ServerPath}'.");
+        // Inside the guard, not before it. A Win32Exception here — the executable removed by an
+        // anti-virus product, or a directory the service account cannot read — is as much a failed
+        // worker start as a readiness timeout, and it used to fall between the payload-selection
+        // guard above and the readiness guard below, leaving the backend's log with a "launching"
+        // line and nothing after it.
+        Process process;
+        try
+        {
+            process = Process.Start(startInfo)
+                ?? throw new InvalidOperationException($"Could not start '{payload.ServerPath}'.");
+        }
+        catch (Exception failure)
+        {
+            RuntimeLog.WorkerLaunchFailed(_logger, model.Name, failure);
+            throw;
+        }
 
         var (job, jobFailure) = ProcessJob.Create();
         jobFailure ??= job?.Assign(process.Handle);
@@ -291,7 +305,7 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
     /// not the control plane. Both streams are captured because backends write their banners to
     /// stderr and the list to stdout.
     /// </remarks>
-    private static async Task<IReadOnlyList<DeviceInfo>> ListDevicesAsync(
+    private async Task<IReadOnlyList<DeviceInfo>> ListDevicesAsync(
         LlamaCppPayload payload,
         CancellationToken cancellationToken)
     {
@@ -316,9 +330,17 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
             return [];
         }
 
-        var (job, _) = ProcessJob.Create();
+        // Reported, not discarded. The same rule the inference worker follows: a probe that escapes
+        // its job survives an abnormal exit of this process, and a failure nobody is told about is
+        // indistinguishable from a guarantee that held.
+        var (job, jobFailure) = ProcessJob.Create();
         using var scopedJob = job;
-        scopedJob?.Assign(process.Handle);
+        jobFailure ??= scopedJob?.Assign(process.Handle);
+
+        if (jobFailure is { Length: > 0 })
+        {
+            RuntimeLog.WorkerNotSupervised(_logger, process.Id, jobFailure);
+        }
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(ProbeTimeout);
@@ -415,6 +437,8 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         }
         else
         {
+            var detected = string.Join(", ", _accelerators().Select(a => a.ToString()));
+
             for (var index = 0; index < candidates.Count; index++)
             {
                 LlamaCppPayload payload;
@@ -451,6 +475,13 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
                 {
                     return payload;
                 }
+
+                // The one place this distinction is visible. A payload that installs, runs and
+                // enumerates nothing on a machine where an accelerator WAS detected means a driver
+                // too old for the build it was given — measured on a Quadro P620 with driver 516.40
+                // and the CUDA 13.3 payload, which reported an empty device list with no error while
+                // the Vulkan payload saw the card. Silently falling through is Foundry Local #792.
+                RuntimeLog.PayloadSawNoDevices(_logger, candidates[index].ToString(), detected);
             }
         }
 

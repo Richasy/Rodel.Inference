@@ -187,6 +187,14 @@ internal static class AttachedRun
         {
             Console.WriteLine();
             Console.WriteLine($"  x {failure.Error.Kind}: {failure.Error.Message}");
+
+            // Same rule as the private path in RunCommand: the service's reason for refusing a
+            // load is the whole diagnostic, and it is the only one an attached run ever gets.
+            if (failure.Error.Detail is { Length: > 0 } detail)
+            {
+                Console.WriteLine($"    {detail}");
+            }
+
             return true;
         }
         catch (Exception failure) when (failure is HttpRequestException or IOException)

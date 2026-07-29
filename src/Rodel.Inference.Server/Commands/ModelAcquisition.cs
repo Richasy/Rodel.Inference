@@ -62,8 +62,12 @@ internal static class ModelAcquisition
         {
             (resolution, index) = await context.ResolveAsync(reference, cancellationToken).ConfigureAwait(false);
         }
-        catch (InvalidOperationException failure)
+        catch (Exception failure) when (failure is InvalidOperationException or HttpRequestException)
         {
+            // HttpRequestException as well: resolution reaches a registry, and everything other
+            // than a 404 arrives as one. Without it a 401, a 429 or a 500 leaves the command with
+            // an unhandled exception and the user with a stack trace, while the sibling path in
+            // IndexBuildCommand has always caught the same class and printed one line.
             reporter.Failure(failure.Message);
             return null;
         }
@@ -142,7 +146,10 @@ internal static class ModelAcquisition
             reporter.Warning("Cancelled. What was transferred is kept; run the same command to resume.");
             throw;
         }
-        catch (Exception failure) when (failure is InvalidDataException or IOException or InvalidOperationException)
+        catch (Exception failure) when (failure is InvalidDataException
+            or IOException
+            or InvalidOperationException
+            or HttpRequestException)
         {
             reporter.EndProgress();
             reporter.Failure(failure.Message);
