@@ -1,0 +1,123 @@
+---
+title: Reading the output
+description: How rin renders an answer, why it waits for a block to finish, and what changes when you redirect it.
+---
+
+`rin run` renders a model's answer as Markdown — headings, lists, tables, fenced code and GitHub
+alerts — because that is what a model writes. Redirect the same command to a file and you get the
+Markdown itself, unchanged.
+
+## What an answer looks like
+
+```
+> rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+
+>>> How do I deploy this?
+
+── Deploying the model ─────────────────────────────────────────────────────────
+
+Serve Qwen3-0.6B locally in three steps. See the guide for detail.
+
+── Steps ───────────────────────────────────────────────────────────────────────
+
+1. Pull the weights with rin pull
+2. Check what fits with rin fit
+3. Start a conversation
+
+x backend payload verified
+o service installed
+
+╭────────┬─────────┬────────╮
+│ device │ holds   │ layers │
+├────────┼─────────┼────────┤
+│ CUDA0  │ 6.1 GB  │  29/29 │
+│ CPU    │ 83.2 MB │      - │
+╰────────┴─────────┴────────╯
+
+╭─csharp───────────────────────────────────────────────────────────────────────╮
+│ var engine = await InferenceEngine.CreateAsync();                            │
+│ var reply = await engine.Chat("hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0", "Hello");  │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+╭─WARNING──────────────────────────────────────────────────────────────────────╮
+│ A model that spills to host memory runs about seven times slower.            │
+╰──────────────────────────────────────────────────────────────────────────────╯
+```
+
+## Why the answer arrives a block at a time
+
+Text appears when a block finishes, not character by character.
+
+<Callout type="info">
+  A terminal cannot revise a line it has already printed, and Markdown cannot be decided one token
+  at a time: three backticks are not a code block until they close, and a row of pipes is not a
+  table until its delimiter row arrives. Styling each token as it appears means a table is never
+  recognised and long lines wrap wrongly — which is why the equivalent attempt upstream was
+  withdrawn by its own author ([ollama#6374](https://github.com/ollama/ollama/pull/6374): "breaks
+  wordwrap, and doesn't render multi-line things at all - e.g. tables").
+
+  So a block is held until it is provably complete. The wait is one block — in practice one
+  paragraph — and in exchange every construct renders, once, correctly.
+</Callout>
+
+An answer that stops in the middle of a block is still printed. Withholding it to protect the
+formatting would lose the answer, which is the worse outcome.
+
+## Redirecting
+
+Send the output anywhere that is not a terminal and `rin` writes plain text with no escape
+sequences and no drawing at all:
+
+```
+> rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 "Explain KV cache" > answer.md
+```
+
+`answer.md` holds the model's Markdown exactly as it was generated — ready to read, commit or feed
+to another tool.
+
+<Callout type="warn">
+  This is deliberate, and it is not the norm. `ollama run model "prompt" > out.txt` writes terminal
+  cursor codes such as `\x1b[K` into the file, because its width lookup fails when the output is
+  not a terminal and it draws anyway
+  ([ollama#16785](https://github.com/ollama/ollama/issues/16785)). A file with control characters in
+  it is not a file you can use.
+</Callout>
+
+The same rule covers progress bars, section headings and warnings: colour and redraws are for a
+terminal, and a redirected stream gets whole lines instead.
+
+## Download progress
+
+`rin pull` shows each file's transfer with a bar, a percentage, the bytes so far and the current
+rate:
+
+```
+> rin pull hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+
+  Fetching
+    Qwen3-0.6B-Q4_0.gguf [====================] 100%  409 MB  22 MB/s
+```
+
+<Callout type="info">
+  The bar never goes backwards. A transfer can legitimately restart from zero — a server that
+  ignores a range request answers with the whole body — but a percentage that falls reads as lost
+  work, which is [ollama#8484](https://github.com/ollama/ollama/issues/8484), 32 reactions and 66
+  comments. The high-water mark is kept per file, so each shard of a split model has its own.
+</Callout>
+
+Stopping a download and starting it again resumes where it left off; nothing already fetched is
+downloaded twice.
+
+Redirected, the same transfer is written as one line every ten percent, so a CI log stays readable
+instead of filling with redraws.
+
+## Markdown that is supported
+
+CommonMark plus the GitHub extensions: headings, emphasis, strikethrough, inline code, links,
+images (shown as their alt text, since a terminal cannot display one), bullet and numbered lists,
+task lists, block quotes, GitHub alerts (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`,
+`[!CAUTION]`), tables with column alignment, fenced code blocks with their language, thematic
+breaks and footnotes.
+
+Raw HTML in an answer is skipped rather than printed, because a terminal cannot render it and the
+tags would only be noise.

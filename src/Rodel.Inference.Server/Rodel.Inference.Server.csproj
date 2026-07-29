@@ -16,6 +16,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Rodel.Inference.Abstractions\Rodel.Inference.Abstractions.csproj" />
     <ProjectReference Include="..\Rodel.Inference.Core\Rodel.Inference.Core.csproj" />
+    <ProjectReference Include="..\Rodel.Inference.Markdown\Rodel.Inference.Markdown.csproj" />
     <ProjectReference Include="..\Rodel.Inference.Runtime.LlamaCpp\Rodel.Inference.Runtime.LlamaCpp.csproj" />
     <ProjectReference Include="..\Rodel.Inference.Runtime.OnnxRuntimeGenAI\Rodel.Inference.Runtime.OnnxRuntimeGenAI.csproj" />
     <ProjectReference Include="..\Rodel.Inference\Rodel.Inference.csproj" />
@@ -23,6 +24,7 @@
 
   <ItemGroup>
     <PackageReference Include="System.CommandLine" />
+    <PackageReference Include="Spectre.Console" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(OS)' == 'Windows_NT'">

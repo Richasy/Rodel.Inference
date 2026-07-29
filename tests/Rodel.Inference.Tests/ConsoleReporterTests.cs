@@ -71,4 +71,47 @@ public sealed class ConsoleReporterTests
 
         Assert.AreEqual(string.Empty, output.ToString());
     }
+
+    [TestMethod]
+    public void Report_WritesNoEscapeSequences_WhenTheStreamIsRedirected()
+    {
+        // `rin pull … > log.txt` must not end up holding terminal control codes. ollama #16785 /
+        // #16840 is that defect, still open: a redirected run writes `\x1b[<n>D` and `\x1b[K` into
+        // the file because the width lookup fails and it draws anyway.
+        var (reporter, output) = Create();
+
+        for (var completed = 0L; completed <= 1000; completed += 10)
+        {
+            reporter.Report(new DownloadProgress("model.gguf", completed, 1000));
+        }
+
+        Assert.IsFalse(output.ToString().Contains('\u001b'), output.ToString());
+    }
+
+    [TestMethod]
+    public void Section_And_Detail_WriteNoEscapeSequences_WhenRedirected()
+    {
+        var (reporter, output) = Create();
+
+        reporter.Section("Plan");
+        reporter.Detail("weights 409 MB + KV 96 MB");
+        reporter.Warning("models path is not ASCII");
+        reporter.Failure("the worker did not start");
+
+        Assert.IsFalse(output.ToString().Contains('\u001b'), output.ToString());
+    }
+
+    [TestMethod]
+    public void Detail_KeepsSquareBrackets_ThatMarkupWouldOtherwiseClaim()
+    {
+        // Details carry paths, versions and backend text; `[` is ordinary there and Spectre's
+        // markup language claims it. Unescaped, the line is either mangled or the render throws.
+        var (reporter, output) = Create();
+
+        reporter.Detail("device [0] reported 6.1 GB");
+        reporter.Failure("payload [cuda] is missing");
+
+        StringAssert.Contains(output.ToString(), "[0]");
+        StringAssert.Contains(output.ToString(), "[cuda]");
+    }
 }

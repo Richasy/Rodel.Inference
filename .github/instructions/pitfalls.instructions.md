@@ -1517,3 +1517,54 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 - **DON'T** compare a summed-then-rounded total against a rounded-then-summed one. Each buffer is a
   separate allocation converted on its own, so an expected total must be built the same way or the
   assertion fails by a byte.
+
+## Rendering a model's answer
+
+- **DON'T** style a streaming answer token by token. Markdown is not decidable one token at a time —
+  three backticks are not a code block until they close, a row of pipes is not a table until its
+  delimiter row arrives — and a console cannot revise a line it already printed. ollama
+  [#6374](https://github.com/ollama/ollama/pull/6374) is that attempt, withdrawn by its own author:
+  "breaks wordwrap, and doesn't render multi-line things at all - e.g. tables". Hold a block until
+  it is provably complete, then render it once.
+  (`src/Rodel.Inference.Server/Commands/MarkdownBlockAccumulator.cs`)
+- **DO** treat a blank line as a block boundary *except* inside a fence, and track fence state
+  across deltas. A closing fence must be at least as long as the opening one (CommonMark §4.5), so
+  ```` ``` ```` inside a ```` ```` ```` block is content. Cutting there splits one code block into
+  two and loses the language on the second half.
+- **DO** flush an unclosed block when generation ends. An answer that stopped inside a fence is
+  still the answer; withholding it to protect the formatting loses it entirely.
+- **DO** escape every literal before it reaches Spectre.Console. A model writes square brackets
+  constantly — `items[0]`, `[1]`, `[!NOTE]` — and they are markup tags, so an unescaped answer
+  either loses text or throws mid-render. `Markup.Escape` on text, and raw `Text` for code blocks.
+  (`src/Rodel.Inference.Server/Commands/MarkdownConsoleRenderer.cs`)
+- **DO** write raw Markdown, not a rendering, when stdout is redirected. `rin run model "p" > a.md`
+  wants the answer; a drawing of it is not usable as a file. Measured: Spectre.Console emits **zero**
+  escape bytes to a non-terminal on its own, so the rule is to not defeat it and to pin it with a
+  test. ollama draws anyway when its width lookup fails and writes `\x1b[<n>D` / `\x1b[K` into the
+  file — [#16785](https://github.com/ollama/ollama/issues/16785),
+  [#16840](https://github.com/ollama/ollama/issues/16840), still open.
+- **DO** wrap a top-level renderable in `Rows` before writing it, and follow it with `WriteLine`.
+  A `Panel`, `Table` or `Rule` terminates its own line and a `Markup` does not, so a paragraph runs
+  straight into the next heading. Measured against the two alternatives: `Padder` with bottom
+  padding separates correctly but fills the blank line with **trailing spaces**, which then reach a
+  redirected file; `Rows` + `WriteLine` produced zero lines with trailing whitespace.
+- **DO** give a reporter its own `IAnsiConsole` built over the `TextWriter` it was handed, rather
+  than reaching for the global `AnsiConsole`. The global cannot be captured, so every rule the
+  reporter enforces — the progress high-water mark, the redirect throttle — would stop being
+  testable the moment it was used. `AnsiConsole.Create(new AnsiConsoleSettings { Out = new
+  AnsiConsoleOutput(writer), Ansi = AnsiSupport.No })` keeps both.
+  (`src/Rodel.Inference.Server/Commands/ConsoleReporter.cs`)
+- **DON'T** reach for `Spectre.Console.Cli`. It declares `IsAotCompatible=false` and this executable
+  publishes with NativeAOT. Nothing here wants it either — commands are parsed by
+  `System.CommandLine` — but the two package names are one letter apart in a search.
+- **DO** pad a short table row rather than rejecting it. Spectre throws when a row's width differs
+  from the column count, and a model does produce ragged tables; a thrown renderer loses the whole
+  answer to fix a cosmetic problem.
+- **DON'T** vendor a file just because it sits beside the ones you need. `Parsing/` and `Ast/` from
+  Sprout.Markdown carry no `using Sprout.*` at all, but the two files at the package root do —
+  `ContainerDefinition.cs` is `Brush`/`PathData` and `MarkdownParseOptions.cs` needs
+  `EquatableArray<T>`. Copying the directory listing rather than the dependency graph turned a clean
+  vendoring into a build failure naming GUI types.
+- **DON'T** keep an option whose implementation was left behind. Dropping `EmojiPass.cs` (it needs a
+  Sprout source generator) left `MarkdownParseOptions.Emoji` as a flag that silently did nothing,
+  which is worse than no flag: it documents a behaviour the code cannot deliver.

@@ -379,40 +379,30 @@ internal static class RunCommand
         CancellationToken cancellationToken,
         System.Text.StringBuilder? capture = null)
     {
-        var thinking = false;
+        var writer = AnswerWriter.ForConsole();
 
         await foreach (var evt in worker.InferAsync(request, cancellationToken).ConfigureAwait(false))
         {
             switch (evt)
             {
                 case InferenceEvent.ReasoningDelta:
-                    // Reasoning is acknowledged but not printed: it is a separate channel, and
-                    // interleaving it with the answer is what the split exists to prevent.
-                    if (!thinking)
-                    {
-                        thinking = true;
-                        Console.Write("(thinking) ");
-                    }
-
+                    writer.Reasoning();
                     break;
 
                 case InferenceEvent.TextDelta delta:
-                    if (thinking)
-                    {
-                        thinking = false;
-                        Console.Write('\r');
-                    }
+                    writer.Text(delta.Text);
 
-                    Console.Write(delta.Text);
+                    // The capture is always the raw Markdown, never the rendering: it becomes the
+                    // assistant's turn in the history, and the model has to be shown what it wrote.
                     capture?.Append(delta.Text);
                     break;
 
                 case InferenceEvent.ToolCallStarted started:
-                    Console.Write($"[tool: {started.ToolName}]");
+                    writer.Tool(started.ToolName);
                     break;
 
                 case InferenceEvent.Failed failure:
-                    Console.WriteLine();
+                    writer.Complete();
                     Console.WriteLine($"  x {failure.Error.Kind}: {failure.Error.Message}");
 
                     // The backend's own explanation, not just the classification. Dropping it is
@@ -427,6 +417,8 @@ internal static class RunCommand
                     return true;
             }
         }
+
+        writer.Complete();
 
         return false;
     }

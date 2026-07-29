@@ -140,7 +140,7 @@ internal static class AttachedRun
     /// <returns>An exchange the shared chat loop can drive.</returns>
     public static ChatExchange Exchange(IChatClient chat) => async (history, capture, cancellationToken) =>
     {
-        var thinking = false;
+        var writer = AnswerWriter.ForConsole();
 
         try
         {
@@ -153,39 +153,27 @@ internal static class AttachedRun
                     switch (content)
                     {
                         case TextReasoningContent:
-                            // Acknowledged, not printed, exactly as the worker path does it.
-                            // Interleaving reasoning with the answer is what the split prevents.
-                            if (!thinking)
-                            {
-                                thinking = true;
-                                Console.Write("(thinking) ");
-                            }
-
+                            writer.Reasoning();
                             break;
 
                         case TextContent text when text.Text.Length > 0:
-                            if (thinking)
-                            {
-                                thinking = false;
-                                Console.Write('\r');
-                            }
-
-                            Console.Write(text.Text);
+                            writer.Text(text.Text);
                             capture?.Append(text.Text);
                             break;
 
                         case FunctionCallContent call:
-                            Console.Write($"[tool: {call.Name}]");
+                            writer.Tool(call.Name);
                             break;
                     }
                 }
             }
 
+            writer.Complete();
             return false;
         }
         catch (ModelLoadException failure)
         {
-            Console.WriteLine();
+            writer.Complete();
             Console.WriteLine($"  x {failure.Error.Kind}: {failure.Error.Message}");
 
             // Same rule as the private path in RunCommand: the service's reason for refusing a
@@ -203,7 +191,7 @@ internal static class AttachedRun
             // private worker never was — the engine is a separate process that can be stopped,
             // upgraded or uninstalled mid-conversation — so it ends the turn rather than the
             // session, and the history stays consistent with what the model actually saw.
-            Console.WriteLine();
+            writer.Complete();
             Console.WriteLine($"  x the service stopped answering: {failure.Message}");
             return true;
         }
