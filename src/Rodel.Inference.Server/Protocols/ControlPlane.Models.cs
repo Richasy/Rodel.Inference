@@ -1,0 +1,242 @@
+using System.Globalization;
+using System.Net;
+using System.Text;
+using System.Text.Json;
+
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Hosting.WindowsServices;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
+using Rodel.Inference.Core;
+using Rodel.Inference.Runtime.LlamaCpp;
+
+namespace Rodel.Inference.Server;
+
+/// <summary>What the store holds, what the scheduler holds, and moving a model between them.</summary>
+internal static partial class ControlPlane
+{
+    /// <summary>
+    /// Answers the OpenAI model-retrieve endpoint.
+    /// </summary>
+    /// <remarks>
+    /// Neither official SDK calls this before a completion, but application-layer clients probe a
+    /// model-info endpoint and treat a failure as fatal — Cline's model picker refuses to render at
+    /// all when its backend answers one with a 404, and LiteLLM shipped without this route until
+    /// August 2025 for the same class of complaint. It costs a route and removes a whole category of
+    /// "it works with ollama but not with yours".
+    /// <para>
+    /// It also replaces a bare 404 with an empty body, which is what the routing table produced
+    /// before: a strict client asking for a model that is not here got nothing to parse.
+    /// </para>
+    /// </remarks>
+    /// <summary>Lists what the store holds, in the OpenAI shape.</summary>
+    /// <param name="http">The request.</param>
+    /// <param name="context">The store to read.</param>
+    /// <param name="cancellationToken">Cancels reading the manifests.</param>
+    /// <returns>A task that completes when the list has been written.</returns>
+    private static async Task ListModelsAsync(
+        HttpContext http,
+        CommandContext context,
+        CancellationToken cancellationToken)
+    {
+        var list = new ModelListDto();
+        foreach (var reference in context.Store.List())
+        {
+            var manifest = await context.Store.ReadAsync(reference, cancellationToken).ConfigureAwait(false);
+            list.Data.Add(new ModelDto
+            {
+                Id = reference.ToString(),
+                Created = manifest?.PulledAt.ToUnixTimeSeconds() ?? 0,
+            });
+        }
+
+        await WriteJsonAsync(http, list, OpenAiJson.Models).ConfigureAwait(false);
+    }
+
+    /// <summary>Reports what the scheduler is currently holding.</summary>
+    /// <param name="http">The request.</param>
+    /// <param name="scheduler">The scheduler to ask.</param>
+    /// <param name="cancellationToken">Unused; present because a handler whose signature is exactly
+    /// <c>RequestDelegate</c> cannot be intercepted by the route source generator.</param>
+    /// <returns>A task that completes when the residency has been written.</returns>
+    private static async Task ResidencyAsync(
+        HttpContext http,
+        ModelScheduler scheduler,
+        CancellationToken cancellationToken)
+    {
+        _ = cancellationToken;
+
+        var residency = new DaemonResidency();
+        foreach (var resident in scheduler.Residents)
+        {
+            residency.Models.Add(new ResidentModelReport
+            {
+                Model = resident.Model.Name,
+                Digest = resident.Model.Digest,
+                DeviceMemoryBytes = new Dictionary<string, ulong>(
+                    resident.DeviceMemoryBytes,
+                    StringComparer.Ordinal),
+                ActiveRequests = resident.ActiveLeases,
+                ContextLength = resident.LoadOptions.ContextLength,
+                KeepAliveSeconds = resident.LoadOptions.KeepAlive.TotalSeconds,
+                LastUsed = resident.LastUsed,
+            });
+        }
+
+        await WriteJsonAsync(http, residency, DaemonJson.Residency).ConfigureAwait(false);
+    }
+
+    private static async Task RetrieveModelAsync(
+        HttpContext http,
+        CommandContext context,
+        string id,
+        CancellationToken cancellationToken)
+    {
+        var located = await ModelLocator.LocateAsync(context.Store, id, cancellationToken).ConfigureAwait(false);
+        if (located is not { } model)
+        {
+            await WriteErrorAsync(
+                http,
+                InferenceErrorKind.ModelNotFound,
+                $"'{id}' is not in the store. Pull it first with: rin pull {id}").ConfigureAwait(false);
+            return;
+        }
+
+        // Parsed back from the store's own spelling rather than from what the caller typed, so a
+        // short name and its qualified form report the same creation time.
+        var manifest = ModelReference.TryParse(model.Id.Name, out var reference)
+            ? await context.Store.ReadAsync(reference, cancellationToken).ConfigureAwait(false)
+            : null;
+
+        await WriteJsonAsync(
+            http,
+            new ModelDto
+            {
+                // The store's own spelling, not the caller's. A client that asked by a short name
+                // gets back the qualified reference it should use from then on.
+                Id = model.Id.Name,
+                Created = manifest?.PulledAt.ToUnixTimeSeconds() ?? 0,
+            },
+            OpenAiJson.Model).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Loads a model before anything asks for it.
+    /// </summary>
+    /// <remarks>
+    /// The lease is taken and released immediately: that is what "load" means here, because
+    /// residency belongs to the scheduler and keep-alive already governs how long it lasts. A caller
+    /// wanting it held longer sends a request; a caller wanting it gone sends the other route.
+    /// </remarks>
+    private static async Task LoadModelAsync(
+        HttpContext http,
+        ModelScheduler scheduler,
+        CommandContext context,
+        CancellationToken cancellationToken)
+    {
+        var body = await ReadModelRequestAsync(http, cancellationToken).ConfigureAwait(false);
+        if (body is not { Model.Length: > 0 } request)
+        {
+            await WriteErrorAsync(http, InferenceErrorKind.InvalidRequest, "'model' is required.")
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var located = await ModelLocator
+            .LocateAsync(context.Store, request.Model, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (located is not { } model)
+        {
+            await WriteErrorAsync(
+                http,
+                InferenceErrorKind.ModelNotFound,
+                $"'{request.Model}' is not in the store. Pull it first with: rin pull {request.Model}")
+                .ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            var lease = await scheduler
+                .AcquireAsync(model.Id, model.Artifacts, new ModelLoadOptions(), cancellationToken)
+                .ConfigureAwait(false);
+
+            lease.Dispose();
+        }
+        catch (ModelLoadException failure)
+        {
+            await WriteErrorAsync(http, failure.Error).ConfigureAwait(false);
+            return;
+        }
+
+        await WriteJsonAsync(
+            http,
+            new ModelOperationDto { Model = model.Id.Name, Loaded = true },
+            DaemonJson.ModelOperation).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Unloads a model, giving back what it holds.
+    /// </summary>
+    /// <remarks>
+    /// Keep-alive already returns the memory eventually; this is for wanting it back now. Without a
+    /// route for it the only lever is stopping the daemon, which is ollama
+    /// <see href="https://github.com/ollama/ollama/issues/4077">#4077</see> — whose answer remains a
+    /// chat request carrying <c>keep_alive: 0</c> and an empty prompt.
+    /// <para>
+    /// Unloading something that is not loaded is a success reporting <c>false</c>, not an error: the
+    /// caller asked for the memory to be free and it is.
+    /// </para>
+    /// </remarks>
+    private static async Task UnloadModelAsync(
+        HttpContext http,
+        ModelScheduler scheduler,
+        CancellationToken cancellationToken)
+    {
+        var body = await ReadModelRequestAsync(http, cancellationToken).ConfigureAwait(false);
+        if (body is not { Model.Length: > 0 } request)
+        {
+            await WriteErrorAsync(http, InferenceErrorKind.InvalidRequest, "'model' is required.")
+                .ConfigureAwait(false);
+            return;
+        }
+
+        // Matched against what is resident rather than against the store, so a model that has since
+        // been removed from disk can still be unloaded out of memory.
+        var resident = scheduler.Residents
+            .FirstOrDefault(model => string.Equals(
+                model.Model.Name,
+                request.Model,
+                StringComparison.OrdinalIgnoreCase));
+
+        var unloaded = resident is not null
+            && await scheduler.UnloadAsync(resident.Model, cancellationToken).ConfigureAwait(false) > 0;
+
+        await WriteJsonAsync(
+            http,
+            new ModelOperationDto { Model = request.Model, Unloaded = unloaded },
+            DaemonJson.ModelOperation).ConfigureAwait(false);
+    }
+
+    private static async Task<ModelOperationRequestDto?> ReadModelRequestAsync(
+        HttpContext http,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await JsonSerializer
+                .DeserializeAsync(http.Request.Body, DaemonJson.ModelOperationRequest, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+}
