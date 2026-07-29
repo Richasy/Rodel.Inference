@@ -973,6 +973,18 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   Measured: EP DLLs from the ORT 1.23.x-era Windows ML packages registered against upstream 1.28.0
   and drove the neural processor. ORT's plugin API is a versioned stable ABI, and these EPs execute
   pre-compiled context binaries rather than calling new graph-compilation entry points.
+- **DON'T** derive an extracted payload's root directory from the release asset's name. Measured on
+  `microsoft/onnxruntime-genai` v0.14.0: `onnxruntime-genai-0.14.0-win-x64-winml.zip` extracts to a
+  directory named `onnxruntime-genai-0.14.0-win-x64-**cuda**` and carries `onnxruntime-genai-cuda.dll`.
+  An extractor that composed the directory from the asset would install the CUDA build believing it
+  had installed the Windows ML one — and nothing downstream would say otherwise. Read the entry names.
+- **DON'T** conclude a binding is NativeAOT-hostile because its interop is `[DllImport]` rather than
+  `[LibraryImport]`. Measured on `Microsoft.ML.OnnxRuntimeGenAI.Managed` 0.14.1 with `OgaHandle`,
+  `Config`, `Model`, `Tokenizer`, `TokenizerStream`, `GeneratorParams`, `Generator` and `Sequences`
+  all reachable: **zero IL warnings**, a 0.96 MB binary that runs. NativeAOT supports `[DllImport]`;
+  `[LibraryImport]` is the trimming-friendly source generator, not the requirement. Believing
+  otherwise would have bought a second executable to host a worker that `rin.exe` can host itself.
+  Same family as the `Microsoft.Extensions.Logging.EventLog` entry above.
 
 ## Proxies, mirrors and restricted networks
 
