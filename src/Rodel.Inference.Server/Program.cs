@@ -71,6 +71,7 @@ internal static class Program
         root.Subcommands.Add(BuildIndexCommand(cancellationToken));
         root.Subcommands.Add(BuildRemoveCommand(cancellationToken));
         root.Subcommands.Add(BuildDoctorCommand(cancellationToken));
+        root.Subcommands.Add(BuildBackendCommand(cancellationToken));
         root.Subcommands.Add(BuildProbeCommand(cancellationToken));
         root.Subcommands.Add(BuildConfigCommand(cancellationToken));
         root.Subcommands.Add(BuildServeCommand(cancellationToken));
@@ -339,6 +340,58 @@ internal static class Program
 
         command.Subcommands.Add(refresh);
         command.Subcommands.Add(build);
+        return command;
+    }
+
+    /// <summary>
+    /// Builds the command that lists, selects and reclaims llama.cpp builds.
+    /// </summary>
+    /// <remarks>
+    /// Three verbs and no bare action. "Which backend is in effect and why" is already answered by
+    /// <c>rin doctor</c>, and a second answer to one question is what this repository spends its
+    /// effort avoiding.
+    /// </remarks>
+    /// <param name="cancellationToken">Cancels the command.</param>
+    /// <returns>The command.</returns>
+    private static Command BuildBackendCommand(CancellationToken cancellationToken)
+    {
+        var command = new Command("backend", "List, select and reclaim llama.cpp builds.");
+
+        var list = new Command("ls", "Show installed builds and which one is in effect.");
+        list.SetAction((_, _) => BackendCommand.ListAsync(cancellationToken));
+
+        var build = new Argument<string?>("build")
+        {
+            Description = "Build to pin, for example b10176.",
+            Arity = ArgumentArity.ZeroOrOne,
+        };
+
+        var path = new Option<string?>("--path")
+        {
+            Description = "Directory holding your own compiled llama-server.",
+        };
+
+        var latest = new Option<bool>("--latest")
+        {
+            Description = "Clear the pin and the local build path.",
+        };
+
+        var use = new Command("use", "Pin a build, use your own, or clear both.") { build, path, latest };
+        use.SetAction((result, _) => BackendCommand.UseAsync(
+            result.GetValue(build),
+            result.GetValue(path),
+            result.GetValue(latest),
+            cancellationToken));
+
+        var target = new Argument<string>("build") { Description = "Build to remove, for example b10145." };
+        var remove = new Command("rm", "Remove an installed build.") { target };
+        remove.SetAction((result, _) => BackendCommand.RemoveAsync(
+            result.GetValue(target)!,
+            cancellationToken));
+
+        command.Subcommands.Add(list);
+        command.Subcommands.Add(use);
+        command.Subcommands.Add(remove);
         return command;
     }
 

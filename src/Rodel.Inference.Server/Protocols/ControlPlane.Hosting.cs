@@ -96,7 +96,7 @@ internal static partial class ControlPlane
 
         var runtime = new LlamaCppRuntime(
             context.Payloads,
-            new LlamaCppRuntimeOptions { PayloadRootPath = context.Paths.LlamaCppPayloads },
+            context.Backend,
             logger: factory.CreateLogger("Rodel.Inference.Backend"));
 
         await using var scheduler = new ModelScheduler(runtime);

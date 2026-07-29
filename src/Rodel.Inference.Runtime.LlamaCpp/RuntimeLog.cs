@@ -79,4 +79,33 @@ internal static partial class RuntimeLog
         string installed,
         string requested,
         string reason);
+
+    /// <summary>
+    /// Reported when a worker is about to run on the CPU although an accelerator was detected.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A warning, because inference still happens — it is simply an order of magnitude slower than
+    /// the machine can manage, which is the failure users cannot diagnose for themselves. ollama
+    /// <see href="https://github.com/ollama/ollama/issues/14258">#14258</see> documents three
+    /// separate code paths where it says nothing at all, and
+    /// <see href="https://github.com/ollama/ollama/issues/15918">#15918</see> is a whole model on
+    /// the CPU at 766% and 101 degrees with the only evidence behind a debug flag.
+    /// </para>
+    /// <para>
+    /// It fires here rather than at payload selection because selection legitimately picks a CPU
+    /// payload for a CPU machine; what makes it worth reporting is the accelerator that was found
+    /// and is about to go unused.
+    /// </para>
+    /// </remarks>
+    [LoggerMessage(
+        EventId = 1108,
+        Level = LogLevel.Warning,
+        Message = "Backend {Build} ({Payload}) has no accelerator support although {Accelerator} "
+            + "was detected; this model will run in system memory.")]
+    public static partial void BackendNotAccelerated(
+        ILogger logger,
+        string build,
+        string payload,
+        string accelerator);
 }

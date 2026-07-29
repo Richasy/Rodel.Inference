@@ -182,6 +182,26 @@ rin rm hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
 
 仍被其它名字引用的内容会被保留，并且会明确说明，而不是报告一个具有误导性的零。
 
+## `rin backend`
+
+列出、选择、回收 llama.cpp 构建。详见[后端](/zh/docs/guide/backend)。
+
+```powershell
+rin backend ls                # 装了哪些，当前生效的是哪个
+rin backend use b10176        # 钉住一个构建
+rin backend use --path <dir>  # 使用你自己编译的 llama-server
+rin backend use --latest      # 清除两者，重新取最新
+rin backend rm b10180         # 回收一个
+```
+
+已安装的后端会被直接使用，不去问上游任何事，所以这台机器今天和明天跑的是同一份代码。钉住的构建**逐字**
+生效：拿不到就让加载失败并说明原因，而不是悄悄换成别的东西跑。
+
+`--path` 在设置时就会被校验 —— 在该目录里跑一次 `llama-server --version`。目录不存在与目录里没有 server
+被报告为两种不同的失败，因为补救办法不同。
+
+构建永远不会被自动删除 —— 能退回某一个，正是多个构建并存的理由。
+
 ## `rin config`
 
 显示生效路径及其来源。
@@ -199,6 +219,8 @@ rin config set --index <url>
 
 `--index` 更改模型索引的地址，在 GitHub 不通的网络下有用。它**只有** `config.json` 这一层：没有任何
 标准环境变量指代它，自创一个还得先被发现才能用。传空值可以清除任一端点。
+
+后端设置 `llamaCppBuild` 与 `llamaCppPath` 存在同一个文件里，由 `rin backend use` 写入。
 
 ## `rin doctor`
 

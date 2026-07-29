@@ -82,7 +82,7 @@ internal static class RunCommand
 
         var runtime = new LlamaCppRuntime(
             context.Payloads,
-            new LlamaCppRuntimeOptions { PayloadRootPath = context.Paths.LlamaCppPayloads });
+            context.Backend);
 
         var predicted = await ShowPlanAsync(runtime, reporter, manifest, artifacts, options, cancellationToken)
             .ConfigureAwait(false);
@@ -300,6 +300,17 @@ internal static class RunCommand
 
         var hardware = await runtime.ProbeHardwareAsync(cancellationToken).ConfigureAwait(false)
             ?? new HardwareProfile([], 0, 0, "unknown");
+
+        // An accelerator that is present and about to go unused costs an order of magnitude and is
+        // otherwise indistinguishable from the machine being slow — ollama #14258 and #15918. The
+        // daemon logs it; an interactive run has no log the reader is watching, and this is exactly
+        // the person who needs to know.
+        if (hardware.Devices.Count == 0
+            && Runtime.LlamaCpp.AcceleratorProbe.Detect() is { Count: > 0 } accelerators)
+        {
+            reporter.Detail($"{string.Join(", ", accelerators)} detected but unusable by this "
+                + "backend · rin backend ls");
+        }
 
         var plan = ModelFitPlanner.Plan(runtime, info, options, hardware);
         var context = LlamaCppMemoryEstimator.ResolveContextLength(info, options);

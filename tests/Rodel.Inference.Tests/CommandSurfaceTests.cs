@@ -26,6 +26,12 @@ public sealed class CommandSurfaceTests
 {
     private const string Expected = """
         rin
+          backend
+            ls
+            rm <build>
+            use <build>
+              --path <path>
+              --latest
           config
             set
               --models-dir <models-dir>

@@ -1,11 +1,20 @@
 #nullable enable
+~override Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadId.Equals(object obj) -> bool
+~override Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.Equals(object obj) -> bool
+~override Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.ToString() -> string
 const Rodel.Inference.Runtime.LlamaCpp.LlamaCppMemoryEstimator.DefaultPhysicalBatch = 512 -> int
 const Rodel.Inference.Runtime.LlamaCpp.LlamaCppMemoryEstimator.PerDeviceOverheadBytes = 479199232 -> ulong
+override Rodel.Inference.Runtime.LlamaCpp.BackendSelection.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.LlamaCpp.BackendSelection.GetHashCode() -> int
+override Rodel.Inference.Runtime.LlamaCpp.BackendSelection.ToString() -> string!
 override Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload.Equals(object? obj) -> bool
 override Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload.GetHashCode() -> int
 override Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload.ToString() -> string!
 override Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadId.GetHashCode() -> int
 override Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadId.ToString() -> string!
+override Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload.GetHashCode() -> int
+override Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload.ToString() -> string!
 override Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.GetHashCode() -> int
 Rodel.Inference.Runtime.LlamaCpp.AcceleratorKind
 Rodel.Inference.Runtime.LlamaCpp.AcceleratorKind.Cpu = 0 -> Rodel.Inference.Runtime.LlamaCpp.AcceleratorKind
@@ -15,10 +24,25 @@ Rodel.Inference.Runtime.LlamaCpp.AcceleratorKind.Metal = 5 -> Rodel.Inference.Ru
 Rodel.Inference.Runtime.LlamaCpp.AcceleratorKind.Sycl = 4 -> Rodel.Inference.Runtime.LlamaCpp.AcceleratorKind
 Rodel.Inference.Runtime.LlamaCpp.AcceleratorKind.Vulkan = 3 -> Rodel.Inference.Runtime.LlamaCpp.AcceleratorKind
 Rodel.Inference.Runtime.LlamaCpp.AcceleratorProbe
+Rodel.Inference.Runtime.LlamaCpp.BackendOrigin
+Rodel.Inference.Runtime.LlamaCpp.BackendOrigin.Fetched = 3 -> Rodel.Inference.Runtime.LlamaCpp.BackendOrigin
+Rodel.Inference.Runtime.LlamaCpp.BackendOrigin.Installed = 2 -> Rodel.Inference.Runtime.LlamaCpp.BackendOrigin
+Rodel.Inference.Runtime.LlamaCpp.BackendOrigin.LocalBuild = 0 -> Rodel.Inference.Runtime.LlamaCpp.BackendOrigin
+Rodel.Inference.Runtime.LlamaCpp.BackendOrigin.Pinned = 1 -> Rodel.Inference.Runtime.LlamaCpp.BackendOrigin
+Rodel.Inference.Runtime.LlamaCpp.BackendSelection
+Rodel.Inference.Runtime.LlamaCpp.BackendSelection.<Clone>$() -> Rodel.Inference.Runtime.LlamaCpp.BackendSelection!
+Rodel.Inference.Runtime.LlamaCpp.BackendSelection.BackendSelection(Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload! Payload, Rodel.Inference.Runtime.LlamaCpp.BackendOrigin Origin) -> void
+Rodel.Inference.Runtime.LlamaCpp.BackendSelection.Deconstruct(out Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload! Payload, out Rodel.Inference.Runtime.LlamaCpp.BackendOrigin Origin) -> void
+Rodel.Inference.Runtime.LlamaCpp.BackendSelection.Equals(Rodel.Inference.Runtime.LlamaCpp.BackendSelection? other) -> bool
+Rodel.Inference.Runtime.LlamaCpp.BackendSelection.IsExplicit.get -> bool
+Rodel.Inference.Runtime.LlamaCpp.BackendSelection.Origin.get -> Rodel.Inference.Runtime.LlamaCpp.BackendOrigin
+Rodel.Inference.Runtime.LlamaCpp.BackendSelection.Origin.init -> void
+Rodel.Inference.Runtime.LlamaCpp.BackendSelection.Payload.get -> Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload!
+Rodel.Inference.Runtime.LlamaCpp.BackendSelection.Payload.init -> void
 Rodel.Inference.Runtime.LlamaCpp.GgufFormatException
 Rodel.Inference.Runtime.LlamaCpp.GgufFormatException.GgufFormatException() -> void
-Rodel.Inference.Runtime.LlamaCpp.GgufFormatException.GgufFormatException(string! message) -> void
 Rodel.Inference.Runtime.LlamaCpp.GgufFormatException.GgufFormatException(string! message, System.Exception! innerException) -> void
+Rodel.Inference.Runtime.LlamaCpp.GgufFormatException.GgufFormatException(string! message) -> void
 Rodel.Inference.Runtime.LlamaCpp.GgufMetadata
 Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.Architecture.get -> string!
 Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.Contains(string! key) -> bool
@@ -68,18 +92,32 @@ Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.FindBestInstalled(System.C
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.GetInstallDirectory(Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadId id, string! build) -> string!
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.GetLatestBuildAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<string!>
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstallAsync(Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadId id, string! build, System.IProgress<long>? progress = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload!>
+Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload
+Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload.<Clone>$() -> Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload!
+Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload.Deconstruct(out Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload! Payload, out long SizeBytes) -> void
+Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload.Equals(Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload? other) -> bool
+Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload.InstalledPayload(Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload! Payload, long SizeBytes) -> void
+Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload.Payload.get -> Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload!
+Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload.Payload.init -> void
+Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload.SizeBytes.get -> long
+Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload.SizeBytes.init -> void
+Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.ListInstalled() -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload!>!
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.LlamaCppPayloadStore(System.Net.Http.HttpClient! http, string! rootPath) -> void
+Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.Remove(string! directory) -> bool
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntime
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntime.EstimateMemory(Rodel.Inference.ModelInfo! model, Rodel.Inference.ModelLoadOptions! options, Rodel.Inference.HardwareProfile! hardware) -> Rodel.Inference.MemoryEstimate!
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntime.Id.get -> string!
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntime.InspectModelAsync(Rodel.Inference.ModelArtifacts! artifacts, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.ModelInfo!>
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntime.LlamaCppRuntime(Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore! payloads, Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntimeOptions! options, System.Func<System.Net.Http.HttpClient!>? clientFactory = null, System.Func<System.Collections.Generic.IReadOnlyCollection<Rodel.Inference.Runtime.LlamaCpp.AcceleratorKind>!>? accelerators = null, Microsoft.Extensions.Logging.ILogger? logger = null) -> void
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntime.ProbeHardwareAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.HardwareProfile?>
+Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntime.SelectBackendAsync(System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadId>! candidates, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Runtime.LlamaCpp.BackendSelection!>
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntime.StartWorkerAsync(Rodel.Inference.ModelId! model, Rodel.Inference.ModelArtifacts! artifacts, Rodel.Inference.ModelLoadOptions! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.IInferenceWorker!>
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntimeOptions
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntimeOptions.Build.get -> string?
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntimeOptions.Build.init -> void
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntimeOptions.LlamaCppRuntimeOptions() -> void
+Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntimeOptions.LocalPath.get -> string?
+Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntimeOptions.LocalPath.init -> void
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntimeOptions.PayloadRootPath.get -> string!
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntimeOptions.PayloadRootPath.init -> void
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntimeOptions.ReadyTimeout.get -> System.TimeSpan
@@ -108,6 +146,7 @@ Rodel.Inference.Runtime.LlamaCpp.LlamaServerWorker.Memory.get -> Rodel.Inference
 Rodel.Inference.Runtime.LlamaCpp.LlamaServerWorker.Model.get -> Rodel.Inference.ModelId!
 Rodel.Inference.Runtime.LlamaCpp.LlamaServerWorker.ProcessId.get -> int
 Rodel.Inference.Runtime.LlamaCpp.LlamaServerWorker.RerankAsync(Rodel.Inference.RerankRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.RerankResult!>
+Rodel.Inference.Runtime.LlamaCpp.LocalBackendBuild
 Rodel.Inference.Runtime.LlamaCpp.ProcessJob
 Rodel.Inference.Runtime.LlamaCpp.ProcessJob.Assign(nint processHandle) -> string?
 Rodel.Inference.Runtime.LlamaCpp.ProcessJob.Dispose() -> void
@@ -123,6 +162,8 @@ Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.Vision.init -> void
 static Rodel.Inference.Runtime.LlamaCpp.AcceleratorProbe.Detect() -> System.Collections.Generic.IReadOnlyCollection<Rodel.Inference.Runtime.LlamaCpp.AcceleratorKind>!
 static Rodel.Inference.Runtime.LlamaCpp.AcceleratorProbe.Detect(System.Func<string!, bool>! exists) -> System.Collections.Generic.IReadOnlyCollection<Rodel.Inference.Runtime.LlamaCpp.AcceleratorKind>!
 static Rodel.Inference.Runtime.LlamaCpp.AcceleratorProbe.ProcessArchitecture.get -> System.Runtime.InteropServices.Architecture
+static Rodel.Inference.Runtime.LlamaCpp.BackendSelection.operator !=(Rodel.Inference.Runtime.LlamaCpp.BackendSelection? left, Rodel.Inference.Runtime.LlamaCpp.BackendSelection? right) -> bool
+static Rodel.Inference.Runtime.LlamaCpp.BackendSelection.operator ==(Rodel.Inference.Runtime.LlamaCpp.BackendSelection? left, Rodel.Inference.Runtime.LlamaCpp.BackendSelection? right) -> bool
 static Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.Read(System.IO.Stream! stream) -> Rodel.Inference.Runtime.LlamaCpp.GgufMetadata!
 static Rodel.Inference.Runtime.LlamaCpp.GgufModelInspector.Describe(Rodel.Inference.Runtime.LlamaCpp.GgufMetadata! metadata, ulong fileSizeBytes, Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities projector = default(Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities)) -> Rodel.Inference.ModelInfo!
 static Rodel.Inference.Runtime.LlamaCpp.GgufModelInspector.Inspect(Rodel.Inference.ModelArtifacts! artifacts) -> Rodel.Inference.ModelInfo!
@@ -140,6 +181,8 @@ static Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadId.operator !=(Rodel.Infe
 static Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadId.operator ==(Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadId left, Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadId right) -> bool
 static Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadResolver.Resolve(System.Collections.Generic.IReadOnlyCollection<Rodel.Inference.Runtime.LlamaCpp.AcceleratorKind>! accelerators, System.Version? cudaVersion = null, System.Runtime.InteropServices.OSPlatform? platform = null, System.Runtime.InteropServices.Architecture architecture = System.Runtime.InteropServices.Architecture.X64) -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadId>!
 static Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.FindServerExecutable(string! directory) -> string?
+static Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload.operator !=(Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload? left, Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload? right) -> bool
+static Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload.operator ==(Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload? left, Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload? right) -> bool
 static Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.ServerFileName.get -> string!
 static Rodel.Inference.Runtime.LlamaCpp.LlamaServerArguments.Build(string! modelPath, int port, string! apiKey, Rodel.Inference.ModelLoadOptions! options, string? projectorPath = null) -> System.Collections.Generic.IReadOnlyList<string!>!
 static Rodel.Inference.Runtime.LlamaCpp.LlamaServerArguments.BuildEnvironment(System.Collections.Generic.IReadOnlyList<string!>! deviceIds) -> System.Collections.Generic.IReadOnlyDictionary<string!, string!>!
@@ -149,10 +192,10 @@ static Rodel.Inference.Runtime.LlamaCpp.LlamaServerDeviceList.ProbeArguments.get
 static Rodel.Inference.Runtime.LlamaCpp.LlamaServerMemoryReport.DeviceOf(string! backend) -> string!
 static Rodel.Inference.Runtime.LlamaCpp.LlamaServerMemoryReport.IsDeviceBuffer(string! backend) -> bool
 static Rodel.Inference.Runtime.LlamaCpp.LlamaServerStreamReader.ReadAsync(System.IO.TextReader! reader, Rodel.Inference.ModelId! model, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Rodel.Inference.InferenceEvent!>!
+static Rodel.Inference.Runtime.LlamaCpp.LocalBackendBuild.LocalId.get -> Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadId
+static Rodel.Inference.Runtime.LlamaCpp.LocalBackendBuild.ParseBuild(string? text) -> string?
+static Rodel.Inference.Runtime.LlamaCpp.LocalBackendBuild.ReadAsync(string! directory, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload!>
 static Rodel.Inference.Runtime.LlamaCpp.ProcessJob.Create() -> (Rodel.Inference.Runtime.LlamaCpp.ProcessJob? Job, string? Failure)
 static Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.None.get -> Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities
 static Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.operator !=(Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities left, Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities right) -> bool
 static Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.operator ==(Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities left, Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities right) -> bool
-~override Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadId.Equals(object obj) -> bool
-~override Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.Equals(object obj) -> bool
-~override Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.ToString() -> string

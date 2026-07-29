@@ -64,7 +64,16 @@ internal sealed class EmbeddedSession : IInferenceSession
 
         var runtime = new LlamaCppRuntime(
             new LlamaCppPayloadStore(http, paths.LlamaCppPayloads),
-            new LlamaCppRuntimeOptions { PayloadRootPath = paths.LlamaCppPayloads });
+            new LlamaCppRuntimeOptions
+            {
+                PayloadRootPath = paths.LlamaCppPayloads,
+                Build = string.IsNullOrWhiteSpace(configuration?.LlamaCppBuild)
+                    ? null
+                    : configuration.LlamaCppBuild.Trim(),
+                LocalPath = string.IsNullOrWhiteSpace(configuration?.LlamaCppPath)
+                    ? null
+                    : configuration.LlamaCppPath.Trim(),
+            });
 
         return new EmbeddedSession(http, new ModelStore(paths.Models.Path), new ModelScheduler(runtime));
     }

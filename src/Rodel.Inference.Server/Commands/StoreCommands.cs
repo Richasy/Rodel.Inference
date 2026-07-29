@@ -188,44 +188,69 @@ internal static class DoctorCommand
             ConsoleRow.Of(
                 ConsoleCell.Left("candidates"),
                 ConsoleCell.Left($"[grey]{Markup.Escape(string.Join(", ", candidates))}[/]")),
+            ConsoleRow.Of(
+                ConsoleCell.Left("selected"),
+                ConsoleCell.Left($"[grey]{Markup.Escape(BackendCommand.DescribeSelection(context.Backend))}[/]")),
         ]);
+
+        // The build a load would actually launch, resolved exactly the way a load resolves it.
+        // This used to ask upstream what the newest build was and then look for that, so a machine
+        // holding a working payload was told "not installed yet" two lines above device data that
+        // could only have come from the payload it had just called absent.
+        var backendRuntime = new Runtime.LlamaCpp.LlamaCppRuntime(context.Payloads, context.Backend);
+
+        Runtime.LlamaCpp.BackendSelection? backend = null;
 
         try
         {
-            var build = await context.Payloads.GetLatestBuildAsync(cancellationToken).ConfigureAwait(false);
-            var installed = context.Payloads.FindBest(candidates, build);
+            var selection = await backendRuntime
+                .SelectBackendAsync(candidates, cancellationToken)
+                .ConfigureAwait(false);
 
-            if (installed is null)
-            {
-                reporter.Rich($"[yellow]{glyphs.Warn}[/] llama.cpp {Markup.Escape(build.ToString())} "
-                    + "[grey]not installed yet; it is fetched on first run[/]");
-            }
-            else
-            {
-                // What it was checked against, read back rather than recomputed: hashing a CUDA
-                // payload on every doctor run would cost several hundred megabytes of reading to
-                // tell the user something that was already decided at install time.
-                var record = Payloads.PayloadRecord.Read(installed.Directory);
-                var digest = record?.Assets.FirstOrDefault()?.Digest;
+            backend = selection;
+            var payload = selection.Payload;
 
-                reporter.Rich($"[green]{glyphs.Ok}[/] llama.cpp {Markup.Escape(build.ToString())}");
-                reporter.Columns(
-                [
-                    ConsoleRow.Of(
-                        ConsoleCell.Left("installed"),
-                        ConsoleCell.Left($"[grey]{Markup.Escape(ConsoleLayout.Ellipsis(installed.Directory, reporter.Width - 18))}[/]")),
-                    ConsoleRow.Of(
-                        ConsoleCell.Left("verified"),
-                        ConsoleCell.Left(digest is { Length: > 0 }
-                            ? $"[grey]{Markup.Escape(ConsoleLayout.Ellipsis(digest, reporter.Width - 18))}[/]"
-                            : "[yellow]unknown; installed before payloads were verified[/]")),
-                ]);
+            // Three words, three meanings. A local build is not "unverified": it is a directory the
+            // user compiled, with no release digest that could ever be compared against (ADR 0012).
+            var verified = selection.Origin is Runtime.LlamaCpp.BackendOrigin.LocalBuild
+                ? "[yellow]local; your own build, so there is nothing to compare against[/]"
+                : Payloads.PayloadRecord.Read(payload.Directory)?.Assets.FirstOrDefault()?.Digest
+                    is { Length: > 0 } digest
+                    ? $"[grey]{Markup.Escape(ConsoleLayout.Ellipsis(digest, reporter.Width - 18))}[/]"
+                    : "[yellow]unknown; installed before payloads were verified[/]";
+
+            reporter.Rich($"[green]{glyphs.Ok}[/] llama.cpp {Markup.Escape(payload.Build)} "
+                + $"[grey]{Markup.Escape(payload.Id.ToString())}[/]");
+            reporter.Columns(
+            [
+                ConsoleRow.Of(
+                    ConsoleCell.Left("at"),
+                    ConsoleCell.Left($"[grey]{Markup.Escape(ConsoleLayout.Ellipsis(payload.Directory, reporter.Width - 18))}[/]")),
+                ConsoleRow.Of(ConsoleCell.Left("verified"), ConsoleCell.Left(verified)),
+            ]);
+
+            if (selection.Origin is not Runtime.LlamaCpp.BackendOrigin.LocalBuild
+                && !payload.Id.IsAccelerated
+                && accelerators.Count > 0)
+            {
+                // The failure ollama #14258 and #15918 describe, said out loud. An accelerator is
+                // present and this backend cannot use it, which costs an order of magnitude and is
+                // otherwise indistinguishable from the machine simply being slow.
+                //
+                // Never claimed for a local build: its identifier says nothing about what it
+                // supports, and the Devices section below answers the same question from a probe
+                // rather than from a name.
+                reporter.Rich($"[red]{glyphs.Bad}[/] this build has no accelerator support although "
+                    + $"{Markup.Escape(string.Join(", ", accelerators))} was detected");
+                reporter.Rich("[grey]models will run in system memory[/]  [blue]rin backend ls[/]");
             }
         }
-        catch (HttpRequestException)
+        catch (Exception failure) when (failure is HttpRequestException or InvalidOperationException
+            or DirectoryNotFoundException or FileNotFoundException)
         {
-            reporter.Rich($"[yellow]{glyphs.Warn}[/] [grey]release feed unreachable; "
-                + "a previously installed backend still works[/]");
+            // Named, not swallowed. A pinned build that cannot be obtained and a local directory
+            // that has been deleted are the two states a person needs doctor for most.
+            reporter.Rich($"[red]{glyphs.Bad}[/] {Markup.Escape(failure.Message)}");
         }
 
         // Devices come from the installed payload rather than from a vendor library, so the free
@@ -234,7 +259,7 @@ internal static class DoctorCommand
         reporter.Section("Devices", null);
         var runtime = new Runtime.LlamaCpp.LlamaCppRuntime(
             context.Payloads,
-            new Runtime.LlamaCpp.LlamaCppRuntimeOptions { PayloadRootPath = context.Paths.LlamaCppPayloads });
+            context.Backend);
 
         var hardware = await runtime.ProbeHardwareAsync(cancellationToken).ConfigureAwait(false);
         if (hardware is null || hardware.Devices.Count == 0)
@@ -242,16 +267,33 @@ internal static class DoctorCommand
             // Detected-but-blind is a different situation from having no accelerator, and the
             // remedies are opposite: one is a driver problem, the other is simply a CPU machine.
             // Saying "runs in system memory" to somebody holding a working GPU is confidently wrong.
-            if (accelerators.Count > 0)
+            if (accelerators.Count == 0)
             {
-                reporter.Rich($"[red]{glyphs.Bad}[/] {Markup.Escape(string.Join(", ", accelerators))} detected, "
-                    + $"but the {Markup.Escape(hardware?.BackendId ?? candidates[0].ToString())} payload enumerates none");
-                reporter.Rich("[grey]usually a driver older than the backend's CUDA version; "
-                    + $"the next candidate is tried on the next run: {Markup.Escape(string.Join(", ", candidates.Skip(1)))}[/]");
+                reporter.Rich("[grey]none detected; this machine runs models in system memory[/]");
+            }
+            else if (backend is { Origin: not Runtime.LlamaCpp.BackendOrigin.LocalBuild }
+                && !backend.Payload.Id.IsAccelerated)
+            {
+                // A third case, created by being able to choose a build: a CPU payload enumerates
+                // nothing because that is what it is, not because a driver is too old. Offering the
+                // driver explanation here would send somebody to update a driver that is fine.
+                reporter.Rich($"[red]{glyphs.Bad}[/] {Markup.Escape(string.Join(", ", accelerators))} "
+                    + $"detected, but {Markup.Escape(backend.Payload.Build)} is a "
+                    + $"{Markup.Escape(backend.Payload.Id.ToString())} build with no accelerator support");
+                reporter.Rich("[grey]pick one that has it[/]  [blue]rin backend ls[/]");
             }
             else
             {
-                reporter.Rich("[grey]none detected; this machine runs models in system memory[/]");
+                reporter.Rich($"[red]{glyphs.Bad}[/] {Markup.Escape(string.Join(", ", accelerators))} detected, "
+                    + $"but the {Markup.Escape(hardware?.BackendId ?? candidates[0].ToString())} payload enumerates none");
+
+                // Only true when nothing was stated. A pinned build is used verbatim, so promising
+                // that another candidate will be tried would describe behaviour that cannot happen.
+                reporter.Rich(backend?.IsExplicit == true
+                    ? "[grey]usually a driver older than the backend's CUDA version; this build was "
+                        + "chosen explicitly, so no other candidate is tried[/]"
+                    : "[grey]usually a driver older than the backend's CUDA version; "
+                        + $"the next candidate is tried on the next run: {Markup.Escape(string.Join(", ", candidates.Skip(1)))}[/]");
             }
         }
         else

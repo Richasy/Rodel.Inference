@@ -9,7 +9,11 @@ internal sealed class CommandContext : IDisposable
 {
     private readonly HttpClient _http;
 
-    private CommandContext(StorePaths paths, ResolvedRegistry huggingFace, ResolvedRegistry modelIndex)
+    private CommandContext(
+        StorePaths paths,
+        ResolvedRegistry huggingFace,
+        ResolvedRegistry modelIndex,
+        StoreConfiguration? configuration)
     {
         Paths = paths;
         HuggingFace = huggingFace;
@@ -28,7 +32,22 @@ internal sealed class CommandContext : IDisposable
         Payloads = new LlamaCppPayloadStore(_http, paths.LlamaCppPayloads);
         OnnxPayloads = new OnnxPayloadStore(_http, paths.OnnxPayloads);
         Index = new ModelIndexCache(_http, modelIndex.Endpoint, paths.Runtimes.Path);
+
+        // Built once and handed to every runtime this process creates. The alternative is each
+        // command constructing its own options, which is how the settings came to be honoured
+        // nowhere: LlamaCppRuntimeOptions.Build existed, and not one of the five construction sites
+        // ever set it.
+        Backend = new LlamaCppRuntimeOptions
+        {
+            PayloadRootPath = paths.LlamaCppPayloads,
+            Build = Trimmed(configuration?.LlamaCppBuild),
+            LocalPath = Trimmed(configuration?.LlamaCppPath),
+        };
     }
+
+    /// <summary>Reads a configured value, treating blank as absent.</summary>
+    private static string? Trimmed(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     public StorePaths Paths { get; }
 
@@ -45,6 +64,9 @@ internal sealed class CommandContext : IDisposable
     public ModelDownloader Downloader { get; }
 
     public LlamaCppPayloadStore Payloads { get; }
+
+    /// <summary>The backend settings every runtime in this process is built from.</summary>
+    public LlamaCppRuntimeOptions Backend { get; }
 
     /// <summary>Where ONNX Runtime payloads are installed.</summary>
     /// <remarks>
@@ -106,7 +128,8 @@ internal sealed class CommandContext : IDisposable
         return new CommandContext(
             StorePaths.Resolve(modelsOverride, runtimesOverride, configuration),
             RegistryEndpoints.HuggingFace(configuration),
-            RegistryEndpoints.ModelIndex(configuration));
+            RegistryEndpoints.ModelIndex(configuration),
+            configuration);
     }
 
     public void Dispose() => _http.Dispose();

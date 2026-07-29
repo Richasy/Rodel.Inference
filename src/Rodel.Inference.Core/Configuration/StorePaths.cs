@@ -61,6 +61,31 @@ public sealed record StoreConfiguration
     /// </remarks>
     [JsonPropertyName("modelIndexEndpoint")]
     public string? ModelIndexEndpoint { get; init; }
+
+    /// <summary>
+    /// The llama.cpp build to use, for example <c>b10176</c>. Null uses whatever is installed.
+    /// </summary>
+    /// <remarks>
+    /// In the file only, for the reason <see cref="ModelIndexEndpoint"/> is: there is no variable
+    /// users already have set for this, so an environment tier would be a name that has to be
+    /// discovered before it can be used — and the file is the tier a service running as another
+    /// account can still read.
+    /// </remarks>
+    [JsonPropertyName("llamaCppBuild")]
+    public string? LlamaCppBuild { get; init; }
+
+    /// <summary>
+    /// A directory holding a locally compiled <c>llama-server</c>, used instead of any download.
+    /// </summary>
+    /// <remarks>
+    /// Deliberately a second setting rather than a value <see cref="LlamaCppBuild"/> could also
+    /// hold. A build tag and a path fail differently and are remedied differently — a pinned build
+    /// that is absent can be downloaded, a path that is absent cannot — so they cannot share one
+    /// error. They are also verified differently: a downloaded archive has a digest the release API
+    /// published (ADR 0012), and a directory somebody compiled has nothing to compare against.
+    /// </remarks>
+    [JsonPropertyName("llamaCppPath")]
+    public string? LlamaCppPath { get; init; }
 }
 
 [JsonSourceGenerationOptions(WriteIndented = true)]
