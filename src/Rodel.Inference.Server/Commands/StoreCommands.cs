@@ -1,24 +1,44 @@
 using Rodel.Inference.Core;
 
+using Spectre.Console;
+
 namespace Rodel.Inference.Server;
 
 /// <summary>Lists what the store holds.</summary>
+/// <remarks>
+/// The listing is a table whose columns are measured from the rows, not from a constant. The width
+/// it used to assume was 44 characters of model name, and a real reference —
+/// <c>hf:unsloth/DeepSeek-R1-Distill-Qwen-1.5B-GGUF:Q4_K_M</c> is 51 — pushed every later column out
+/// of alignment on the one row that had the most to say.
+/// </remarks>
 internal static class ListCommand
 {
     public static async Task<int> ExecuteAsync(CancellationToken cancellationToken)
     {
         using var context = await CommandContext.CreateAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        var reporter = new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
 
         var references = context.Store.List();
         if (references.Count == 0)
         {
-            Console.WriteLine("No models stored. Pull one with:");
-            Console.WriteLine("  rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0");
+            reporter.Blank();
+            reporter.Rich("[grey]No models stored yet.[/]");
+            reporter.Blank();
+            reporter.Rich("Pull one with  [blue]rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0[/]");
+            reporter.Blank();
             return 0;
         }
 
-        Console.WriteLine($"{"NAME",-44} {"SIZE",9}  {"REVISION",-10} LICENCE");
+        var rows = new List<ConsoleRow>
+        {
+            ConsoleRow.Of(
+                ConsoleCell.Left("[grey]MODEL[/]"),
+                ConsoleCell.Right("[grey]SIZE[/]"),
+                ConsoleCell.Left("[grey]REVISION[/]"),
+                ConsoleCell.Left("[grey]LICENCE[/]")),
+        };
 
+        var total = 0L;
         foreach (var reference in references.OrderBy(r => r.ToString(), StringComparer.Ordinal))
         {
             var manifest = await context.Store.ReadAsync(reference, cancellationToken).ConfigureAwait(false);
@@ -27,12 +47,27 @@ internal static class ListCommand
                 continue;
             }
 
+            total += manifest.TotalSizeBytes;
             var revision = manifest.Revision.Length > 8 ? manifest.Revision[..8] : manifest.Revision;
 
-            Console.WriteLine(
-                $"{reference,-44} {ConsoleReporter.Format(manifest.TotalSizeBytes),9}  "
-                + $"{revision,-10} {manifest.License ?? "not declared"}");
+            // An undeclared licence is dimmed rather than spelled out in the same weight as a real
+            // one: it is the absence of a fact, and it should not read as the name of a licence.
+            var licence = manifest.License is { Length: > 0 } declared
+                ? Markup.Escape(declared)
+                : "[grey]not declared[/]";
+
+            rows.Add(ConsoleRow.Of(
+                ConsoleCell.Left(Markup.Escape(reference.ToString())),
+                ConsoleCell.Right(ConsoleReporter.Format(manifest.TotalSizeBytes)),
+                ConsoleCell.Left($"[grey]{Markup.Escape(revision)}[/]"),
+                ConsoleCell.Left(licence)));
         }
+
+        reporter.Blank();
+        reporter.Columns(rows);
+        reporter.Blank();
+        reporter.Rich($"[grey]{rows.Count - 1} model(s) · {ConsoleReporter.Format(total)} on disk[/]");
+        reporter.Blank();
 
         return 0;
     }
@@ -75,94 +110,128 @@ internal static class DoctorCommand
     public static async Task<int> ExecuteAsync(CancellationToken cancellationToken)
     {
         using var context = await CommandContext.CreateAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        var reporter = new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
+        var glyphs = reporter.Glyphs;
 
-        Console.WriteLine();
-        Console.WriteLine("  Machine");
-        Console.WriteLine($"    {Environment.ProcessorCount} logical processors · "
-            + $"{System.Runtime.InteropServices.RuntimeInformation.OSArchitecture} · "
-            + $"{System.Runtime.InteropServices.RuntimeInformation.OSDescription}");
+        reporter.Blank();
+        reporter.Section("Machine", $"{Environment.ProcessorCount} logical processors {glyphs.Separator} "
+            + $"{System.Runtime.InteropServices.RuntimeInformation.OSArchitecture}");
+        reporter.Rich($"[grey]{Markup.Escape(System.Runtime.InteropServices.RuntimeInformation.OSDescription)}[/]");
 
-        Console.WriteLine("  Store");
-        Console.WriteLine($"    models    {context.Paths.Models}");
-        Console.WriteLine($"    runtimes  {context.Paths.Runtimes}");
-        Console.WriteLine($"    {context.Store.List().Count} model(s), "
+        reporter.Blank();
+        reporter.Section("Store", $"{context.Store.List().Count} model(s) {glyphs.Separator} "
             + $"{context.Store.Blobs.List().Count} blob(s)");
+        reporter.Columns(
+        [
+            ConsoleRow.Of(ConsoleCell.Left("models"), ConsoleCell.Left($"[grey]{Markup.Escape(ConsoleLayout.Ellipsis(context.Paths.Models.ToString(), reporter.Width - 18))}[/]")),
+            ConsoleRow.Of(ConsoleCell.Left("runtimes"), ConsoleCell.Left($"[grey]{Markup.Escape(ConsoleLayout.Ellipsis(context.Paths.Runtimes.ToString(), reporter.Width - 18))}[/]")),
+        ]);
 
         // Both, and which one this process would use. A service and a foreground run write to
         // different places because they run as different accounts, and a doctor run is always the
         // user's — so printing only its own path would point at the wrong file exactly when the
         // service is the thing being diagnosed.
-        Console.WriteLine("  Logs");
-        var serviceLog = LogPaths.FileFor(isService: true);
-        var userLog = LogPaths.FileFor(isService: false);
-        Console.WriteLine($"    service   {Describe(serviceLog)}");
-        Console.WriteLine($"    this user {Describe(userLog)}");
+        reporter.Blank();
+        reporter.Section("Logs", null);
+        reporter.Columns(
+        [
+            ConsoleRow.Of(ConsoleCell.Left("service"), ConsoleCell.Left($"[grey]{Markup.Escape(Describe(LogPaths.FileFor(isService: true)))}[/]")),
+            ConsoleRow.Of(ConsoleCell.Left("this user"), ConsoleCell.Left($"[grey]{Markup.Escape(Describe(LogPaths.FileFor(isService: false)))}[/]")),
+        ]);
 
         // Reachability is measured rather than inferred from locale or address: it answers the
         // question that actually matters, and guessing at a user's location would be presumptuous.
-        Console.WriteLine("  Registries");
-        Console.WriteLine($"    huggingface  {context.HuggingFace}");
-        Console.WriteLine($"    proxy        {ProxyProbe.Describe(context.HuggingFace.Endpoint)}");
+        reporter.Blank();
+        reporter.Section("Registries", Markup.Escape(ProxyProbe.Describe(context.HuggingFace.Endpoint).ToString()));
+
+        var registries = new List<ConsoleRow>();
         foreach (var source in context.Sources)
         {
             var latency = await source.ProbeAsync(cancellationToken).ConfigureAwait(false);
-            Console.WriteLine(latency is { } elapsed
-                ? $"    {source.Id,-12} {elapsed.TotalMilliseconds,6:F0} ms"
-                : $"    {source.Id,-12} unreachable");
+            registries.Add(ConsoleRow.Of(
+                ConsoleCell.Left(latency is null
+                    ? $"[red]{glyphs.Bad}[/] {Markup.Escape(source.Id.ToString())}"
+                    : $"[green]{glyphs.Ok}[/] {Markup.Escape(source.Id.ToString())}"),
+                ConsoleCell.Right(latency is { } elapsed
+                    ? $"[grey]{elapsed.TotalMilliseconds:F0} ms[/]"
+                    : "[red]unreachable[/]")));
         }
+
+        reporter.Columns(registries);
+        reporter.Path(context.HuggingFace.ToString());
 
         // Read without touching the network: doctor reports the state of this machine, and a
         // refresh here would report the state of a machine that had just refreshed.
-        Console.WriteLine("  Index");
+        reporter.Blank();
         var index = context.Index.GetOffline();
-        Console.WriteLine($"    {index}");
-        Console.WriteLine($"    from {context.ModelIndexEndpoint}");
+        reporter.Section("Index", Markup.Escape(index.ToString()));
+        reporter.Path(context.ModelIndexEndpoint.ToString());
         if (index.IsStale || index.Origin is IndexOrigin.Snapshot or IndexOrigin.None)
         {
-            Console.WriteLine("    refresh it with: rin index refresh");
+            reporter.Rich($"[yellow]{glyphs.Warn}[/] refresh it with  [blue]rin index refresh[/]");
         }
 
-        Console.WriteLine("  Backend");
+        reporter.Blank();
+        reporter.Section("Backend", null);
         var accelerators = Runtime.LlamaCpp.AcceleratorProbe.Detect();
         var candidates = Runtime.LlamaCpp.LlamaCppPayloadResolver.Resolve(
             accelerators,
             architecture: Runtime.LlamaCpp.AcceleratorProbe.ProcessArchitecture);
 
-        Console.WriteLine($"    accelerators {(accelerators.Count == 0 ? "none detected" : string.Join(", ", accelerators))}");
-        Console.WriteLine($"    candidates   {string.Join(", ", candidates)}");
+        reporter.Columns(
+        [
+            ConsoleRow.Of(
+                ConsoleCell.Left("accelerators"),
+                ConsoleCell.Left(accelerators.Count == 0
+                    ? "[grey]none detected[/]"
+                    : Markup.Escape(string.Join(", ", accelerators)))),
+            ConsoleRow.Of(
+                ConsoleCell.Left("candidates"),
+                ConsoleCell.Left($"[grey]{Markup.Escape(string.Join(", ", candidates))}[/]")),
+        ]);
 
         try
         {
             var build = await context.Payloads.GetLatestBuildAsync(cancellationToken).ConfigureAwait(false);
             var installed = context.Payloads.FindBest(candidates, build);
 
-            Console.WriteLine($"    llama.cpp {build}");
             if (installed is null)
             {
-                Console.WriteLine("    not installed yet; it is fetched on first run");
+                reporter.Rich($"[yellow]{glyphs.Warn}[/] llama.cpp {Markup.Escape(build.ToString())} "
+                    + "[grey]not installed yet; it is fetched on first run[/]");
             }
             else
             {
-                Console.WriteLine($"    installed at {installed.Directory}");
-
                 // What it was checked against, read back rather than recomputed: hashing a CUDA
                 // payload on every doctor run would cost several hundred megabytes of reading to
                 // tell the user something that was already decided at install time.
                 var record = Payloads.PayloadRecord.Read(installed.Directory);
                 var digest = record?.Assets.FirstOrDefault()?.Digest;
-                Console.WriteLine(digest is { Length: > 0 }
-                    ? $"    verified  {digest}"
-                    : "    verified  unknown; installed before payloads were verified");
+
+                reporter.Rich($"[green]{glyphs.Ok}[/] llama.cpp {Markup.Escape(build.ToString())}");
+                reporter.Columns(
+                [
+                    ConsoleRow.Of(
+                        ConsoleCell.Left("installed"),
+                        ConsoleCell.Left($"[grey]{Markup.Escape(ConsoleLayout.Ellipsis(installed.Directory, reporter.Width - 18))}[/]")),
+                    ConsoleRow.Of(
+                        ConsoleCell.Left("verified"),
+                        ConsoleCell.Left(digest is { Length: > 0 }
+                            ? $"[grey]{Markup.Escape(ConsoleLayout.Ellipsis(digest, reporter.Width - 18))}[/]"
+                            : "[yellow]unknown; installed before payloads were verified[/]")),
+                ]);
             }
         }
         catch (HttpRequestException)
         {
-            Console.WriteLine("    release feed unreachable; a previously installed backend still works");
+            reporter.Rich($"[yellow]{glyphs.Warn}[/] [grey]release feed unreachable; "
+                + "a previously installed backend still works[/]");
         }
 
         // Devices come from the installed payload rather than from a vendor library, so the free
         // figures are the ones the loader itself will see.
-        Console.WriteLine("  Devices");
+        reporter.Blank();
+        reporter.Section("Devices", null);
         var runtime = new Runtime.LlamaCpp.LlamaCppRuntime(
             context.Payloads,
             new Runtime.LlamaCpp.LlamaCppRuntimeOptions { PayloadRootPath = context.Paths.LlamaCppPayloads });
@@ -175,26 +244,30 @@ internal static class DoctorCommand
             // Saying "runs in system memory" to somebody holding a working GPU is confidently wrong.
             if (accelerators.Count > 0)
             {
-                Console.WriteLine($"    {string.Join(", ", accelerators)} detected, but the "
-                    + $"{hardware?.BackendId ?? candidates[0].ToString()} payload enumerates none");
-                Console.WriteLine("    usually a driver older than the backend's CUDA version;");
-                Console.WriteLine($"    the next candidate is tried on the next run: "
-                    + $"{string.Join(", ", candidates.Skip(1))}");
+                reporter.Rich($"[red]{glyphs.Bad}[/] {Markup.Escape(string.Join(", ", accelerators))} detected, "
+                    + $"but the {Markup.Escape(hardware?.BackendId ?? candidates[0].ToString())} payload enumerates none");
+                reporter.Rich("[grey]usually a driver older than the backend's CUDA version; "
+                    + $"the next candidate is tried on the next run: {Markup.Escape(string.Join(", ", candidates.Skip(1)))}[/]");
             }
             else
             {
-                Console.WriteLine("    none detected; this machine runs models in system memory");
+                reporter.Rich("[grey]none detected; this machine runs models in system memory[/]");
             }
         }
         else
         {
+            var devices = new List<ConsoleRow>();
             foreach (var device in hardware.Devices)
             {
-                Console.WriteLine($"    {device.Id,-10} {device.Name} · "
-                    + $"{ConsoleReporter.Format((long)device.FreeMemoryBytes)} free of "
-                    + $"{ConsoleReporter.Format((long)device.TotalMemoryBytes)}"
-                    + (device.IsIntegrated ? " · integrated" : string.Empty));
+                devices.Add(ConsoleRow.Of(
+                    ConsoleCell.Left(Markup.Escape(device.Id)),
+                    ConsoleCell.Left(Markup.Escape(device.Name)),
+                    ConsoleCell.Right(ConsoleReporter.Format((long)device.FreeMemoryBytes)),
+                    ConsoleCell.Left($"[grey]free of {ConsoleReporter.Format((long)device.TotalMemoryBytes)}"
+                        + (device.IsIntegrated ? $" {glyphs.Separator} integrated" : string.Empty) + "[/]")));
             }
+
+            reporter.Columns(devices);
         }
 
         if (hardware is not null)

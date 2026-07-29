@@ -3,6 +3,8 @@ using System.Net;
 
 using Rodel.Inference.Core;
 
+using Spectre.Console;
+
 namespace Rodel.Inference.Server;
 
 /// <summary>
@@ -150,29 +152,47 @@ internal static class PsCommand
         catch (HttpRequestException)
         {
             reporter.Failure($"no daemon is listening on {baseAddress}:{port}.");
-            reporter.Detail("start one with: rin serve");
+            reporter.Rich("start one with  [blue]rin serve[/]");
             return 1;
         }
 
-        reporter.Section("Loaded");
+        reporter.Blank();
         if (residency is not { Models.Count: > 0 })
         {
-            reporter.Detail("nothing is loaded");
+            reporter.Section("Loaded", "nothing");
+            reporter.Blank();
             return 0;
         }
 
+        var held = residency.Models.Sum(m => (long)m.DeviceMemoryBytes.Values.Aggregate(0UL, (s, b) => s + b));
+        reporter.Section("Loaded", $"{residency.Models.Count} model(s) {reporter.Glyphs.Separator} "
+            + $"{ConsoleReporter.Format(held)} on device");
+
+        var rows = new List<ConsoleRow>();
         foreach (var model in residency.Models)
         {
             var device = model.DeviceMemoryBytes.Values.Aggregate(0UL, (sum, bytes) => sum + bytes);
-            var state = model.ActiveRequests > 0
-                ? $"{model.ActiveRequests} request(s) in flight"
-                : $"idle since {model.LastUsed.ToLocalTime():HH:mm:ss}";
 
-            reporter.Detail($"{model.Model} · {ConsoleReporter.Format((long)device)} on device · {state}");
-            reporter.Detail($"  ctx {model.ContextLength?.ToString(CultureInfo.InvariantCulture) ?? "backend default"}"
-                + $" · keep-alive {Describe(model.KeepAliveSeconds)}");
+            // A model that is answering right now is the one thing a reader is scanning for, so it
+            // is the only row that carries a colour of its own.
+            var state = model.ActiveRequests > 0
+                ? $"[green]{model.ActiveRequests} request(s) in flight[/]"
+                : $"[grey]idle since {model.LastUsed.ToLocalTime():HH:mm:ss}[/]";
+
+            rows.Add(ConsoleRow.Of(
+                ConsoleCell.Left(Markup.Escape(model.Model)),
+                ConsoleCell.Right(ConsoleReporter.Format((long)device)),
+                ConsoleCell.Left(state)));
+
+            rows.Add(ConsoleRow.Of(
+                ConsoleCell.Left($"[grey]ctx {model.ContextLength?.ToString(CultureInfo.InvariantCulture) ?? "backend default"}"
+                    + $" {reporter.Glyphs.Separator} keep-alive {Describe(model.KeepAliveSeconds)}[/]"),
+                ConsoleCell.Right(string.Empty),
+                ConsoleCell.Left(string.Empty)));
         }
 
+        reporter.Columns(rows);
+        reporter.Blank();
         return 0;
     }
 

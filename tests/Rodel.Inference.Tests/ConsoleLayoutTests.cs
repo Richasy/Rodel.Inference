@@ -1,0 +1,209 @@
+using Rodel.Inference.Server;
+
+using Spectre.Console;
+using Spectre.Console.Testing;
+
+namespace Rodel.Inference.Tests;
+
+/// <summary>
+/// Pins how this CLI draws.
+/// </summary>
+/// <remarks>
+/// Two properties hold for every command, and neither is visible on a terminal — which is exactly
+/// why they need asserting. Nothing may end a line in whitespace, because that is what reaches a
+/// redirected file; and the output has to remain readable with no colour at all, because a pipe, a
+/// plain terminal and a reader who cannot separate red from green all get the same bytes.
+/// </remarks>
+[TestClass]
+public sealed class ConsoleLayoutTests
+{
+    private static string Render(IEnumerable<Spectre.Console.Rendering.IRenderable> renderables, int width = 80)
+    {
+        var console = new TestConsole().Width(width);
+        foreach (var renderable in renderables)
+        {
+            console.Write(renderable);
+        }
+
+        return console.Output;
+    }
+
+    private static IEnumerable<string> LinesOf(string output) =>
+        output.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+
+    // ---- No line ends in whitespace ------------------------------------------------------------
+
+    [TestMethod]
+    public void Columns_NeverEndsALineInWhitespace()
+    {
+        // A grid pads its final column out to the column width, which is invisible on a terminal and
+        // permanent in a file. This is why the columns are laid out by hand.
+        var rows = new[]
+        {
+            ConsoleRow.Of(ConsoleCell.Left("short"), ConsoleCell.Right("1 GB"), ConsoleCell.Left("a")),
+            ConsoleRow.Of(ConsoleCell.Left("much longer name"), ConsoleCell.Right("22 GB"), ConsoleCell.Left("a much longer note")),
+        };
+
+        var output = Render([ConsoleLayout.Columns(rows)]);
+
+        foreach (var line in LinesOf(output).Where(l => l.Length > 0))
+        {
+            Assert.AreEqual(line.TrimEnd(), line, $"line ended in whitespace: '{line}'");
+        }
+    }
+
+    [TestMethod]
+    public void Columns_AlignsEveryRowToTheWidestCell()
+    {
+        var rows = new[]
+        {
+            ConsoleRow.Of(ConsoleCell.Left("a"), ConsoleCell.Left("first")),
+            ConsoleRow.Of(ConsoleCell.Left("much-longer"), ConsoleCell.Left("second")),
+        };
+
+        var lines = LinesOf(Render([ConsoleLayout.Columns(rows)])).Where(l => l.Length > 0).ToArray();
+
+        Assert.AreEqual(2, lines.Length);
+        Assert.AreEqual(lines[0].IndexOf("first", StringComparison.Ordinal), lines[1].IndexOf("second", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public void Heading_NeverEndsALineInWhitespace()
+    {
+        var output = Render([ConsoleLayout.Heading("Memory", "ctx 40960", 80)]);
+
+        foreach (var line in LinesOf(output).Where(l => l.Length > 0))
+        {
+            Assert.AreEqual(line.TrimEnd(), line, $"line ended in whitespace: '{line}'");
+        }
+    }
+
+    [TestMethod]
+    public void Heading_MovesTheMetadataToItsOwnLine_WhenTheyCannotShareOne()
+    {
+        // Letting the console break the line instead puts the break wherever the width happens to
+        // fall, which for a model reference is usually through the middle of the name.
+        var title = new string('m', 60);
+        var lines = LinesOf(Render([ConsoleLayout.Heading(title, "some rather long metadata", 80)]))
+            .Where(l => l.Trim().Length > 0)
+            .ToArray();
+
+        Assert.AreEqual(2, lines.Length, string.Join(" | ", lines));
+        StringAssert.Contains(lines[0], title);
+        StringAssert.Contains(lines[1], "some rather long metadata");
+    }
+
+    // ---- Wrapping ------------------------------------------------------------------------------
+
+    [TestMethod]
+    public void Columns_IndentsAWrappedFinalColumnUnderItself()
+    {
+        // Left to the console, a long final column wraps to column zero and the row stops looking
+        // like a row: the continuation ends up under the flag it was explaining.
+        var rows = new[]
+        {
+            ConsoleRow.Of(
+                ConsoleCell.Left("--ctx 65536"),
+                ConsoleCell.Right("14.3 GB"),
+                ConsoleCell.Left("fits but remembers far fewer tokens than the model was trained for, which matters")),
+        };
+
+        var lines = LinesOf(Render([ConsoleLayout.Columns(rows, width: 80)]))
+            .Where(l => l.Trim().Length > 0)
+            .ToArray();
+
+        Assert.IsTrue(lines.Length > 1, "the note should have wrapped");
+
+        var start = lines[0].IndexOf("fits", StringComparison.Ordinal);
+        Assert.IsTrue(start > 0);
+        Assert.AreEqual(start, lines[1].Length - lines[1].TrimStart().Length, $"continuation not aligned: '{lines[1]}'");
+    }
+
+    // ---- Long values ---------------------------------------------------------------------------
+
+    [TestMethod]
+    public void Ellipsis_KeepsBothEnds_OfAPathThatCannotFit()
+    {
+        const string Path = @"C:\Users\someone\AppData\Local\Rodel.Inference\runtimes\llama\b10180-win-cuda-13.3-x64";
+
+        var shortened = ConsoleLayout.Ellipsis(Path, 50);
+
+        Assert.AreEqual(50, shortened.Length);
+        StringAssert.StartsWith(shortened, @"C:\Users");
+        StringAssert.EndsWith(shortened, "cuda-13.3-x64");
+    }
+
+    [TestMethod]
+    public void Ellipsis_LeavesAValueThatAlreadyFits()
+    {
+        Assert.AreEqual("short", ConsoleLayout.Ellipsis("short", 50));
+    }
+
+    // ---- Monochrome ----------------------------------------------------------------------------
+
+    [TestMethod]
+    public void Glyphs_DistinguishTheThreeStatesWithoutColour()
+    {
+        // Roughly eight percent of men cannot separate red from green, and a redirected file has no
+        // colour at all. The mark has to differ, not just its colour.
+        foreach (var glyphs in new[] { ConsoleGlyphs.Unicode, ConsoleGlyphs.Ascii })
+        {
+            var marks = new[] { glyphs.Ok, glyphs.Warn, glyphs.Bad };
+            Assert.AreEqual(3, marks.Distinct(StringComparer.Ordinal).Count(), "the three marks must differ");
+        }
+    }
+
+    [TestMethod]
+    public void Glyphs_DistinguishTheBarBandsWithoutColour()
+    {
+        foreach (var glyphs in new[] { ConsoleGlyphs.Unicode, ConsoleGlyphs.Ascii })
+        {
+            var bands = new[] { glyphs.Primary, glyphs.Secondary, glyphs.Tertiary, glyphs.Empty };
+            Assert.AreEqual(4, bands.Distinct().Count(), "the bands must differ by shape, not by colour");
+        }
+    }
+
+    [TestMethod]
+    public void GlyphsFor_FallsBackToAscii_WhenTheConsoleCannotDrawUnicode()
+    {
+        var console = new TestConsole();
+        console.Profile.Capabilities.Unicode = false;
+
+        Assert.AreEqual(ConsoleGlyphs.Ascii, ConsoleLayout.GlyphsFor(console));
+    }
+
+    // ---- Bars ----------------------------------------------------------------------------------
+
+    [TestMethod]
+    public void Bar_ShowsAtLeastOneCell_ForAValueTooSmallToMeasure()
+    {
+        // A component that exists but rounds to nothing should still say that it exists.
+        var bar = ConsoleLayout.Bar(1, 100000, '#', '.', width: 10);
+
+        StringAssert.StartsWith(bar, "#");
+        Assert.AreEqual(10, bar.Length);
+    }
+
+    [TestMethod]
+    public void Bar_ShowsNothing_ForZero()
+    {
+        Assert.AreEqual(new string('.', 10), ConsoleLayout.Bar(0, 100, '#', '.', width: 10));
+    }
+
+    [TestMethod]
+    public void Bar_FillsButNeverExceeds_WhenTheValueIsOverCapacity()
+    {
+        var bar = ConsoleLayout.Bar(500, 100, '#', '.', width: 10);
+
+        Assert.AreEqual(new string('#', 10), bar);
+    }
+
+    [TestMethod]
+    public void Width_CountsAWideCharacterAsTwoCells()
+    {
+        // A model or device name can be non-ASCII, and a column measured in char counts would put
+        // every later column out of line on exactly those rows.
+        Assert.AreEqual(4, ConsoleLayout.Width("显卡"));
+        Assert.AreEqual(4, ConsoleLayout.Width("[bold]显卡[/]"));
+    }
+}

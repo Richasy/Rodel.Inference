@@ -41,15 +41,57 @@ internal sealed class ConsoleReporter
             Ansi = interactive ? AnsiSupport.Detect : AnsiSupport.No,
             ColorSystem = ColorSystemSupport.Detect,
         });
+
+        Glyphs = ConsoleLayout.GlyphsFor(_console);
     }
+
+    /// <summary>Gets the marks this console can actually draw.</summary>
+    public ConsoleGlyphs Glyphs { get; }
+
+    /// <summary>Gets the console the layout helpers render through.</summary>
+    public IAnsiConsole Console => _console;
+
+    /// <summary>Gets the width available for content.</summary>
+    public int Width => _console.Profile.Width;
+
+    /// <summary>Writes a blank line.</summary>
+    public void Blank() => _console.WriteLine();
+
+    /// <summary>
+    /// Writes a section heading, with optional metadata aligned to the right.
+    /// </summary>
+    /// <param name="name">The section's name.</param>
+    /// <param name="metadata">Dimmed metadata for the right-hand side, already marked up.</param>
+    public void Section(string name, string? metadata) =>
+        _console.Write(ConsoleLayout.Heading(Markup.Escape(name), metadata, Width));
+
+    /// <summary>Writes rows of aligned columns, wrapping the final one to the console width.</summary>
+    /// <param name="rows">The rows.</param>
+    public void Columns(IReadOnlyList<ConsoleRow> rows) =>
+        _console.Write(ConsoleLayout.Columns(rows, width: Width));
+
+    /// <summary>Writes one already-marked-up detail line.</summary>
+    /// <param name="markup">The marked-up text.</param>
+    public void Rich(string markup) => _console.Write(ConsoleLayout.Line("    " + markup));
+
+    /// <summary>
+    /// Writes a path or URL, shortened through the middle when it cannot fit.
+    /// </summary>
+    /// <param name="value">The path or URL.</param>
+    public void Path(string value) =>
+        Rich($"[grey]{Markup.Escape(ConsoleLayout.Ellipsis(value, Math.Max(16, Width - 6)))}[/]");
 
     public void Section(string name) => _console.MarkupLine($"  [bold]{Markup.Escape(name)}[/]");
 
     public void Detail(string text) => _console.MarkupLine($"    {Markup.Escape(text)}");
 
-    public void Warning(string text) => _console.MarkupLine($"  [yellow]![/] {Markup.Escape(text)}");
+    public void Warning(string text) => _console.MarkupLine($"  [yellow]{Glyphs.Warn}[/] {Markup.Escape(text)}");
 
-    public void Failure(string text) => _console.MarkupLine($"  [red]x[/] {Markup.Escape(text)}");
+    public void Failure(string text) => _console.MarkupLine($"  [red]{Glyphs.Bad}[/] {Markup.Escape(text)}");
+
+    /// <summary>Writes a satisfied condition.</summary>
+    /// <param name="text">What is fine.</param>
+    public void Success(string text) => _console.MarkupLine($"  [green]{Glyphs.Ok}[/] {Markup.Escape(text)}");
 
     /// <summary>
     /// Writes a refusal: a marked first line, then indented detail, blank lines kept blank.
