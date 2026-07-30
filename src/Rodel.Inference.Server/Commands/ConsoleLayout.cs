@@ -1,3 +1,5 @@
+using System.Text;
+
 using Spectre.Console;
 using Spectre.Console.Rendering;
 
@@ -421,6 +423,57 @@ internal static partial class ConsoleLayout
     public static int Width(string markup) => markup.RemoveMarkup().GetCellWidth();
 
     /// <summary>
+    /// Builds the chat prompt's markup, one colour per mark.
+    /// </summary>
+    /// <param name="glyphs">The glyph set in use.</param>
+    /// <param name="colour">Whether the terminal can show colour at all.</param>
+    /// <returns>Markup for the prompt, with no trailing space.</returns>
+    /// <remarks>
+    /// <para>
+    /// A pure function because the alternative is a format string built inline in the chat loop,
+    /// where the one thing worth asserting — that the marks survive when the colour does not — can
+    /// only be checked by running a conversation.
+    /// </para>
+    /// <para>
+    /// The colours are applied per mark rather than to the whole run, which is what makes it a
+    /// gradient rather than three marks in one colour. Fewer colours than marks would leave the
+    /// tail undrawn, so the sequence is cycled rather than indexed past its end.
+    /// </para>
+    /// </remarks>
+    public static string PromptMarkup(ConsoleGlyphs glyphs, bool colour)
+    {
+        ArgumentNullException.ThrowIfNull(glyphs);
+
+        if (!colour)
+        {
+            return Markup.Escape(glyphs.Prompt);
+        }
+
+        var colours = ConsoleGlyphs.PromptColours;
+        var builder = new StringBuilder(glyphs.Prompt.Length * 16);
+
+        // Enumerated by text element rather than by char: the marks are single-scalar today, and
+        // indexing a string by char is how a glyph set that later carries a surrogate pair or a
+        // combining mark comes to be drawn in half.
+        var enumerator = System.Globalization.StringInfo.GetTextElementEnumerator(glyphs.Prompt);
+        var index = 0;
+
+        while (enumerator.MoveNext())
+        {
+            builder
+                .Append('[')
+                .Append(colours[index % colours.Count])
+                .Append(']')
+                .Append(Markup.Escape((string)enumerator.Current))
+                .Append("[/]");
+
+            index++;
+        }
+
+        return builder.ToString();
+    }
+
+    /// <summary>
     /// Shortens a long path or URL through the middle.
     /// </summary>
     /// <remarks>
@@ -499,7 +552,7 @@ internal sealed record ConsoleGlyphs(
     string Prompt)
 {
     /// <summary>The glyphs for a terminal that can draw them.</summary>
-    public static ConsoleGlyphs Unicode { get; } = new("✓", "!", "✗", '█', '▓', '▒', '·', "·", "❯");
+    public static ConsoleGlyphs Unicode { get; } = new("✓", "!", "✗", '█', '▓', '▒', '·', "·", "❯❯❯");
 
     /// <summary>
     /// The fallback for a terminal that cannot.
@@ -508,5 +561,24 @@ internal sealed record ConsoleGlyphs(
     /// The bands stay distinguishable without colour here too — <c>#</c>, <c>=</c> and <c>-</c> are
     /// three different shapes, not three shades.
     /// </remarks>
-    public static ConsoleGlyphs Ascii { get; } = new("+", "!", "x", '#', '=', '-', '.', "-", ">");
+    public static ConsoleGlyphs Ascii { get; } = new("+", "!", "x", '#', '=', '-', '.', "-", ">>>");
+
+    /// <summary>
+    /// The colours the prompt's marks are drawn in, darkest first.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Cool tones on purpose. This CLI already spends red, amber and green on meaning — a failed
+    /// condition, one that costs something, and a satisfied one — so a prompt drawn in those would
+    /// put the failure colour where a user types. Blue through cyan is the one range left unspoken
+    /// for, and it is what the command hints are already written in.
+    /// </para>
+    /// <para>
+    /// One colour per mark, so the sequence has to be as long as the prompt. A terminal with a
+    /// small palette collapses them toward each other and a terminal with none drops them
+    /// entirely; both leave three marks that still read as a prompt, which is the point of the
+    /// glyph carrying the shape and the colour carrying nothing but emphasis.
+    /// </para>
+    /// </remarks>
+    public static IReadOnlyList<string> PromptColours { get; } = ["#4b8bff", "#3fc7ff", "#3ff0d0"];
 }

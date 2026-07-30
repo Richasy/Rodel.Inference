@@ -248,13 +248,88 @@ public sealed class ConsoleLayoutTests
         // The chat prompt goes through the same fallback as everything else, so a terminal that
         // cannot draw `❯` is not left with a replacement character where its input goes — which is
         // the one glyph a user has to look at on every single turn.
-        Assert.AreEqual("❯", ConsoleGlyphs.Unicode.Prompt);
-        Assert.AreEqual(">", ConsoleGlyphs.Ascii.Prompt);
+        Assert.AreEqual("❯❯❯", ConsoleGlyphs.Unicode.Prompt);
+        Assert.AreEqual(">>>", ConsoleGlyphs.Ascii.Prompt);
+        Assert.IsTrue(ConsoleGlyphs.Ascii.Prompt.All(char.IsAscii));
+    }
 
+    [TestMethod]
+    public void PromptMarkup_ColoursEachMarkSeparately()
+    {
+        // One colour per mark is what makes it a gradient rather than three marks in one colour.
+        var markup = ConsoleLayout.PromptMarkup(ConsoleGlyphs.Unicode, colour: true);
+
+        foreach (var colour in ConsoleGlyphs.PromptColours)
+        {
+            StringAssert.Contains(markup, $"[{colour}]");
+        }
+
+        Assert.AreEqual(3, markup.Split("[/]").Length - 1);
+    }
+
+    [TestMethod]
+    public void PromptMarkup_KeepsEveryMarkWhenThereIsNoColour()
+    {
+        // Colour is emphasis and the glyph is the meaning: a terminal with no palette, and a
+        // redirected transcript, still get a prompt. This is the same rule the status marks follow.
         foreach (var glyphs in new[] { ConsoleGlyphs.Unicode, ConsoleGlyphs.Ascii })
         {
-            Assert.IsTrue(glyphs.Prompt.All(char.IsAscii) || glyphs != ConsoleGlyphs.Ascii);
-            Assert.HasCount(1, glyphs.Prompt);
+            var plain = ConsoleLayout.PromptMarkup(glyphs, colour: false);
+
+            Assert.AreEqual(glyphs.Prompt, plain);
+            Assert.IsFalse(plain.Contains('[', StringComparison.Ordinal));
+        }
+    }
+
+    [TestMethod]
+    public void PromptMarkup_HasAColourForEveryMark()
+    {
+        // Fewer colours than marks would leave the tail undrawn. Asserted rather than assumed,
+        // because the two are declared separately and nothing else would notice them diverging.
+        Assert.IsGreaterThanOrEqualTo(
+            ConsoleGlyphs.Unicode.Prompt.Length,
+            ConsoleGlyphs.PromptColours.Count);
+    }
+
+    [TestMethod]
+    public void PromptMarkup_RendersThreeDistinctColoursToATerminal()
+    {
+        // The markup having three colour tags is not the same as a terminal receiving three
+        // colours; Spectre is what turns one into the other, and a palette it cannot honour would
+        // collapse them silently. Rendered here with truecolor and counted from the escape bytes.
+        var writer = new StringWriter();
+        var console = AnsiConsole.Create(new AnsiConsoleSettings
+        {
+            Out = new AnsiConsoleOutput(writer),
+            Ansi = AnsiSupport.Yes,
+            ColorSystem = ColorSystemSupport.TrueColor,
+        });
+
+        console.Markup(ConsoleLayout.PromptMarkup(ConsoleGlyphs.Unicode, colour: true));
+
+        var foregrounds = System.Text.RegularExpressions.Regex
+            .Matches(writer.ToString(), @"\x1b\[38;2;(\d+;\d+;\d+)m")
+            .Select(match => match.Groups[1].Value)
+            .ToList();
+
+        Assert.HasCount(3, foregrounds);
+        Assert.AreEqual(3, foregrounds.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    [TestMethod]
+    public void PromptColours_AvoidTheOnesThatAlreadyMeanSomething()
+    {
+        // Red, amber and green are spent on a failed condition, one that costs something, and a
+        // satisfied one. A prompt drawn in those would put the failure colour where a user types.
+        foreach (var colour in ConsoleGlyphs.PromptColours)
+        {
+            var value = Convert.ToInt32(colour.TrimStart('#'), 16);
+            var red = (value >> 16) & 0xFF;
+            var green = (value >> 8) & 0xFF;
+            var blue = value & 0xFF;
+
+            Assert.IsGreaterThan(red, blue, $"{colour} should be a cool tone");
+            Assert.IsGreaterThanOrEqualTo(red, green, $"{colour} should not read as amber or red");
         }
     }
 

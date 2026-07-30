@@ -391,7 +391,12 @@ internal static class RunCommand
             ColorSystem = ColorSystemSupport.Detect,
         });
 
-        var prompt = ConsoleLayout.GlyphsFor(console).Prompt;
+        var glyphs = ConsoleLayout.GlyphsFor(console);
+
+        // Colour is emphasis, never meaning: a terminal that shows none still gets three marks.
+        var prompt = ConsoleLayout.PromptMarkup(
+            glyphs,
+            colour: interactive && console.Profile.Capabilities.ColorSystem != ColorSystem.NoColors);
 
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -403,7 +408,7 @@ internal static class RunCommand
             // The trailing space is what a terminal prompt needs and what a redirected transcript
             // must not have: this repository's own rule is that piped output carries no trailing
             // whitespace, and a prompt is the one line that would otherwise always break it.
-            console.Markup(interactive ? $"[blue]{prompt}[/] " : prompt);
+            console.Markup(interactive ? prompt + " " : prompt);
             var line = Console.ReadLine();
 
             if (line is null || line is "/exit" or "/quit")
