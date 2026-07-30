@@ -1,4 +1,5 @@
 #nullable enable
+~override Rodel.Inference.Runtime.Onnx.OnnxPayloadId.Equals(object obj) -> bool
 const Rodel.Inference.Runtime.Onnx.NpuDetection.ComputeAcceleratorClassGuid = "{f01a9d53-3ff6-48d2-9f97-c8a7004be10c}" -> string!
 const Rodel.Inference.Runtime.Onnx.NpuDetection.DescriptionValue = "DriverDesc" -> string!
 const Rodel.Inference.Runtime.Onnx.NpuDetection.DriverDateValue = "DriverDate" -> string!
@@ -161,7 +162,7 @@ Rodel.Inference.Runtime.Onnx.OnnxPayloadStore.Find(Rodel.Inference.Runtime.Onnx.
 Rodel.Inference.Runtime.Onnx.OnnxPayloadStore.FindBestInstalled(System.Collections.Generic.IEnumerable<Rodel.Inference.Runtime.Onnx.OnnxPayloadId>! candidates, string? version) -> Rodel.Inference.Runtime.Onnx.OnnxPayload?
 Rodel.Inference.Runtime.Onnx.OnnxPayloadStore.GetInstallDirectory(Rodel.Inference.Runtime.Onnx.OnnxPayloadId id, string! version) -> string!
 Rodel.Inference.Runtime.Onnx.OnnxPayloadStore.GetLatestVersionAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<string!>
-Rodel.Inference.Runtime.Onnx.OnnxPayloadStore.InstallAsync(Rodel.Inference.Runtime.Onnx.OnnxPayloadId id, string! version, System.IProgress<long>? progress = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Runtime.Onnx.OnnxPayload!>
+Rodel.Inference.Runtime.Onnx.OnnxPayloadStore.InstallAsync(Rodel.Inference.Runtime.Onnx.OnnxPayloadId id, string! version, System.IProgress<Rodel.Inference.Payloads.PayloadProgress>? progress = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Runtime.Onnx.OnnxPayload!>
 Rodel.Inference.Runtime.Onnx.OnnxPayloadStore.OnnxPayloadStore(System.Net.Http.HttpClient! http, string! rootPath) -> void
 Rodel.Inference.Runtime.Onnx.OnnxProbe
 Rodel.Inference.Runtime.Onnx.OnnxProbe.<Clone>$() -> Rodel.Inference.Runtime.Onnx.OnnxProbe!
@@ -383,4 +384,3 @@ static Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration.operator !=(Rod
 static Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration.operator ==(Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration? left, Rodel.Inference.Runtime.Onnx.WindowsMlProviderDeclaration? right) -> bool
 static Rodel.Inference.Runtime.Onnx.WindowsMlRuntime.operator !=(Rodel.Inference.Runtime.Onnx.WindowsMlRuntime? left, Rodel.Inference.Runtime.Onnx.WindowsMlRuntime? right) -> bool
 static Rodel.Inference.Runtime.Onnx.WindowsMlRuntime.operator ==(Rodel.Inference.Runtime.Onnx.WindowsMlRuntime? left, Rodel.Inference.Runtime.Onnx.WindowsMlRuntime? right) -> bool
-~override Rodel.Inference.Runtime.Onnx.OnnxPayloadId.Equals(object obj) -> bool

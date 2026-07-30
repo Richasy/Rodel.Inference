@@ -1,8 +1,11 @@
 #nullable enable
+~override Rodel.Inference.Payloads.PayloadProgress.Equals(object obj) -> bool
+~override Rodel.Inference.Payloads.PayloadProgress.ToString() -> string
 const Rodel.Inference.Payloads.PayloadRecord.FileName = "rin-payload.json" -> string!
 override Rodel.Inference.Payloads.PayloadCheck.Equals(object? obj) -> bool
 override Rodel.Inference.Payloads.PayloadCheck.GetHashCode() -> int
 override Rodel.Inference.Payloads.PayloadCheck.ToString() -> string!
+override Rodel.Inference.Payloads.PayloadProgress.GetHashCode() -> int
 override Rodel.Inference.Payloads.Release.Equals(object? obj) -> bool
 override Rodel.Inference.Payloads.Release.GetHashCode() -> int
 override Rodel.Inference.Payloads.Release.ToString() -> string!
@@ -28,7 +31,7 @@ Rodel.Inference.Payloads.PayloadCheck.Outcome.init -> void
 Rodel.Inference.Payloads.PayloadCheck.PayloadCheck(Rodel.Inference.Payloads.PayloadIntegrity Outcome, string! Explanation) -> void
 Rodel.Inference.Payloads.PayloadCheck.Verified.get -> bool
 Rodel.Inference.Payloads.PayloadFetcher
-Rodel.Inference.Payloads.PayloadFetcher.InstallAsync(Rodel.Inference.Payloads.ReleaseAsset! asset, string! destination, System.IProgress<long>? progress = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Payloads.PayloadAssetRecord!>
+Rodel.Inference.Payloads.PayloadFetcher.InstallAsync(Rodel.Inference.Payloads.ReleaseAsset! asset, string! destination, System.IProgress<Rodel.Inference.Payloads.PayloadProgress>? progress = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Payloads.PayloadAssetRecord!>
 Rodel.Inference.Payloads.PayloadFetcher.PayloadFetcher(System.Net.Http.HttpClient! http) -> void
 Rodel.Inference.Payloads.PayloadIntegrity
 Rodel.Inference.Payloads.PayloadIntegrity.DigestMismatch = 4 -> Rodel.Inference.Payloads.PayloadIntegrity
@@ -36,6 +39,18 @@ Rodel.Inference.Payloads.PayloadIntegrity.MalformedDigest = 2 -> Rodel.Inference
 Rodel.Inference.Payloads.PayloadIntegrity.NoDigest = 1 -> Rodel.Inference.Payloads.PayloadIntegrity
 Rodel.Inference.Payloads.PayloadIntegrity.ShortTransfer = 3 -> Rodel.Inference.Payloads.PayloadIntegrity
 Rodel.Inference.Payloads.PayloadIntegrity.Verified = 0 -> Rodel.Inference.Payloads.PayloadIntegrity
+Rodel.Inference.Payloads.PayloadProgress
+Rodel.Inference.Payloads.PayloadProgress.Asset.get -> string!
+Rodel.Inference.Payloads.PayloadProgress.Asset.init -> void
+Rodel.Inference.Payloads.PayloadProgress.BytesCompleted.get -> long
+Rodel.Inference.Payloads.PayloadProgress.BytesCompleted.init -> void
+Rodel.Inference.Payloads.PayloadProgress.Deconstruct(out string! Asset, out long BytesCompleted, out long TotalBytes) -> void
+Rodel.Inference.Payloads.PayloadProgress.Equals(Rodel.Inference.Payloads.PayloadProgress other) -> bool
+Rodel.Inference.Payloads.PayloadProgress.Fraction.get -> double?
+Rodel.Inference.Payloads.PayloadProgress.PayloadProgress() -> void
+Rodel.Inference.Payloads.PayloadProgress.PayloadProgress(string! Asset, long BytesCompleted, long TotalBytes) -> void
+Rodel.Inference.Payloads.PayloadProgress.TotalBytes.get -> long
+Rodel.Inference.Payloads.PayloadProgress.TotalBytes.init -> void
 Rodel.Inference.Payloads.PayloadRecord
 Rodel.Inference.Payloads.PayloadRecord.Assets.get -> System.Collections.Generic.List<Rodel.Inference.Payloads.PayloadAssetRecord!>!
 Rodel.Inference.Payloads.PayloadRecord.Assets.set -> void
@@ -75,6 +90,8 @@ Rodel.Inference.Payloads.ReleaseCatalog.ReleaseCatalog(System.Net.Http.HttpClien
 static readonly Rodel.Inference.Payloads.PayloadStaging.RetryBudget -> System.TimeSpan
 static Rodel.Inference.Payloads.PayloadCheck.operator !=(Rodel.Inference.Payloads.PayloadCheck? left, Rodel.Inference.Payloads.PayloadCheck? right) -> bool
 static Rodel.Inference.Payloads.PayloadCheck.operator ==(Rodel.Inference.Payloads.PayloadCheck? left, Rodel.Inference.Payloads.PayloadCheck? right) -> bool
+static Rodel.Inference.Payloads.PayloadProgress.operator !=(Rodel.Inference.Payloads.PayloadProgress left, Rodel.Inference.Payloads.PayloadProgress right) -> bool
+static Rodel.Inference.Payloads.PayloadProgress.operator ==(Rodel.Inference.Payloads.PayloadProgress left, Rodel.Inference.Payloads.PayloadProgress right) -> bool
 static Rodel.Inference.Payloads.PayloadRecord.Read(string! directory) -> Rodel.Inference.Payloads.PayloadRecord?
 static Rodel.Inference.Payloads.PayloadRecord.WriteAsync(string! directory, System.Collections.Generic.IReadOnlyList<Rodel.Inference.Payloads.PayloadAssetRecord!>! assets, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 static Rodel.Inference.Payloads.PayloadStaging.Discard(string! staging) -> void

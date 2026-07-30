@@ -45,7 +45,10 @@ internal static class RunCommand
         }
 
         using var context = await CommandContext
-            .CreateAsync(modelsDirectory, cancellationToken: cancellationToken)
+            .CreateAsync(
+                modelsDirectory,
+                payloadProgress: reporter.PayloadProgress(),
+                cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
         // A path the account cannot write to is reported before anything is fetched. Discovering it

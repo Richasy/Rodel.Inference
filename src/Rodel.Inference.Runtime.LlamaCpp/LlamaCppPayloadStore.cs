@@ -343,7 +343,7 @@ public sealed class LlamaCppPayloadStore
     public async ValueTask<LlamaCppPayload> InstallAsync(
         LlamaCppPayloadId id,
         string build,
-        IProgress<long>? progress = null,
+        IProgress<PayloadProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(build);

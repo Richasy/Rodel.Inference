@@ -1451,6 +1451,26 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   `LlamaCppRuntimeOptions.Build` existed, was documented, and was set by **none** of its six
   construction sites. Same family as the `--mmproj` entry above: a property nothing assigns cannot
   be seen to be missing.
+- **DO** ask whether a progress type can actually drive a display before plumbing it. The payload
+  fetcher took an `IProgress<long>` — a running byte count with no total and no file name — and
+  **every** production call site passed `null`, so a 17 to 308 MB backend download printed nothing
+  at all. The parameter was not forgotten; it was unusable, because a bar needs a name and a total
+  and it carried neither. It now reports `PayloadProgress(Asset, BytesCompleted, TotalBytes)`.
+  (`src/Rodel.Inference.Payloads/PayloadProgress.cs`)
+- **DON'T** put a display concern on a contract the scheduler is written against.
+  `IInferenceRuntime.StartWorkerAsync` is the stable ABI, so the sink lives on
+  `LlamaCppRuntimeOptions` beside `Build` and `Variant` — a property of how the instance was
+  constructed. A foreground command attaches a console; the daemon attaches nothing, because a
+  service has nobody to draw a bar for.
+- **DON'T** use `Progress<T>` for a console progress bar. It marshals its callback to a captured
+  synchronization context or the thread pool, which is right for a UI thread and wrong here: the
+  writes interleave with everything else the reporter emits and can arrive after the transfer has
+  finished. Implement `IProgress<T>` synchronously.
+- **DO** report progress once before the first block is read. Otherwise nothing appears until the
+  first megabyte lands, which on a slow link is several seconds of a command that looks hung.
+- **DO** draw the bar from the size the release API declared, not from the response's. That is the
+  value verification compares against, so a bar drawn from it cannot reach 100% on a transfer that
+  is about to be rejected as short.
 - **DON'T** let a published index recommend a backend build. ADR 0002 D3 said it would and nothing
   ever implemented it; it is withdrawn rather than built. The index is a discovery layer, and the
   rule that a name you do not control must not decide what gets **run** applies with more force to a

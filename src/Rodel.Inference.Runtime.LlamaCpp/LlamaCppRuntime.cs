@@ -5,6 +5,8 @@ using System.Net.Sockets;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
+using Rodel.Inference.Payloads;
+
 namespace Rodel.Inference.Runtime.LlamaCpp;
 
 /// <summary>Settings for the llama.cpp backend.</summary>
@@ -43,6 +45,25 @@ public sealed class LlamaCppRuntimeOptions
 
     /// <summary>How long to wait for a launched worker to report ready.</summary>
     public TimeSpan ReadyTimeout { get; init; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Told about a payload transfer as it proceeds, or null to report nothing.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Here rather than as a parameter on <c>IInferenceRuntime.StartWorkerAsync</c>, which is the
+    /// stable contract the scheduler is written against and has no business carrying a display
+    /// concern. It is a property of how this runtime instance was constructed, like the build and
+    /// the variant beside it: a foreground command attaches a console, and the daemon attaches
+    /// nothing because there is nobody to show it to.
+    /// </para>
+    /// <para>
+    /// A backend is 17 to 308 MB, and before this every call site passed <c>null</c> to a parameter
+    /// typed <c>IProgress&lt;long&gt;</c> — a running byte count with no total and no file name,
+    /// which nothing could draw a bar from. The type was the reason the feature was never wired.
+    /// </para>
+    /// </remarks>
+    public IProgress<PayloadProgress>? PayloadProgress { get; init; }
 
     /// <summary>
     /// Resolves the candidate payloads for a machine, honouring a stated variant.
@@ -677,7 +698,7 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
 
             try
             {
-                return await _payloads.InstallAsync(only, build, null, cancellationToken).ConfigureAwait(false);
+                return await _payloads.InstallAsync(only, build, _options.PayloadProgress, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception failure) when (failure is not OperationCanceledException)
             {
@@ -701,7 +722,7 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
                     try
                     {
                         payload = await _payloads
-                            .InstallAsync(candidates[index], build, null, cancellationToken)
+                            .InstallAsync(candidates[index], build, _options.PayloadProgress, cancellationToken)
                             .ConfigureAwait(false);
                     }
                     catch (Exception failure) when (failure is not OperationCanceledException)

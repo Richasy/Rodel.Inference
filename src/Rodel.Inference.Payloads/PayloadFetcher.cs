@@ -35,14 +35,14 @@ public sealed class PayloadFetcher
     public async ValueTask<PayloadAssetRecord> InstallAsync(
         ReleaseAsset asset,
         string destination,
-        IProgress<long>? progress = null,
+        IProgress<PayloadProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(asset);
         ArgumentException.ThrowIfNullOrWhiteSpace(destination);
 
         var archive = Path.Combine(destination, asset.Name);
-        var (digest, size) = await DownloadAsync(asset.Url, archive, progress, cancellationToken)
+        var (digest, size) = await DownloadAsync(asset, archive, progress, cancellationToken)
             .ConfigureAwait(false);
 
         var check = PayloadVerification.Check(asset.Digest, asset.SizeBytes, digest, size);
@@ -67,9 +67,9 @@ public sealed class PayloadFetcher
     /// <summary>
     /// Fetches an archive, hashing it as it is written.
     /// </summary>
-    /// <param name="uri">Where to fetch from.</param>
+    /// <param name="asset">The asset to fetch, which also names it and declares its size.</param>
     /// <param name="destination">Where to write it.</param>
-    /// <param name="progress">Receives byte counts.</param>
+    /// <param name="progress">Receives transfer progress.</param>
     /// <param name="cancellationToken">Cancels the transfer.</param>
     /// <returns>The digest of what was written, and how many bytes there were.</returns>
     /// <remarks>
@@ -80,13 +80,13 @@ public sealed class PayloadFetcher
     /// that "slows to a crawl at 99%".
     /// </remarks>
     private async ValueTask<(string Digest, long Size)> DownloadAsync(
-        Uri uri,
+        ReleaseAsset asset,
         string destination,
-        IProgress<long>? progress,
+        IProgress<PayloadProgress>? progress,
         CancellationToken cancellationToken)
     {
         using var response = await _http
-            .GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .GetAsync(asset.Url, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
             .ConfigureAwait(false);
 
         response.EnsureSuccessStatusCode();
@@ -99,13 +99,21 @@ public sealed class PayloadFetcher
         var buffer = new byte[1024 * 1024];
         long completed = 0;
 
+        // Reported once before the first read, so a bar appears when the transfer starts rather
+        // than after the first megabyte — which on a slow link is several seconds of nothing.
+        progress?.Report(new PayloadProgress(asset.Name, 0, asset.SizeBytes));
+
         int read;
         while ((read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
         {
             await file.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
             hash.AppendData(buffer, 0, read);
             completed += read;
-            progress?.Report(completed);
+
+            // The release API's declared size, not the response's. It is the value verification
+            // compares against, so a bar drawn from it cannot reach 100% on a transfer that is
+            // about to be rejected as short.
+            progress?.Report(new PayloadProgress(asset.Name, completed, asset.SizeBytes));
         }
 
         return ("sha256:" + Convert.ToHexStringLower(hash.GetCurrentHash()), completed);

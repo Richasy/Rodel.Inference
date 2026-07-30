@@ -156,7 +156,7 @@ public sealed class OnnxPayloadStore
     public async ValueTask<OnnxPayload> InstallAsync(
         OnnxPayloadId id,
         string version,
-        IProgress<long>? progress = null,
+        IProgress<PayloadProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(version);

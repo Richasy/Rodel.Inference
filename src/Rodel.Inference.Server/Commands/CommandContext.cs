@@ -1,4 +1,5 @@
 using Rodel.Inference.Core;
+using Rodel.Inference.Payloads;
 using Rodel.Inference.Runtime.LlamaCpp;
 using Rodel.Inference.Runtime.Onnx;
 
@@ -13,7 +14,8 @@ internal sealed class CommandContext : IDisposable
         StorePaths paths,
         ResolvedRegistry huggingFace,
         ResolvedRegistry modelIndex,
-        StoreConfiguration? configuration)
+        StoreConfiguration? configuration,
+        IProgress<PayloadProgress>? payloadProgress)
     {
         Paths = paths;
         HuggingFace = huggingFace;
@@ -43,8 +45,12 @@ internal sealed class CommandContext : IDisposable
             Build = Trimmed(configuration?.LlamaCppBuild),
             LocalPath = Trimmed(configuration?.LlamaCppPath),
             Variant = Trimmed(configuration?.LlamaCppVariant),
+            PayloadProgress = payloadProgress,
         };
     }
+
+    /// <summary>Told about a payload transfer, or null when nothing is watching.</summary>
+    public IProgress<PayloadProgress>? PayloadProgress { get; }
 
     /// <summary>Reads a configured value, treating blank as absent.</summary>
     private static string? Trimmed(string? value) =>
@@ -115,11 +121,16 @@ internal sealed class CommandContext : IDisposable
     /// </summary>
     /// <param name="modelsOverride">A command-line models path, if given.</param>
     /// <param name="runtimesOverride">A command-line runtimes path, if given.</param>
+    /// <param name="payloadProgress">
+    /// Told about a backend transfer as it proceeds. A foreground command passes a console; the
+    /// daemon passes nothing, because a service has nobody to draw a bar for.
+    /// </param>
     /// <param name="cancellationToken">Cancels reading the configuration file.</param>
     /// <returns>The context.</returns>
     public static async ValueTask<CommandContext> CreateAsync(
         string? modelsOverride = null,
         string? runtimesOverride = null,
+        IProgress<PayloadProgress>? payloadProgress = null,
         CancellationToken cancellationToken = default)
     {
         var configuration = await StorePaths
@@ -130,7 +141,8 @@ internal sealed class CommandContext : IDisposable
             StorePaths.Resolve(modelsOverride, runtimesOverride, configuration),
             RegistryEndpoints.HuggingFace(configuration),
             RegistryEndpoints.ModelIndex(configuration),
-            configuration);
+            configuration,
+            payloadProgress);
     }
 
     public void Dispose() => _http.Dispose();
