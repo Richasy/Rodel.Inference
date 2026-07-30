@@ -73,6 +73,9 @@ internal sealed class EmbeddedSession : IInferenceSession
                 LocalPath = string.IsNullOrWhiteSpace(configuration?.LlamaCppPath)
                     ? null
                     : configuration.LlamaCppPath.Trim(),
+                Variant = string.IsNullOrWhiteSpace(configuration?.LlamaCppVariant)
+                    ? null
+                    : configuration.LlamaCppVariant.Trim(),
             });
 
         return new EmbeddedSession(http, new ModelStore(paths.Models.Path), new ModelScheduler(runtime));

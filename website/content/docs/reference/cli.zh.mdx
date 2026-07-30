@@ -188,14 +188,24 @@ rin rm hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
 
 ```powershell
 rin backend ls                # 装了哪些，当前生效的是哪个
+rin backend ls --available    # 上游为这台机器发布了哪些变体
+rin backend use               # 从列表里选一个变体（仅限真实终端）
 rin backend use b10176        # 钉住一个构建
+rin backend use --variant cuda-12.4  # 钉住一个变体；构建仍跟随最新
 rin backend use --path <dir>  # 使用你自己编译的 llama-server
-rin backend use --latest      # 清除两者，重新取最新
+rin backend use --latest      # 清除构建、变体和路径
 rin backend rm b10180         # 回收一个
 ```
 
-已安装的后端会被直接使用，不去问上游任何事，所以这台机器今天和明天跑的是同一份代码。钉住的构建**逐字**
-生效：拿不到就让加载失败并说明原因，而不是悄悄换成别的东西跑。
+后端由**构建**和**变体**两部分组成，两者分开钉选，因为有效期不同：构建钉选是钉到某个上游回归被修复
+为止，而变体是关于硬件的长期事实。`use` 会保存设置**并获取 payload**，所以拿不到的选择会当场失败，
+而不是等到下一次加载模型。
+
+钉住的构建和钉住的变体都**逐字**生效：任何一个拿不到，就让加载失败并说明原因，而不是悄悄换成别的
+东西跑。
+
+`rin backend use` 不带任何参数时会询问。在无法显示选择器的终端上——管道、脚本、CI——它会打印同一份
+列表、指出 `--variant`，并以非零退出码结束，而不是发问。
 
 `--path` 在设置时就会被校验 —— 在该目录里跑一次 `llama-server --version`。目录不存在与目录里没有 server
 被报告为两种不同的失败，因为补救办法不同。

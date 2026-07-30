@@ -417,6 +417,42 @@ public sealed class BackendSelectionTests
         StringAssert.Contains(neither, "newest installed");
     }
 
+    [TestMethod]
+    public void DescribeSelection_NamesAPinnedVariantToo()
+    {
+        // A line that reported only the build would say "the newest installed build" on a machine
+        // pinned to cuda-12.4 — true about half the selection and silent about the half somebody
+        // chose deliberately. Found by running the command, not by a test: `backend ls` reported
+        // the default while `config.json` held a variant.
+        var variantOnly = Server.BackendCommand.DescribeSelection(
+            new LlamaCppRuntimeOptions { PayloadRootPath = "x", Variant = "cuda-12.4" });
+
+        var both = Server.BackendCommand.DescribeSelection(
+            new LlamaCppRuntimeOptions { PayloadRootPath = "x", Build = "b10145", Variant = "vulkan" });
+
+        StringAssert.Contains(variantOnly, "cuda-12.4");
+        StringAssert.Contains(variantOnly, "llamaCppVariant");
+
+        StringAssert.Contains(both, "b10145");
+        StringAssert.Contains(both, "vulkan");
+    }
+
+    [TestMethod]
+    public void ResolveCandidates_HonoursAPinnedVariantAndOffersNoFallback()
+    {
+        // A stated variant is used verbatim: the walk that would quietly move to the next candidate
+        // is what somebody choosing a variant is trying to stop.
+        var automatic = new LlamaCppRuntimeOptions { PayloadRootPath = "x" }
+            .ResolveCandidates([AcceleratorKind.Cuda, AcceleratorKind.Vulkan]);
+
+        var pinned = new LlamaCppRuntimeOptions { PayloadRootPath = "x", Variant = "vulkan" }
+            .ResolveCandidates([AcceleratorKind.Cuda, AcceleratorKind.Vulkan]);
+
+        Assert.IsGreaterThan(1, automatic.Count);
+        Assert.HasCount(1, pinned);
+        StringAssert.Contains(pinned[0].ToString(), "vulkan");
+    }
+
     // ---- What is claimed about a build, and what is merely known -------------------------------
 
     [TestMethod]

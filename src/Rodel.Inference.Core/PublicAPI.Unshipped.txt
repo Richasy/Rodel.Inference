@@ -664,6 +664,8 @@ Rodel.Inference.Core.StoreConfiguration.LlamaCppBuild.get -> string?
 Rodel.Inference.Core.StoreConfiguration.LlamaCppBuild.init -> void
 Rodel.Inference.Core.StoreConfiguration.LlamaCppPath.get -> string?
 Rodel.Inference.Core.StoreConfiguration.LlamaCppPath.init -> void
+Rodel.Inference.Core.StoreConfiguration.LlamaCppVariant.get -> string?
+Rodel.Inference.Core.StoreConfiguration.LlamaCppVariant.init -> void
 Rodel.Inference.Core.StoreConfiguration.ModelIndexEndpoint.get -> string?
 Rodel.Inference.Core.StoreConfiguration.ModelIndexEndpoint.init -> void
 Rodel.Inference.Core.StoreConfiguration.ModelsPath.get -> string?

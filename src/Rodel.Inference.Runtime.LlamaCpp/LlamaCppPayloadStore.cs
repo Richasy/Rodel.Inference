@@ -313,6 +313,19 @@ public sealed class LlamaCppPayloadStore
     }
 
     /// <summary>
+    /// Reads the newest upstream release, with the assets it publishes.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The release.</returns>
+    /// <remarks>
+    /// The asset list is how a caller learns which variants exist. It was previously reachable only
+    /// from the message raised when a wanted asset was absent, so the one list that answers "what
+    /// may I ask for" could only be seen by asking for the wrong thing.
+    /// </remarks>
+    public ValueTask<Release> GetLatestReleaseAsync(CancellationToken cancellationToken = default)
+        => _releases.GetLatestAsync(cancellationToken);
+
+    /// <summary>
     /// Installs a payload, unless it is already present.
     /// </summary>
     /// <param name="id">Which payload.</param>

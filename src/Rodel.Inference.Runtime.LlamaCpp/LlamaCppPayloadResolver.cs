@@ -44,7 +44,6 @@ public static class LlamaCppPayloadResolver
     /// Chooses payloads for a machine, best first.
     /// </summary>
     /// <param name="accelerators">Accelerator families detected on the machine.</param>
-    /// <param name="cudaVersion">CUDA runtime version, when CUDA is present.</param>
     /// <param name="platform">Target platform.</param>
     /// <param name="architecture">Target process architecture.</param>
     /// <returns>
@@ -54,7 +53,6 @@ public static class LlamaCppPayloadResolver
     /// </returns>
     public static IReadOnlyList<LlamaCppPayloadId> Resolve(
         IReadOnlyCollection<AcceleratorKind> accelerators,
-        Version? cudaVersion = null,
         OSPlatform? platform = null,
         Architecture architecture = Architecture.X64)
     {
@@ -75,7 +73,14 @@ public static class LlamaCppPayloadResolver
         // Vulkan or CPU rather than requesting an asset that does not exist.
         if (accelerators.Contains(AcceleratorKind.Cuda) && os == "win")
         {
-            candidates.Add(new LlamaCppPayloadId(os, ResolveCudaBackend(cudaVersion), arch));
+            // Both CUDA archives, newest first. The newer one is much smaller because it drops
+            // older architectures, so it is tried first — but a driver below R580 cannot run it and
+            // the payload then enumerates no devices at all (ADR 0016 D3a, measured on a Quadro
+            // P620). Offering the older archive next means such a machine recovers to a CUDA build
+            // rather than falling all the way to Vulkan or the CPU, and it costs nothing on a
+            // machine where the first candidate works.
+            candidates.Add(new LlamaCppPayloadId(os, "cuda-13.3", arch));
+            candidates.Add(new LlamaCppPayloadId(os, "cuda-12.4", arch));
         }
 
         if (accelerators.Contains(AcceleratorKind.Hip))
@@ -102,15 +107,46 @@ public static class LlamaCppPayloadResolver
     }
 
     /// <summary>
-    /// Chooses the CUDA backend token for a runtime version.
+    /// Resolves the single candidate a stated variant names.
     /// </summary>
+    /// <param name="variant">
+    /// The backend token as upstream spells it in an asset name, for example <c>cuda-12.4</c>,
+    /// <c>vulkan</c> or <c>cpu</c>.
+    /// </param>
+    /// <param name="platform">Target platform.</param>
+    /// <param name="architecture">Target process architecture.</param>
+    /// <returns>A single-entry candidate list.</returns>
     /// <remarks>
-    /// Upstream publishes two CUDA archives at a time. The newer one is much smaller because it
-    /// drops support for older architectures, so preferring it when the driver allows saves the
-    /// user roughly 100 MB — at b10107, 137.7 MB against 235.6 MB.
+    /// <para>
+    /// One entry, not a list ending in CPU. A stated variant is used verbatim or the load fails
+    /// saying so, for the reason ADR 0025 gives for a stated build: somebody who named one did not
+    /// ask for a substitute, and silently running something else is ollama's
+    /// <c>OLLAMA_LLM_LIBRARY</c>, whose unmatched value is skipped behind a debug log
+    /// (<c>discover/runner.go</c>) and produces a CPU run nothing announces.
+    /// </para>
+    /// <para>
+    /// The token is not validated against a known set here. Upstream's own tokens carry versions
+    /// that move — at b10182 the OpenVINO asset is <c>openvino-2026.2.1</c> — so a compiled-in list
+    /// would go stale, which is what <c>rin backend ls --available</c> exists to answer instead.
+    /// </para>
     /// </remarks>
-    private static string ResolveCudaBackend(Version? cudaVersion) =>
-        cudaVersion is null || cudaVersion.Major >= 13 ? "cuda-13.3" : "cuda-12.4";
+    public static IReadOnlyList<LlamaCppPayloadId> ResolveVariant(
+        string variant,
+        OSPlatform? platform = null,
+        Architecture architecture = Architecture.X64)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(variant);
+
+        var os = ResolveOs(platform ?? CurrentPlatform());
+        var arch = ResolveArchitecture(architecture);
+        var token = variant.Trim();
+
+        // `cpu` is spelled as a backend token on Windows and as no token at all elsewhere, so it is
+        // routed through the same helper the automatic list uses rather than pasted in.
+        return token.Equals("cpu", StringComparison.OrdinalIgnoreCase)
+            ? [LlamaCppPayloadId.Cpu(os, arch)]
+            : [new LlamaCppPayloadId(os, token, arch)];
+    }
 
     private static string ResolveOs(OSPlatform platform)
     {

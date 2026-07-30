@@ -120,6 +120,67 @@ rin backend ls
 
 `✓` 标记的是此刻加载模型会真正启动的那一个。
 
+## 选择跑哪个变体
+
+后端是**两个**选择而不是一个：**哪个构建**（`b10184`）和**哪个变体**——`cuda-13.3`、`vulkan`、`cpu`
+等等。构建决定代码有多新，变体决定它能驱动什么硬件。两者分开设置，因为它们的有效期不同：构建钉选是
+钉到某个上游回归被修复为止，而「这台机器需要旧的 CUDA 归档」在此后的每个构建上都依然成立。
+
+先看上游为你这台机器发布了什么：
+
+```powershell
+rin backend ls --available
+```
+
+```
+  Published by b10184                                      7 for this platform
+    VARIANT              SIZE  ON THIS MACHINE  STATE
+    cuda-13.3          138 MB  ✓ detected       not installed
+    cuda-12.4          235 MB  ✓ detected       not installed
+    hip-radeon         308 MB  ✓ detected       not installed
+    vulkan              32 MB  ✓ detected       not installed
+    cpu                 18 MB    always works   not installed
+    openvino-2026.2.1   77 MB    not detected   not installed
+    sycl               114 MB    not detected   not installed
+
+    choose one with  rin backend use --variant <variant>
+    or pick from a list  rin backend use
+```
+
+然后要么直接指定，要么从列表里挑：
+
+```powershell
+rin backend use --variant cuda-12.4     # 直接指定
+rin backend use                          # 在真实终端里从列表选择
+rin backend use --latest                 # 清除构建钉选和变体
+```
+
+两者都会保存设置**并立即获取 payload**，所以一个不存在的变体、或者一台连不上 release feed 的机器，会
+在你还在看着屏幕的时候就报错。
+
+<Callout title="为什么标的是「detected」而不是「recommended」">
+  加速器探测只是一个文件存在性检查——`nvcuda.dll` 在，于是 CUDA 被排在前面。它看不出你的驱动是否新到
+  足以跑这个构建，而且实测出过错：一块 Quadro P620 报告有 CUDA，CUDA payload 装上后却一个设备都枚举
+  不出来，而 Vulkan payload 正常驱动了同一块卡。所有发布的变体都会列出来，无论有没有被探测到，因为
+  有时候正确答案恰恰是探测没找到的那个。
+</Callout>
+
+### 什么时候需要一个没被探测到的变体
+
+两个真实场景，而且都无法从硬件推断出来：
+
+- **新驱动配老 GPU。** GTX 1060 或 1070 Ti 配驱动 582.66 完全支持 CUDA 13——但上游的 `cuda-13.3` 归档
+  里没有这张卡的 kernel，于是退化到 JIT 编译的 PTX，速度从
+  [34 掉到 5 tokens/秒](https://github.com/ollama/ollama/issues/16415)。解法是 `--variant cuda-12.4`，
+  而任何驱动探测都找不到它，因为问题根本不在驱动上。
+- **Intel 的 NPU 或 GPU。** `openvino-…` 和 `sycl` 归档每个构建都发布。除非装了对应的运行时库，否则它们
+  不会被探测到，而 `--variant` 无论如何都能够到。
+
+<Callout type="warn" title="指定了的变体绝不会被替换">
+  一旦你点名了某个变体，就只会尝试它——自动走到下一个候选，恰恰是「点名」要阻止的事情。如果拿不到，
+  加载会明确报错，而不是悄悄跑了别的东西。
+</Callout>
+
 ### 装了什么，就跑什么
 
 已安装的后端会被直接使用，**不会去问上游任何事**。这一点有两个理由。
