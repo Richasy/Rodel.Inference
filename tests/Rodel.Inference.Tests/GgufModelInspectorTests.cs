@@ -69,6 +69,167 @@ public sealed class GgufModelInspectorTests
     }
 
     [TestMethod]
+    public void Describe_ChargesEveryBlockAKvCacheForAnOrdinaryTransformer()
+    {
+        var info = Describe(GgufBuilder.Model("qwen3"));
+
+        Assert.AreEqual(info.BlockCount, info.AttentionLayerCount);
+        Assert.AreEqual(0UL, info.RecurrentStateBytes);
+        Assert.IsFalse(info.IsHybrid);
+    }
+
+    [TestMethod]
+    public void Describe_ReadsTheHybridSplitFromAMeasuredModelsMetadata()
+    {
+        // Every key here was read out of a real file: unsloth/Qwen3.5-9B-GGUF Q4_K_M, dumped by
+        // loading it with llama-server --log-verbosity 4. Inventing the metadata is how this
+        // repository has twice written a test that only tested its own fixture.
+        var info = Describe(Qwen35());
+
+        Assert.AreEqual(32, info.BlockCount);
+
+        // llama.cpp fills is_recr_impl[i] = (i + 1) % interval != 0 (models/qwen35.cpp), so blocks
+        // 3, 7, ... 31 attend: eight of thirty-two.
+        Assert.AreEqual(8, info.AttentionLayerCount);
+        Assert.IsTrue(info.IsHybrid);
+    }
+
+    [TestMethod]
+    public void Describe_SizesTheRecurrentStateFromTheSsmHyperparameters()
+    {
+        // n_embd_r = (ssm_d_conv - 1) * (ssm_d_inner + 2 * ssm_n_group * ssm_d_state)
+        //          = 3 * (4096 + 2 * 16 * 128) = 24576
+        // n_embd_s = ssm_d_state * ssm_d_inner = 128 * 4096 = 524288
+        // and the state is f32 across the 24 blocks that are not attending, for one sequence.
+        var info = Describe(Qwen35());
+
+        Assert.AreEqual((24576UL + 524288) * 24 * sizeof(float), info.RecurrentStateBytes);
+    }
+
+    [TestMethod]
+    public void Describe_PrefersAnExplicitRecurrentLayerBitmapOverTheInterval()
+    {
+        // llama.cpp reads attention.recurrent_layers first and only falls back to the interval when
+        // it is absent (models/qwen35.cpp: get_key_or_arr(LLM_KV_ATTENTION_RECURRENT_LAYERS, ...)),
+        // loading it straight into is_recr_impl — so a true entry marks a recurrent block. No
+        // published file has been seen carrying it; the tiers below it are what real files use.
+        var builder = Qwen35();
+        builder.BoolArray(
+            "qwen35.attention.recurrent_layers",
+            [.. Enumerable.Range(0, 32).Select(i => i % 2 != 0)]);
+
+        var info = Describe(builder);
+
+        Assert.AreEqual(16, info.AttentionLayerCount);
+    }
+
+    [TestMethod]
+    public void Describe_ReadsZeroKvHeadsInAPerBlockArrayAsRecurrent()
+    {
+        // How granitehybrid, jamba, nemotron_h, plamo2 and lfm2 spell the same split: a per-block
+        // head_count_kv whose zeros are the blocks holding a recurrent state instead of a cache.
+        var builder = new GgufBuilder();
+        builder.String("general.architecture", "granitehybrid");
+        builder.UInt32Value("granitehybrid.block_count", 8);
+        builder.UInt32Value("granitehybrid.embedding_length", 4096);
+        builder.UInt32Value("granitehybrid.context_length", 8192);
+        builder.UInt32Value("granitehybrid.attention.head_count", 32);
+        builder.UInt32Array("granitehybrid.attention.head_count_kv", 0, 0, 0, 8, 0, 0, 0, 8);
+
+        var info = Describe(builder);
+
+        Assert.AreEqual(2, info.AttentionLayerCount);
+
+        // And the width still comes from the maximum, because the zeros describe which blocks have
+        // a cache and never how wide the ones that do are.
+        Assert.AreEqual(8, info.HeadCountKv);
+    }
+
+    [TestMethod]
+    public void Describe_AssumesTheQwenIntervalWhenTheKeyIsAbsent()
+    {
+        // Upstream writes `uint32_t full_attn_interval = 4;` and only then reads the key as
+        // optional (models/qwen35.cpp), so a qwen35 file that omits it is still hybrid. Reading
+        // absence as "ordinary transformer" put such a model back at four times its real cache.
+        var info = Describe(Qwen35(interval: null));
+
+        Assert.AreEqual(8, info.AttentionLayerCount);
+        Assert.AreEqual(Describe(Qwen35()).AttentionLayerCount, info.AttentionLayerCount);
+    }
+
+    [TestMethod]
+    public void Describe_TreatsMultiTokenPredictionBlocksAsDenseAttention()
+    {
+        // A NextN/MTP block is appended past the effective stack and attends: upstream guards the
+        // recurrent test with i < n_layer(), where n_layer() is block_count - nextn_predict_layers
+        // (llama-hparams.cpp). Counting the appended block by the interval alone loses a whole
+        // attention block's cache — a gigabyte on this model at its trained context.
+        var info = Describe(Qwen35(blockCount: 33, nextn: 1));
+
+        Assert.AreEqual(33, info.BlockCount);
+        Assert.AreEqual(9, info.AttentionLayerCount);
+    }
+
+    [TestMethod]
+    public void Describe_IgnoresAPerBlockArrayThatDoesNotCoverEveryBlock()
+    {
+        // An array shorter than the block count says nothing about the blocks it omits, and
+        // treating the missing entries as recurrent would invent a cache reduction. Falling back
+        // to "every block caches" is what this project predicted before any of this existed.
+        var builder = new GgufBuilder();
+        builder.String("general.architecture", "granitehybrid");
+        builder.UInt32Value("granitehybrid.block_count", 8);
+        builder.UInt32Value("granitehybrid.embedding_length", 4096);
+        builder.UInt32Value("granitehybrid.context_length", 8192);
+        builder.UInt32Value("granitehybrid.attention.head_count", 32);
+        builder.UInt32Array("granitehybrid.attention.head_count_kv", 0, 0, 0, 8);
+
+        var info = Describe(builder);
+
+        Assert.AreEqual(8, info.AttentionLayerCount);
+        Assert.IsFalse(info.IsHybrid);
+    }
+
+    /// <summary>
+    /// The header of <c>unsloth/Qwen3.5-9B-GGUF</c> Q4_K_M, as a real load reports it.
+    /// </summary>
+    /// <param name="interval">
+    /// The declared full-attention interval, or null to omit the key as a producer may.
+    /// </param>
+    /// <param name="blockCount">Blocks, raised above 32 only to append MTP blocks.</param>
+    /// <param name="nextn">How many of those blocks are multi-token-prediction blocks.</param>
+    private static GgufBuilder Qwen35(int? interval = 4, int blockCount = 32, int nextn = 0)
+    {
+        var builder = new GgufBuilder();
+        builder.String("general.architecture", "qwen35");
+        builder.UInt32Value("general.file_type", 15);
+        builder.UInt32Value("qwen35.block_count", (uint)blockCount);
+        builder.UInt32Value("qwen35.context_length", 262144);
+        builder.UInt32Value("qwen35.embedding_length", 4096);
+        builder.UInt32Value("qwen35.attention.head_count", 16);
+        builder.UInt32Value("qwen35.attention.head_count_kv", 4);
+        builder.UInt32Value("qwen35.attention.key_length", 256);
+        builder.UInt32Value("qwen35.attention.value_length", 256);
+        builder.UInt32Value("qwen35.ssm.conv_kernel", 4);
+        builder.UInt32Value("qwen35.ssm.state_size", 128);
+        builder.UInt32Value("qwen35.ssm.group_count", 16);
+        builder.UInt32Value("qwen35.ssm.time_step_rank", 32);
+        builder.UInt32Value("qwen35.ssm.inner_size", 4096);
+
+        if (interval is { } declared)
+        {
+            builder.UInt32Value("qwen35.full_attention_interval", (uint)declared);
+        }
+
+        if (nextn > 0)
+        {
+            builder.UInt32Value("qwen35.nextn_predict_layers", (uint)nextn);
+        }
+
+        return builder;
+    }
+
+    [TestMethod]
     public void Describe_RejectsAHyperparameterThatCannotDescribeAModel()
     {
         // Every one of these is multiplied into a memory prediction, so a zero silently produces a

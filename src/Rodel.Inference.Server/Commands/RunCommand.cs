@@ -154,7 +154,7 @@ internal static class RunCommand
         ModelArtifacts artifacts,
         ModelLoadOptions options,
         string? prompt,
-        ulong predicted,
+        MemoryEstimate? predicted,
         CancellationToken cancellationToken)
     {
         // The scheduler owns the worker's lifetime, and the run holds a lease on it. Even with one
@@ -218,11 +218,22 @@ internal static class RunCommand
     /// Reports what the worker actually allocated, against what was predicted.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The difference is printed rather than hidden. An estimator that is quietly wrong is what
     /// spilled a tenth of a model to the CPU in ollama #17099, and the only way that is ever noticed
     /// is if the two numbers are shown next to each other.
+    /// </para>
+    /// <para>
+    /// <b>Both predicted quantities are named.</b> The measurement is device memory, so the
+    /// like-for-like comparison is against the predicted device share — but the plan above printed
+    /// the <em>total</em>, and reporting only the share under one unqualified word "predicted" put
+    /// two different numbers on screen with nothing to tell them apart. They differ exactly when the
+    /// plan predicted a spill, which is also when the share is clamped to the device budget and can
+    /// therefore never report more error than the budget is worth: the total is what shows how far
+    /// out the estimate really was.
+    /// </para>
     /// </remarks>
-    private static void ShowMeasured(ConsoleReporter reporter, WorkerMetrics metrics, ulong predicted)
+    private static void ShowMeasured(ConsoleReporter reporter, WorkerMetrics metrics, MemoryEstimate? predicted)
     {
         if (metrics.DeviceMemoryBytes.Count == 0)
         {
@@ -230,12 +241,9 @@ internal static class RunCommand
         }
 
         var measured = metrics.DeviceMemoryBytes.Values.Aggregate(0UL, (sum, bytes) => sum + bytes);
-        var glyphs = reporter.Glyphs;
 
         reporter.Blank();
-        reporter.Section("Measured", predicted == 0
-            ? null
-            : $"predicted {ConsoleReporter.Format((long)predicted)}");
+        reporter.Section("Measured", Predictions(predicted));
 
         var rows = new List<ConsoleRow>();
         foreach (var (device, bytes) in metrics.DeviceMemoryBytes.OrderBy(p => p.Key, StringComparer.Ordinal))
@@ -246,26 +254,40 @@ internal static class RunCommand
                 ConsoleCell.Left("[grey]held[/]")));
         }
 
-        if (predicted > 0)
+        if (predicted is { DeviceBytes: > 0 } estimate)
         {
             // Stated as a signed difference rather than as two numbers to subtract. An estimator
             // that is quietly wrong is what spilled a tenth of a model to the CPU in ollama #17099,
             // and it is only ever noticed if the gap is put in front of the reader.
-            var over = measured > predicted;
-            var difference = over ? measured - predicted : predicted - measured;
-            var share = predicted == 0 ? 0 : difference * 100.0 / predicted;
+            var over = measured > estimate.DeviceBytes;
+            var difference = over ? measured - estimate.DeviceBytes : estimate.DeviceBytes - measured;
+            var share = difference * 100.0 / estimate.DeviceBytes;
 
             // A prediction within a tenth is agreement; naming it as a discrepancy would train the
             // reader to ignore the line that matters when it is genuinely wrong.
             var colour = share < 10 ? "grey" : "yellow";
+            var against = estimate.FitsFullyOnDevices ? "predicted" : "predicted on device";
             rows.Add(ConsoleRow.Of(
                 ConsoleCell.Left("[bold]difference[/]"),
                 ConsoleCell.Right($"[{colour}]{(over ? "+" : "-")}{ConsoleReporter.Format((long)difference)}[/]"),
-                ConsoleCell.Left($"[grey]{share:F0}% {(over ? "more" : "less")} than predicted[/]")));
+                ConsoleCell.Left($"[grey]{share:F0}% {(over ? "more" : "less")} than {against}[/]")));
         }
 
         reporter.Columns(rows);
     }
+
+    /// <summary>
+    /// Names what was predicted, distinguishing the total from the share expected on device.
+    /// </summary>
+    /// <param name="predicted">The prediction, or null when none could be made.</param>
+    /// <returns>The heading's metadata, or null when there is nothing to report.</returns>
+    private static string? Predictions(MemoryEstimate? predicted) => predicted switch
+    {
+        null or { DeviceBytes: 0 } => null,
+        { FitsFullyOnDevices: true } fits => $"predicted {ConsoleReporter.Format((long)fits.TotalBytes)}",
+        var spills => $"predicted {ConsoleReporter.Format((long)spills.TotalBytes)} total, "
+            + $"{ConsoleReporter.Format((long)spills.DeviceBytes)} of it on device",
+    };
 
     /// <summary>
     /// Shows what the load is predicted to cost, and what would fit when it does not.
@@ -275,8 +297,8 @@ internal static class RunCommand
     /// view is better informed than ours, so refusing to launch on our own prediction would block a
     /// load that would have worked. Advice, not a gate.
     /// </remarks>
-    /// <returns>The device bytes predicted, or zero when no prediction could be made.</returns>
-    private static async Task<ulong> ShowPlanAsync(
+    /// <returns>The prediction, or null when none could be made.</returns>
+    private static async Task<MemoryEstimate?> ShowPlanAsync(
         LlamaCppRuntime runtime,
         ConsoleReporter reporter,
         ModelManifest manifest,
@@ -298,7 +320,7 @@ internal static class RunCommand
             reporter.Blank();
             reporter.Section("Plan", ConsoleReporter.Format(manifest.TotalSizeBytes));
             reporter.Rich($"[yellow]{glyphs.Warn}[/] [grey]not predictable: {Markup.Escape(ex.Message)}[/]");
-            return 0;
+            return null;
         }
 
         var hardware = await runtime.ProbeHardwareAsync(cancellationToken).ConfigureAwait(false)
@@ -322,7 +344,7 @@ internal static class RunCommand
 
         reporter.Blank();
         reporter.Section("Plan", $"{Markup.Escape(info.Architecture)} {glyphs.Separator} "
-            + $"{info.BlockCount} layers {glyphs.Separator} ctx {context}");
+            + $"{MemoryView.Layers(info)} {glyphs.Separator} ctx {context}");
 
         // The same picture rin fit draws, from the same estimate. A user who priced this model
         // before running it should recognise it rather than have to re-read it.
@@ -333,7 +355,7 @@ internal static class RunCommand
         if (plan.Fits)
         {
             reporter.Success($"{plan.Estimate.GpuLayers}/{info.BlockCount} layers on device");
-            return plan.Estimate.DeviceBytes;
+            return plan.Estimate;
         }
 
         reporter.Warning($"{plan.Estimate.GpuLayers}/{info.BlockCount} layers fit on device, "
@@ -341,7 +363,7 @@ internal static class RunCommand
 
         if (plan.Remedies.Count == 0)
         {
-            return plan.Estimate.DeviceBytes;
+            return plan.Estimate;
         }
 
         reporter.Blank();
@@ -354,7 +376,7 @@ internal static class RunCommand
                 ConsoleCell.Left($"[grey]{Markup.Escape(remedy.Cost)}[/]"))),
         ]);
 
-        return plan.Estimate.DeviceBytes;
+        return plan.Estimate;
     }
 
     private static async Task<int> SinglePromptAsync(

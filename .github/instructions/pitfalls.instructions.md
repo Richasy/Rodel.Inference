@@ -1711,6 +1711,94 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   several hundred rows respectively, answering nothing anybody asks; `gguf_dump.py` already exists
   for a dump.
 
+- **DON'T** charge a KV cache to every transformer block. A **hybrid** model interleaves attention
+  blocks with blocks holding a fixed recurrent state, and only the former allocate a cache that
+  grows with the context. Measured on `unsloth/Qwen3.5-9B-GGUF` Q4_K_M at its trained 262144
+  context: 8 of 32 blocks attend, `llama_kv_cache: CUDA0 KV buffer size = 8192.00 MiB`, while
+  charging all 32 predicts **32.0 GB**. That reported a model needing 13.6 GB as needing 38.3 GB on
+  a card with 22.5 GB free — not fitting, with three unnecessary remedies offered — while
+  `llama-server`'s own `--fit` said `projected to use 13598 MiB vs 22834 MiB of free device memory,
+  no changes needed` and loaded the whole thing. ollama fixed the identical defect in
+  [#12186](https://github.com/ollama/ollama/pull/12186), whose own description is "the default logic
+  assumes full attention for all layers" and which measured 37 GB -> 8.0 GB on granite4; ollama
+  [#12692](https://github.com/ollama/ollama/issues/12692) is the same bug still open, where the
+  symptom is a refusal to load a model that runs.
+  (`src/Rodel.Inference.Runtime.LlamaCpp/LlamaCppMemoryEstimator.cs`)
+- **DON'T** look for one general rule for which blocks attend; there is none. llama.cpp decides it
+  per architecture, in three families: model-wide recurrent (Mamba, Mamba2, RWKV, Falcon-H1), a
+  per-block `attention.head_count_kv` array whose **zeros** mark recurrent blocks (Granite Hybrid,
+  Jamba, Nemotron-H, PLaMo 2, LFM2, Kimi Linear), and `attention.recurrent_layers` falling back to
+  `full_attention_interval` (Qwen3.5, Qwen3.5-MoE, Qwen3-Next, `models/qwen35.cpp`:
+  `is_recr_impl[i] = (i + 1) % interval != 0`). **DON'T** copy ollama's rule either — it treats a
+  zero per-layer head count as recurrent (`fs/ggml/ggml.go`) and that is a convention of *its own
+  converter*, so it answers wrongly for the Hugging Face GGUFs this project consumes: unsloth's
+  Qwen3.5 declares a **scalar** `head_count_kv = 4` alongside `full_attention_interval = 4`.
+- **DO** keep "how wide is a block" and "how many blocks have a cache" as two separate readings of
+  the same array. `GetInt64OrMax` takes the maximum for the width and must keep doing so
+  (ollama#9987); the maximum of `[0, 0, 0, 8, ...]` is also exactly the wrong answer to the second
+  question, and answering both from one reader is how a hybrid model gets priced as a dense one.
+- **DO** charge the recurrent state, and **DON'T** scale it by the context. It is allocated per
+  **sequence** (`llama-memory-recurrent.cpp`), not per token:
+  `n_embd_r = (ssm_d_conv - 1) * (ssm_d_inner + 2 * ssm_n_group * ssm_d_state)` and
+  `n_embd_s = ssm_d_state * ssm_d_inner`, f32, over the recurrent blocks. Measured on the same
+  model: `RS buffer size = 201.00 MiB (4 cells, 32 layers, 4 seqs)`. It is the one term concurrency
+  really moves, while the cache — unified — is the term it famously does not.
+- **DO** predict the sequence count `llama-server` will actually use, not the one that was
+  requested. Its default is **auto**, not one (`common/arg.cpp`: `params.n_parallel = -1`), and auto
+  is four slots with a unified cache (`tools/server/server.cpp`: `n_parallel is set to auto, using
+  n_parallel = 4 and kv_unified = true`). A worker started without `--parallel` therefore runs four,
+  and `rin fit` printed `parallel 1` next to a recurrent state sized for four until the header was
+  made to print the resolved value through the same function the estimate uses.
+- **DON'T** spend the failure colour on a prediction. The plan `rin run` prints is advice that is
+  never enforced — the run proceeds and `llama-server` fits the parameters itself — so a red total
+  claims an outcome that has not happened, and leaves nothing to distinguish it from a load that
+  really did not start. `rin fit`'s verdict is red because that command's answer *is* the verdict
+  and it exits non-zero. Nor does an over-budget band need recolouring: its bar is already full
+  while its neighbours are not, and overwriting the band's identity colour would make the KV cache
+  band look unchanged in the case it most often causes.
+  (`src/Rodel.Inference.Server/Commands/MemoryView.cs`)
+- **DON'T** report a measurement against `MemoryEstimate.DeviceBytes` under the bare word
+  "predicted" when the plan above printed `TotalBytes`. Two quantities, one word, nothing to tell
+  them apart — and they differ exactly when the plan predicted a spill, which is also when
+  `DeviceBytes` is clamped to the device budget and can therefore never report more error than the
+  card is worth. Measured before the fix: a true 182% over-estimate (38.3 GB predicted, 13.6 GB
+  real) displayed as "37% less than predicted".
+  (`src/Rodel.Inference.Server/Commands/RunCommand.cs`)
+- **DO** pass the whole `MemoryEstimate` to whatever reports the measurement, not one `ulong`
+  extracted from it. The lossy argument is what made the ambiguity above unfixable at the display
+  layer.
+- **DO** fix a mis-estimate in the index as well as in the estimator. `MachineFitPlanner` builds a
+  `ModelInfo` from `IndexedFit`, so `rin doctor`'s "runs on this machine" list would keep excluding
+  hybrid models that fit. **DO** carry the new facts as *nullable* where absence is meaningful:
+  `AttentionLayerCount` is `int?` because zero is a statement (no cache at all, which would
+  under-price every model) and absence is not — an index written before the field existed is read
+  as "every block", the assumption that build made anyway.
+
+- **DO** make an architecture whose rule you have not implemented degrade to the *previous*
+  behaviour, not to a new answer. Every unimplemented family here still charges a cache to every
+  block, which over-estimates exactly as this project always did; the alternative — reading "no
+  per-block array" as "no recurrent state and no cache" — would turn a refusal into an
+  out-of-memory failure on a machine nobody testing owns. **DO** refuse a computed count of zero
+  for the same reason: metadata that contradicts itself is read as an ordinary transformer rather
+  than as a model needing no attention cache at all.
+- **DON'T** implement a per-architecture rule you cannot check against a real artifact. This
+  repository has twice shipped a green test over invented metadata — the numeric Qualcomm vendor id
+  and the `gemma3.vision.block_count` key — and Nemotron-H's extra `n_ff(il) == 0` condition,
+  Falcon-H1's every-block-is-both, LFM2's `shortconv.l_cache` state and Kimi Linear's KDA widths are
+  all reachable only through fixtures one would be inventing. They are deferred with the reasoning
+  written down, and each currently errs in the safe direction; a wrong rule with a passing test is
+  worse than a known gap.
+- **DO** read `nextn_predict_layers` before applying a layer-interval rule. GGUF's `block_count` is
+  llama.cpp's `n_layer_all` and *includes* appended multi-token-prediction blocks, while the
+  recurrent test is guarded by `i < n_layer()` = `n_layer_all - n_layer_nextn`
+  (`llama-hparams.cpp`) — so an MTP block is dense attention. Ignoring it loses one attention
+  block's cache, which on Qwen3.5-9B at its trained context is a gigabyte, and
+  `unsloth/Qwen3.6-27B-MTP-GGUF` is what the index recommends for a 24 GB card.
+- **DO** require a per-block array to cover every block before believing it. An array shorter than
+  `block_count` says nothing about the blocks it omits, and counting the missing entries as
+  recurrent invents a cache reduction; upstream asserts the exact length, and falling through to
+  "every block caches" is the same judgement without the crash.
+
 - **DON'T** pad a memory estimate with a hidden safety factor. Over-estimation is not the safe
   direction: ollama [#17099](https://github.com/ollama/ollama/issues/17099) is a 1.2 GiB inflation
   that pushed a model just past a 24 GB card, spilled a tenth of it to the CPU and cost

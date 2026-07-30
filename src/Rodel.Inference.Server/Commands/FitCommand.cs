@@ -88,6 +88,7 @@ internal static class FitCommand
 
         var plan = ModelFitPlanner.Plan(runtime, model, options, hardware);
         var resolvedContext = LlamaCppMemoryEstimator.ResolveContextLength(model, options);
+        var resolvedSequences = LlamaCppMemoryEstimator.ResolveSequenceCount(options);
         var glyphs = reporter.Glyphs;
 
         // The device the plan was priced against, so the bars and the verdict describe one budget
@@ -99,12 +100,17 @@ internal static class FitCommand
         reporter.Section(reference.ToString(), ConsoleReporter.Format((long)model.FileSizeBytes));
         reporter.Rich($"[grey]{Markup.Escape(model.Architecture)} {glyphs.Separator} "
             + $"{Markup.Escape(model.Quantization ?? "unknown quantization")} {glyphs.Separator} "
-            + $"{model.BlockCount} layers {glyphs.Separator} trained context {model.TrainedContextLength}[/]");
+            + $"{MemoryView.Layers(model)} {glyphs.Separator} trained context {model.TrainedContextLength}[/]");
         reporter.Rich($"[grey]{Markup.Escape(Describe(model.Capabilities, glyphs))}[/]");
 
         reporter.Blank();
+
+        // Both numbers are the resolved ones, not the requested ones. The worker is started without
+        // --parallel unless a caller asked for more than one, and llama-server then chooses four
+        // slots for itself — so printing the request beside a prediction made from the resolution
+        // would put two different sequence counts on one screen.
         reporter.Section("Memory", $"ctx {resolvedContext} {glyphs.Separator} "
-            + $"parallel {options.ParallelSequences} {glyphs.Separator} KV {Describe(options.KvCacheType)}");
+            + $"parallel {resolvedSequences} {glyphs.Separator} KV {Describe(options.KvCacheType)}");
 
         MemoryView.Write(reporter, plan.Estimate, capacity, device is null ? "host memory" : "free");
 
