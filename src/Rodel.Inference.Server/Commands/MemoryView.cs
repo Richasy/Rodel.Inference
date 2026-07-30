@@ -16,23 +16,35 @@ namespace Rodel.Inference.Server;
 internal static class MemoryView
 {
     /// <summary>
-    /// Describes a model's block geometry, naming the hybrid split when there is one.
+    /// Describes a model's block geometry, naming the hybrid and sliding splits when there are any.
     /// </summary>
     /// <param name="model">The inspected model.</param>
-    /// <returns>A phrase such as <c>32 layers</c> or <c>32 layers, 8 with a KV cache</c>.</returns>
+    /// <returns>A phrase such as <c>48 layers, 40 sliding</c>.</returns>
     /// <remarks>
     /// Shared by <c>fit</c> and <c>run</c> for the same reason the bars are: one fact, printed once.
-    /// The block count alone is actively misleading beside a cache size for a hybrid model, because
-    /// it is the number the cache is <em>not</em> computed from — 32 blocks and a cache sized for 8
-    /// looks like an arithmetic error until the second number is on screen.
+    /// The block count alone is actively misleading beside a cache size, because it is the number
+    /// the cache is <em>not</em> computed from — 48 blocks and 5.4 GB at a 262144 context reads as
+    /// an arithmetic error until the reader knows that 40 of them hold a 1024-token window instead.
     /// </remarks>
     public static string Layers(ModelInfo model)
     {
         ArgumentNullException.ThrowIfNull(model);
 
-        return model.IsHybrid
-            ? $"{model.BlockCount} layers, {model.AttentionLayerCount} with a KV cache"
-            : $"{model.BlockCount} layers";
+        var notes = new List<string>();
+
+        if (model.IsHybrid)
+        {
+            notes.Add($"{model.AttentionLayerCount} with a KV cache");
+        }
+
+        if (model.HasSlidingWindow)
+        {
+            notes.Add($"{model.SlidingLayerCount} sliding over {model.SlidingWindow}");
+        }
+
+        return notes.Count == 0
+            ? $"{model.BlockCount} layers"
+            : $"{model.BlockCount} layers, {string.Join(", ", notes)}";
     }
 
     /// <summary>

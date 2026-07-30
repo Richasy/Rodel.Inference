@@ -1863,6 +1863,72 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   erase makes a broken erase look correct — the first version of this helper did exactly that and
   reported a passing assertion for output that still carried residue.
 
+## Sliding-window attention is a second, larger version of the same error
+
+- **DON'T** charge every attention block the full context. Many architectures interleave
+  **sliding-window** blocks that only ever hold the last few thousand tokens, and `llama-server`
+  keeps them in a separate, much smaller cache
+  (`src/llama-kv-cache-iswa.cpp:69-73`). Measured on `gemma-4-12B` at its trained 262144 context,
+  the whole-context reading predicts **192 GB** where the real allocation is about **5.4 GB** — a
+  model that loads whole on a 24 GB card reported as needing 199 GB and fitting 5 of 48 layers. This
+  is open upstream as ollama [#16958](https://github.com/ollama/ollama/issues/16958), measured there
+  at 4.4x over at 4k and **18.8x at 128k**, where the consequence is zero expert layers on the GPU
+  and half the throughput. (`src/Rodel.Inference.Runtime.LlamaCpp/Gguf/SwaLayout.cs`)
+- **DO** size the sliding cache with upstream's whole expression, not the bare window:
+  `PAD(min(n_ctx_seq, n_swa * (unified ? n_seq_max : 1) + n_ubatch), 256)`. ollama's fix uses the
+  window alone, which is close enough for a warning and not for a reconciliation — measured here,
+  the full expression gives 4608 cells against a bare 1024, and the 4608 is what the worker printed.
+- **DO** sum the per-token cost block by block rather than multiplying one head count by one layer
+  count. `gemma-4-12B` declares `attention.head_count_kv` as `[8, 8, 8, 8, 8, 1, ...]` — **one** KV
+  head on its full-attention blocks and eight on its sliding ones — so `GetInt64OrMax` charges the
+  expensive full-context blocks eight times over. The scalar form cannot express this model at all.
+  (`src/Rodel.Inference.Runtime.LlamaCpp/Gguf/KvGeometry.cs`)
+- **DO** read `attention.key_length_swa` / `value_length_swa`. A sliding block can carry narrower
+  key and value widths than the rest — 256 against 512 on the same model — and
+  `llama_hparams::n_embd_head_k(il)` selects between them per block.
+- **DO** mirror llama.cpp's compiled-in periods, because the file usually does not carry one.
+  Measured by fetching the first 16 MB of the published GGUFs: `ggml-org/gemma-3-4b-it-GGUF` and
+  `bartowski/gemma-2-2b-it-GGUF` both carry `attention.sliding_window` and **no
+  `sliding_window_pattern` at all**, so the layout comes entirely from `swa_period = 6` and
+  `= 2` in `src/models/gemma3.cpp` and `gemma2.cpp`. Reading only what the file states would leave
+  the whole Gemma family — by far the most common sliding-window models — over-estimated.
+- **DO** keep the mirrored table's failure in the over-estimating direction. An architecture absent
+  from it is read as having no sliding blocks, which is exactly what this project predicted before,
+  rather than a guess that could under-estimate into an out-of-memory failure. Same rule as ADR 0030
+  D4 for hybrids.
+- **DON'T** copy ollama's rule for *which* blocks slide either. It reads the pattern array only; the
+  period cases and the per-architecture defaults are not in its estimator, so it is exact for
+  Gemma 4 and silent for Gemma 2 and 3.
+- **DO** honour an architecture that declares a sliding window its loader deliberately ignores.
+  `phi3.cpp` forces `swa_type = NONE` and `n_swa = 0` above a comment saying the conversion scripts
+  populate the key wrongly; believing the file there would under-estimate a model that really does
+  hold a full cache on every block.
+- **DO** expand a period exactly as `set_swa_pattern` does, including `dense_first`:
+  `is_swa[il] = period == 0 || (il % period < period - 1)`, or `il % period != 0` when the dense
+  block leads (`src/llama-hparams.cpp:8`). `smallthinker`, `laguna` and `cohere2moe` pass
+  `dense_first: true` and are off by one group without it. The formula itself is not mirrored on
+  faith: `gemma4` publishes its layout as an explicit array, and that array *is* this formula at
+  period 6.
+- **DO** give each KV cache its own key when recording what a worker allocated. A sliding-window
+  model allocates **two**, and `llama-server` announces both under an identical prefix —
+  `llama_kv_cache: CUDA0 KV buffer size = 512.00 MiB` then `= 1440.00 MiB` — so a key of
+  (component, backend, kind) lets the second overwrite the first and the measured total silently
+  loses a whole cache. That is ollama [#17037](https://github.com/ollama/ollama/issues/17037), where
+  `ollama ps` under-reports a gemma3 load by 2.4 GiB at 128k. ollama detects pass boundaries to know
+  when to sum; llama.cpp names each cache on the line before
+  (`llama_kv_cache_iswa: creating {non-SWA,SWA} KV cache`), so the name is a key and the existing
+  last-writer-wins rule keeps discarding the fitting pass unchanged.
+  (`src/Rodel.Inference.Runtime.LlamaCpp/LlamaServerMemoryReport.cs`)
+- **DO** re-derive `kv_unified` rather than assuming it. Leaving `--parallel` unset makes
+  `llama-server` take its auto branch — four sequences sharing one allocation — while passing a
+  count explicitly leaves it at its default of **false** (`common/common.h:574`), and then
+  `n_ctx_seq = PAD(n_ctx / N, 256)` per stream. The full-context total is `n_ctx` either way, which
+  is why the existing "concurrency is not a memory lever" measurement held; the *sliding* total is
+  not, because the window is then held per stream instead of shared.
+- **DON'T** print a block count next to a cache size without saying how the blocks differ. 48 layers
+  beside 5.4 GB at a 262144 context reads as an arithmetic error until the reader knows that 40 of
+  them hold a 1024-token window.
+
 - **DON'T** pad a memory estimate with a hidden safety factor. Over-estimation is not the safe
   direction: ollama [#17099](https://github.com/ollama/ollama/issues/17099) is a 1.2 GiB inflation
   that pushed a model just past a 24 GB card, spilled a tenth of it to the CPU and cost

@@ -1,4 +1,8 @@
 #nullable enable
+~override Rodel.Inference.InferenceUsage.Equals(object obj) -> bool
+~override Rodel.Inference.InferenceUsage.ToString() -> string
+~override Rodel.Inference.RerankedDocument.Equals(object obj) -> bool
+~override Rodel.Inference.RerankedDocument.ToString() -> string
 abstract Rodel.Inference.ContentPart.<Clone>$() -> Rodel.Inference.ContentPart!
 abstract Rodel.Inference.InferenceEvent.<Clone>$() -> Rodel.Inference.InferenceEvent!
 abstract Rodel.Inference.OutputConstraint.<Clone>$() -> Rodel.Inference.OutputConstraint!
@@ -426,24 +430,33 @@ Rodel.Inference.ModelInfo.BlockCount.get -> int
 Rodel.Inference.ModelInfo.BlockCount.init -> void
 Rodel.Inference.ModelInfo.Capabilities.get -> Rodel.Inference.ModelCapabilities
 Rodel.Inference.ModelInfo.Capabilities.init -> void
-Rodel.Inference.ModelInfo.Deconstruct(out string! Architecture, out string? Quantization, out long? ParameterCount, out int TrainedContextLength, out Rodel.Inference.ModelCapabilities Capabilities, out ulong FileSizeBytes, out int BlockCount, out int EmbeddingLength, out int HeadCountKv, out int KeyLength, out int ValueLength, out int AttentionLayerCount, out ulong RecurrentStateBytes) -> void
+Rodel.Inference.ModelInfo.Deconstruct(out string! Architecture, out string? Quantization, out long? ParameterCount, out int TrainedContextLength, out Rodel.Inference.ModelCapabilities Capabilities, out ulong FileSizeBytes, out int BlockCount, out int EmbeddingLength, out ulong KvElementsPerToken, out ulong SwaKvElementsPerToken, out int SlidingWindow, out int KeyLength, out int ValueLength, out int HeadCountKv, out int AttentionLayerCount, out int SlidingLayerCount, out ulong RecurrentStateBytes) -> void
 Rodel.Inference.ModelInfo.EmbeddingLength.get -> int
 Rodel.Inference.ModelInfo.EmbeddingLength.init -> void
 Rodel.Inference.ModelInfo.Equals(Rodel.Inference.ModelInfo? other) -> bool
 Rodel.Inference.ModelInfo.FileSizeBytes.get -> ulong
 Rodel.Inference.ModelInfo.FileSizeBytes.init -> void
+Rodel.Inference.ModelInfo.HasSlidingWindow.get -> bool
 Rodel.Inference.ModelInfo.HeadCountKv.get -> int
 Rodel.Inference.ModelInfo.HeadCountKv.init -> void
 Rodel.Inference.ModelInfo.IsHybrid.get -> bool
 Rodel.Inference.ModelInfo.KeyLength.get -> int
 Rodel.Inference.ModelInfo.KeyLength.init -> void
-Rodel.Inference.ModelInfo.ModelInfo(string! Architecture, string? Quantization, long? ParameterCount, int TrainedContextLength, Rodel.Inference.ModelCapabilities Capabilities, ulong FileSizeBytes, int BlockCount, int EmbeddingLength, int HeadCountKv, int KeyLength, int ValueLength, int AttentionLayerCount, ulong RecurrentStateBytes) -> void
+Rodel.Inference.ModelInfo.KvElementsPerToken.get -> ulong
+Rodel.Inference.ModelInfo.KvElementsPerToken.init -> void
+Rodel.Inference.ModelInfo.ModelInfo(string! Architecture, string? Quantization, long? ParameterCount, int TrainedContextLength, Rodel.Inference.ModelCapabilities Capabilities, ulong FileSizeBytes, int BlockCount, int EmbeddingLength, ulong KvElementsPerToken, ulong SwaKvElementsPerToken, int SlidingWindow, int KeyLength, int ValueLength, int HeadCountKv, int AttentionLayerCount, int SlidingLayerCount, ulong RecurrentStateBytes) -> void
 Rodel.Inference.ModelInfo.ParameterCount.get -> long?
 Rodel.Inference.ModelInfo.ParameterCount.init -> void
 Rodel.Inference.ModelInfo.Quantization.get -> string?
 Rodel.Inference.ModelInfo.Quantization.init -> void
 Rodel.Inference.ModelInfo.RecurrentStateBytes.get -> ulong
 Rodel.Inference.ModelInfo.RecurrentStateBytes.init -> void
+Rodel.Inference.ModelInfo.SlidingLayerCount.get -> int
+Rodel.Inference.ModelInfo.SlidingLayerCount.init -> void
+Rodel.Inference.ModelInfo.SlidingWindow.get -> int
+Rodel.Inference.ModelInfo.SlidingWindow.init -> void
+Rodel.Inference.ModelInfo.SwaKvElementsPerToken.get -> ulong
+Rodel.Inference.ModelInfo.SwaKvElementsPerToken.init -> void
 Rodel.Inference.ModelInfo.TrainedContextLength.get -> int
 Rodel.Inference.ModelInfo.TrainedContextLength.init -> void
 Rodel.Inference.ModelInfo.ValueLength.get -> int
@@ -670,7 +683,3 @@ virtual Rodel.Inference.InferenceEvent.PrintMembers(System.Text.StringBuilder! b
 virtual Rodel.Inference.OutputConstraint.EqualityContract.get -> System.Type!
 virtual Rodel.Inference.OutputConstraint.Equals(Rodel.Inference.OutputConstraint? other) -> bool
 virtual Rodel.Inference.OutputConstraint.PrintMembers(System.Text.StringBuilder! builder) -> bool
-~override Rodel.Inference.InferenceUsage.Equals(object obj) -> bool
-~override Rodel.Inference.InferenceUsage.ToString() -> string
-~override Rodel.Inference.RerankedDocument.Equals(object obj) -> bool
-~override Rodel.Inference.RerankedDocument.ToString() -> string

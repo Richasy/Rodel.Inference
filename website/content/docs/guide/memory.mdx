@@ -149,6 +149,46 @@ estimates stopped tracking a memory optimization.
 So the numbers here are the arithmetic and nothing else. Headroom, when the scheduler wants it, is
 requested explicitly and shown.
 
+## Sliding-window models cache far less than their length suggests
+
+Many models do not attend over the whole context on every layer. They interleave a few
+**full-attention** layers with many **sliding-window** layers that only ever look at the last
+few thousand tokens — and a sliding layer's cache holds the window, not the context. `llama-server`
+keeps the two in separate caches, so the difference is enormous on a long-context model:
+
+```
+> rin fit yuxinlu1/gemma-4-12B-...-GGUF:latest
+
+  yuxinlu1/gemma-4-12B-...-GGUF:latest                                  6.9 GB
+    gemma4 · Q4_K_M · 48 layers, 40 sliding over 1024 · trained context 262144
+    chat · completion · tools · structured output
+
+  Memory                                      ctx 262144 · parallel 4 · KV f16
+    weights    6.9 GB  █████████·····················
+    KV cache   5.4 GB  ▓▓▓▓▓▓▓·······················
+    compute    112 MB  ▒·····························
+    total     12.4 GB  of 22.5 GB free
+
+  CUDA0                                                NVIDIA GeForce RTX 4090
+  ✓ fits · 48/48 layers on device
+```
+
+Forty of those forty-eight layers hold 1024 tokens instead of 262144. Priced as though every layer
+held the full context, the same model comes to **199 GB** and is reported as needing seven times the
+card it actually fits on.
+
+The geometry line says how many slide, because the cache size does not otherwise add up: 48 layers
+at a 262144 context reads as an arithmetic error next to 5.4 GB until you know that most of them are
+holding a window.
+
+<Callout type="warn">
+  This is a mistake that grows with context, which is the worst shape for it: it is small on a short
+  context and enormous on the long ones these models exist for. ollama has it open as
+  [#16958](https://github.com/ollama/ollama/issues/16958), measured at 4.4x over at 4k and
+  **18.8x at 128k** on Gemma 4 26B — enough to place zero expert layers on the GPU and halve
+  throughput on a model that fits.
+</Callout>
+
 ## The prediction is checked against reality
 
 An estimate nobody verifies drifts. When `rin run` launches a worker it reads back what the worker

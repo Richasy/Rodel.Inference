@@ -102,6 +102,7 @@ public static partial class GgufModelInspector
 
         var attentionLayers = AttentionLayerCount(metadata, (int)blockCount);
         var recurrentState = RecurrentStateBytes(metadata, (int)blockCount - attentionLayers);
+        var cache = KvGeometry.Read(metadata, (int)blockCount, attentionLayers, keyLength, valueLength);
 
         var parameterCount = metadata.GetInt64("general.parameter_count")
             ?? (metadata.TensorElementCount <= long.MaxValue ? (long)metadata.TensorElementCount : null);
@@ -119,10 +120,14 @@ public static partial class GgufModelInspector
             fileSizeBytes,
             (int)blockCount,
             (int)embeddingLength,
-            (int)headCountKv,
+            cache.KvElementsPerToken,
+            cache.SwaKvElementsPerToken,
+            cache.Window,
             (int)keyLength,
             (int)valueLength,
+            cache.HeadCountKv,
             attentionLayers,
+            cache.SlidingLayerCount,
             recurrentState);
     }
 

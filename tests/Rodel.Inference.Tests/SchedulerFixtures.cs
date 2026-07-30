@@ -272,10 +272,14 @@ internal static class SchedulerFixtures
         sizeBytes,
         32,
         4096,
+        (128 + 128) * 8 * 32,
+        0,
+        0,
+        128,
+        128,
         8,
-        128,
-        128,
         32,
+        0,
         0);
 
     public static HardwareProfile Gpu(ulong freeBytes, ulong totalBytes = 0, string id = "CUDA0") => new(

@@ -46,7 +46,11 @@ public sealed class GgufHeaderReader : IModelHeaderReader
                 info.ValueLength,
                 info.TrainedContextLength,
                 info.AttentionLayerCount,
-                info.RecurrentStateBytes);
+                info.RecurrentStateBytes,
+                info.KvElementsPerToken,
+                info.SwaKvElementsPerToken,
+                info.SlidingWindow,
+                info.SlidingLayerCount);
         }
         catch (Exception failure) when (failure is GgufFormatException or IOException or EndOfStreamException)
         {
