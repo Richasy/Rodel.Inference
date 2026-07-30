@@ -137,10 +137,22 @@ internal static class AttachedRun
     /// Builds the exchange that sends one turn to a service.
     /// </summary>
     /// <param name="chat">The client the engine handed out.</param>
+    /// <param name="thinking">What to do with the model's reasoning.</param>
+    /// <param name="spinnerLabel">What the spinner says while nothing has arrived.</param>
     /// <returns>An exchange the shared chat loop can drive.</returns>
-    public static ChatExchange Exchange(IChatClient chat) => async (history, capture, cancellationToken) =>
+    /// <remarks>
+    /// The display settings are threaded through here rather than defaulted, because a run that
+    /// attached to a service and a run that owns its worker are the same conversation to the person
+    /// having it. Letting this path fall back to its own defaults is how the two placements grow
+    /// different behaviour, which is the reason the chat loop is shared in the first place.
+    /// </remarks>
+    public static ChatExchange Exchange(
+        IChatClient chat,
+        ThinkingDisplay thinking,
+        string spinnerLabel) => async (history, capture, cancellationToken) =>
     {
-        var writer = AnswerWriter.ForConsole();
+        using var writer = AnswerWriter.ForConsole(thinking, spinnerLabel);
+        writer.Begin();
 
         try
         {
@@ -152,8 +164,8 @@ internal static class AttachedRun
                 {
                     switch (content)
                     {
-                        case TextReasoningContent:
-                            writer.Reasoning();
+                        case TextReasoningContent reasoning:
+                            writer.Reasoning(reasoning.Text ?? string.Empty);
                             break;
 
                         case TextContent text when text.Text.Length > 0:

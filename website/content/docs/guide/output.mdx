@@ -44,6 +44,69 @@ o service installed
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ```
 
+## Waiting, and thinking
+
+Between sending a turn and the first token there is nothing to draw — a cold worker with a long
+prompt can spend several seconds there — so a spinner runs, and it says what is being waited for:
+
+```
+⠹ thinking
+```
+
+The word comes from the model, not from the stream. A model whose header declares a reasoning
+channel is waited on with `thinking`; anything else says `generating`. That is decidable before the
+request is sent, which is the only window the spinner is alive for.
+
+The spinner stops the moment there is something to show, and erases itself. It is drawn only on a
+terminal — a redirected stream gets no frames at all.
+
+### Reasoning is shown, and kept separate
+
+A reasoning model produces two streams: what it thought, and what it decided to say. Both are shown,
+the reasoning in grey above the answer:
+
+```
+> rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --ctx 4096 -p "What is 6*7? Be brief."
+
+thinking
+Okay, so the user is asking, "What is 6*7?" and wants it to be brief. Let me think. First,
+multiplication is a basic math operation. 6 times 7... Well, 6 multiplied by 7 is straightforward.
+Let me calculate that. 6*7 equals 42. So the answer should be 42. But wait, the user wants it to be
+brief. So maybe just say "42" as the answer. That's concise and clear.
+
+42
+```
+
+The reasoning is written as plain text rather than rendered as Markdown. It is a stream of
+consciousness that routinely ends inside an unclosed fence, and rendering it would give it the same
+weight as the answer it is subordinate to.
+
+`--thinking` decides what happens to it:
+
+| Value | Terminal | Redirected |
+|---|---|---|
+| `auto` (default) | shown | **not written** |
+| `always` | shown | written |
+| `never` | hidden | not written |
+
+`auto` is the default because the two destinations want opposite things. Watching a model work is
+useful; `rin run model "p" > answer.md` is asking for something you can commit, and reasoning is not
+part of the answer. Pass `--thinking always` to archive it anyway.
+
+<Callout type="info">
+  When reasoning is hidden the spinner keeps running for the whole thinking phase, because that is
+  exactly the period during which nothing else appears. Stopping it there would leave a still screen
+  for as long as the model thinks.
+</Callout>
+
+<Callout type="warn">
+  The two streams are never merged. A server that writes reasoning into the answer field is
+  [ollama#9137](https://github.com/ollama/ollama/issues/9137) — the content becomes unpredictable and
+  every downstream tool has to guess where the answer starts. `rin` carries them as separate
+  channels from the worker all the way out to every protocol it speaks, and the display keeps them
+  apart too.
+</Callout>
+
 ## Why the answer arrives a block at a time
 
 Text appears when a block finishes, not character by character.

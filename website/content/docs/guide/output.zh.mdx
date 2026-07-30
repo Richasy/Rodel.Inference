@@ -43,6 +43,63 @@ o service installed
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ```
 
+## 等待，以及思考
+
+从发出一轮到第一个 token 之间没有任何东西可画 —— 冷启动的 worker 加上一段长提示词，这里可能是好几秒
+—— 所以有一个 spinner 在转，而且它会说明正在等什么：
+
+```
+⠹ thinking
+```
+
+这个词来自**模型**，不是来自流。文件头声明了推理通道的模型，等待时显示 `thinking`；其余显示
+`generating`。这一点在请求发出之前就能确定，而那正是 spinner 唯一存活的窗口。
+
+一旦有东西可显示，spinner 立刻停止并把自己擦掉。它只画在终端上 —— 重定向的流里一帧都不会有。
+
+### 思考内容会显示，且与回答分开
+
+推理模型产出两条流：它想了什么，以及它决定说什么。两者都会显示，思考内容以灰色排在回答上方：
+
+```
+> rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --ctx 4096 -p "What is 6*7? Be brief."
+
+thinking
+Okay, so the user is asking, "What is 6*7?" and wants it to be brief. Let me think. First,
+multiplication is a basic math operation. 6 times 7... Well, 6 multiplied by 7 is straightforward.
+Let me calculate that. 6*7 equals 42. So the answer should be 42. But wait, the user wants it to be
+brief. So maybe just say "42" as the answer. That's concise and clear.
+
+42
+```
+
+思考内容按纯文本输出，不走 Markdown 渲染。它是一段意识流，经常在没闭合的代码块里就结束了，渲染它
+只会让它获得与正文同等的视觉分量 —— 而它本该是从属的。
+
+`--thinking` 决定它的去向：
+
+| 值 | 终端 | 重定向 |
+|---|---|---|
+| `auto`（默认） | 显示 | **不写入** |
+| `always` | 显示 | 写入 |
+| `never` | 隐藏 | 不写入 |
+
+默认是 `auto`，因为两个去处想要的东西正好相反。看着模型工作是有用的；而
+`rin run model "p" > answer.md` 要的是一份能直接提交的东西，思考内容不属于答案。确实想存档的话，
+用 `--thinking always`。
+
+<Callout type="info">
+  隐藏思考内容时，spinner 会在**整个思考阶段**持续转动，因为那恰恰是屏幕上不会出现任何其他东西的
+  时段。在那里停掉它，等于让屏幕在模型思考多久就静止多久。
+</Callout>
+
+<Callout type="warn">
+  两条流永远不会被合并。把推理写进回答字段的服务端就是
+  [ollama#9137](https://github.com/ollama/ollama/issues/9137) —— content 字段变得不可预测，
+  下游每个工具都得自己猜答案从哪里开始。`rin` 从 worker 一路到它所支持的每一种协议都把两者作为
+  独立通道承载，显示层也一样把它们分开。
+</Callout>
+
 ## 为什么回答是一块一块出现的
 
 文字在一个块写完时出现，而不是一个字一个字地出现。
