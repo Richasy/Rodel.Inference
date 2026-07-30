@@ -242,6 +242,22 @@ public sealed class ConsoleLayoutTests
         Assert.AreEqual(ConsoleGlyphs.Ascii, ConsoleLayout.GlyphsFor(console));
     }
 
+    [TestMethod]
+    public void Glyphs_HaveAChatPromptInBothSets()
+    {
+        // The chat prompt goes through the same fallback as everything else, so a terminal that
+        // cannot draw `❯` is not left with a replacement character where its input goes — which is
+        // the one glyph a user has to look at on every single turn.
+        Assert.AreEqual("❯", ConsoleGlyphs.Unicode.Prompt);
+        Assert.AreEqual(">", ConsoleGlyphs.Ascii.Prompt);
+
+        foreach (var glyphs in new[] { ConsoleGlyphs.Unicode, ConsoleGlyphs.Ascii })
+        {
+            Assert.IsTrue(glyphs.Prompt.All(char.IsAscii) || glyphs != ConsoleGlyphs.Ascii);
+            Assert.HasCount(1, glyphs.Prompt);
+        }
+    }
+
     // ---- Bars ----------------------------------------------------------------------------------
 
     [TestMethod]
