@@ -177,12 +177,7 @@ public sealed class OnnxPayloadStore
         var directory = GetInstallDirectory(id, version);
         var staging = directory + ".partial";
 
-        if (Directory.Exists(staging))
-        {
-            Directory.Delete(staging, recursive: true);
-        }
-
-        Directory.CreateDirectory(staging);
+        await PayloadStaging.PrepareAsync(staging, cancellationToken).ConfigureAwait(false);
 
         PayloadAssetRecord installed;
         try
@@ -193,16 +188,11 @@ public sealed class OnnxPayloadStore
         }
         catch
         {
-            Directory.Delete(staging, recursive: true);
+            PayloadStaging.Discard(staging);
             throw;
         }
 
-        if (Directory.Exists(directory))
-        {
-            Directory.Delete(directory, recursive: true);
-        }
-
-        Directory.Move(staging, directory);
+        await PayloadStaging.PublishAsync(staging, directory, cancellationToken).ConfigureAwait(false);
 
         var native = FindNativeDirectory(directory)
             ?? throw new InvalidOperationException(

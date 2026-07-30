@@ -103,6 +103,34 @@ If extraction succeeds and the executable is then missing, that is what you are 
 The archive passed verification by that point, so "corrupt" would be a claim already known to be
 false. Check the quarantine first.
 
+### Scanning also races the install
+
+A scanner does not have to quarantine anything to break an install. Extraction writes several dozen
+unsigned executables at once, the scanner opens every one of them, and Windows will not rename a
+directory whose contents are held open — which is the very next step, since payloads are extracted
+under a `.partial` name and renamed once complete.
+
+Measured while installing `b10184-win-cuda-13.3-x64` on a real machine: all 52 files were present
+and correct, `llama-server.exe` among them, and the rename failed anyway with access denied to the
+**staging** path. The same install succeeded minutes later with nothing changed but time.
+
+So the rename is retried for up to 30 seconds. If it still cannot be done, the install says so and
+clears the staged files, so the next attempt starts clean rather than tripping over what the last
+one left:
+
+```
+  x The payload was downloaded, verified and extracted, but could not be published as
+    'b10184-win-cuda-13.3-x64' within 30 seconds: ... Anti-virus software holding the freshly
+    extracted binaries open is the usual cause; the same install normally succeeds on a second
+    attempt.
+```
+
+<Callout title="Why not wait indefinitely">
+  A directory that is genuinely unwritable has to be reported, and reported before you conclude the
+  command has hung. Thirty seconds outlasts a scan of the largest payload — the AMD build is over
+  300 MB — without turning a permission problem into a mystery.
+</Callout>
+
 ## Where it is stored
 
 Under the runtimes directory, one directory per build and variant, so several can coexist and a

@@ -42,6 +42,7 @@ Rodel.Inference.Payloads.PayloadRecord.Assets.set -> void
 Rodel.Inference.Payloads.PayloadRecord.InstalledAt.get -> System.DateTimeOffset
 Rodel.Inference.Payloads.PayloadRecord.InstalledAt.set -> void
 Rodel.Inference.Payloads.PayloadRecord.PayloadRecord() -> void
+Rodel.Inference.Payloads.PayloadStaging
 Rodel.Inference.Payloads.PayloadVerification
 Rodel.Inference.Payloads.Release
 Rodel.Inference.Payloads.Release.<Clone>$() -> Rodel.Inference.Payloads.Release!
@@ -71,10 +72,14 @@ Rodel.Inference.Payloads.ReleaseCatalog
 Rodel.Inference.Payloads.ReleaseCatalog.GetByTagAsync(string! tag, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Payloads.Release!>
 Rodel.Inference.Payloads.ReleaseCatalog.GetLatestAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Payloads.Release!>
 Rodel.Inference.Payloads.ReleaseCatalog.ReleaseCatalog(System.Net.Http.HttpClient! http, string! repository) -> void
+static readonly Rodel.Inference.Payloads.PayloadStaging.RetryBudget -> System.TimeSpan
 static Rodel.Inference.Payloads.PayloadCheck.operator !=(Rodel.Inference.Payloads.PayloadCheck? left, Rodel.Inference.Payloads.PayloadCheck? right) -> bool
 static Rodel.Inference.Payloads.PayloadCheck.operator ==(Rodel.Inference.Payloads.PayloadCheck? left, Rodel.Inference.Payloads.PayloadCheck? right) -> bool
 static Rodel.Inference.Payloads.PayloadRecord.Read(string! directory) -> Rodel.Inference.Payloads.PayloadRecord?
 static Rodel.Inference.Payloads.PayloadRecord.WriteAsync(string! directory, System.Collections.Generic.IReadOnlyList<Rodel.Inference.Payloads.PayloadAssetRecord!>! assets, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+static Rodel.Inference.Payloads.PayloadStaging.Discard(string! staging) -> void
+static Rodel.Inference.Payloads.PayloadStaging.PrepareAsync(string! staging, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+static Rodel.Inference.Payloads.PayloadStaging.PublishAsync(string! staging, string! directory, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 static Rodel.Inference.Payloads.PayloadVerification.Check(string? declaredDigest, long declaredSize, string! actualDigest, long actualSize) -> Rodel.Inference.Payloads.PayloadCheck!
 static Rodel.Inference.Payloads.PayloadVerification.IsWellFormed(string? digest) -> bool
 static Rodel.Inference.Payloads.PayloadVerification.Normalize(string! digest) -> string!
