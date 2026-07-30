@@ -1276,6 +1276,73 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 
 ## Choosing which backend build runs
 
+- **DON'T** answer "which CUDA archive does this machine need" by reading the driver version. ADR
+  0016 D4 already rejected the hand-maintained table it requires, and the table would answer
+  **wrongly** for the case that matters: a GTX 1060 / 1070 Ti behind driver 582.66 is fully capable
+  of CUDA 13, so a driver check picks `cuda-13.3` — and upstream's prebuilt carries no `sm_61`
+  kernels, so the card runs JIT-compiled PTX at 34 → 5 tokens per second
+  ([ollama#16415](https://github.com/ollama/ollama/issues/16415),
+  [llama.cpp#25909](https://github.com/ggml-org/llama.cpp/issues/25909)). The driver is new and the
+  GPU is old. Offer **both** archives as candidates and let the existing behavioural fallback find
+  the working one, and let a person state the rest.
+  (`src/Rodel.Inference.Runtime.LlamaCpp/LlamaCppPayloadResolver.cs`)
+- **DO** treat a build pin and a variant as separate settings. They are stated together and expire
+  apart: a build pin is released when an upstream regression is fixed, while "this machine needs the
+  older CUDA archive" holds for every build after it. Spelling them as one token
+  (`b10182-win-cuda-12.4-x64`) reads naturally and freezes the build in order to state the variant.
+- **DO** publish the list of valid values for any setting that takes an upstream token. ollama's
+  `OLLAMA_LLM_LIBRARY` has the same shape and no listing, which is
+  [ollama#3891](https://github.com/ollama/ollama/issues/3891) — somebody who wanted to force a
+  backend and could not discover the strings it accepts. LM Studio
+  [#2089](https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/2089) is the same request.
+- **DON'T** compile in that list. Measured: at b10182 the OpenVINO archive is `openvino-2026.2.1`,
+  a token carrying a vendor version that moves, so a fixed set would start refusing archives that
+  exist. Validate the shape, read the values from the release, and let a token naming nothing fail
+  loudly at the fetch.
+- **DO** parse a release asset name from both ends. The backend segment is the part that carries
+  hyphens and dots — `cuda-13.3`, `hip-radeon`, `opencl-adreno`, `openvino-2026.2.1` — so it cannot
+  be found by counting separators from the left. Take the OS after the fixed prefix, the
+  architecture from the end, and the backend from what is left.
+- **DON'T** read `cudart-llama-bin-…` as a payload. It redistributes the CUDA runtime rather than a
+  server, and offering it would be a 372 MB download that cannot run a model.
+- **DO** fetch when a backend setting is saved, not at the next model load. A build that published
+  no matching asset, a variant that does not exist and a machine that cannot reach the feed are all
+  failures of the choice, and deferring them presents as a model failing to run later. Measured
+  here: the first `--variant cpu` failed with `Access to the path '…-win-cpu-x64.partial' is denied`
+  — anti-virus holding the staging directory — and the second succeeded.
+- **DON'T** mark the CPU archive as "detected" in a variant listing. It is always a candidate,
+  being the terminal fallback, so a tick beside it is one no probe put there and a reader can no
+  longer tell which ticks are hardware findings. It reads "always works".
+- **DO** name a pinned variant wherever a pinned build is named. `rin backend ls` reported "the
+  newest installed build" while `config.json` held a variant — true about half the selection and
+  silent about the half somebody chose deliberately. Found by running the command.
+
+## An interactive chooser
+
+- **DO** distinguish an automatic path from a management command before applying the no-prompting
+  rule. ADR 0014 refuses to prompt when resolving a model name and ADR 0010 refuses to ask which
+  worker to use, and both are right because those paths may be scripted or reached from the SDK,
+  which can never answer. `rin backend use` is invoked by a person on purpose, which is the category
+  where `gh`, `rustup` and `npm init` all prompt.
+- **DO** give every prompt a flag that does the same thing, and make the non-interactive path the
+  **refusal**, not the question. podman's failure was not that it prompted but that prompting was
+  the only route, which broke in tmux and VS Code
+  ([#16629](https://github.com/containers/podman/issues/16629)), in a non-interactive shell
+  ([#11489](https://github.com/containers/podman/issues/11489)) and for API clients
+  ([#12320](https://github.com/containers/podman/issues/12320)).
+- **DO** gate on both streams, as `gh`'s `CanPrompt` does — `!IsInputRedirected &&
+  !IsOutputRedirected && Profile.Capabilities.Interactive`. Output being a terminal is not enough,
+  because the answer arrives on input.
+- **DON'T** assume `Spectre.Console` is unavailable because `Spectre.Console.Cli` is banned. They
+  are different packages: the command framework declares `IsAotCompatible=false`, while
+  `SelectionPrompt` and `Confirm` measured **zero IL warnings** in a 4.04 MB NativeAOT probe.
+- **DO** know what a prompt does on a terminal that cannot show one before relying on the gate.
+  Measured: `SelectionPrompt` **throws** `NotSupportedException: Cannot show selection prompt since
+  the current terminal isn't interactive` rather than hanging — better than podman, and still an
+  unhandled exception with exit code `0xC0000409` if it is ever reached.
+- **DO** assert what a picker would *say* rather than trying to drive it. The prompt needs a real
+  terminal, so the label builder is what a test can reach; the drawing needs a person.
+
 - **DON'T** ask upstream "what is the newest build?" on the load path. It makes the same machine run
   different code on different days, and couples running a model to reaching a network service — the
   coupling ollama [#8873](https://github.com/ollama/ollama/issues/8873) is (78 reactions, 191

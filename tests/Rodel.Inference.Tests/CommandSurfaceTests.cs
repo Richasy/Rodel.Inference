@@ -28,8 +28,10 @@ public sealed class CommandSurfaceTests
         rin
           backend
             ls
+              --available
             rm <build>
             use <build>
+              --variant <variant>
               --path <path>
               --latest
           config

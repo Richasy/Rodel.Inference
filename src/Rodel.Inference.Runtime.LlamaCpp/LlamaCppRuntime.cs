@@ -28,8 +28,41 @@ public sealed class LlamaCppRuntimeOptions
     /// </remarks>
     public string? LocalPath { get; init; }
 
+    /// <summary>
+    /// The accelerator variant to use, as upstream spells it in an asset name. Null resolves it
+    /// from the accelerators this machine reports.
+    /// </summary>
+    /// <remarks>
+    /// A separate setting from <see cref="Build"/> because the two have different lifetimes. A
+    /// build pin is temporary — it exists to survive an upstream regression and is cleared once one
+    /// is fixed. A variant is a lasting fact about the hardware and its driver, and somebody who
+    /// has established that this machine needs <c>cuda-12.4</c> means it for every build, not for
+    /// one. Spelling them as one token would freeze the build in order to state the variant.
+    /// </remarks>
+    public string? Variant { get; init; }
+
     /// <summary>How long to wait for a launched worker to report ready.</summary>
     public TimeSpan ReadyTimeout { get; init; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Resolves the candidate payloads for a machine, honouring a stated variant.
+    /// </summary>
+    /// <param name="accelerators">Accelerator families detected on the machine.</param>
+    /// <returns>Candidates in preference order, or the single stated one.</returns>
+    /// <remarks>
+    /// One method so a probe and a load cannot disagree about which payloads are in play — the
+    /// disagreement ADR 0025 records, where <c>doctor</c> reported a backend the loader would not
+    /// have used.
+    /// </remarks>
+    public IReadOnlyList<LlamaCppPayloadId> ResolveCandidates(
+        IReadOnlyCollection<AcceleratorKind> accelerators) =>
+        Variant is { Length: > 0 } variant
+            ? LlamaCppPayloadResolver.ResolveVariant(
+                variant,
+                architecture: AcceleratorProbe.ProcessArchitecture)
+            : LlamaCppPayloadResolver.Resolve(
+                accelerators,
+                architecture: AcceleratorProbe.ProcessArchitecture);
 }
 
 /// <summary>
@@ -101,9 +134,7 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
     public async ValueTask<HardwareProfile?> ProbeHardwareAsync(CancellationToken cancellationToken = default)
     {
         var accelerators = _accelerators();
-        var candidates = LlamaCppPayloadResolver.Resolve(
-            accelerators,
-            architecture: AcceleratorProbe.ProcessArchitecture);
+        var candidates = _options.ResolveCandidates(accelerators);
 
         var (totalMemory, freeMemory) = ReadSystemMemory();
 
@@ -222,9 +253,7 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         ArgumentException.ThrowIfNullOrWhiteSpace(artifacts.ModelPath);
         ArgumentNullException.ThrowIfNull(options);
 
-        var candidates = LlamaCppPayloadResolver.Resolve(
-            _accelerators(),
-            architecture: AcceleratorProbe.ProcessArchitecture);
+        var candidates = _options.ResolveCandidates(_accelerators());
 
         BackendSelection selection;
         try

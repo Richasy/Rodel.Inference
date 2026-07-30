@@ -358,12 +358,25 @@ internal static class Program
         var command = new Command("backend", "List, select and reclaim llama.cpp builds.");
 
         var list = new Command("ls", "Show installed builds and which one is in effect.");
-        list.SetAction((_, _) => BackendCommand.ListAsync(cancellationToken));
+        var available = new Option<bool>("--available")
+        {
+            Description = "Show the variants upstream publishes for this machine instead.",
+        };
+
+        list.Options.Add(available);
+        list.SetAction((result, _) => BackendCommand.ListAsync(
+            result.GetValue(available),
+            cancellationToken));
 
         var build = new Argument<string?>("build")
         {
             Description = "Build to pin, for example b10176.",
             Arity = ArgumentArity.ZeroOrOne,
+        };
+
+        var variant = new Option<string?>("--variant")
+        {
+            Description = "Accelerator variant to use, for example cuda-12.4, vulkan or cpu.",
         };
 
         var path = new Option<string?>("--path")
@@ -373,12 +386,20 @@ internal static class Program
 
         var latest = new Option<bool>("--latest")
         {
-            Description = "Clear the pin and the local build path.",
+            Description = "Clear the pinned build, the variant and the local build path.",
         };
 
-        var use = new Command("use", "Pin a build, use your own, or clear both.") { build, path, latest };
+        var use = new Command("use", "Pin a build or variant, use your own, or choose one.")
+        {
+            build,
+            variant,
+            path,
+            latest,
+        };
+
         use.SetAction((result, _) => BackendCommand.UseAsync(
             result.GetValue(build),
+            result.GetValue(variant),
             result.GetValue(path),
             result.GetValue(latest),
             cancellationToken));

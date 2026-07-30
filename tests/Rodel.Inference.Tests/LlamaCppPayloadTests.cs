@@ -69,11 +69,10 @@ public sealed class LlamaCppPayloadResolverTests
     {
         var candidates = LlamaCppPayloadResolver.Resolve(
             [AcceleratorKind.Cuda, AcceleratorKind.Vulkan],
-            new Version(13, 3),
             OSPlatform.Windows);
 
         CollectionAssert.AreEqual(
-            new[] { "win-cuda-13.3-x64", "win-vulkan-x64", "win-cpu-x64" },
+            new[] { "win-cuda-13.3-x64", "win-cuda-12.4-x64", "win-vulkan-x64", "win-cpu-x64" },
             Names(candidates).ToArray());
     }
 
@@ -88,20 +87,66 @@ public sealed class LlamaCppPayloadResolverTests
             new[] { AcceleratorKind.Cuda, AcceleratorKind.Hip, AcceleratorKind.Sycl, AcceleratorKind.Vulkan },
         })
         {
-            var candidates = LlamaCppPayloadResolver.Resolve(accelerators, null, OSPlatform.Windows);
+            var candidates = LlamaCppPayloadResolver.Resolve(accelerators, OSPlatform.Windows);
             Assert.AreEqual("win-cpu-x64", candidates[^1].ToString());
         }
     }
 
     [TestMethod]
-    public void PrefersTheNewerCudaBuildWhenTheDriverAllows()
+    public void OffersBothCudaArchivesNewestFirst()
     {
-        // The 13.3 archive is roughly 100 MB smaller than 12.4 because it drops old architectures.
-        var newer = LlamaCppPayloadResolver.Resolve([AcceleratorKind.Cuda], new Version(13, 3), OSPlatform.Windows);
-        var older = LlamaCppPayloadResolver.Resolve([AcceleratorKind.Cuda], new Version(12, 4), OSPlatform.Windows);
+        // The 13.3 archive is roughly 100 MB smaller because it drops older architectures, so it is
+        // tried first. The older one follows rather than being unreachable: a driver below R580
+        // makes 13.3 enumerate no devices at all, and without this entry such a machine falls past
+        // every CUDA build to Vulkan or the CPU. Reading the driver version to choose between them
+        // is what ADR 0016 D4 rejected, and it would answer wrongly for a Pascal card on a current
+        // driver (ggml-org/llama.cpp#25909) — the build is right for the driver and has no kernels
+        // for the GPU.
+        var candidates = LlamaCppPayloadResolver.Resolve([AcceleratorKind.Cuda], OSPlatform.Windows);
 
-        Assert.AreEqual("win-cuda-13.3-x64", newer[0].ToString());
-        Assert.AreEqual("win-cuda-12.4-x64", older[0].ToString());
+        CollectionAssert.AreEqual(
+            new[] { "win-cuda-13.3-x64", "win-cuda-12.4-x64", "win-cpu-x64" },
+            Names(candidates).ToArray());
+    }
+
+    [TestMethod]
+    public void ResolveVariant_AnswersWithExactlyTheStatedOne()
+    {
+        // One entry, never a list ending in CPU: a stated variant is used verbatim or the load
+        // fails saying so, which is ADR 0025's rule for a stated build. Silently substituting is
+        // ollama's OLLAMA_LLM_LIBRARY, whose unmatched value produces a CPU run behind a debug log.
+        CollectionAssert.AreEqual(
+            new[] { "win-cuda-12.4-x64" },
+            Names(LlamaCppPayloadResolver.ResolveVariant("cuda-12.4", OSPlatform.Windows)).ToArray());
+
+        CollectionAssert.AreEqual(
+            new[] { "win-vulkan-x64" },
+            Names(LlamaCppPayloadResolver.ResolveVariant("vulkan", OSPlatform.Windows)).ToArray());
+    }
+
+    [TestMethod]
+    public void ResolveVariant_SpellsCpuTheWayEachPlatformDoes()
+    {
+        // Windows names the CPU build explicitly and Linux does not, so the token cannot simply be
+        // pasted into the identifier.
+        Assert.AreEqual(
+            "win-cpu-x64",
+            LlamaCppPayloadResolver.ResolveVariant("cpu", OSPlatform.Windows)[0].ToString());
+
+        Assert.AreEqual(
+            "ubuntu-x64",
+            LlamaCppPayloadResolver.ResolveVariant("cpu", OSPlatform.Linux)[0].ToString());
+    }
+
+    [TestMethod]
+    public void ResolveVariant_AcceptsATokenThisBuildHasNeverHeardOf()
+    {
+        // Upstream's tokens carry versions that move — at b10182 the OpenVINO asset is
+        // `openvino-2026.2.1` — so a compiled-in list of valid variants would go stale and start
+        // refusing assets that exist. What is published is answered by `rin backend ls --available`.
+        Assert.AreEqual(
+            "win-openvino-2026.2.1-x64",
+            LlamaCppPayloadResolver.ResolveVariant("openvino-2026.2.1", OSPlatform.Windows)[0].ToString());
     }
 
     [TestMethod]
@@ -109,7 +154,6 @@ public sealed class LlamaCppPayloadResolverTests
     {
         var candidates = LlamaCppPayloadResolver.Resolve(
             [AcceleratorKind.Cuda, AcceleratorKind.Vulkan],
-            new Version(13, 3),
             OSPlatform.Linux);
 
         CollectionAssert.AreEqual(new[] { "ubuntu-vulkan-x64", "ubuntu-x64" }, Names(candidates).ToArray());
@@ -119,9 +163,9 @@ public sealed class LlamaCppPayloadResolverTests
     public void UsesPlatformSpecificVendorTokens()
     {
         var windows = LlamaCppPayloadResolver.Resolve(
-            [AcceleratorKind.Hip, AcceleratorKind.Sycl], null, OSPlatform.Windows);
+            [AcceleratorKind.Hip, AcceleratorKind.Sycl], OSPlatform.Windows);
         var linux = LlamaCppPayloadResolver.Resolve(
-            [AcceleratorKind.Hip, AcceleratorKind.Sycl], null, OSPlatform.Linux);
+            [AcceleratorKind.Hip, AcceleratorKind.Sycl], OSPlatform.Linux);
 
         CollectionAssert.AreEqual(
             new[] { "win-hip-radeon-x64", "win-sycl-x64", "win-cpu-x64" },
@@ -136,7 +180,6 @@ public sealed class LlamaCppPayloadResolverTests
     {
         var candidates = LlamaCppPayloadResolver.Resolve(
             [AcceleratorKind.Metal],
-            null,
             OSPlatform.OSX,
             Architecture.Arm64);
 
@@ -147,7 +190,7 @@ public sealed class LlamaCppPayloadResolverTests
     public void SupportsWindowsOnArm()
     {
         var candidates = LlamaCppPayloadResolver.Resolve(
-            [], null, OSPlatform.Windows, Architecture.Arm64);
+            [], OSPlatform.Windows, Architecture.Arm64);
 
         CollectionAssert.AreEqual(new[] { "win-cpu-arm64" }, Names(candidates).ToArray());
     }
@@ -156,7 +199,7 @@ public sealed class LlamaCppPayloadResolverTests
     public void RejectsAnArchitectureUpstreamDoesNotPublish()
     {
         Assert.Throws<PlatformNotSupportedException>(() =>
-            LlamaCppPayloadResolver.Resolve([], null, OSPlatform.Windows, Architecture.X86));
+            LlamaCppPayloadResolver.Resolve([], OSPlatform.Windows, Architecture.X86));
     }
 }
 

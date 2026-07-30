@@ -132,6 +132,73 @@ rin backend ls
 
 `✓` marks the build a model load would launch right now.
 
+## Choosing which variant runs
+
+A backend is two choices, not one: **which build** (`b10184`) and **which variant** —
+`cuda-13.3`, `vulkan`, `cpu` and the rest. The build decides how current the code is; the variant
+decides which hardware it can drive. They are set separately because they expire separately: a
+build pin is held until an upstream regression is fixed, while "this machine needs the older CUDA
+archive" stays true across every build after it.
+
+See what upstream publishes for your machine:
+
+```powershell
+rin backend ls --available
+```
+
+```
+  Published by b10184                                      7 for this platform
+    VARIANT              SIZE  ON THIS MACHINE  STATE
+    cuda-13.3          138 MB  ✓ detected       not installed
+    cuda-12.4          235 MB  ✓ detected       not installed
+    hip-radeon         308 MB  ✓ detected       not installed
+    vulkan              32 MB  ✓ detected       not installed
+    cpu                 18 MB    always works   not installed
+    openvino-2026.2.1   77 MB    not detected   not installed
+    sycl               114 MB    not detected   not installed
+
+    choose one with  rin backend use --variant <variant>
+    or pick from a list  rin backend use
+```
+
+Then either state one, or pick from a list:
+
+```powershell
+rin backend use --variant cuda-12.4     # state it
+rin backend use                          # choose from a list, in a real terminal
+rin backend use --latest                 # clear the build pin and the variant
+```
+
+Both save the setting **and fetch the payload immediately**, so a variant that does not exist or a
+machine that cannot reach the release feed fails while you are still looking at it.
+
+<Callout title="Why the mark says “detected” and not “recommended”">
+  Accelerator detection is a file-presence test — `nvcuda.dll` exists, so CUDA is offered. It cannot
+  see whether your driver is new enough for the build, and it has been measured being wrong: a
+  Quadro P620 reported CUDA and the CUDA payload then enumerated no devices at all, while the Vulkan
+  payload drove the same card. Everything published is listed, whether or not it was detected,
+  because sometimes the answer is the one the probe did not find.
+</Callout>
+
+### When you need a variant nothing detected
+
+Two real cases, and neither can be worked out from the hardware:
+
+- **A current driver with an older GPU.** A GTX 1060 or 1070 Ti on driver 582.66 is fully capable of
+  CUDA 13 — but upstream's `cuda-13.3` archive carries no kernels for that card, so it falls back to
+  JIT-compiled PTX at [34 to 5 tokens per
+  second](https://github.com/ollama/ollama/issues/16415). `--variant cuda-12.4` is the fix, and no
+  amount of driver detection would find it, because the driver is not the problem.
+- **An Intel NPU or GPU.** The `openvino-…` and `sycl` archives are published on every build. They
+  are not detected unless the matching runtime libraries are installed, and `--variant` reaches them
+  regardless.
+
+<Callout type="warn" title="A stated variant is never substituted">
+  If you name a variant, that is the only one tried — the automatic walk to the next candidate is
+  exactly what naming one is meant to stop. If it cannot be obtained, the load fails saying so
+  rather than quietly running something else.
+</Callout>
+
 ### What is installed is what runs
 
 An installed backend is used **without asking upstream anything**. This matters for two reasons.

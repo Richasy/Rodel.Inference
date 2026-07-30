@@ -42,6 +42,7 @@ internal sealed class CommandContext : IDisposable
             PayloadRootPath = paths.LlamaCppPayloads,
             Build = Trimmed(configuration?.LlamaCppBuild),
             LocalPath = Trimmed(configuration?.LlamaCppPath),
+            Variant = Trimmed(configuration?.LlamaCppVariant),
         };
     }
 

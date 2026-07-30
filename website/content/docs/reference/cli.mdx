@@ -194,16 +194,26 @@ misleading zero.
 List, select and reclaim llama.cpp builds. See [The backend](/docs/guide/backend).
 
 ```powershell
-rin backend ls                # what is installed, and which one is in effect
-rin backend use b10176        # pin a build
-rin backend use --path <dir>  # use a llama-server you compiled
-rin backend use --latest      # clear both, and take the newest again
-rin backend rm b10180         # reclaim one
+rin backend ls                     # what is installed, and which one is in effect
+rin backend ls --available         # what upstream publishes for this machine
+rin backend use                    # choose a variant from a list (a real terminal only)
+rin backend use b10176             # pin a build
+rin backend use --variant cuda-12.4  # pin a variant; the build still follows
+rin backend use --path <dir>       # use a llama-server you compiled
+rin backend use --latest           # clear the build, the variant and the path
+rin backend rm b10180              # reclaim one
 ```
 
-An installed backend is used without asking upstream anything, so the machine runs the same code
-today and tomorrow. A pinned build is used **verbatim**: if it cannot be obtained the load fails
-saying so, rather than quietly running something else.
+A backend is a **build** and a **variant**, and they are pinned separately because they expire
+separately: a build pin is held until an upstream regression is fixed, while a variant is a lasting
+fact about the hardware. `use` saves the setting **and fetches the payload**, so a choice that
+cannot be obtained fails immediately rather than at the next model load.
+
+Both a pinned build and a pinned variant are used **verbatim**: if either cannot be obtained the
+load fails saying so, rather than quietly running something else.
+
+`rin backend use` with nothing stated asks. Where a terminal cannot show a chooser — a pipe, a
+script, CI — it prints the same list, names `--variant` and exits non-zero instead of asking.
 
 `--path` is validated when it is set, by running `llama-server --version` in it. A missing directory
 and a directory holding no server are reported as different failures, because the remedies differ.

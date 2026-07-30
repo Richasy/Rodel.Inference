@@ -31,15 +31,21 @@ namespace Rodel.Inference.Server;
 internal static class BackendCommand
 {
     /// <summary>Lists what is installed, and which build is in effect.</summary>
+    /// <param name="available">Whether to list what upstream publishes instead.</param>
     /// <param name="cancellationToken">Cancels the command.</param>
     /// <returns>The process exit code.</returns>
-    public static async Task<int> ListAsync(CancellationToken cancellationToken)
+    public static async Task<int> ListAsync(bool available, CancellationToken cancellationToken)
     {
         using var context = await CommandContext.CreateAsync(cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
         var reporter = new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
         var glyphs = reporter.Glyphs;
+
+        if (available)
+        {
+            return await ListAvailableAsync(context, reporter, cancellationToken).ConfigureAwait(false);
+        }
 
         reporter.Blank();
         reporter.Section("Selected", null);
@@ -97,52 +103,153 @@ internal static class BackendCommand
         reporter.Blank();
         reporter.Rich("pin one with  [blue]rin backend use <build>[/]");
         reporter.Rich("reclaim one with  [blue]rin backend rm <build>[/]");
+        reporter.Rich("see what upstream publishes  [blue]rin backend ls --available[/]");
         reporter.Blank();
         return 0;
     }
 
-    /// <summary>Pins a build, points at a local one, or clears both.</summary>
-    /// <param name="build">A build tag to pin, or null.</param>
-    /// <param name="localPath">A directory holding a local build, or null.</param>
-    /// <param name="latest">Whether to clear both settings.</param>
+    /// <summary>
+    /// Lists the variants upstream publishes for this machine.
+    /// </summary>
+    /// <param name="context">The command context.</param>
+    /// <param name="reporter">Where to write.</param>
     /// <param name="cancellationToken">Cancels the command.</param>
     /// <returns>The process exit code.</returns>
+    /// <remarks>
+    /// This is the answer to "what may I pass to <c>--variant</c>", and it is read from the release
+    /// rather than from a list compiled in here, because upstream's own tokens move: at b10182 the
+    /// OpenVINO archive is <c>openvino-2026.2.1</c>. ollama has the same setting and no such
+    /// listing, which is <see href="https://github.com/ollama/ollama/issues/3891">#3891</see>.
+    /// </remarks>
+    private static async Task<int> ListAvailableAsync(
+        CommandContext context,
+        ConsoleReporter reporter,
+        CancellationToken cancellationToken)
+    {
+        Release release;
+        try
+        {
+            release = await context.Payloads.GetLatestReleaseAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception failure) when (failure is HttpRequestException or InvalidOperationException)
+        {
+            reporter.Blank();
+            reporter.Rich($"[red]{reporter.Glyphs.Bad}[/] could not read the upstream release list");
+            reporter.Note(failure.Message);
+            reporter.Blank();
+            reporter.Rich("what is already installed  [blue]rin backend ls[/]");
+            reporter.Blank();
+            return 1;
+        }
+
+        var offers = OffersFor(context, release);
+
+        reporter.Blank();
+        reporter.Section($"Published by {release.Tag}", $"{offers.Count} for this platform");
+
+        if (offers.Count == 0)
+        {
+            reporter.Rich("[yellow]this release publishes nothing for this platform[/]");
+            reporter.Blank();
+            return 1;
+        }
+
+        reporter.Columns(BackendPicker.Rows(offers, reporter.Glyphs));
+
+        reporter.Blank();
+        reporter.Rich("choose one with  [blue]rin backend use --variant <variant>[/]");
+        reporter.Rich("or pick from a list  [blue]rin backend use[/]");
+        reporter.Blank();
+        return 0;
+    }
+
+    /// <summary>Builds the offer list for this machine from a release.</summary>
+    /// <param name="context">The command context.</param>
+    /// <param name="release">The release to read.</param>
+    /// <returns>The offers, best first.</returns>
+    private static IReadOnlyList<BackendOffer> OffersFor(CommandContext context, Release release)
+    {
+        var installed = new Dictionary<LlamaCppPayloadId, string>();
+        foreach (var entry in context.Payloads.ListInstalled())
+        {
+            installed.TryAdd(entry.Payload.Id, entry.Payload.Directory);
+        }
+
+        // The candidate list a load would use, so what is marked as detected here is the same fact
+        // the loader acts on rather than a second opinion about the machine.
+        var candidates = LlamaCppPayloadResolver.Resolve(
+            AcceleratorProbe.Detect(),
+            architecture: AcceleratorProbe.ProcessArchitecture);
+
+        var platform = LlamaCppPayloadResolver.Resolve(
+            [],
+            architecture: AcceleratorProbe.ProcessArchitecture)[0];
+
+        return BackendCatalogue.Offers(
+            release.Assets.Select(asset => asset.Name),
+            candidates,
+            name => release.Find(name)?.SizeBytes ?? 0,
+            name => release.Find(name)?.Digest,
+            installed,
+            platform.Os,
+            platform.Arch);
+    }
+
+    /// <summary>Pins a build or a variant, points at a local one, or clears them.</summary>
+    /// <param name="build">A build tag to pin, or null.</param>
+    /// <param name="variant">A variant to pin, or null.</param>
+    /// <param name="localPath">A directory holding a local build, or null.</param>
+    /// <param name="latest">Whether to clear the settings.</param>
+    /// <param name="cancellationToken">Cancels the command.</param>
+    /// <returns>The process exit code.</returns>
+    /// <remarks>
+    /// A build and a variant are independent because they have different lifetimes: a build pin is
+    /// held until an upstream regression is fixed, while "this machine needs the older CUDA
+    /// archive" stays true across every build. Stating both is therefore ordinary, and only
+    /// <c>--path</c> and <c>--latest</c> conflict with them.
+    /// </remarks>
     public static async Task<int> UseAsync(
         string? build,
+        string? variant,
         string? localPath,
         bool latest,
         CancellationToken cancellationToken)
     {
-        var stated = new[] { build is { Length: > 0 }, localPath is { Length: > 0 }, latest }
-            .Count(given => given);
-
-        if (stated == 0)
-        {
-            Console.WriteLine("Nothing to select. Pass a build tag, --path <directory>, or --latest.");
-            return 2;
-        }
+        var pinning = build is { Length: > 0 } || variant is { Length: > 0 };
+        var stated = new[] { pinning, localPath is { Length: > 0 }, latest }.Count(given => given);
 
         // Refused rather than ranked. A precedence between two things stated in one command would
         // be a rule that exists only to disambiguate a command nobody needs to write.
         if (stated > 1)
         {
-            Console.WriteLine("  x A build tag, --path and --latest each select a different backend.");
+            Console.WriteLine("  x A build or variant, --path and --latest each select a different backend.");
             Console.WriteLine("    State one.");
             return 2;
+        }
+
+        if (stated == 0)
+        {
+            return await ChooseAsync(cancellationToken).ConfigureAwait(false);
         }
 
         var existing = await StorePaths.LoadConfigurationAsync(cancellationToken: cancellationToken)
             .ConfigureAwait(false) ?? new StoreConfiguration();
 
-        StoreConfiguration updated;
-
         if (latest)
         {
-            updated = existing with { LlamaCppBuild = null, LlamaCppPath = null };
+            await SaveAsync(
+                existing with { LlamaCppBuild = null, LlamaCppPath = null, LlamaCppVariant = null },
+                cancellationToken).ConfigureAwait(false);
+
             Console.WriteLine("Cleared. The newest installed backend is used, and the newest upstream");
             Console.WriteLine("build is fetched when nothing is installed.");
+            Console.WriteLine();
+            Console.WriteLine($"Saved to {StorePaths.DefaultConfigurationPath}");
+            return 0;
         }
-        else if (localPath is { Length: > 0 })
+
+        if (localPath is { Length: > 0 })
         {
             // Validated here, where it can still be corrected, rather than at the next model load.
             // A custom build that is silently ignored is the failure LM Studio's drop-in backends
@@ -161,47 +268,194 @@ internal static class BackendCommand
                 return 1;
             }
 
-            updated = existing with { LlamaCppBuild = null, LlamaCppPath = local.Directory };
+            await SaveAsync(
+                existing with { LlamaCppBuild = null, LlamaCppPath = local.Directory, LlamaCppVariant = null },
+                cancellationToken).ConfigureAwait(false);
+
             Console.WriteLine($"Using your build at {local.Directory}");
             Console.WriteLine($"  it reports {local.Build}");
             Console.WriteLine($"  {local.ServerPath}");
             Console.WriteLine();
             Console.WriteLine("  This build is not verified and cannot be: it has no digest published");
             Console.WriteLine("  by a release API to compare against. rin doctor reports it as local.");
+            Console.WriteLine();
+            Console.WriteLine($"Saved to {StorePaths.DefaultConfigurationPath}");
+            return 0;
         }
-        else
+
+        string? tag = null;
+        if (build is { Length: > 0 })
         {
-            var tag = Normalize(build!);
+            tag = Normalize(build);
             if (tag is null)
             {
                 Console.WriteLine($"  x '{build}' is not a llama.cpp build tag.");
                 Console.WriteLine("    expected something like b10176 — see rin backend ls");
                 return 2;
             }
-
-            updated = existing with { LlamaCppBuild = tag, LlamaCppPath = null };
-            Console.WriteLine($"Pinned to {tag}.");
-
-            using var context = await CommandContext.CreateAsync(cancellationToken: cancellationToken)
-                .ConfigureAwait(false);
-
-            // Not installed is not an error: the pin is honoured by fetching exactly that build on
-            // the next load. Saying so is what stops it looking like nothing happened.
-            var present = context.Payloads.ListInstalled()
-                .Any(entry => string.Equals(entry.Payload.Build, tag, StringComparison.OrdinalIgnoreCase));
-
-            Console.WriteLine(present
-                ? "  it is already installed"
-                : "  it is not installed yet and will be fetched on the next model load");
         }
 
-        await StorePaths.SaveConfigurationAsync(updated, cancellationToken: cancellationToken)
+        var token = variant?.Trim();
+        if (token is { Length: > 0 } && !IsVariantToken(token))
+        {
+            Console.WriteLine($"  x '{variant}' is not a variant token.");
+            Console.WriteLine("    see what this release publishes: rin backend ls --available");
+            return 2;
+        }
+
+        return await ApplyAsync(
+            existing,
+            tag ?? Trimmed(existing.LlamaCppBuild),
+            token is { Length: > 0 } ? token : Trimmed(existing.LlamaCppVariant),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Asks which variant to use, when a person is there to answer.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels the command.</param>
+    /// <returns>The process exit code.</returns>
+    /// <remarks>
+    /// The non-interactive path is the refusal, not the question: the list is printed and the
+    /// command exits non-zero naming the flag that would have done it. That is winget's shape,
+    /// which <c>ShortNameRefusal</c> already follows, and it is what podman's prompt lacked.
+    /// </remarks>
+    private static async Task<int> ChooseAsync(CancellationToken cancellationToken)
+    {
+        using var context = await CommandContext.CreateAsync(cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
+        var reporter = new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
+
+        Release release;
+        try
+        {
+            release = await context.Payloads.GetLatestReleaseAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception failure) when (failure is HttpRequestException or InvalidOperationException)
+        {
+            reporter.Blank();
+            reporter.Rich($"[red]{reporter.Glyphs.Bad}[/] could not read the upstream release list");
+            reporter.Note(failure.Message);
+            reporter.Blank();
+            return 1;
+        }
+
+        var offers = OffersFor(context, release);
+        if (offers.Count == 0)
+        {
+            reporter.Blank();
+            reporter.Rich("[yellow]this release publishes nothing for this platform[/]");
+            reporter.Blank();
+            return 1;
+        }
+
+        if (!BackendPicker.CanPrompt(reporter.Console))
+        {
+            reporter.Blank();
+            reporter.Section($"Published by {release.Tag}", $"{offers.Count} for this platform");
+            reporter.Columns(BackendPicker.Rows(offers, reporter.Glyphs));
+            reporter.Blank();
+            reporter.Rich("[yellow]this terminal cannot show a chooser[/]");
+            reporter.Rich("state one instead  [blue]rin backend use --variant <variant>[/]");
+            reporter.Blank();
+            return 2;
+        }
+
+        var chosen = BackendPicker.Ask(reporter.Console, offers);
+
+        var existing = await StorePaths.LoadConfigurationAsync(cancellationToken: cancellationToken)
+            .ConfigureAwait(false) ?? new StoreConfiguration();
+
+        return await ApplyAsync(existing, Trimmed(existing.LlamaCppBuild), chosen.Variant, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Saves a pin and fetches what it names.
+    /// </summary>
+    /// <param name="existing">The configuration to update.</param>
+    /// <param name="build">The build to pin, or null for the newest.</param>
+    /// <param name="variant">The variant to pin, or null to resolve it.</param>
+    /// <param name="cancellationToken">Cancels the command.</param>
+    /// <returns>The process exit code.</returns>
+    /// <remarks>
+    /// The payload is fetched now rather than at the next model load, so a build or variant that
+    /// cannot be obtained fails while the person who asked for it is still looking. Reporting
+    /// success and failing later is how a pin comes to name something absent.
+    /// </remarks>
+    private static async Task<int> ApplyAsync(
+        StoreConfiguration existing,
+        string? build,
+        string? variant,
+        CancellationToken cancellationToken)
+    {
+        await SaveAsync(
+            existing with { LlamaCppBuild = build, LlamaCppPath = null, LlamaCppVariant = variant },
+            cancellationToken).ConfigureAwait(false);
+
+        Console.WriteLine(build is { Length: > 0 } ? $"Pinned to {build}." : "Build follows the newest.");
+        Console.WriteLine(variant is { Length: > 0 }
+            ? $"Variant {variant}."
+            : "Variant is resolved from this machine's accelerators.");
         Console.WriteLine();
         Console.WriteLine($"Saved to {StorePaths.DefaultConfigurationPath}");
-        return 0;
+        Console.WriteLine();
+
+        using var context = await CommandContext.CreateAsync(cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+
+        var reporter = new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
+        var runtime = new LlamaCppRuntime(context.Payloads, context.Backend);
+        var candidates = context.Backend.ResolveCandidates(AcceleratorProbe.Detect());
+
+        try
+        {
+            var selection = await runtime.SelectBackendAsync(candidates, cancellationToken)
+                .ConfigureAwait(false);
+
+            reporter.Rich($"[green]{reporter.Glyphs.Ok}[/] {Markup.Escape(selection.Payload.Build)} "
+                + $"{Markup.Escape(selection.Payload.Id.ToString())}");
+            reporter.Path(selection.Payload.Directory);
+            reporter.Blank();
+            return 0;
+        }
+        catch (Exception failure) when (failure is not OperationCanceledException)
+        {
+            reporter.Rich($"[red]{reporter.Glyphs.Bad}[/] the setting was saved, but that backend "
+                + "could not be obtained");
+            reporter.Note(failure.Message);
+            reporter.Blank();
+            reporter.Rich("see what is published  [blue]rin backend ls --available[/]");
+            reporter.Rich("or undo this  [blue]rin backend use --latest[/]");
+            reporter.Blank();
+            return 1;
+        }
     }
+
+    private static async Task SaveAsync(StoreConfiguration configuration, CancellationToken cancellationToken)
+        => await StorePaths.SaveConfigurationAsync(configuration, cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+
+    private static string? Trimmed(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    /// <summary>
+    /// Whether a string could be an upstream variant token.
+    /// </summary>
+    /// <param name="value">The value as written.</param>
+    /// <returns>Whether it is shaped like one.</returns>
+    /// <remarks>
+    /// Shape only, never a list of known tokens: upstream's own carry versions that move, so a
+    /// compiled-in set would start refusing archives that exist. What a release actually publishes
+    /// is answered by <c>rin backend ls --available</c>, and a token naming nothing fails loudly at
+    /// the fetch this command performs.
+    /// </remarks>
+    internal static bool IsVariantToken(string value) =>
+        !string.IsNullOrWhiteSpace(value)
+        && value.Length <= 40
+        && value.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '.');
 
     /// <summary>Reclaims an installed build.</summary>
     /// <param name="build">The build tag to remove.</param>
@@ -253,16 +507,28 @@ internal static class BackendCommand
     /// </summary>
     /// <param name="options">The resolved backend settings.</param>
     /// <returns>A single line naming the selection and the setting behind it.</returns>
+    /// <remarks>
+    /// The variant is named whenever one is pinned, because it decides what runs just as much as
+    /// the build does. A line that reported only the build would say "the newest installed build"
+    /// on a machine pinned to <c>cuda-12.4</c> — true about half the selection and silent about the
+    /// half somebody chose deliberately.
+    /// </remarks>
     internal static string DescribeSelection(LlamaCppRuntimeOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        return options switch
+        if (options.LocalPath is { Length: > 0 } path)
         {
-            { LocalPath: { Length: > 0 } path } => $"your own build at {path} (llamaCppPath)",
-            { Build: { Length: > 0 } build } => $"{build}, pinned (llamaCppBuild)",
-            _ => "the newest installed build; the newest upstream one when none is installed",
-        };
+            return $"your own build at {path} (llamaCppPath)";
+        }
+
+        var build = options.Build is { Length: > 0 } pinned
+            ? $"{pinned}, pinned (llamaCppBuild)"
+            : "the newest installed build; the newest upstream one when none is installed";
+
+        return options.Variant is { Length: > 0 } variant
+            ? $"{build}, variant {variant} (llamaCppVariant)"
+            : build;
     }
 
     /// <summary>

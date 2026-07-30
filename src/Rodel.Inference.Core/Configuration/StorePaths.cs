@@ -75,6 +75,19 @@ public sealed record StoreConfiguration
     public string? LlamaCppBuild { get; init; }
 
     /// <summary>
+    /// The accelerator variant to use, for example <c>cuda-12.4</c>, <c>vulkan</c> or <c>cpu</c>.
+    /// Null resolves it from the accelerators this machine reports.
+    /// </summary>
+    /// <remarks>
+    /// A third setting rather than a value <see cref="LlamaCppBuild"/> could also hold, because a
+    /// build pin and a variant have different lifetimes: a pin is held until an upstream regression
+    /// is fixed, while "this machine needs the older CUDA archive" stays true across every build.
+    /// Spelling them as one token would freeze the build in order to state the variant.
+    /// </remarks>
+    [JsonPropertyName("llamaCppVariant")]
+    public string? LlamaCppVariant { get; init; }
+
+    /// <summary>
     /// A directory holding a locally compiled <c>llama-server</c>, used instead of any download.
     /// </summary>
     /// <remarks>

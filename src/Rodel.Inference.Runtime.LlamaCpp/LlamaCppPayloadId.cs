@@ -60,6 +60,69 @@ public readonly record struct LlamaCppPayloadId(string Os, string Backend, strin
         return $"llama-{build}-bin-{Os}-{backend}{Arch}.{extension}";
     }
 
+    /// <summary>
+    /// Reads a release asset name back into the build and payload it names.
+    /// </summary>
+    /// <param name="assetName">The asset file name as the release publishes it.</param>
+    /// <param name="build">The build tag the name carries.</param>
+    /// <param name="id">The payload the name describes.</param>
+    /// <returns>Whether the name is a llama.cpp payload archive.</returns>
+    /// <remarks>
+    /// <para>
+    /// The inverse of <see cref="ToAssetName"/>, and the only way to learn which variants a release
+    /// actually offers. A compiled-in list would go stale: at b10182 the OpenVINO asset is
+    /// <c>openvino-2026.2.1</c>, a token that moves with the vendor's own versioning.
+    /// </para>
+    /// <para>
+    /// The backend segment is whatever lies between the OS and the architecture, because it is the
+    /// part that contains hyphens — <c>cuda-13.3</c>, <c>hip-radeon</c>, <c>opencl-adreno</c>. The
+    /// architecture is taken from the end for the same reason.
+    /// </para>
+    /// <para>
+    /// Assets that are not payloads are rejected by the prefix. A release also publishes
+    /// <c>cudart-llama-bin-win-cuda-13.3-x64.zip</c>, which redistributes the CUDA runtime rather
+    /// than a server, and reading it as a payload would offer a download that cannot run a model.
+    /// </para>
+    /// </remarks>
+    public static bool TryParseAssetName(
+        string assetName,
+        out string build,
+        out LlamaCppPayloadId id)
+    {
+        build = string.Empty;
+        id = default;
+
+        if (string.IsNullOrWhiteSpace(assetName) || !assetName.StartsWith("llama-", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var name = assetName;
+        foreach (var extension in new[] { ".tar.gz", ".zip" })
+        {
+            if (name.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
+            {
+                name = name[..^extension.Length];
+                break;
+            }
+        }
+
+        // llama-<build>-bin-<os>[-<backend…>]-<arch>
+        var parts = name.Split('-');
+        if (parts.Length < 5 || parts[0] != "llama" || parts[2] != "bin")
+        {
+            return false;
+        }
+
+        build = parts[1];
+        var os = parts[3];
+        var arch = parts[^1];
+        var backend = string.Join('-', parts[4..^1]);
+
+        id = new LlamaCppPayloadId(os, backend, arch);
+        return true;
+    }
+
     /// <inheritdoc />
     public override string ToString() =>
         string.IsNullOrEmpty(Backend) ? $"{Os}-{Arch}" : $"{Os}-{Backend}-{Arch}";
