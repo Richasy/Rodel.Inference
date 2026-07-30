@@ -15,6 +15,15 @@ internal delegate Task<bool> ChatExchange(
     System.Text.StringBuilder? capture,
     CancellationToken cancellationToken);
 
+/// <summary>What inspecting the model told the run.</summary>
+/// <param name="Estimate">The predicted footprint, or null when the model could not be described.</param>
+/// <param name="Capabilities">
+/// What the model declares. Carried out of the plan because the spinner's label depends on it and
+/// the plan is the only place the header is read — inspecting a second time would be a second
+/// answer to one question.
+/// </param>
+internal readonly record struct RunPlan(MemoryEstimate? Estimate, ModelCapabilities Capabilities);
+
 /// <summary>
 /// Prepares a model and holds a conversation with it.
 /// </summary>
@@ -31,6 +40,7 @@ internal static class RunCommand
         int? gpuLayers,
         string? prompt,
         bool local,
+        ThinkingDisplay thinking,
         string? modelsDirectory,
         CancellationToken cancellationToken)
     {
@@ -87,8 +97,13 @@ internal static class RunCommand
             context.Payloads,
             context.Backend);
 
-        var predicted = await ShowPlanAsync(runtime, reporter, manifest, artifacts, options, cancellationToken)
+        var plan = await ShowPlanAsync(runtime, reporter, manifest, artifacts, options, cancellationToken)
             .ConfigureAwait(false);
+
+        // Chosen from the model rather than from the stream: the spinner's whole life is the window
+        // before the first event arrives, so a label derived from a ReasoningDelta could only ever
+        // be applied after there was nothing left to label.
+        var spinnerLabel = ThinkingDisplayPolicy.SpinnerLabel(plan.Capabilities);
 
         // Looked for only when it could be used. A run that pinned a load option is going to own its
         // worker whatever the answer, so asking would be a round trip whose result is discarded.
@@ -120,14 +135,23 @@ internal static class RunCommand
                 var chat = await attachable.GetChatClientAsync(model.Name, cancellationToken)
                     .ConfigureAwait(false);
 
-                var attached = AttachedRun.Exchange(chat);
+                var attached = AttachedRun.Exchange(chat, thinking, spinnerLabel);
                 return prompt is null
                     ? await ChatLoopAsync(attached, cancellationToken).ConfigureAwait(false)
                     : await SinglePromptAsync(attached, prompt, cancellationToken).ConfigureAwait(false);
             }
 
             return await RunPrivatelyAsync(
-                runtime, reporter, model, artifacts, options, prompt, predicted, cancellationToken)
+                runtime,
+                reporter,
+                model,
+                artifacts,
+                options,
+                prompt,
+                plan.Estimate,
+                thinking,
+                spinnerLabel,
+                cancellationToken)
                 .ConfigureAwait(false);
         }
         finally
@@ -155,6 +179,8 @@ internal static class RunCommand
         ModelLoadOptions options,
         string? prompt,
         MemoryEstimate? predicted,
+        ThinkingDisplay thinking,
+        string spinnerLabel,
         CancellationToken cancellationToken)
     {
         // The scheduler owns the worker's lifetime, and the run holds a lease on it. Even with one
@@ -206,7 +232,7 @@ internal static class RunCommand
             Console.WriteLine();
 
             ChatExchange exchange = (history, capture, token) =>
-                StreamAsync(worker, new InferenceRequest(history), token, capture);
+                StreamAsync(worker, new InferenceRequest(history), thinking, spinnerLabel, token, capture);
 
             return prompt is null
                 ? await ChatLoopAsync(exchange, cancellationToken).ConfigureAwait(false)
@@ -297,8 +323,8 @@ internal static class RunCommand
     /// view is better informed than ours, so refusing to launch on our own prediction would block a
     /// load that would have worked. Advice, not a gate.
     /// </remarks>
-    /// <returns>The prediction, or null when none could be made.</returns>
-    private static async Task<MemoryEstimate?> ShowPlanAsync(
+    /// <returns>The prediction and the model's declared capabilities.</returns>
+    private static async Task<RunPlan> ShowPlanAsync(
         LlamaCppRuntime runtime,
         ConsoleReporter reporter,
         ModelManifest manifest,
@@ -316,11 +342,13 @@ internal static class RunCommand
         catch (Exception ex) when (ex is GgufFormatException or IOException)
         {
             // A model this reader cannot describe can still be one the worker loads, so this
-            // degrades to the size we do know rather than failing the run.
+            // degrades to the size we do know rather than failing the run. No capabilities either,
+            // which the spinner reads as "generating" — the honest word for a model nothing here
+            // could ask about.
             reporter.Blank();
             reporter.Section("Plan", ConsoleReporter.Format(manifest.TotalSizeBytes));
             reporter.Rich($"[yellow]{glyphs.Warn}[/] [grey]not predictable: {Markup.Escape(ex.Message)}[/]");
-            return null;
+            return new RunPlan(null, ModelCapabilities.None);
         }
 
         var hardware = await runtime.ProbeHardwareAsync(cancellationToken).ConfigureAwait(false)
@@ -355,7 +383,7 @@ internal static class RunCommand
         if (plan.Fits)
         {
             reporter.Success($"{plan.Estimate.GpuLayers}/{info.BlockCount} layers on device");
-            return plan.Estimate;
+            return new RunPlan(plan.Estimate, info.Capabilities);
         }
 
         reporter.Warning($"{plan.Estimate.GpuLayers}/{info.BlockCount} layers fit on device, "
@@ -363,7 +391,7 @@ internal static class RunCommand
 
         if (plan.Remedies.Count == 0)
         {
-            return plan.Estimate;
+            return new RunPlan(plan.Estimate, info.Capabilities);
         }
 
         reporter.Blank();
@@ -376,7 +404,7 @@ internal static class RunCommand
                 ConsoleCell.Left($"[grey]{Markup.Escape(remedy.Cost)}[/]"))),
         ]);
 
-        return plan.Estimate;
+        return new RunPlan(plan.Estimate, info.Capabilities);
     }
 
     private static async Task<int> SinglePromptAsync(
@@ -468,17 +496,24 @@ internal static class RunCommand
     private static async Task<bool> StreamAsync(
         IInferenceWorker worker,
         InferenceRequest request,
+        ThinkingDisplay thinking,
+        string spinnerLabel,
         CancellationToken cancellationToken,
         System.Text.StringBuilder? capture = null)
     {
-        var writer = AnswerWriter.ForConsole();
+        using var writer = AnswerWriter.ForConsole(thinking, spinnerLabel);
+        writer.Begin();
 
         await foreach (var evt in worker.InferAsync(request, cancellationToken).ConfigureAwait(false))
         {
             switch (evt)
             {
-                case InferenceEvent.ReasoningDelta:
-                    writer.Reasoning();
+                case InferenceEvent.ReasoningDelta reasoning:
+                    // The payload was previously discarded here, by a case with no variable at all,
+                    // so the model's reasoning reached the CLI and stopped. It is a separate channel
+                    // from the answer and is never added to the capture: the history holds what the
+                    // assistant said, not what it thought.
+                    writer.Reasoning(reasoning.Text);
                     break;
 
                 case InferenceEvent.TextDelta delta:

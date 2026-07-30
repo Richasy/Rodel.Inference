@@ -8,7 +8,8 @@ description: Every command and option.
 Prepare a model and talk to it.
 
 ```powershell
-rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local] [--models-dir <path>]
+rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local]
+                [--thinking auto|always|never] [--models-dir <path>]
 ```
 
 | Option | Meaning |
@@ -18,6 +19,7 @@ rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local] [--mo
 | `--gpu-layers` | Layers to offload. Omit to auto-detect; `0` forces CPU. |
 | `--prompt`, `-p` | Run one prompt and exit instead of starting a session. |
 | `--local` | Use a private worker even when a service is available. |
+| `--thinking` | What to do with a reasoning model's thinking. `auto` (default) shows it on a terminal and never in redirected output; `always` includes it wherever the answer goes; `never` hides it. See [Reading the output](/docs/guide/output#waiting-and-thinking). |
 | `--models-dir` | Override the models directory for this command. |
 
 Omitting `--ctx` and `--gpu-layers` is usually right: `llama-server` decides after loading the

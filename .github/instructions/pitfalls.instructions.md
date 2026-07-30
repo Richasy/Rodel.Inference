@@ -1799,6 +1799,70 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   recurrent invents a cache reduction; upstream asserts the exact length, and falling through to
   "every block caches" is the same judgement without the crash.
 
+## Showing a model's reasoning
+
+- **DO** bind the payload of a canonical event you claim to handle. `RunCommand` matched
+  `case InferenceEvent.ReasoningDelta:` with **no variable at all** and called a parameterless
+  `writer.Reasoning()`, so the reasoning reached the CLI and stopped there — while the same text was
+  demonstrably on the wire in both shapes (`message.reasoning_content` and
+  `delta.reasoning_content`, measured against a real daemon). A case that discards its own payload
+  compiles, reads as deliberate, and is invisible to every test of the layers around it.
+  (`src/Rodel.Inference.Server/Commands/RunCommand.cs`)
+- **DON'T** erase a status line with a bare carriage return. It moves the cursor without clearing,
+  so the previous text survives under anything shorter written over it. Measured by driving
+  `AnswerWriter` through reflection: the old `(thinking) ` indicator is 11 columns, and a
+  three-character answer rendered as `391inking) `. Erase to end of line where the terminal
+  understands it, and blank the drawn width where it does not — the space fallback is correct but
+  leaves the difference as trailing whitespace, which is invisible on screen and still lands in a
+  copied line.
+  (`src/Rodel.Inference.Server/Commands/ConsoleSpinner.cs`)
+- **DO** lock a spinner against the thread writing the answer, and make stopping idempotent. A
+  ticker and the stream consumer share one line, and ollama has **four open reports** of getting
+  this wrong: [#17181](https://github.com/ollama/ollama/issues/17181) and
+  [#17445](https://github.com/ollama/ollama/issues/17445) are data races on the ticker and the
+  frame index, [#16409](https://github.com/ollama/ollama/issues/16409) and
+  [#16201](https://github.com/ollama/ollama/issues/16201) are nil dereferences of a spinner already
+  stopped. `Stop()` is reached from `Text`, `Tool`, `Complete` and `Dispose`, so it is called
+  several times in every single turn.
+- **DO** dispose the timer outside the lock the callback takes. Inside it, a callback already in
+  flight is blocked on the gate while the disposer waits for it. Set the stopped flag under the
+  lock, erase, release, then dispose — the callback then wakes, sees the flag and writes nothing.
+- **DON'T** let a spinner reach a redirected stream. ollama
+  [#4686](https://github.com/ollama/ollama/issues/4686) is frames and
+  `failed to get console mode for stdout: The handle is invalid` landing in a user's output file.
+  Give it a null writer when not rendering, so it has nowhere to draw rather than a rule about when
+  to keep quiet.
+- **DO** take the spinner's label from the model, not from the stream. The spinner's whole life is
+  the window before the first event, so a label chosen when a `ReasoningDelta` arrives could only
+  ever be applied after there was nothing left to label. `ModelCapabilities.Reasoning` is read from
+  the GGUF and is already known when the request is sent — `thinking` when declared, `generating`
+  otherwise, and `generating` for a model whose header could not be read at all.
+- **DO** keep the spinner running while reasoning is *hidden*. That is precisely the phase during
+  which nothing else appears on screen, so stopping on the first reasoning delta would freeze the
+  display for exactly as long as the model thinks. ollama's condition is the same:
+  `if response.Message.Content != "" || !opts.HideThinking { p.StopAndClear() }`.
+- **DON'T** render reasoning as Markdown. It is a stream of consciousness that routinely ends inside
+  an unclosed fence, and rendering it gives it the same visual weight as the answer it is
+  subordinate to. Plain grey text, escaped — a model reasons in prose full of brackets, which
+  Spectre reads as markup.
+- **DO** offer one setting with three values rather than two boolean flags. A `--hide-thinking`
+  beside a `--show-thinking` is two knobs on one axis that can be passed together, and the rule
+  resolving that contradiction would exist only because both were offered — the shape this
+  repository already paid a precedence tier for. `--thinking auto|always|never`, where only `auto`
+  reads the destination.
+- **DON'T** default the arguments that carry a display decision into a helper. Every call site of
+  `AnswerWriter.ForConsole` and `AttachedRun.Exchange` passes both explicitly, so the defaults could
+  only ever hide a call site that forgot one — the `--mmproj` failure in this same file, where a
+  defaulted parameter meant a projector was never passed to a worker while everything around it
+  looked complete.
+- **DO** thread the display settings through the attached path as well. `rin run` may hold its
+  conversation in a service's worker, and that is the same conversation to the person having it;
+  letting one placement fall back to its own defaults is how the two grow different behaviour, which
+  is the reason the chat loop is shared at all.
+- **DO** teach a terminal-replay test helper about `ESC[K`, rather than stripping it. Stripping the
+  erase makes a broken erase look correct — the first version of this helper did exactly that and
+  reported a passing assertion for output that still carried residue.
+
 - **DON'T** pad a memory estimate with a hidden safety factor. Over-estimation is not the safe
   direction: ollama [#17099](https://github.com/ollama/ollama/issues/17099) is a 1.2 GiB inflation
   that pushed a model just past a 24 GB card, spilled a tenth of it to the CPU and cost

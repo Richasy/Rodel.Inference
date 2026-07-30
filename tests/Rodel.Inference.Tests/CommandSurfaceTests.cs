@@ -67,6 +67,7 @@ public sealed class CommandSurfaceTests
             --gpu-layers <gpu-layers>
             --prompt, -p <prompt>
             --local
+            --thinking <thinking> = Auto
             --models-dir <models-dir>
           search <query>
           serve

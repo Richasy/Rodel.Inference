@@ -8,7 +8,8 @@ description: 全部命令与选项。
 准备模型并与之对话。
 
 ```powershell
-rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local] [--models-dir <path>]
+rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local]
+                [--thinking auto|always|never] [--models-dir <path>]
 ```
 
 | 选项 | 含义 |
@@ -18,6 +19,7 @@ rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local] [--mo
 | `--gpu-layers` | 卸载到 GPU 的层数。省略则自动探测；`0` 表示强制 CPU。 |
 | `--prompt`、`-p` | 执行单次提问后退出，不进入会话。 |
 | `--local` | 即使有服务可用，也使用私有 worker。 |
+| `--thinking` | 如何处理推理模型的思考内容。`auto`（默认）只在终端显示、重定向时不写入；`always` 无论输出到哪里都写；`never` 完全隐藏。参见[读懂输出](/docs/guide/output#waiting-and-thinking)。 |
 | `--models-dir` | 仅本次命令覆盖模型目录。 |
 
 通常应当省略 `--ctx` 和 `--gpu-layers`：`llama-server` 是在加载模型之后做判断的，比事先的猜测更有

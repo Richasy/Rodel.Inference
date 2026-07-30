@@ -180,6 +180,13 @@ internal static class Program
             Description = "Run in a private worker even when a service is available.",
         };
 
+        var thinking = new Option<ThinkingDisplay>("--thinking")
+        {
+            Description = "Show the model's reasoning: auto shows it on a terminal only, "
+                + "always includes it in redirected output, never hides it.",
+            DefaultValueFactory = _ => ThinkingDisplay.Auto,
+        };
+
         var command = new Command("run", "Prepare a model and talk to it.")
         {
             model,
@@ -187,6 +194,7 @@ internal static class Program
             gpuLayers,
             prompt,
             local,
+            thinking,
             modelsDirectory,
         };
 
@@ -196,6 +204,7 @@ internal static class Program
             result.GetValue(gpuLayers),
             result.GetValue(prompt),
             result.GetValue(local),
+            result.GetValue(thinking),
             result.GetValue(modelsDirectory),
             cancellationToken));
 

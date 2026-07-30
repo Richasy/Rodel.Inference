@@ -16,7 +16,20 @@ public sealed class AnswerWriterTests
     private static (AnswerWriter Writer, StringWriter Output) Create(bool render)
     {
         var output = new StringWriter();
-        return (new AnswerWriter(output, render), output);
+        return (new AnswerWriter(output, render, showThinking: false, spinnerLabel: "generating"), output);
+    }
+
+    private static (AnswerWriter Writer, StringWriter Output) Create(
+        bool render, ThinkingDisplay mode, string spinnerLabel = "generating")
+    {
+        var output = new StringWriter();
+        return (
+            new AnswerWriter(
+                output,
+                render,
+                ThinkingDisplayPolicy.ShouldShow(mode, render),
+                spinnerLabel),
+            output);
     }
 
     // ---- Redirected ----------------------------------------------------------------------------
@@ -50,16 +63,65 @@ public sealed class AnswerWriterTests
     }
 
     [TestMethod]
-    public void Reasoning_PrintsNothing_WhenNotRendering()
+    public void Reasoning_WritesNothingIntoARedirectedStream_ByDefault()
     {
-        // The indicator is a terminal affordance; in a file it is noise that is never erased,
-        // because the carriage return that removes it does nothing there.
-        var (writer, output) = Create(render: false);
+        // `rin run model "p" > answer.md` is asking for the answer. Auto is the only mode that
+        // reads the destination, and this is the destination it reads.
+        var (writer, output) = Create(render: false, ThinkingDisplay.Auto);
 
-        writer.Reasoning();
+        writer.Begin();
+        writer.Reasoning("Let me work through this carefully.");
+        writer.Text("42\n\n");
         writer.Complete();
 
+        Assert.IsFalse(output.ToString().Contains("carefully", StringComparison.Ordinal), output.ToString());
         Assert.IsFalse(output.ToString().Contains("thinking", StringComparison.Ordinal), output.ToString());
+    }
+
+    [TestMethod]
+    public void Reasoning_WritesIntoARedirectedStream_WhenAlwaysWasAsked()
+    {
+        // The escape hatch for archiving a model's reasoning. It is the mode that ignores the
+        // destination, which is the whole reason it is a mode and not the default.
+        var (writer, output) = Create(render: false, ThinkingDisplay.Always);
+
+        writer.Begin();
+        writer.Reasoning("Let me work through this carefully.");
+        writer.Text("42\n\n");
+        writer.Complete();
+
+        var text = output.ToString();
+        Assert.IsTrue(text.Contains("carefully", StringComparison.Ordinal), text);
+
+        // Still the model's own words rather than a rendering, and still no terminal bytes.
+        Assert.IsFalse(text.Contains('\u001b'), text);
+    }
+
+    [TestMethod]
+    public void Reasoning_WritesNothing_WhenNever()
+    {
+        var (writer, output) = Create(render: true, ThinkingDisplay.Never);
+
+        writer.Begin();
+        writer.Reasoning("Let me work through this carefully.");
+        writer.Complete();
+
+        Assert.IsFalse(output.ToString().Contains("carefully", StringComparison.Ordinal), output.ToString());
+    }
+
+    [TestMethod]
+    public void Spinner_WritesNothingIntoARedirectedStream()
+    {
+        // A spinner in a file is ollama#4686, where the frames and a console-mode error land in the
+        // user's output. Asserted even under `always`, because forcing the reasoning into a file is
+        // not a request for the animation that accompanied it.
+        var (writer, output) = Create(render: false, ThinkingDisplay.Always);
+
+        writer.Begin();
+        Thread.Sleep(ConsoleSpinner.TickMilliseconds * 3);
+        writer.Complete();
+
+        Assert.AreEqual(string.Empty, output.ToString());
     }
 
     [TestMethod]
