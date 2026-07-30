@@ -59,9 +59,6 @@ internal static class ProbeCommand
         bool install,
         CancellationToken cancellationToken = default)
     {
-        using var context = await CommandContext.CreateAsync(cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
-
         // In JSON mode nothing but the capture may reach standard output. The first capture is
         // taken on a machine with no payload installed, which is exactly the run that prints
         // progress - so a reporter writing to stdout would corrupt the one artifact this command
@@ -69,6 +66,10 @@ internal static class ProbeCommand
         var reporter = asJson
             ? new ConsoleReporter(Console.Error, interactive: false)
             : new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
+
+        using var context = await CommandContext
+            .CreateAsync(payloadProgress: reporter.PayloadProgress(), cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
 
         var candidates = OnnxPayloadResolver.Resolve(OnnxPayloadResolver.ProcessArchitecture);
         var payload = context.OnnxPayloads.FindBestInstalled(candidates, version: null);
@@ -168,7 +169,7 @@ internal static class ProbeCommand
             reporter.Detail($"fetching ONNX Runtime {version} ({candidates[0]})");
 
             var payload = await context.OnnxPayloads
-                .InstallAsync(candidates[0], version, progress: null, cancellationToken)
+                .InstallAsync(candidates[0], version, context.PayloadProgress, cancellationToken)
                 .ConfigureAwait(false);
 
             return (payload, null);

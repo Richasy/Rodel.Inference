@@ -1,4 +1,5 @@
 using Rodel.Inference.Core;
+using Rodel.Inference.Payloads;
 
 using Spectre.Console;
 
@@ -223,6 +224,31 @@ internal sealed class ConsoleReporter
         return elapsed < 1 || bytesCompleted <= 0
             ? string.Empty
             : $"  {Format((long)(bytesCompleted / elapsed))}/s";
+    }
+
+    /// <summary>
+    /// A sink that draws a backend transfer on the same bar a model download uses.
+    /// </summary>
+    /// <returns>Something to hand to a payload store or a runtime.</returns>
+    /// <remarks>
+    /// <para>
+    /// One bar for both, because a user watching 137 MB arrive does not care which layer asked for
+    /// it. The payload layer reports its own shape rather than <see cref="DownloadProgress"/>
+    /// because it does not reference the model store; this is where the two meet.
+    /// </para>
+    /// <para>
+    /// Synchronous, not <see cref="Progress{T}"/>. That type marshals its callback to a captured
+    /// synchronization context or the thread pool, which is right for a UI thread and wrong for a
+    /// console: the writes would interleave with everything else this reporter emits and could
+    /// arrive after the transfer had finished.
+    /// </para>
+    /// </remarks>
+    public IProgress<PayloadProgress> PayloadProgress() => new PayloadProgressSink(this);
+
+    private sealed class PayloadProgressSink(ConsoleReporter reporter) : IProgress<PayloadProgress>
+    {
+        public void Report(PayloadProgress value) =>
+            reporter.Report(new DownloadProgress(value.Asset, value.BytesCompleted, value.TotalBytes));
     }
 
     public void EndProgress()

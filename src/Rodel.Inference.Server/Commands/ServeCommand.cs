@@ -48,7 +48,7 @@ internal static class ServeCommand
         }
 
         using var context = await CommandContext
-            .CreateAsync(modelsDirectory, runtimesDirectory, cancellationToken)
+            .CreateAsync(modelsDirectory, runtimesDirectory, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
         // Readable, not writable. The daemon serves what is already in the store and never pulls

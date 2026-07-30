@@ -200,6 +200,18 @@ rin backend use --latest                 # clear the build pin and the variant
 Both save the setting **and fetch the payload immediately**, so a variant that does not exist or a
 machine that cannot reach the release feed fails while you are still looking at it.
 
+The transfer is shown, on the same bar a model download uses:
+
+```
+    llama-b10184-bin-win-vulkan-x64.zip [==========          ]  50%  16 MB
+    llama-b10184-bin-win-vulkan-x64.zip [====================] 100%  32 MB  24 MB/s
+  ✓ b10184 win-vulkan-x64
+    C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama\b10184-win-vulkan-x64
+```
+
+`rin run` shows it too, on the first run of a machine that has no backend yet. The daemon does not:
+a service has nobody to draw a bar for, and its transfers go to the log.
+
 <Callout title="Why the mark says “detected” and not “recommended”">
   Accelerator detection is a file-presence test — `nvcuda.dll` exists, so CUDA is offered. It cannot
   see whether your driver is new enough for the build, and it has been measured being wrong: a

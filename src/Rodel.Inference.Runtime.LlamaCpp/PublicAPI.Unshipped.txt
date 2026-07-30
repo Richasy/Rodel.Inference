@@ -170,7 +170,7 @@ Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.FindBestInstalled(System.C
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.GetInstallDirectory(Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadId id, string! build) -> string!
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.GetLatestBuildAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<string!>
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.GetLatestReleaseAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Payloads.Release!>
-Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstallAsync(Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadId id, string! build, System.IProgress<long>? progress = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload!>
+Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstallAsync(Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadId id, string! build, System.IProgress<Rodel.Inference.Payloads.PayloadProgress>? progress = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload!>
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload.<Clone>$() -> Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload!
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload.Deconstruct(out Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload! Payload, out long SizeBytes) -> void
@@ -197,6 +197,8 @@ Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntimeOptions.Build.init -> void
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntimeOptions.LlamaCppRuntimeOptions() -> void
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntimeOptions.LocalPath.get -> string?
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntimeOptions.LocalPath.init -> void
+Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntimeOptions.PayloadProgress.get -> System.IProgress<Rodel.Inference.Payloads.PayloadProgress>?
+Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntimeOptions.PayloadProgress.init -> void
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntimeOptions.PayloadRootPath.get -> string!
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntimeOptions.PayloadRootPath.init -> void
 Rodel.Inference.Runtime.LlamaCpp.LlamaCppRuntimeOptions.ReadyTimeout.get -> System.TimeSpan

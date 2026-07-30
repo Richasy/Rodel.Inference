@@ -403,10 +403,12 @@ internal static class BackendCommand
         Console.WriteLine($"Saved to {StorePaths.DefaultConfigurationPath}");
         Console.WriteLine();
 
-        using var context = await CommandContext.CreateAsync(cancellationToken: cancellationToken)
+        var reporter = new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
+
+        using var context = await CommandContext
+            .CreateAsync(payloadProgress: reporter.PayloadProgress(), cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
-        var reporter = new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
         var runtime = new LlamaCppRuntime(context.Payloads, context.Backend);
         var candidates = context.Backend.ResolveCandidates(AcceleratorProbe.Detect());
 
@@ -415,6 +417,7 @@ internal static class BackendCommand
             var selection = await runtime.SelectBackendAsync(candidates, cancellationToken)
                 .ConfigureAwait(false);
 
+            reporter.EndProgress();
             reporter.Rich($"[green]{reporter.Glyphs.Ok}[/] {Markup.Escape(selection.Payload.Build)} "
                 + $"{Markup.Escape(selection.Payload.Id.ToString())}");
             reporter.Path(selection.Payload.Directory);
@@ -423,6 +426,7 @@ internal static class BackendCommand
         }
         catch (Exception failure) when (failure is not OperationCanceledException)
         {
+            reporter.EndProgress();
             reporter.Rich($"[red]{reporter.Glyphs.Bad}[/] the setting was saved, but that backend "
                 + "could not be obtained");
             reporter.Note(failure.Message);

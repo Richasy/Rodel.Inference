@@ -182,6 +182,18 @@ rin backend use --latest                 # 清除构建钉选和变体
 两者都会保存设置**并立即获取 payload**，所以一个不存在的变体、或者一台连不上 release feed 的机器，会
 在你还在看着屏幕的时候就报错。
 
+传输过程会显示出来，用的是和模型下载同一条进度条：
+
+```
+    llama-b10184-bin-win-vulkan-x64.zip [==========          ]  50%  16 MB
+    llama-b10184-bin-win-vulkan-x64.zip [====================] 100%  32 MB  24 MB/s
+  ✓ b10184 win-vulkan-x64
+    C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama\b10184-win-vulkan-x64
+```
+
+`rin run` 也会显示——在一台还没有任何后端的机器上第一次运行时。daemon 不显示：服务没有观众可以画进度条，
+它的传输记进日志。
+
 <Callout title="为什么标的是「detected」而不是「recommended」">
   加速器探测只是一个文件存在性检查——`nvcuda.dll` 在，于是 CUDA 被排在前面。它看不出你的驱动是否新到
   足以跑这个构建，而且实测出过错：一块 Quadro P620 报告有 CUDA，CUDA payload 装上后却一个设备都枚举
