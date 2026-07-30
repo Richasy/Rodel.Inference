@@ -176,8 +176,9 @@ internal static class BackendCommand
             installed.TryAdd(entry.Payload.Id, entry.Payload.Directory);
         }
 
-        // The candidate list a load would use, so what is marked as detected here is the same fact
-        // the loader acts on rather than a second opinion about the machine.
+        // What this machine's hardware offers, which is what the "detected" mark means. Not the
+        // options' candidate list: with a variant pinned that is one entry, and marking only the
+        // pinned row as detected would answer a question about the hardware with the configuration.
         var candidates = LlamaCppPayloadResolver.Resolve(
             AcceleratorProbe.Detect(),
             architecture: AcceleratorProbe.ProcessArchitecture);
@@ -581,9 +582,11 @@ internal static class BackendCommand
         CancellationToken cancellationToken)
     {
         var runtime = new LlamaCppRuntime(context.Payloads, context.Backend);
-        var candidates = LlamaCppPayloadResolver.Resolve(
-            AcceleratorProbe.Detect(),
-            architecture: AcceleratorProbe.ProcessArchitecture);
+
+        // The options resolve the candidates, so a pinned variant is honoured. Asking the raw
+        // resolver here reported the automatic first choice instead, which put the tick beside
+        // cuda-13.3 on a machine whose configuration said `variant vulkan` two lines above it.
+        var candidates = context.Backend.ResolveCandidates(AcceleratorProbe.Detect());
 
         try
         {

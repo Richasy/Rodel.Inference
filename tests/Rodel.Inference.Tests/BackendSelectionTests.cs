@@ -453,6 +453,67 @@ public sealed class BackendSelectionTests
         StringAssert.Contains(pinned[0].ToString(), "vulkan");
     }
 
+    [TestMethod]
+    public void ResolveCandidates_IsWhatEveryCommandAsks()
+    {
+        // Found by running `rin backend ls` with a variant pinned: the tick sat beside cuda-13.3
+        // while the line two rows above read `variant vulkan`. Two commands asked the raw resolver
+        // directly and so answered with the automatic first choice — the same disagreement ADR 0025
+        // records between `doctor` and a load, one setting later.
+        //
+        // Asserted by reflection rather than by wording: a new command that resolves candidates for
+        // itself is the way this returns, and the count is what notices.
+        var offenders = new List<string>();
+
+        foreach (var file in Directory.EnumerateFiles(
+            CommandsDirectory(),
+            "*.cs",
+            SearchOption.AllDirectories))
+        {
+            var text = File.ReadAllText(file);
+            var name = Path.GetFileName(file);
+
+            // Two legitimate uses remain, and both answer a question about the machine rather than
+            // about the configuration: BackendCommand asks what the hardware offers (the "detected"
+            // column) and what platform tokens this build uses, and doctor prints the hardware's
+            // candidate list beside the one thing a load would actually try.
+            var allowance = name switch
+            {
+                "BackendCommand.cs" => 2,
+                "StoreCommands.cs" => 1,
+                _ => 0,
+            };
+
+            var uses = text.Split("LlamaCppPayloadResolver.Resolve(").Length - 1;
+            if (uses > allowance)
+            {
+                offenders.Add($"{name}: {uses} direct uses, {allowance} allowed");
+            }
+        }
+
+        Assert.IsEmpty(
+            offenders,
+            "resolve candidates through LlamaCppRuntimeOptions.ResolveCandidates so a pinned "
+            + $"variant is honoured: {string.Join("; ", offenders)}");
+    }
+
+    private static string CommandsDirectory()
+    {
+        var directory = AppContext.BaseDirectory;
+        while (directory is { Length: > 0 })
+        {
+            var candidate = Path.Combine(directory, "src", "Rodel.Inference.Server", "Commands");
+            if (Directory.Exists(candidate))
+            {
+                return candidate;
+            }
+
+            directory = Path.GetDirectoryName(directory);
+        }
+
+        throw new DirectoryNotFoundException("Could not locate the commands directory from the test host.");
+    }
+
     // ---- What is claimed about a build, and what is merely known -------------------------------
 
     [TestMethod]
