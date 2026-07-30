@@ -181,6 +181,64 @@ is complete. Each call also carries its own `index`, so parallel calls stay sepa
 collapsing into one.
 </Callout>
 
+## Constrained output
+
+Two ways to fix the shape of an answer. `response_format` is OpenAI's, and `grammar` is llama.cpp's
+extension to this same route — `llama-server` reads that exact field, so a client already pointed at
+one keeps working when it is pointed here.
+
+```json
+{ "response_format": { "type": "json_object" } }
+{ "response_format": { "type": "json_schema", "json_schema": { "schema": { "type": "object" } } } }
+{ "grammar": "root ::= \"yes\" | \"no\"" }
+```
+
+A grammar reaches the sampler, so it constrains generation rather than merely asking for a shape.
+The same prompt, with and without one:
+
+```
+> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{"model":"ms:Qwen/Qwen2.5-0.5B-Instruct-GGUF:q2_k","messages":[{"role":"user","content":"Is the sky blue? Explain in detail."}],"max_tokens":64}'
+
+{...,"message":{"role":"assistant","content":"No, the sky is not blue. The sky is typically a color that appears green or brown, depending on the part of the world where you are located. The sky is a reflection of the sun and the atmosphere above it. The sun is a large ball of light that gives us light and warmth, but it is"},"finish_reason":"length"}],"usage":{"prompt_tokens":38,"completion_tokens":64,"total_tokens":102,...}}
+```
+
+```
+> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{"model":"ms:Qwen/Qwen2.5-0.5B-Instruct-GGUF:q2_k","messages":[{"role":"user","content":"Is the sky blue? Explain in detail."}],"grammar":"root ::= \"yes\" | \"no\"","max_tokens":64}'
+
+{...,"message":{"role":"assistant","content":"yes"},"finish_reason":"stop"}],"usage":{"prompt_tokens":38,"completion_tokens":2,"total_tokens":40}}
+```
+
+It works the same way when streaming, one constrained token at a time.
+
+### What is refused, and why it is refused rather than ignored
+
+| Request | Answer |
+|---|---|
+| `grammar` and a constraining `response_format` together | 400 — they are two answers to one question |
+| `grammar` and `tools` together | 400 — a grammar fixes the whole response, leaving no room for a call |
+| `response_format: {"type":"json_schema"}` with no `schema` | 400 — nothing to constrain with |
+| an unrecognised `response_format.type` | 400 — naming the three that are served |
+| a `grammar` that does not parse | 400, carrying the worker's own sentence |
+
+```
+> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{...,"grammar":"root ::= \"yes\"","tools":[{"type":"function","function":{"name":"get_weather"}}]}'
+
+{"error":{"message":"'grammar' cannot be combined with 'tools': a grammar fixes the shape of the whole response, which leaves the model no way to emit a tool call.","type":"invalid_request_error","param":null,"code":null}}
+```
+
+```
+> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{...,"grammar":"root ::= <<<not a grammar"}'
+
+{"error":{"message":"Worker returned 400. Failed to initialize samplers: failed to parse grammar","type":"invalid_request_error","param":null,"code":null}}
+```
+
+<Callout title="Why a refusal and not a warning">
+A constraint that is accepted and dropped is answered with ordinary prose, and nothing in the
+response says a constraint was ever requested. The caller then has a parser failing on valid text
+and no way to find out why. Every combination above is either served or refused; none is quietly
+discarded.
+</Callout>
+
 ## What "compatible" is verified to mean
 
 Registering a route is not compatibility. These are asserted on the literal bytes, so a change that
@@ -329,9 +387,14 @@ Failures use the OpenAI error envelope, with the status code the condition deser
 
 ## What is not here yet
 
-The OpenAI Responses API and Anthropic Messages. Both are planned, and both will be implemented
-whole: a route that partially matches a protocol is worse than one that plainly does not, because a
-client discovers the gap at the point it breaks rather than at the point it connects.
+`POST /v1/completions`. The endpoint exists to bypass the chat template, so serving it by mapping
+the prompt onto a chat message would apply one — producing plausible and wrong output for exactly
+the instruct models that use the route, with nothing on screen to say so. It needs a raw-completion
+concept underneath rather than another route.
+
+`dimensions` on `/v1/embeddings` is not accepted either: honouring it means truncating and
+renormalising a vector, which is only valid for a Matryoshka-trained model, and nothing here knows
+which models those are.
 
 <Callout title="There is no Ollama-compatible surface, and there will not be">
 `/api/chat` and the rest of Ollama's native API are not planned. Tools written for Ollama almost

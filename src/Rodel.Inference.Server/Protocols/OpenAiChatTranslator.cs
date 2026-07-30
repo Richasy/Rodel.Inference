@@ -363,16 +363,71 @@ internal static class OpenAiChatTranslator
             StopSequences = ReadStop(request.Stop),
         };
 
-        return (new InferenceRequest(messages, sampling, tools, ReadConstraint(request.ResponseFormat)), null);
+        var (constraint, refusal) = ReadConstraint(request, tools is { Count: > 0 });
+        if (refusal is not null)
+        {
+            return (null, refusal);
+        }
+
+        return (new InferenceRequest(messages, sampling, tools, constraint), null);
     }
 
-    private static OutputConstraint? ReadConstraint(RequestResponseFormatDto? format) => format?.Type switch
+    /// <summary>
+    /// Reads the output constraint, which arrives either as OpenAI's <c>response_format</c> or as
+    /// llama.cpp's <c>grammar</c> extension to this route.
+    /// </summary>
+    /// <param name="request">The parsed request body.</param>
+    /// <param name="hasTools">Whether the caller offered any tools.</param>
+    /// <returns>The constraint, or the reason the request was rejected.</returns>
+    /// <remarks>
+    /// <para>
+    /// The two refusals mirror rules <c>llama-server</c> enforces itself, moved in front of the
+    /// worker so the caller is told which of its own fields conflict rather than being handed a
+    /// failure from a process it did not know existed.
+    /// </para>
+    /// <para>
+    /// Every other branch refuses rather than returning no constraint. A caller that asks for a
+    /// shape and silently receives prose has no way to discover why, which is the defect this
+    /// reader exists to remove.
+    /// </para>
+    /// </remarks>
+    private static (OutputConstraint? Constraint, string? Rejection) ReadConstraint(
+        ChatCompletionRequestDto request,
+        bool hasTools)
     {
-        "json_object" => new OutputConstraint.Json(),
-        "json_schema" when format.JsonSchema?.Schema is { } schema
-            => new OutputConstraint.JsonSchema(schema.GetRawText()),
-        _ => null,
-    };
+        var format = request.ResponseFormat;
+
+        // An empty string is how a client spells "no grammar", and it is what llama-server treats
+        // as absent, so it is not a constraint and not a conflict.
+        if (request.Grammar is { Length: > 0 } grammar)
+        {
+            if (format is { Type: not null and not "text" })
+            {
+                return (null, "'grammar' and 'response_format' cannot both constrain one response: "
+                    + "send whichever one describes the output you want.");
+            }
+
+            if (hasTools)
+            {
+                return (null, "'grammar' cannot be combined with 'tools': a grammar fixes the shape "
+                    + "of the whole response, which leaves the model no way to emit a tool call.");
+            }
+
+            return (new OutputConstraint.Grammar(grammar), null);
+        }
+
+        return format?.Type switch
+        {
+            null or "text" => (null, null),
+            "json_object" => (new OutputConstraint.Json(), null),
+            "json_schema" when format.JsonSchema?.Schema is { } schema
+                => (new OutputConstraint.JsonSchema(schema.GetRawText()), null),
+            "json_schema" => (null, "'response_format' of type 'json_schema' needs a "
+                + "'json_schema.schema'."),
+            var other => (null, $"'response_format' does not support type '{other}': "
+                + "'text', 'json_object' and 'json_schema' are served here."),
+        };
+    }
 
     private static IReadOnlyList<string> ReadStop(JsonElement? stop) => stop switch
     {

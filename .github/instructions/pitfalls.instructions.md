@@ -252,6 +252,50 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 
 ## Protocol compatibility
 
+- **DON'T** let a `switch` on a request field end in a `_ => null` that means "no constraint".
+  `OpenAiChatTranslator.ReadConstraint` did, and it swallowed three different things: a caller's
+  GBNF grammar, a `json_schema` with no `schema`, and an unrecognised `response_format.type`. All
+  three were answered with ordinary prose and nothing in the response said a constraint had been
+  asked for, so the caller sees only a parser failing on valid text. The Responses surface got this
+  right for the same field and cited the reason — ggml-org/llama.cpp#26145, `text.format` "accepted
+  and disregarded" — while the Chat surface next to it did not.
+  (`src/Rodel.Inference.Server/Protocols/OpenAiChatTranslator.cs`)
+- **DO** read a top-level `grammar` on `/v1/chat/completions`. It is not in the OpenAI
+  specification, but `llama-server` reads that exact field on that exact route
+  (`server-common.cpp`, `oaicompat_chat_params_parse`: `auto grammar = json_value(body, "grammar",
+  std::string())`, forwarded to `params.sampling.grammar` as `COMMON_GRAMMAR_TYPE_USER` by
+  `server-schema.cpp`'s `field_json("json_schema")->add_alias("grammar")`), so a client already
+  pointed at one works unchanged. Measured against a real worker: the same prompt answered with 64
+  tokens of prose unconstrained, and exactly `yes` (2 tokens) with `root ::= "yes" | "no"`.
+- **DON'T** decline it on the grounds that a caller-supplied grammar is a denial-of-service surface.
+  This route already accepts an arbitrary **JSON Schema**, and the two open crash reports are in
+  the schema-to-GBNF converter, not the GBNF parser — [#25283](https://github.com/ggml-org/llama.cpp/issues/25283)
+  (stack overflow on deep nesting) and [#25284](https://github.com/ggml-org/llama.cpp/issues/25284)
+  (null dereference on a crafted `pattern`). A rule that refuses the raw grammar while serving the
+  more dangerous input is not a security rule.
+- **DON'T** treat "ollama refused this nine times" as evidence to refuse it. ollama declined GBNF in
+  [#1606](https://github.com/ollama/ollama/issues/1606) (72 reactions),
+  [#565](https://github.com/ollama/ollama/issues/565) (68) and
+  [#6237](https://github.com/ollama/ollama/issues/6237) (64) — that is 200+ reactions of *demand*,
+  and it is exactly the shape ADR 0021 already acted on for reranking.
+- **DO** move a worker's own conflict rules in front of the worker. `llama-server` refuses
+  `grammar` + `json_schema` ("Cannot use both json_schema and grammar") and `grammar` + tools
+  ("Cannot use custom grammar constraints with tools."), both in `oaicompat_chat_params_parse`.
+  Refusing locally means the caller is told which of *its own* fields conflict, rather than being
+  handed a failure from a process it does not know exists — and it costs no worker load.
+- **DO** map a worker's 400 onto `InvalidRequest`, not `Internal`. Measured: a grammar that will not
+  parse is answered by the worker with a clean 400 (`server-context.cpp` wraps
+  `common_sampler_init` and calls `send_error(..., ERROR_TYPE_INVALID_REQUEST)`), and this
+  repository rendered it as **500 `api_error`** — telling the caller their request was fine and this
+  machine was broken. The worker survives, so there is no crash to report either.
+- **DO** reduce a worker's error envelope to its `message` before folding it into an
+  `InferenceError.Detail`. Passing it through whole lands a second JSON document inside the
+  `message` string of the one this daemon renders, so the caller has to unescape a nested object to
+  read one sentence: `{"message":"Worker returned 400. {\"error\":{\"code\":400,\"message\":\"…\"}}"}`.
+  (`src/Rodel.Inference.Runtime.LlamaCpp/LlamaServerWorker.cs`)
+- **DO** treat an empty string as "not asked for" rather than as a value. `grammar: ""` is how a
+  client that always sends the field spells no grammar, and it is what the worker treats as absent;
+  refusing it would reject a request that asked for nothing unusual.
 - **DO** stream tool-call arguments as incremental fragments. OpenAI-compatible clients expect
   successive `function.arguments` deltas; buffering the whole call and emitting it once is a common
   source of silent incompatibility. ollama does exactly this — its parser waits for the complete

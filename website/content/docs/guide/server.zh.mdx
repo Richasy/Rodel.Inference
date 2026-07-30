@@ -171,6 +171,61 @@ data: {...,"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
 一个。
 </Callout>
 
+## 受约束的输出
+
+有两种方式把答案的形状钉死。`response_format` 是 OpenAI 的写法，`grammar` 则是 llama.cpp 对同一条
+路由的扩展 —— `llama-server` 读的就是这个字段，所以本来指向它的客户端，指到这里也照样能用。
+
+```json
+{ "response_format": { "type": "json_object" } }
+{ "response_format": { "type": "json_schema", "json_schema": { "schema": { "type": "object" } } } }
+{ "grammar": "root ::= \"yes\" | \"no\"" }
+```
+
+grammar 是一直作用到采样器的，所以它真的在约束生成，而不只是提一个要求。同一个提示，加与不加的对比：
+
+```
+> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{"model":"ms:Qwen/Qwen2.5-0.5B-Instruct-GGUF:q2_k","messages":[{"role":"user","content":"Is the sky blue? Explain in detail."}],"max_tokens":64}'
+
+{...,"message":{"role":"assistant","content":"No, the sky is not blue. The sky is typically a color that appears green or brown, depending on the part of the world where you are located. The sky is a reflection of the sun and the atmosphere above it. The sun is a large ball of light that gives us light and warmth, but it is"},"finish_reason":"length"}],"usage":{"prompt_tokens":38,"completion_tokens":64,"total_tokens":102,...}}
+```
+
+```
+> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{"model":"ms:Qwen/Qwen2.5-0.5B-Instruct-GGUF:q2_k","messages":[{"role":"user","content":"Is the sky blue? Explain in detail."}],"grammar":"root ::= \"yes\" | \"no\"","max_tokens":64}'
+
+{...,"message":{"role":"assistant","content":"yes"},"finish_reason":"stop"}],"usage":{"prompt_tokens":38,"completion_tokens":2,"total_tokens":40}}
+```
+
+流式下行为一致，只是一次一个受约束的 token。
+
+### 哪些会被拒绝，以及为什么是拒绝而不是忽略
+
+| 请求 | 回答 |
+|---|---|
+| `grammar` 与会产生约束的 `response_format` 同时出现 | 400 —— 一个问题给了两个答案 |
+| `grammar` 与 `tools` 同时出现 | 400 —— grammar 钉死了整个回复，工具调用就没有位置了 |
+| `response_format: {"type":"json_schema"}` 但没有 `schema` | 400 —— 没有东西可以用来约束 |
+| 无法识别的 `response_format.type` | 400 —— 并列出这里支持的那三种 |
+| 解析不了的 `grammar` | 400，并带上 worker 自己那句话 |
+
+```
+> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{...,"grammar":"root ::= \"yes\"","tools":[{"type":"function","function":{"name":"get_weather"}}]}'
+
+{"error":{"message":"'grammar' cannot be combined with 'tools': a grammar fixes the shape of the whole response, which leaves the model no way to emit a tool call.","type":"invalid_request_error","param":null,"code":null}}
+```
+
+```
+> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{...,"grammar":"root ::= <<<not a grammar"}'
+
+{"error":{"message":"Worker returned 400. Failed to initialize samplers: failed to parse grammar","type":"invalid_request_error","param":null,"code":null}}
+```
+
+<Callout title="为什么是拒绝而不是警告">
+一个被接受然后被丢掉的约束，换回来的是普通散文，而回复里没有任何东西表明曾经有人要求过约束。调用方
+于是拿到一个在合法文本上解析失败的解析器，并且无从查起。上面每一种组合要么被服务、要么被拒绝，没有
+一种是被悄悄丢掉的。
+</Callout>
+
 ## 「兼容」在这里被验证到了什么程度
 
 注册了路由不等于兼容。以下这些都是对着**字面字节**断言的，所以破坏其中任何一条会挂测试，而不是挂客户端：
@@ -312,8 +367,12 @@ token 数组输入（`"input": [[1,2,3]]`）是规范的一部分，这里会被
 
 ## 目前还没有的
 
-OpenAI Responses API 和 Anthropic Messages。两者都在计划中，而且都会完整实现：一个只部分匹配某协议的
-路由，比一个干脆没有的更糟 —— 客户端会在它出问题的那一刻才发现缺口，而不是在连上的那一刻。
+`POST /v1/completions`。这个端点存在的意义就是绕开 chat 模板，所以把 prompt 映射成一条 chat 消息来
+服务它，恰恰会套上一个模板 —— 对使用这条路由的 instruct 模型来说，输出看起来合理但是错的，而且屏幕上
+没有任何提示。它需要底层先有「原始补全」这个概念，而不是再加一条路由。
+
+`/v1/embeddings` 上的 `dimensions` 同样不接受：要真的按它执行就得截断并重新归一化向量，而这只对
+Matryoshka 训练过的模型成立，本项目并不知道哪些模型属于此类。
 
 <Callout title="没有 Ollama 兼容面，以后也不会有">
 `/api/chat` 以及 Ollama 原生 API 的其余部分都不在计划内。为 Ollama 写的工具几乎都同时会说 OpenAI ——
