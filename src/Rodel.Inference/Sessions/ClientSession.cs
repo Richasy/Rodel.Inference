@@ -244,8 +244,10 @@ internal sealed class ClientSession : IInferenceSession
             }
         }
 
-        // A grammar has no Chat Completions representation and is not reachable from this package's
-        // own request builder, so there is nothing to drop silently here.
+        // Client mode has to put on the wire everything embedded mode would hand the scheduler, or
+        // the two modes answer the same request differently — the divergence ADR 0008 exists to
+        // rule out. A grammar has no OpenAI representation, so it travels as llama.cpp's `grammar`
+        // extension, which is the field the daemon's own reader accepts.
         wire.ResponseFormat = request.Constraint switch
         {
             OutputConstraint.Json => new WireResponseFormat { Type = "json_object" },
@@ -256,6 +258,8 @@ internal sealed class ClientSession : IInferenceSession
             },
             _ => null,
         };
+
+        wire.Grammar = request.Constraint is OutputConstraint.Grammar grammar ? grammar.Gbnf : null;
 
         return wire;
     }

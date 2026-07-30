@@ -53,6 +53,10 @@ internal sealed class WireChatRequest
     [JsonPropertyName("response_format")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WireResponseFormat? ResponseFormat { get; set; }
+
+    [JsonPropertyName("grammar")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Grammar { get; set; }
 }
 
 internal sealed class WireStreamOptions

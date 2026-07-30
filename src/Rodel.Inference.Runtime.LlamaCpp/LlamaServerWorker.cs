@@ -549,11 +549,19 @@ public sealed class LlamaServerWorker : IInferenceWorker
             {
                 var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
                 yield return new InferenceEvent.Failed(new InferenceError(
-                    response.StatusCode is HttpStatusCode.ServiceUnavailable
-                        ? InferenceErrorKind.ModelLoadFailed
-                        : InferenceErrorKind.Internal,
+                    response.StatusCode switch
+                    {
+                        HttpStatusCode.ServiceUnavailable => InferenceErrorKind.ModelLoadFailed,
+
+                        // The worker answers ERROR_TYPE_INVALID_REQUEST with 400, and it reaches
+                        // here only for something the caller wrote — a grammar that will not parse
+                        // is the reachable case. Reporting it as an internal failure would tell the
+                        // caller their request was fine and this machine was broken.
+                        HttpStatusCode.BadRequest => InferenceErrorKind.InvalidRequest,
+                        _ => InferenceErrorKind.Internal,
+                    },
                     $"Worker returned {(int)response.StatusCode}.",
-                    body));
+                    DescribeFailure(body)));
                 yield break;
             }
 
@@ -637,6 +645,44 @@ public sealed class LlamaServerWorker : IInferenceWorker
         "audio/mpeg" or "audio/mp3" => "mp3",
         _ => "wav",
     };
+
+    /// <summary>
+    /// Reduces the worker's error body to the sentence it actually says.
+    /// </summary>
+    /// <param name="body">The response body, which is normally llama.cpp's error envelope.</param>
+    /// <returns>The worker's own message, or the body unchanged when it is not that shape.</returns>
+    /// <remarks>
+    /// Internal rather than private so the extraction can be asserted without a worker. Passing the
+    /// envelope through instead lands a second JSON document inside the <c>message</c> string of
+    /// the one this daemon renders, so the caller has to unescape a nested object to read one
+    /// sentence — and the sentence is the whole value of forwarding it.
+    /// </remarks>
+    internal static string DescribeFailure(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return body;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            if (document.RootElement.ValueKind is JsonValueKind.Object
+                && document.RootElement.TryGetProperty("error", out var error)
+                && error.ValueKind is JsonValueKind.Object
+                && error.TryGetProperty("message", out var message)
+                && message.ValueKind is JsonValueKind.String)
+            {
+                return message.GetString() ?? body;
+            }
+        }
+        catch (JsonException)
+        {
+            // Not an envelope. The body is still the most informative thing available.
+        }
+
+        return body;
+    }
 
     /// <summary>
     /// Builds the request the worker is sent.

@@ -450,6 +450,111 @@ public sealed class OpenAiChatTranslatorTests
         Assert.IsInstanceOfType<OutputConstraint.JsonSchema>(schema.Request!.Constraint);
     }
 
+    // ---- Grammar -----------------------------------------------------------------------------
+
+    [TestMethod]
+    public void ToInferenceRequest_ReadsAGrammarIntoTheConstraint()
+    {
+        // llama-server reads this exact field on this exact route and enforces it at the sampler,
+        // so dropping it here would answer a constrained request with unconstrained prose.
+        const string Gbnf = "root ::= \"yes\" | \"no\"";
+
+        var (request, rejection) = OpenAiChatTranslator.ToInferenceRequest(
+            Simple(body => body.Grammar = Gbnf));
+
+        Assert.IsNull(rejection);
+        var grammar = (OutputConstraint.Grammar)request!.Constraint!;
+        Assert.AreEqual(Gbnf, grammar.Gbnf);
+    }
+
+    [TestMethod]
+    public void ToInferenceRequest_TreatsAnEmptyGrammarAsAbsent()
+    {
+        // An empty string is how a client spells "no grammar", and it is what the worker treats as
+        // absent. Refusing it would reject a request that asked for nothing unusual.
+        var (request, rejection) = OpenAiChatTranslator.ToInferenceRequest(
+            Simple(body => body.Grammar = string.Empty));
+
+        Assert.IsNull(rejection);
+        Assert.IsNull(request!.Constraint);
+    }
+
+    [TestMethod]
+    public void ToInferenceRequest_RefusesAGrammarAlongsideAResponseFormat()
+    {
+        // The worker refuses this combination itself ("Cannot use both json_schema and grammar"),
+        // so the choice is only whether the caller hears it from us or from a process it does not
+        // know about.
+        var (request, rejection) = OpenAiChatTranslator.ToInferenceRequest(Simple(body =>
+        {
+            body.Grammar = "root ::= \"yes\"";
+            body.ResponseFormat = new RequestResponseFormatDto { Type = "json_object" };
+        }));
+
+        Assert.IsNull(request);
+        StringAssert.Contains(rejection!, "grammar");
+        StringAssert.Contains(rejection!, "response_format");
+    }
+
+    [TestMethod]
+    public void ToInferenceRequest_AcceptsAGrammarAlongsideAPlainTextResponseFormat()
+    {
+        // 'text' is the absence of a constraint, not a competing one.
+        var (request, rejection) = OpenAiChatTranslator.ToInferenceRequest(Simple(body =>
+        {
+            body.Grammar = "root ::= \"yes\"";
+            body.ResponseFormat = new RequestResponseFormatDto { Type = "text" };
+        }));
+
+        Assert.IsNull(rejection);
+        Assert.IsInstanceOfType<OutputConstraint.Grammar>(request!.Constraint);
+    }
+
+    [TestMethod]
+    public void ToInferenceRequest_RefusesAGrammarAlongsideTools()
+    {
+        // A grammar fixes the shape of the whole response, which leaves no room for a tool call.
+        // The worker's own message is "Cannot use custom grammar constraints with tools."
+        var (request, rejection) = OpenAiChatTranslator.ToInferenceRequest(Simple(body =>
+        {
+            body.Grammar = "root ::= \"yes\"";
+            body.Tools =
+            [
+                new RequestToolDto
+                {
+                    Type = "function",
+                    Function = new RequestFunctionDto { Name = "get_weather", Description = "w" },
+                },
+            ];
+        }));
+
+        Assert.IsNull(request);
+        StringAssert.Contains(rejection!, "grammar");
+        StringAssert.Contains(rejection!, "tools");
+    }
+
+    [TestMethod]
+    public void ToInferenceRequest_RefusesAJsonSchemaWithNoSchema()
+    {
+        // Same defect as a dropped grammar wearing a different hat: the caller asked for a shape
+        // and would have received prose. The Responses surface already refuses this exact case.
+        var (request, rejection) = OpenAiChatTranslator.ToInferenceRequest(
+            Simple(body => body.ResponseFormat = new RequestResponseFormatDto { Type = "json_schema" }));
+
+        Assert.IsNull(request);
+        StringAssert.Contains(rejection!, "schema");
+    }
+
+    [TestMethod]
+    public void ToInferenceRequest_RefusesAnUnknownResponseFormatType()
+    {
+        var (request, rejection) = OpenAiChatTranslator.ToInferenceRequest(
+            Simple(body => body.ResponseFormat = new RequestResponseFormatDto { Type = "yaml_object" }));
+
+        Assert.IsNull(request);
+        StringAssert.Contains(rejection!, "yaml_object");
+    }
+
     // ---- Cancellation ------------------------------------------------------------------------
 
     [TestMethod]

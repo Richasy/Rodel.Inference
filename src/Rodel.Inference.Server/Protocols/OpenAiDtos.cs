@@ -47,6 +47,18 @@ internal sealed class ChatCompletionRequestDto
 
     [JsonPropertyName("response_format")]
     public RequestResponseFormatDto? ResponseFormat { get; set; }
+
+    /// <summary>
+    /// A raw GBNF grammar, llama.cpp's extension to this route rather than part of the OpenAI
+    /// specification.
+    /// </summary>
+    /// <remarks>
+    /// <c>llama-server</c> reads exactly this field on its own <c>/v1/chat/completions</c> and
+    /// enforces it at the sampler, so a client already pointed at one keeps working when it is
+    /// pointed here instead.
+    /// </remarks>
+    [JsonPropertyName("grammar")]
+    public string? Grammar { get; set; }
 }
 
 internal sealed class RequestStreamOptionsDto

@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 
 using Microsoft.Extensions.AI;
 
@@ -257,5 +258,61 @@ public sealed class DualModeEquivalenceTests
         Assert.IsNotNull(failure);
         Assert.AreEqual(InferenceErrorKind.WorkerCrashed, failure.Error.Kind);
         Assert.IsFalse(events.Exists(evt => evt is InferenceEvent.Completed));
+    }
+
+    /// <summary>
+    /// The request direction of the same promise: what embedded mode hands the scheduler is what
+    /// client mode puts on the wire.
+    /// </summary>
+    /// <remarks>
+    /// A grammar is the constraint with no OpenAI representation, so it is the one a client-mode
+    /// request would drop without anything noticing — the request-side twin of a renderer that
+    /// forgets a field. Asserting it against the daemon's own reader means one fact is being
+    /// pinned rather than two that have to be kept in agreement.
+    /// </remarks>
+    [TestMethod]
+    public async Task Client_PutsAGrammarOnTheWireWhereTheDaemonReadsItBack()
+    {
+        const string Gbnf = "root ::= \"yes\" | \"no\"";
+
+        using var handler = new CapturingHandler();
+        using var http = new HttpClient(handler);
+        var session = ClientSession.Create(new Uri("http://127.0.0.1:11922/"), null, http, ownsHttp: false);
+
+        await using (session.ConfigureAwait(false))
+        {
+            var request = new InferenceRequest(
+                [ChatMessage.FromText(ChatRole.User, "hello")],
+                Constraint: new OutputConstraint.Grammar(Gbnf));
+
+            await foreach (var _ in session.InferAsync(Model, request))
+            {
+            }
+        }
+
+        StringAssert.Contains(handler.Body!, "\"grammar\"");
+
+        var parsed = JsonSerializer.Deserialize(handler.Body!, OpenAiJsonContext.Default.ChatCompletionRequestDto);
+        var (canonical, rejection) = OpenAiChatTranslator.ToInferenceRequest(parsed!);
+
+        Assert.IsNull(rejection);
+        Assert.AreEqual(Gbnf, ((OutputConstraint.Grammar)canonical!.Constraint!).Gbnf);
+    }
+
+    private sealed class CapturingHandler : HttpMessageHandler
+    {
+        public string? Body { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            Body = await request.Content!.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("data: [DONE]\n\n", Encoding.UTF8, "text/event-stream"),
+            };
+        }
     }
 }
