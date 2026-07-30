@@ -36,7 +36,4 @@ public enum ModelCapabilities
 
     /// <summary>A separate reasoning channel distinct from user-visible output.</summary>
     Reasoning = 1 << 8,
-
-    /// <summary>Speculative decoding with a draft model.</summary>
-    Speculation = 1 << 9,
 }

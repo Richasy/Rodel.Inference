@@ -169,10 +169,20 @@ internal static class FitCommand
     /// Names a model's capabilities in words a reader recognises.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The enum's own <c>ToString</c> produces <c>structuredoutput</c>, which is not a phrase; the
     /// flags are spelled out and separated by the same mark the rest of the output uses.
+    /// </para>
+    /// <para>
+    /// Internal rather than private so a test can assert that every declared flag is named here. A
+    /// flag with no phrase is a flag nothing in the product can explain, and the one that had none
+    /// was also the one nothing could produce — see ADR 0027.
+    /// </para>
     /// </remarks>
-    private static string Describe(ModelCapabilities capabilities, ConsoleGlyphs glyphs)
+    /// <param name="capabilities">The capabilities to name.</param>
+    /// <param name="glyphs">The glyph set the surrounding output uses.</param>
+    /// <returns>The capabilities as a readable phrase.</returns>
+    internal static string Describe(ModelCapabilities capabilities, ConsoleGlyphs glyphs)
     {
         if (capabilities is ModelCapabilities.None)
         {

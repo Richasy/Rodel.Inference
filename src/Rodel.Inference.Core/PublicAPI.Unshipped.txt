@@ -430,7 +430,6 @@ Rodel.Inference.Core.ModelLayer.Role.init -> void
 Rodel.Inference.Core.ModelLayer.SizeBytes.get -> long
 Rodel.Inference.Core.ModelLayer.SizeBytes.init -> void
 Rodel.Inference.Core.ModelLayerRole
-Rodel.Inference.Core.ModelLayerRole.Draft = 2 -> Rodel.Inference.Core.ModelLayerRole
 Rodel.Inference.Core.ModelLayerRole.Model = 0 -> Rodel.Inference.Core.ModelLayerRole
 Rodel.Inference.Core.ModelLayerRole.Projector = 1 -> Rodel.Inference.Core.ModelLayerRole
 Rodel.Inference.Core.ModelLease

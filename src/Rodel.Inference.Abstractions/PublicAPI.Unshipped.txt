@@ -405,7 +405,6 @@ Rodel.Inference.ModelCapabilities.Embedding = 4 -> Rodel.Inference.ModelCapabili
 Rodel.Inference.ModelCapabilities.None = 0 -> Rodel.Inference.ModelCapabilities
 Rodel.Inference.ModelCapabilities.Reasoning = 256 -> Rodel.Inference.ModelCapabilities
 Rodel.Inference.ModelCapabilities.Reranking = 8 -> Rodel.Inference.ModelCapabilities
-Rodel.Inference.ModelCapabilities.Speculation = 512 -> Rodel.Inference.ModelCapabilities
 Rodel.Inference.ModelCapabilities.StructuredOutput = 128 -> Rodel.Inference.ModelCapabilities
 Rodel.Inference.ModelCapabilities.Tools = 64 -> Rodel.Inference.ModelCapabilities
 Rodel.Inference.ModelCapabilities.Vision = 16 -> Rodel.Inference.ModelCapabilities

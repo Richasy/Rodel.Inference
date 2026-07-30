@@ -3,6 +3,11 @@ using System.Text.Json.Serialization;
 namespace Rodel.Inference.Core;
 
 /// <summary>What role a stored file plays in a model.</summary>
+/// <remarks>
+/// There is no draft role. Speculative decoding pairs two models, and upstream decides whether a
+/// pairing is valid by comparing two <em>loaded</em> models — see ADR 0027 — so a draft is not a
+/// file belonging to a model in the way a projector is.
+/// </remarks>
 public enum ModelLayerRole
 {
     /// <summary>The weights themselves.</summary>
@@ -10,9 +15,6 @@ public enum ModelLayerRole
 
     /// <summary>A multimodal projector, loaded alongside the weights.</summary>
     Projector,
-
-    /// <summary>A draft model used for speculative decoding.</summary>
-    Draft,
 }
 
 /// <summary>One file belonging to a stored model.</summary>
