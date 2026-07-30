@@ -189,6 +189,24 @@ public sealed class GgufMetadata
     public long? GetArrayLength(string key) => (Resolve(key) as GgufArray)?.Length;
 
     /// <summary>
+    /// Lists the keys beginning with a prefix, exactly as the file spells them.
+    /// </summary>
+    /// <param name="prefix">The prefix to match.</param>
+    /// <returns>The matching keys, ordered.</returns>
+    /// <remarks>
+    /// The architecture prefix is not applied: this answers "what does this file actually carry",
+    /// which is a different question from "what is the value of this known key". It exists for the
+    /// named chat templates — a model may publish <c>tokenizer.chat_template.tool_use</c> beside
+    /// the plain one, and nothing can ask for a name it does not already know.
+    /// </remarks>
+    public IReadOnlyList<string> KeysStartingWith(string prefix)
+    {
+        ArgumentNullException.ThrowIfNull(prefix);
+
+        return [.. _values.Keys.Where(key => key.StartsWith(prefix, StringComparison.Ordinal)).Order(StringComparer.Ordinal)];
+    }
+
+    /// <summary>
     /// Gets an integer value, resolving the architecture prefix.
     /// </summary>
     /// <param name="key">Key, without the architecture prefix.</param>

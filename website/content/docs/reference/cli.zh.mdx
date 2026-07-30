@@ -102,6 +102,77 @@ rin fit <model> [--ctx <n>] [--parallel <n>] [--models-dir <path>]
 
 装得下时退出码为 `0`，装不下为 `1`，因此可以直接用于脚本判断。
 
+## `rin show`
+
+报告一个已存储模型**是什么**，而不是它要花多少代价。
+
+```powershell
+rin show <model> [--template [<name>]] [--models-dir <path>]
+```
+
+```
+  qwen2.5-0.5b-instruct                                    qwen2 · 630M · Q2_K
+
+  Identity
+    source        ModelScope · Qwen/Qwen2.5-0.5B-Instruct-GGUF
+    revision      master
+    digest        sha256:9ee...e6cefb67f532f798cb8
+    base model    Qwen/Qwen2.5-0.5B-Instruct
+    licence       apache-2.0
+    fine-tune     qwen2.5-0.5b-instruct
+    capabilities  chat · completion · tools · structured output
+
+  Context                                             32,768 tokens as trained
+
+  Templates                                                          1 carried
+    default  2,509 chars  applied
+
+    read one  rin show <model> --template [name]
+
+  Tokenizer                                                     151,936 tokens
+    family    gpt2
+    bos       151643
+    eos       151645
+    adds bos  no
+```
+
+每一节都因为某个有记录的失败而存在，不是为了完整。完整词表和张量清单被刻意排除——几百行，什么问题
+也回答不了。
+
+### 模板：为什么是列出来而不是数一数
+
+一个模型可能携带不止一个 chat 模板。上游会读主模板 `tokenizer.chat_template`，另外还会单独读
+`tokenizer.chat_template.tool_use`——一旦请求带了 tools，**改用**后者。文件里其他任何名字都只是被
+携带，永远不会被应用。
+
+<Callout type="warn" title="这条命令就是为它写的">
+  Qwen3-Coder 把工具调用语法**只**放在具名的 `tool_use` 模板里。只读主模板的控制面据此认为该模型没有
+  工具，于是工具调用静默返回空——[ollama#11621](https://github.com/ollama/ollama/issues/11621)，
+  79 reactions。任何工具的输出里都看不出这一点。`rin show` 会列出每一个模板并标明哪些会被实际应用，
+  能力那一行也是由全部模板共同推导的。
+</Callout>
+
+```powershell
+rin show <model> --template            # 实际生效的那个
+rin show <model> --template tool_use   # 某个具名模板
+```
+
+模板是原样输出的，可以重定向进文件、和另一个模型的做 diff。渲染过的版本没法比对。
+
+### 上下文
+
+`32,768 tokens as trained` 是文件自己声明的。如果这个长度是靠扩展得来的，下面一行会说明——
+`extended from 8,192 by yarn`——因为「训练在 8K 然后被拉长」和「训练在 32K」是关于同一个数字的两个
+不同事实，而只有其中一个能解释为什么质量在没到上限前就开始下滑。
+
+一个**正在运行**的模型实际是用多大上下文加载的，是另一个问题，由 `rin ps` 回答。
+
+### Tokenizer 那一节
+
+`bos`、`eos`、`eot` 是「生成停不下来」的第一诊断步。如果模型声明的结束 token 和它的模板实际发出的
+不是同一个，它会一直生成到 token 预算耗尽为止，而屏幕上没有任何别的东西能把这种情况和「模型话多」
+区分开。
+
 ## `rin list`
 
 列出已存储的模型。别名 `rin ls`。

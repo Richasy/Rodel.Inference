@@ -66,6 +66,7 @@ internal static class Program
         root.Subcommands.Add(BuildRunCommand(cancellationToken));
         root.Subcommands.Add(BuildPullCommand(cancellationToken));
         root.Subcommands.Add(BuildFitCommand(cancellationToken));
+        root.Subcommands.Add(BuildShowCommand(cancellationToken));
         root.Subcommands.Add(BuildListCommand(cancellationToken));
         root.Subcommands.Add(BuildSearchCommand(cancellationToken));
         root.Subcommands.Add(BuildIndexCommand(cancellationToken));
@@ -235,6 +236,52 @@ internal static class Program
             result.GetValue(model)!,
             result.GetValue(context),
             result.GetValue(parallel),
+            result.GetValue(modelsDirectory),
+            cancellationToken));
+
+        return command;
+    }
+
+    /// <summary>
+    /// Builds the command that reports what a stored model is.
+    /// </summary>
+    /// <remarks>
+    /// A sibling of <c>fit</c> rather than a flag on it. "Does this fit on this machine" and "what
+    /// is this" are different questions with different answers, and one command answering both
+    /// would have to be told which was being asked.
+    /// </remarks>
+    /// <param name="cancellationToken">Cancels the command.</param>
+    /// <returns>The command.</returns>
+    private static Command BuildShowCommand(CancellationToken cancellationToken)
+    {
+        var model = new Argument<string>("model")
+        {
+            Description = "A stored model reference.",
+        };
+
+        // Zero-or-one, so `--template` alone reads the one that is applied. Naming a template you
+        // have not seen listed is the harder half, and the summary lists them.
+        var template = new Option<string?>("--template")
+        {
+            Description = "Print a chat template's source instead of the summary.",
+            Arity = ArgumentArity.ZeroOrOne,
+        };
+
+        var modelsDirectory = new Option<string?>("--models-dir")
+        {
+            Description = "Where models are stored, overriding the environment and config file.",
+        };
+
+        var command = new Command("show", "Report what a stored model is.")
+        {
+            model,
+            template,
+            modelsDirectory,
+        };
+
+        command.SetAction((result, _) => ShowCommand.ExecuteAsync(
+            result.GetValue(model)!,
+            result.GetResult(template) is null ? null : result.GetValue(template) ?? string.Empty,
             result.GetValue(modelsDirectory),
             cancellationToken));
 
