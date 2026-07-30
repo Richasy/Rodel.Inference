@@ -486,6 +486,7 @@ internal readonly record struct ConsoleCell(string Text, bool RightAligned = fal
 /// <param name="Tertiary">The third band of a bar.</param>
 /// <param name="Empty">The unused remainder of a bar.</param>
 /// <param name="Separator">The mark between items on one line.</param>
+/// <param name="Prompt">The mark that invites the next chat turn.</param>
 internal sealed record ConsoleGlyphs(
     string Ok,
     string Warn,
@@ -494,10 +495,11 @@ internal sealed record ConsoleGlyphs(
     char Secondary,
     char Tertiary,
     char Empty,
-    string Separator)
+    string Separator,
+    string Prompt)
 {
     /// <summary>The glyphs for a terminal that can draw them.</summary>
-    public static ConsoleGlyphs Unicode { get; } = new("✓", "!", "✗", '█', '▓', '▒', '·', "·");
+    public static ConsoleGlyphs Unicode { get; } = new("✓", "!", "✗", '█', '▓', '▒', '·', "·", "❯");
 
     /// <summary>
     /// The fallback for a terminal that cannot.
@@ -506,5 +508,5 @@ internal sealed record ConsoleGlyphs(
     /// The bands stay distinguishable without colour here too — <c>#</c>, <c>=</c> and <c>-</c> are
     /// three different shapes, not three shades.
     /// </remarks>
-    public static ConsoleGlyphs Ascii { get; } = new("+", "!", "x", '#', '=', '-', '.', "-");
+    public static ConsoleGlyphs Ascii { get; } = new("+", "!", "x", '#', '=', '-', '.', "-", ">");
 }

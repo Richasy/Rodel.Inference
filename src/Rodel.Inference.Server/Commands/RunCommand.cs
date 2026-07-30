@@ -383,10 +383,27 @@ internal static class RunCommand
     private static async Task<int> ChatLoopAsync(ChatExchange exchange, CancellationToken cancellationToken)
     {
         var history = new List<ChatMessage>();
+        var interactive = !Console.IsOutputRedirected;
+        var console = AnsiConsole.Create(new AnsiConsoleSettings
+        {
+            Out = new AnsiConsoleOutput(Console.Out),
+            Ansi = interactive ? AnsiSupport.Detect : AnsiSupport.No,
+            ColorSystem = ColorSystemSupport.Detect,
+        });
+
+        var prompt = ConsoleLayout.GlyphsFor(console).Prompt;
 
         while (!cancellationToken.IsCancellationRequested)
         {
-            Console.Write(">>> ");
+            // The prompt is the one place the two halves of a turn meet, so it carries the spacing
+            // for both: nothing above it, because the answer already ended with a blank line, and
+            // a blank line below it so the question and the answer are not run together. The loop
+            // used to write two blank lines after an answer and none before it, which is tight
+            // where a reader needs the separation and loose where they do not.
+            // The trailing space is what a terminal prompt needs and what a redirected transcript
+            // must not have: this repository's own rule is that piped output carries no trailing
+            // whitespace, and a prompt is the one line that would otherwise always break it.
+            console.Markup(interactive ? $"[blue]{prompt}[/] " : prompt);
             var line = Console.ReadLine();
 
             if (line is null || line is "/exit" or "/quit")
@@ -399,12 +416,13 @@ internal static class RunCommand
                 continue;
             }
 
+            Console.WriteLine();
+
             history.Add(ChatMessage.FromText(ChatRole.User, line));
 
             var reply = new System.Text.StringBuilder();
             var failed = await exchange(history, reply, cancellationToken).ConfigureAwait(false);
 
-            Console.WriteLine();
             Console.WriteLine();
 
             if (failed)
