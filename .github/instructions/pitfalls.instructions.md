@@ -1639,6 +1639,42 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 
 ## Model inspection & memory estimation
 
+- **DO** read **every** chat template a GGUF carries, not just `tokenizer.chat_template`. Upstream
+  reads two: the plain one, and `tokenizer.chat_template.tool_use`, which
+  `common_chat_templates_init` asks for by name (`llama_model_chat_template(model, "tool_use")`) and
+  applies **instead** whenever a request carries tools. Reading only the plain one made Qwen3-Coder
+  look tool-less and tool calling silently return nothing —
+  [ollama#11621](https://github.com/ollama/ollama/issues/11621), 79 reactions. This repository had
+  the same omission in `ReadCapabilities`, with a milder effect only because nothing gates on the
+  `Tools` capability: the worker served tool calls the product reported as unsupported.
+  (`src/Rodel.Inference.Runtime.LlamaCpp/Gguf/GgufModelInspector.cs`)
+- **DON'T** derive a capability from a template nothing applies. A `fim` template mentioning tools
+  does not make a model tool-capable, because a request carrying tools would still be formatted by
+  the plain one. List it, mark it unused, and exclude it from the derivation.
+- **DO** distinguish the context a model was **trained** at from the one a running copy was
+  **loaded** with, and say which is being shown. ollama
+  [#1005](https://github.com/ollama/ollama/issues/1005) is 87 reactions on a 128K model silently
+  running at 2048; a stored file can only answer the first half, and implying otherwise is worse
+  than answering half.
+- **DO** report RoPE scaling next to the context length when it is active. "Trained for 8K and
+  stretched to 128K" and "trained for 128K" are different facts about the same number, and only one
+  explains quality falling off before the limit.
+- **DO** show `bos`, `eos` and `eot` token ids. They are the first diagnostic step for generation
+  that never stops (ollama [#16892](https://github.com/ollama/ollama/issues/16892)) and nothing else
+  on screen distinguishes that failure from a model being verbose.
+- **DON'T** print a token id with a thousands separator. It is a name, not a quantity, and
+  `151,645` cannot be pasted back into a tokenizer.
+- **DO** shorten a digest through the middle when it shares a line with a label. Printed whole, a
+  71-character unbreakable value wraps to a line of its own and leaves the indent dangling above it
+  — this file already records the rule and it was got wrong again here, found by running the
+  command rather than by a test.
+- **DON'T** write `\[name]` in a Spectre markup string. The backslash is C#'s escape, not Spectre's,
+  so the console still reads `[name]` as a style tag and throws `Could not find color or style
+  'name'` at render time. The markup escape is `[[name]]`.
+- **DON'T** dump the vocabulary or the tensor list in a command a person reads. That is 150,000 and
+  several hundred rows respectively, answering nothing anybody asks; `gguf_dump.py` already exists
+  for a dump.
+
 - **DON'T** pad a memory estimate with a hidden safety factor. Over-estimation is not the safe
   direction: ollama [#17099](https://github.com/ollama/ollama/issues/17099) is a 1.2 GiB inflation
   that pushed a model just past a 24 GB card, spilled a tenth of it to the CPU and cost

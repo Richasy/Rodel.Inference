@@ -107,6 +107,80 @@ rin fit <model> [--ctx <n>] [--parallel <n>] [--models-dir <path>]
 
 Exits `0` when the load fits and `1` when it does not, so it can gate a script.
 
+## `rin show`
+
+Report what a stored model **is**, as opposed to what it would cost.
+
+```powershell
+rin show <model> [--template [<name>]] [--models-dir <path>]
+```
+
+```
+  qwen2.5-0.5b-instruct                                    qwen2 · 630M · Q2_K
+
+  Identity
+    source        ModelScope · Qwen/Qwen2.5-0.5B-Instruct-GGUF
+    revision      master
+    digest        sha256:9ee...e6cefb67f532f798cb8
+    base model    Qwen/Qwen2.5-0.5B-Instruct
+    licence       apache-2.0
+    fine-tune     qwen2.5-0.5b-instruct
+    capabilities  chat · completion · tools · structured output
+
+  Context                                             32,768 tokens as trained
+
+  Templates                                                          1 carried
+    default  2,509 chars  applied
+
+    read one  rin show <model> --template [name]
+
+  Tokenizer                                                     151,936 tokens
+    family    gpt2
+    bos       151643
+    eos       151645
+    adds bos  no
+```
+
+Every section is here because a documented failure needed it, not for completeness. The full
+vocabulary and the tensor list are deliberately absent — hundreds of rows that answer nothing.
+
+### Templates, and why they are listed rather than counted
+
+A model may carry more than one chat template. Upstream reads the plain `tokenizer.chat_template`
+and, separately, `tokenizer.chat_template.tool_use` — which it applies **instead** whenever a
+request carries tools. Any other name in the file is carried and never applied.
+
+<Callout type="warn" title="This is what the command was written for">
+  Qwen3-Coder published its tool-call syntax only in the named `tool_use` template. A control plane
+  reading the plain one concluded the model had no tools, and tool calling silently returned
+  nothing — [ollama#11621](https://github.com/ollama/ollama/issues/11621), 79 reactions. Nothing in
+  any tool's output would have shown it. `rin show` lists every template and marks which are ever
+  applied, and the capability line is derived from all of them.
+</Callout>
+
+```powershell
+rin show <model> --template            # the applied one
+rin show <model> --template tool_use   # a named one
+```
+
+The template is written raw, so it can be redirected into a file and diffed against another
+model's. A rendering of one is not comparable.
+
+### Context
+
+`32,768 tokens as trained` is what the file declares. When a model reached that by extension the
+line below says so — `extended from 8,192 by yarn` — because "trained for 8K and stretched" and
+"trained for 32K" are different facts about the same number, and only one of them explains quality
+falling off before the limit.
+
+What a *running* model was actually loaded with is a different question, and `rin ps` answers it.
+
+### The tokenizer section
+
+`bos`, `eos` and `eot` are the first diagnostic step for generation that never stops. A model whose
+declared end-of-sequence token is not the one its template emits runs until the token budget does,
+and nothing else on screen distinguishes that from a model being verbose.
+
 ## `rin list`
 
 List stored models. Aliased as `rin ls`.

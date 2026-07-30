@@ -81,6 +81,9 @@ public sealed class CommandSurfaceTests
               --port <port> = 11922
               --api-key <api-key>
             uninstall
+          show <model>
+            --template <template>
+            --models-dir <models-dir>
         """;
 
     [TestMethod]

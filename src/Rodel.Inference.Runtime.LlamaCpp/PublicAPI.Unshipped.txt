@@ -2,6 +2,8 @@
 ~override Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadId.Equals(object obj) -> bool
 ~override Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.Equals(object obj) -> bool
 ~override Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.ToString() -> string
+const Rodel.Inference.Runtime.LlamaCpp.GgufDescription.DefaultTemplateName = "default" -> string!
+const Rodel.Inference.Runtime.LlamaCpp.GgufDescription.ToolUseTemplateName = "tool_use" -> string!
 const Rodel.Inference.Runtime.LlamaCpp.LlamaCppMemoryEstimator.DefaultPhysicalBatch = 512 -> int
 const Rodel.Inference.Runtime.LlamaCpp.LlamaCppMemoryEstimator.PerDeviceOverheadBytes = 479199232 -> ulong
 override Rodel.Inference.Runtime.LlamaCpp.BackendOffer.Equals(object? obj) -> bool
@@ -10,6 +12,12 @@ override Rodel.Inference.Runtime.LlamaCpp.BackendOffer.ToString() -> string!
 override Rodel.Inference.Runtime.LlamaCpp.BackendSelection.Equals(object? obj) -> bool
 override Rodel.Inference.Runtime.LlamaCpp.BackendSelection.GetHashCode() -> int
 override Rodel.Inference.Runtime.LlamaCpp.BackendSelection.ToString() -> string!
+override Rodel.Inference.Runtime.LlamaCpp.ChatTemplate.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.LlamaCpp.ChatTemplate.GetHashCode() -> int
+override Rodel.Inference.Runtime.LlamaCpp.ChatTemplate.ToString() -> string!
+override Rodel.Inference.Runtime.LlamaCpp.GgufDescription.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.LlamaCpp.GgufDescription.GetHashCode() -> int
+override Rodel.Inference.Runtime.LlamaCpp.GgufDescription.ToString() -> string!
 override Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload.Equals(object? obj) -> bool
 override Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload.GetHashCode() -> int
 override Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload.ToString() -> string!
@@ -19,6 +27,12 @@ override Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload.
 override Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload.GetHashCode() -> int
 override Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadStore.InstalledPayload.ToString() -> string!
 override Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.GetHashCode() -> int
+override Rodel.Inference.Runtime.LlamaCpp.RopeScaling.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.LlamaCpp.RopeScaling.GetHashCode() -> int
+override Rodel.Inference.Runtime.LlamaCpp.RopeScaling.ToString() -> string!
+override Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts.GetHashCode() -> int
+override Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts.ToString() -> string!
 Rodel.Inference.Runtime.LlamaCpp.AcceleratorKind
 Rodel.Inference.Runtime.LlamaCpp.AcceleratorKind.Cpu = 0 -> Rodel.Inference.Runtime.LlamaCpp.AcceleratorKind
 Rodel.Inference.Runtime.LlamaCpp.AcceleratorKind.Cuda = 1 -> Rodel.Inference.Runtime.LlamaCpp.AcceleratorKind
@@ -63,6 +77,45 @@ Rodel.Inference.Runtime.LlamaCpp.BackendSelection.Origin.get -> Rodel.Inference.
 Rodel.Inference.Runtime.LlamaCpp.BackendSelection.Origin.init -> void
 Rodel.Inference.Runtime.LlamaCpp.BackendSelection.Payload.get -> Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload!
 Rodel.Inference.Runtime.LlamaCpp.BackendSelection.Payload.init -> void
+Rodel.Inference.Runtime.LlamaCpp.ChatTemplate
+Rodel.Inference.Runtime.LlamaCpp.ChatTemplate.<Clone>$() -> Rodel.Inference.Runtime.LlamaCpp.ChatTemplate!
+Rodel.Inference.Runtime.LlamaCpp.ChatTemplate.Body.get -> string!
+Rodel.Inference.Runtime.LlamaCpp.ChatTemplate.Body.init -> void
+Rodel.Inference.Runtime.LlamaCpp.ChatTemplate.ChatTemplate(string! Name, string! Body, bool IsUsed) -> void
+Rodel.Inference.Runtime.LlamaCpp.ChatTemplate.Deconstruct(out string! Name, out string! Body, out bool IsUsed) -> void
+Rodel.Inference.Runtime.LlamaCpp.ChatTemplate.Equals(Rodel.Inference.Runtime.LlamaCpp.ChatTemplate? other) -> bool
+Rodel.Inference.Runtime.LlamaCpp.ChatTemplate.IsUsed.get -> bool
+Rodel.Inference.Runtime.LlamaCpp.ChatTemplate.IsUsed.init -> void
+Rodel.Inference.Runtime.LlamaCpp.ChatTemplate.Name.get -> string!
+Rodel.Inference.Runtime.LlamaCpp.ChatTemplate.Name.init -> void
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.<Clone>$() -> Rodel.Inference.Runtime.LlamaCpp.GgufDescription!
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.ActiveTemplate.get -> Rodel.Inference.Runtime.LlamaCpp.ChatTemplate?
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.Architecture.get -> string!
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.Architecture.init -> void
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.Capabilities.get -> Rodel.Inference.ModelCapabilities
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.Capabilities.init -> void
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.Deconstruct(out string? Name, out string! Architecture, out string? SizeLabel, out string? Finetune, out string? Quantization, out long? ParameterCount, out int TrainedContextLength, out Rodel.Inference.Runtime.LlamaCpp.RopeScaling? Rope, out Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts! Tokenizer, out System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.LlamaCpp.ChatTemplate!>! Templates, out Rodel.Inference.ModelCapabilities Capabilities) -> void
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.Equals(Rodel.Inference.Runtime.LlamaCpp.GgufDescription? other) -> bool
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.Finetune.get -> string?
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.Finetune.init -> void
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.GgufDescription(string? Name, string! Architecture, string? SizeLabel, string? Finetune, string? Quantization, long? ParameterCount, int TrainedContextLength, Rodel.Inference.Runtime.LlamaCpp.RopeScaling? Rope, Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts! Tokenizer, System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.LlamaCpp.ChatTemplate!>! Templates, Rodel.Inference.ModelCapabilities Capabilities) -> void
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.Name.get -> string?
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.Name.init -> void
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.ParameterCount.get -> long?
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.ParameterCount.init -> void
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.Quantization.get -> string?
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.Quantization.init -> void
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.Rope.get -> Rodel.Inference.Runtime.LlamaCpp.RopeScaling?
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.Rope.init -> void
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.SizeLabel.get -> string?
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.SizeLabel.init -> void
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.Templates.get -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.LlamaCpp.ChatTemplate!>!
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.Templates.init -> void
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.Tokenizer.get -> Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts!
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.Tokenizer.init -> void
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.TrainedContextLength.get -> int
+Rodel.Inference.Runtime.LlamaCpp.GgufDescription.TrainedContextLength.init -> void
 Rodel.Inference.Runtime.LlamaCpp.GgufFormatException
 Rodel.Inference.Runtime.LlamaCpp.GgufFormatException.GgufFormatException() -> void
 Rodel.Inference.Runtime.LlamaCpp.GgufFormatException.GgufFormatException(string! message, System.Exception! innerException) -> void
@@ -76,6 +129,7 @@ Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.GetInt64(string! key) -> long?
 Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.GetInt64OrMax(string! key) -> long?
 Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.GetString(string! key) -> string?
 Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.HasRerankHead.get -> bool
+Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.KeysStartingWith(string! prefix) -> System.Collections.Generic.IReadOnlyList<string!>!
 Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.TensorElementCount.get -> ulong
 Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.Version.get -> uint
 Rodel.Inference.Runtime.LlamaCpp.GgufModelInspector
@@ -187,6 +241,34 @@ Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.ProjectorCapabilities() -
 Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.ProjectorCapabilities(bool Vision, bool Audio) -> void
 Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.Vision.get -> bool
 Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.Vision.init -> void
+Rodel.Inference.Runtime.LlamaCpp.RopeScaling
+Rodel.Inference.Runtime.LlamaCpp.RopeScaling.<Clone>$() -> Rodel.Inference.Runtime.LlamaCpp.RopeScaling!
+Rodel.Inference.Runtime.LlamaCpp.RopeScaling.Deconstruct(out string! Type, out double? Factor, out int? OriginalContextLength) -> void
+Rodel.Inference.Runtime.LlamaCpp.RopeScaling.Equals(Rodel.Inference.Runtime.LlamaCpp.RopeScaling? other) -> bool
+Rodel.Inference.Runtime.LlamaCpp.RopeScaling.Factor.get -> double?
+Rodel.Inference.Runtime.LlamaCpp.RopeScaling.Factor.init -> void
+Rodel.Inference.Runtime.LlamaCpp.RopeScaling.OriginalContextLength.get -> int?
+Rodel.Inference.Runtime.LlamaCpp.RopeScaling.OriginalContextLength.init -> void
+Rodel.Inference.Runtime.LlamaCpp.RopeScaling.RopeScaling(string! Type, double? Factor, int? OriginalContextLength) -> void
+Rodel.Inference.Runtime.LlamaCpp.RopeScaling.Type.get -> string!
+Rodel.Inference.Runtime.LlamaCpp.RopeScaling.Type.init -> void
+Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts
+Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts.<Clone>$() -> Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts!
+Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts.AddBos.get -> bool?
+Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts.AddBos.init -> void
+Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts.BosTokenId.get -> long?
+Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts.BosTokenId.init -> void
+Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts.Deconstruct(out string? Model, out long? BosTokenId, out long? EosTokenId, out long? EotTokenId, out bool? AddBos, out long? VocabularySize) -> void
+Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts.EosTokenId.get -> long?
+Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts.EosTokenId.init -> void
+Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts.EotTokenId.get -> long?
+Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts.EotTokenId.init -> void
+Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts.Equals(Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts? other) -> bool
+Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts.Model.get -> string?
+Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts.Model.init -> void
+Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts.TokenizerFacts(string? Model, long? BosTokenId, long? EosTokenId, long? EotTokenId, bool? AddBos, long? VocabularySize) -> void
+Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts.VocabularySize.get -> long?
+Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts.VocabularySize.init -> void
 static Rodel.Inference.Runtime.LlamaCpp.AcceleratorProbe.Detect() -> System.Collections.Generic.IReadOnlyCollection<Rodel.Inference.Runtime.LlamaCpp.AcceleratorKind>!
 static Rodel.Inference.Runtime.LlamaCpp.AcceleratorProbe.Detect(System.Func<string!, bool>! exists) -> System.Collections.Generic.IReadOnlyCollection<Rodel.Inference.Runtime.LlamaCpp.AcceleratorKind>!
 static Rodel.Inference.Runtime.LlamaCpp.AcceleratorProbe.ProcessArchitecture.get -> System.Runtime.InteropServices.Architecture
@@ -195,10 +277,16 @@ static Rodel.Inference.Runtime.LlamaCpp.BackendOffer.operator !=(Rodel.Inference
 static Rodel.Inference.Runtime.LlamaCpp.BackendOffer.operator ==(Rodel.Inference.Runtime.LlamaCpp.BackendOffer? left, Rodel.Inference.Runtime.LlamaCpp.BackendOffer? right) -> bool
 static Rodel.Inference.Runtime.LlamaCpp.BackendSelection.operator !=(Rodel.Inference.Runtime.LlamaCpp.BackendSelection? left, Rodel.Inference.Runtime.LlamaCpp.BackendSelection? right) -> bool
 static Rodel.Inference.Runtime.LlamaCpp.BackendSelection.operator ==(Rodel.Inference.Runtime.LlamaCpp.BackendSelection? left, Rodel.Inference.Runtime.LlamaCpp.BackendSelection? right) -> bool
+static Rodel.Inference.Runtime.LlamaCpp.ChatTemplate.operator !=(Rodel.Inference.Runtime.LlamaCpp.ChatTemplate? left, Rodel.Inference.Runtime.LlamaCpp.ChatTemplate? right) -> bool
+static Rodel.Inference.Runtime.LlamaCpp.ChatTemplate.operator ==(Rodel.Inference.Runtime.LlamaCpp.ChatTemplate? left, Rodel.Inference.Runtime.LlamaCpp.ChatTemplate? right) -> bool
+static Rodel.Inference.Runtime.LlamaCpp.GgufDescription.operator !=(Rodel.Inference.Runtime.LlamaCpp.GgufDescription? left, Rodel.Inference.Runtime.LlamaCpp.GgufDescription? right) -> bool
+static Rodel.Inference.Runtime.LlamaCpp.GgufDescription.operator ==(Rodel.Inference.Runtime.LlamaCpp.GgufDescription? left, Rodel.Inference.Runtime.LlamaCpp.GgufDescription? right) -> bool
 static Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.Read(System.IO.Stream! stream) -> Rodel.Inference.Runtime.LlamaCpp.GgufMetadata!
 static Rodel.Inference.Runtime.LlamaCpp.GgufModelInspector.Describe(Rodel.Inference.Runtime.LlamaCpp.GgufMetadata! metadata, ulong fileSizeBytes, Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities projector = default(Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities)) -> Rodel.Inference.ModelInfo!
+static Rodel.Inference.Runtime.LlamaCpp.GgufModelInspector.DescribeFile(Rodel.Inference.Runtime.LlamaCpp.GgufMetadata! metadata, Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities projector = default(Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities)) -> Rodel.Inference.Runtime.LlamaCpp.GgufDescription!
 static Rodel.Inference.Runtime.LlamaCpp.GgufModelInspector.Inspect(Rodel.Inference.ModelArtifacts! artifacts) -> Rodel.Inference.ModelInfo!
 static Rodel.Inference.Runtime.LlamaCpp.GgufModelInspector.MeasureShards(string! modelPath, Rodel.Inference.Runtime.LlamaCpp.GgufMetadata! metadata) -> ulong
+static Rodel.Inference.Runtime.LlamaCpp.GgufModelInspector.ReadDescription(Rodel.Inference.ModelArtifacts! artifacts) -> Rodel.Inference.Runtime.LlamaCpp.GgufDescription!
 static Rodel.Inference.Runtime.LlamaCpp.GgufProjector.Describe(Rodel.Inference.Runtime.LlamaCpp.GgufMetadata! metadata) -> Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities
 static Rodel.Inference.Runtime.LlamaCpp.GgufProjector.Read(string? projectorPath) -> Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities
 static Rodel.Inference.Runtime.LlamaCpp.LlamaCppMemoryEstimator.ComputeBufferBytes(Rodel.Inference.ModelInfo! model, int? batchSize) -> ulong
@@ -232,3 +320,7 @@ static Rodel.Inference.Runtime.LlamaCpp.ProcessJob.Create() -> (Rodel.Inference.
 static Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.None.get -> Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities
 static Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.operator !=(Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities left, Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities right) -> bool
 static Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.operator ==(Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities left, Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities right) -> bool
+static Rodel.Inference.Runtime.LlamaCpp.RopeScaling.operator !=(Rodel.Inference.Runtime.LlamaCpp.RopeScaling? left, Rodel.Inference.Runtime.LlamaCpp.RopeScaling? right) -> bool
+static Rodel.Inference.Runtime.LlamaCpp.RopeScaling.operator ==(Rodel.Inference.Runtime.LlamaCpp.RopeScaling? left, Rodel.Inference.Runtime.LlamaCpp.RopeScaling? right) -> bool
+static Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts.operator !=(Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts? left, Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts? right) -> bool
+static Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts.operator ==(Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts? left, Rodel.Inference.Runtime.LlamaCpp.TokenizerFacts? right) -> bool

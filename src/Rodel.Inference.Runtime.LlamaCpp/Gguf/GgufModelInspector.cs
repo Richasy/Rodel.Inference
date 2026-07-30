@@ -190,6 +190,164 @@ public static partial class GgufModelInspector
             + $"carries the metadata; open the '-00001-of-{total}.gguf' shard instead.");
     }
 
+    /// <summary>
+    /// Reads what a model file says about itself.
+    /// </summary>
+    /// <param name="artifacts">Where the model and any projector are.</param>
+    /// <returns>The file's own account of the model.</returns>
+    /// <exception cref="GgufFormatException">The file is not a GGUF this reader can parse.</exception>
+    /// <remarks>
+    /// A second read of the same header rather than an addition to <see cref="ModelInfo"/>: the
+    /// scheduler's view is a stable contract whose every field feeds an arithmetic decision, and a
+    /// tokenizer's token ids are not that. The cost is one header parse, on a command whose whole
+    /// job is to perform it.
+    /// </remarks>
+    public static GgufDescription ReadDescription(ModelArtifacts artifacts)
+    {
+        ArgumentNullException.ThrowIfNull(artifacts);
+
+        var modelPath = artifacts.ModelPath;
+        RejectTrailingShard(modelPath);
+
+        using var stream = new FileStream(
+            modelPath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            bufferSize: 64 * 1024,
+            FileOptions.SequentialScan);
+
+        var metadata = GgufMetadata.Read(stream);
+        var projector = GgufProjector.Read(artifacts.ProjectorPath);
+
+        return DescribeFile(metadata, projector);
+    }
+
+    /// <summary>
+    /// Builds the file's own account from already-read metadata.
+    /// </summary>
+    /// <param name="metadata">The parsed header.</param>
+    /// <param name="projector">What the projector adds, or none when the model has none.</param>
+    /// <returns>The description.</returns>
+    public static GgufDescription DescribeFile(GgufMetadata metadata, ProjectorCapabilities projector = default)
+    {
+        ArgumentNullException.ThrowIfNull(metadata);
+
+        var parameterCount = metadata.GetInt64("general.parameter_count")
+            ?? (metadata.TensorElementCount <= long.MaxValue ? (long)metadata.TensorElementCount : null);
+
+        return new GgufDescription(
+            metadata.GetString("general.name"),
+            metadata.Architecture,
+            metadata.GetString("general.size_label"),
+            metadata.GetString("general.finetune"),
+            metadata.GetInt64("general.file_type") is { } fileType
+                ? GgmlTypeInfo.FileTypeName(fileType)
+                : null,
+            parameterCount,
+            (int)(metadata.GetInt64("context_length") ?? 0),
+            ReadRope(metadata),
+            ReadTokenizer(metadata),
+            ReadTemplates(metadata),
+            ReadCapabilities(metadata, projector));
+    }
+
+    /// <summary>
+    /// Reads how a model's context was extended, when it was.
+    /// </summary>
+    /// <param name="metadata">The parsed header.</param>
+    /// <returns>The scaling, or null when the model declares none.</returns>
+    /// <remarks>
+    /// Worth its own block because "trained for 8K and extended to 128K" and "trained for 128K" are
+    /// different facts about the same number, and only one of them explains why quality falls off
+    /// past a point the context length does not mention.
+    /// </remarks>
+    private static RopeScaling? ReadRope(GgufMetadata metadata)
+    {
+        if (metadata.GetString("rope.scaling.type") is not { Length: > 0 } type || type == "none")
+        {
+            return null;
+        }
+
+        return new RopeScaling(
+            type,
+            metadata.GetInt64("rope.scaling.factor"),
+            metadata.GetInt64("rope.scaling.original_context_length") is { } original
+                ? (int)original
+                : null);
+    }
+
+    /// <summary>
+    /// Reads the tokens that frame a turn.
+    /// </summary>
+    /// <param name="metadata">The parsed header.</param>
+    /// <returns>The tokenizer's facts.</returns>
+    /// <remarks>
+    /// These are the first diagnostic step for generation that never stops: a model whose declared
+    /// end-of-sequence token is not the one its template emits runs until the token budget does
+    /// (ollama <see href="https://github.com/ollama/ollama/issues/16892">#16892</see>), and nothing
+    /// else on screen distinguishes that from a verbose model.
+    /// </remarks>
+    private static TokenizerFacts ReadTokenizer(GgufMetadata metadata) => new(
+        metadata.GetString("tokenizer.ggml.model"),
+        metadata.GetInt64("tokenizer.ggml.bos_token_id"),
+        metadata.GetInt64("tokenizer.ggml.eos_token_id"),
+        metadata.GetInt64("tokenizer.ggml.eot_token_id"),
+        metadata.GetBool("tokenizer.ggml.add_bos_token"),
+        metadata.GetArrayLength("tokenizer.ggml.tokens"));
+
+    /// <summary>
+    /// Reads every chat template the file carries, the plain one first.
+    /// </summary>
+    /// <param name="metadata">The parsed header.</param>
+    /// <returns>The templates, or an empty list for a model that carries none.</returns>
+    /// <remarks>
+    /// <para>
+    /// A model may publish several. Upstream reads the plain <c>tokenizer.chat_template</c> and,
+    /// separately, <c>tokenizer.chat_template.tool_use</c> — <c>common_chat_templates_init</c> calls
+    /// <c>llama_model_chat_template(model, "tool_use")</c> and applies that one instead whenever a
+    /// request carries tools.
+    /// </para>
+    /// <para>
+    /// Reading only the plain one is what made tool calling silently return nothing in ollama
+    /// <see href="https://github.com/ollama/ollama/issues/11621">#11621</see> (79 reactions):
+    /// Qwen3-Coder put its tool-call syntax in the named template, and a control plane that never
+    /// looked there concluded the model had no tools.
+    /// </para>
+    /// <para>
+    /// Any other name is reported and marked as unused, because nothing upstream asks for it. That
+    /// is a fact about the file worth seeing rather than one worth hiding.
+    /// </para>
+    /// </remarks>
+    internal static IReadOnlyList<ChatTemplate> ReadTemplates(GgufMetadata metadata)
+    {
+        ArgumentNullException.ThrowIfNull(metadata);
+
+        var templates = new List<ChatTemplate>();
+
+        if (metadata.GetString("tokenizer.chat_template") is { Length: > 0 } plain)
+        {
+            templates.Add(new ChatTemplate(GgufDescription.DefaultTemplateName, plain, IsUsed: true));
+        }
+
+        const string Prefix = "tokenizer.chat_template.";
+        foreach (var key in metadata.KeysStartingWith(Prefix))
+        {
+            var name = key[Prefix.Length..];
+            if (name.Length == 0 || metadata.GetString(key) is not { Length: > 0 } body)
+            {
+                continue;
+            }
+
+            templates.Add(new ChatTemplate(
+                name,
+                body,
+                IsUsed: name == GgufDescription.ToolUseTemplateName));
+        }
+
+        return templates;
+    }
+
     private static ModelCapabilities ReadCapabilities(GgufMetadata metadata, ProjectorCapabilities projector)
     {
         var capabilities = ModelCapabilities.Completion;
@@ -224,17 +382,27 @@ public static partial class GgufModelInspector
             capabilities |= ModelCapabilities.Audio;
         }
 
-        if (metadata.GetString("tokenizer.chat_template") is { Length: > 0 } template)
+        var templates = ReadTemplates(metadata);
+        if (templates.Count == 0)
         {
-            capabilities |= ModelCapabilities.Chat | ModelCapabilities.StructuredOutput;
+            return capabilities;
+        }
 
-            if (template.Contains("tool", StringComparison.OrdinalIgnoreCase))
+        capabilities |= ModelCapabilities.Chat | ModelCapabilities.StructuredOutput;
+
+        // Every template the backend can apply, not only the plain one. A model whose tool syntax
+        // lives in `tokenizer.chat_template.tool_use` is a model with tools — upstream selects that
+        // template when a request carries them — and reading only the default reports it as having
+        // none. That is ollama#11621, where the same omission made tool calling return nothing.
+        foreach (var template in templates.Where(candidate => candidate.IsUsed))
+        {
+            if (template.Body.Contains("tool", StringComparison.OrdinalIgnoreCase))
             {
                 capabilities |= ModelCapabilities.Tools;
             }
 
-            if (template.Contains("<think>", StringComparison.Ordinal)
-                || template.Contains("</think>", StringComparison.Ordinal))
+            if (template.Body.Contains("<think>", StringComparison.Ordinal)
+                || template.Body.Contains("</think>", StringComparison.Ordinal))
             {
                 capabilities |= ModelCapabilities.Reasoning;
             }
