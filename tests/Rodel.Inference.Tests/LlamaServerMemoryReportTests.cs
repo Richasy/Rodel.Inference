@@ -30,6 +30,60 @@ public sealed class LlamaServerMemoryReportTests
         return report;
     }
 
+    // Captured verbatim from a real load of gemma-4-12B at --ctx-size 32768 on an RTX 4090. A
+    // sliding-window model keeps two KV caches, and the worker announces both under an identical
+    // prefix — which is the whole difficulty.
+    private const string SlidingLoad = """
+        llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 4090) (0000:01:00.0) - 23036 MiB free
+        load_tensors: offloaded 49/49 layers to GPU
+        load_tensors:        CUDA0 model buffer size =  6900.00 MiB
+        llama_kv_cache_iswa: creating non-SWA KV cache, size = 32768 cells
+        llama_kv_cache:      CUDA0 KV buffer size =   512.00 MiB
+        llama_kv_cache_iswa: creating     SWA KV cache, size = 4608 cells
+        llama_kv_cache:      CUDA0 KV buffer size =  1440.00 MiB
+        sched_reserve:      CUDA0 compute buffer size =   112.00 MiB
+        """;
+
+    /// <summary>
+    /// A sliding-window model's two caches are both counted.
+    /// </summary>
+    /// <remarks>
+    /// They arrive under the same component, device and kind, so keying by those three alone lets
+    /// the second silently overwrite the first and the total loses a whole cache. That is ollama
+    /// <see href="https://github.com/ollama/ollama/issues/17037">#17037</see>, where <c>ollama ps</c>
+    /// under-reports a gemma3 load by 2.4 GiB at 128k. llama.cpp names each cache on the line
+    /// before, so the name is the discriminator.
+    /// </remarks>
+    [TestMethod]
+    public void Observe_CountsBothCachesOfASlidingWindowModel()
+    {
+        var report = Observe(SlidingLoad);
+
+        Assert.AreEqual(Mib(6900.00, 512.00, 1440.00, 112.00), report.DeviceMemoryBytes()["CUDA0"]);
+    }
+
+    /// <summary>
+    /// The fitting pass still loses to the real load, cache by cache.
+    /// </summary>
+    /// <remarks>
+    /// The reason the caches are keyed rather than summed. `llama-server` announces every buffer
+    /// once while fitting parameters and again while loading, and totalling both would roughly
+    /// double the measurement — the defect the last-writer-wins rule exists to prevent, which had
+    /// to keep working once a second cache was added to the key.
+    /// </remarks>
+    [TestMethod]
+    public void Observe_LetsTheRealLoadReplaceTheFittingPass_ForEachCacheSeparately()
+    {
+        var report = Observe(SlidingLoad + "\n" + """
+            llama_kv_cache_iswa: creating non-SWA KV cache, size = 32768 cells
+            llama_kv_cache:      CUDA0 KV buffer size =   600.00 MiB
+            llama_kv_cache_iswa: creating     SWA KV cache, size = 4608 cells
+            llama_kv_cache:      CUDA0 KV buffer size =  1500.00 MiB
+            """);
+
+        Assert.AreEqual(Mib(6900.00, 600.00, 1500.00, 112.00), report.DeviceMemoryBytes()["CUDA0"]);
+    }
+
     /// <summary>Converts a reported figure the way one allocation is converted, then totals.</summary>
     /// <remarks>
     /// Each buffer is a separate allocation and is rounded on its own, so the expected total is the

@@ -174,14 +174,23 @@ internal static class MachineFitPlanner
             (ulong)quantization.SizeBytes,
             shape.BlockCount,
             shape.EmbeddingLength,
-            shape.HeadCountKv,
+
+            // An index written before the per-block sums existed states only a uniform geometry, so
+            // that is what it is priced with — the same answer that build gave, rather than a new
+            // one derived from data it never recorded.
+            shape.KvElementsPerToken
+                ?? (ulong)Math.Max(shape.KeyLength + shape.ValueLength, 0)
+                    * (ulong)Math.Max(shape.HeadCountKv, 0)
+                    * (ulong)Math.Max(shape.AttentionLayerCount ?? shape.BlockCount, 0),
+            shape.SwaKvElementsPerToken,
+            shape.SlidingWindow,
             shape.KeyLength,
             shape.ValueLength,
+            shape.HeadCountKv,
 
             // An index written before the hybrid split was recorded says nothing about it, and the
-            // reading that matches what that build predicted is "every block holds a cache". A
-            // hybrid model is then over-priced here until the index is refreshed, which is the
-            // previous behaviour rather than a new one.
+            // reading that matches what that build predicted is "every block holds a cache".
             shape.AttentionLayerCount ?? shape.BlockCount,
+            shape.SlidingLayerCount,
             shape.RecurrentStateBytes);
 }

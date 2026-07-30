@@ -28,16 +28,31 @@ public sealed partial class LlamaServerMemoryReport
     private readonly Lock _gate = new();
     private readonly Dictionary<BufferKey, ulong> _buffers = [];
     private readonly Dictionary<string, ulong> _freeAtLoad = new(StringComparer.Ordinal);
+    private string _cache = string.Empty;
     private int _offloadedLayers;
     private int _totalLayers;
 
     /// <summary>Identifies one allocation, so a later report of it replaces the earlier one.</summary>
     /// <remarks>
+    /// <para>
     /// The parameter-fitting pass allocates nothing but announces the same buffers with different
     /// values before the real load. Keying by what the buffer <em>is</em>, and letting the last
     /// report win, leaves the final numbers rather than the sum of every attempt.
+    /// </para>
+    /// <para>
+    /// <b><see cref="Cache"/> is why a sliding-window model is measured correctly.</b> Such a model
+    /// allocates <em>two</em> KV caches and the worker announces both under an identical prefix —
+    /// <c>llama_kv_cache: CUDA0 KV buffer size = 512.00 MiB</c> then
+    /// <c>= 1440.00 MiB</c> — so without this field the first is silently overwritten and the
+    /// measured total loses a whole cache. That is ollama
+    /// <see href="https://github.com/ollama/ollama/issues/17037">#17037</see>, where <c>ollama ps</c>
+    /// under-reports a gemma3 load by 2.4 GiB at 128k. ollama detects pass boundaries to decide
+    /// when to sum; llama.cpp names each cache on the line before
+    /// (<c>llama_kv_cache_iswa: creating {non-SWA,SWA} KV cache</c>), so the name is a key and
+    /// last-writer-wins keeps working unchanged.
+    /// </para>
     /// </remarks>
-    private readonly record struct BufferKey(string Component, string Backend, string Kind);
+    private readonly record struct BufferKey(string Component, string Backend, string Kind, string Cache);
 
     /// <summary>How many layers the worker placed on accelerators.</summary>
     /// <remarks>
@@ -88,16 +103,32 @@ public sealed partial class LlamaServerMemoryReport
     {
         ArgumentNullException.ThrowIfNull(line);
 
+        // Read before the buffer line, because it names the cache the next buffer belongs to.
+        if (CacheLine().Match(line) is { Success: true } cache)
+        {
+            lock (_gate)
+            {
+                _cache = cache.Groups["name"].Value.Trim();
+            }
+
+            return;
+        }
+
         if (BufferLine().Match(line) is { Success: true } buffer)
         {
             var mib = double.Parse(buffer.Groups["mib"].ValueSpan, CultureInfo.InvariantCulture);
-            var key = new BufferKey(
-                buffer.Groups["component"].Value,
-                buffer.Groups["backend"].Value,
-                buffer.Groups["kind"].Value);
+            var kind = buffer.Groups["kind"].Value;
 
             lock (_gate)
             {
+                // Only a KV buffer needs the discriminator: it is the only kind a model allocates
+                // more than one of on the same device under the same component name.
+                var key = new BufferKey(
+                    buffer.Groups["component"].Value,
+                    buffer.Groups["backend"].Value,
+                    kind,
+                    kind is "KV" ? _cache : string.Empty);
+
                 _buffers[key] = (ulong)(mib * 1024 * 1024);
             }
 
@@ -239,6 +270,14 @@ public sealed partial class LlamaServerMemoryReport
         @"(?<component>[A-Za-z_][A-Za-z0-9_]*):\s+(?<backend>\S+)\s+(?<kind>model|KV|compute|output|RS)\s+buffer size\s*=\s*(?<mib>[\d.]+)\s*MiB",
         RegexOptions.ExplicitCapture)]
     private static partial Regex BufferLine();
+
+    // "llama_kv_cache_iswa: creating non-SWA KV cache, size = 32768 cells"
+    // "llama_kv_cache_iswa: creating     SWA KV cache, size =  4608 cells"
+    // "llama_kv_cache_dsa:  creating main KV cache, size = ... cells"
+    [GeneratedRegex(
+        @"creating\s+(?<name>.+?)\s+KV cache, size\s*=\s*\d+\s+cells",
+        RegexOptions.ExplicitCapture)]
+    private static partial Regex CacheLine();
 
     // "llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 4090) (0000:01:00.0) - 23036 MiB free"
     [GeneratedRegex(

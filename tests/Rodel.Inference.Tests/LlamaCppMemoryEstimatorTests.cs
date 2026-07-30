@@ -16,9 +16,10 @@ internal static class FitFixtures
 
     /// <summary>A 32-layer, grouped-query model whose numbers are easy to verify by hand.</summary>
     /// <remarks>
-    /// An ordinary transformer unless a caller says otherwise: every block holds a KV cache and
-    /// none holds a recurrent state, so <c>attentionLayerCount</c> defaults to the block count
-    /// rather than to a constant that would silently stop tracking it.
+    /// An ordinary transformer unless a caller says otherwise: every block holds a full-context KV
+    /// cache, none slides and none holds a recurrent state. The per-token element count is derived
+    /// from the head geometry here rather than passed in, so a test that varies the geometry does
+    /// not also have to restate the sum.
     /// </remarks>
     public static ModelInfo Model(
         ulong fileSizeBytes = 4 * Gib,
@@ -29,7 +30,15 @@ internal static class FitFixtures
         int valueLength = 128,
         int embeddingLength = 4096,
         int? attentionLayerCount = null,
-        ulong recurrentStateBytes = 0) => new(
+        ulong recurrentStateBytes = 0,
+        ulong? kvElementsPerToken = null,
+        ulong swaKvElementsPerToken = 0,
+        int slidingWindow = 0,
+        int slidingLayerCount = 0)
+    {
+        var cached = attentionLayerCount ?? blockCount;
+
+        return new ModelInfo(
             "llama",
             "Q4_K_M",
             7_000_000_000,
@@ -38,11 +47,17 @@ internal static class FitFixtures
             fileSizeBytes,
             blockCount,
             embeddingLength,
-            headCountKv,
+            kvElementsPerToken
+                ?? (ulong)(keyLength + valueLength) * (ulong)headCountKv * (ulong)(cached - slidingLayerCount),
+            swaKvElementsPerToken,
+            slidingWindow,
             keyLength,
             valueLength,
-            attentionLayerCount ?? blockCount,
+            headCountKv,
+            cached,
+            slidingLayerCount,
             recurrentStateBytes);
+    }
 
     /// <summary>A machine with one discrete accelerator of the given free capacity.</summary>
     public static HardwareProfile Gpu(ulong freeBytes, ulong totalBytes = 0, string id = "CUDA0") =>
@@ -121,6 +136,112 @@ public sealed class LlamaCppMemoryEstimatorTests
         var bytes = LlamaCppMemoryEstimator.KvCacheBytes(qwen3, new ModelLoadOptions(), 40960);
 
         Assert.AreEqual(4480UL * 1024 * 1024, bytes);
+    }
+
+    [TestMethod]
+    public void KvCacheBytes_ChargesASlidingLayerTheWindowRatherThanTheContext()
+    {
+        // Pinned to a real measurement. gemma-4-12B at 32768 reports two caches, because
+        // llama_kv_cache_iswa allocates one of n_ctx cells and another of about the window:
+        //   creating non-SWA KV cache, size = 32768 cells -> CUDA0 KV buffer size =  512.00 MiB
+        //   creating     SWA KV cache, size =  4608 cells -> CUDA0 KV buffer size = 1440.00 MiB
+        // Eight of its 48 blocks attend over the whole context with one KV head; the other 40 slide
+        // with eight heads and narrower key and value widths.
+        var gemma = FitFixtures.Model(
+            blockCount: 48,
+            trainedContext: 262144,
+            kvElementsPerToken: 8UL * 1 * (512 + 512),
+            swaKvElementsPerToken: 40UL * 8 * (256 + 256),
+            slidingWindow: 1024,
+            slidingLayerCount: 40);
+
+        var bytes = LlamaCppMemoryEstimator.KvCacheBytes(gemma, new ModelLoadOptions(), 32768);
+
+        Assert.AreEqual((512UL + 1440) * 1024 * 1024, bytes);
+    }
+
+    [TestMethod]
+    public void KvCacheBytes_StopsGrowingWithContextOnceTheWindowIsReached()
+    {
+        // The whole point of a sliding layer: its cache is bounded by the window, so raising the
+        // context only grows the handful of full-attention blocks. Charging every block the context
+        // is what reported this model as needing 199 GB when it needs 12 — ollama#16958, measured
+        // there at 18.8x on Gemma 4 26B at 128k.
+        var gemma = FitFixtures.Model(
+            blockCount: 48,
+            trainedContext: 262144,
+            kvElementsPerToken: 8UL * 1 * (512 + 512),
+            swaKvElementsPerToken: 40UL * 8 * (256 + 256),
+            slidingWindow: 1024,
+            slidingLayerCount: 40);
+
+        var small = LlamaCppMemoryEstimator.KvCacheBytes(gemma, new ModelLoadOptions(), 32768);
+        var large = LlamaCppMemoryEstimator.KvCacheBytes(gemma, new ModelLoadOptions(), 262144);
+
+        // The sliding half is identical at both context lengths; only the full-attention half grew,
+        // and it grew by exactly the factor the context did.
+        var slidingHalf = 40UL * 8 * (256 + 256) * 4608 * 2;
+        Assert.AreEqual((small - slidingHalf) * 8, large - slidingHalf);
+    }
+
+    [TestMethod]
+    public void ResolveCells_SharesOneSlidingCacheWhenTheBackendUnifies()
+    {
+        // Unset concurrency means the worker omits --parallel, llama-server takes its auto branch,
+        // and four sequences share one allocation. size_swa is then
+        // PAD(min(n_ctx, n_swa * n_seq_max + n_ubatch), 256) = PAD(1024*4 + 512, 256) = 4608,
+        // which is the cell count the real load printed.
+        var gemma = FitFixtures.Model(
+            blockCount: 48,
+            kvElementsPerToken: 8UL * 1 * (512 + 512),
+            swaKvElementsPerToken: 40UL * 8 * (256 + 256),
+            slidingWindow: 1024,
+            slidingLayerCount: 40);
+
+        var cells = LlamaCppMemoryEstimator.ResolveCells(gemma, new ModelLoadOptions(), 32768);
+
+        Assert.AreEqual(32768UL, cells.Base);
+        Assert.AreEqual(4608UL, cells.Sliding);
+    }
+
+    [TestMethod]
+    public void ResolveCells_GivesEachStreamItsOwnSlidingCacheWhenConcurrencyIsPinned()
+    {
+        // Passing a count explicitly leaves kv_unified at its default of false
+        // (common/common.h:574), so each of the N streams holds n_ctx / N cells. The full-context
+        // total is unchanged — which is what the existing "concurrency is not a memory lever"
+        // measurement found — but the sliding total is not, because the window is now held per
+        // stream rather than shared.
+        var gemma = FitFixtures.Model(
+            blockCount: 48,
+            kvElementsPerToken: 8UL * 1 * (512 + 512),
+            swaKvElementsPerToken: 40UL * 8 * (256 + 256),
+            slidingWindow: 1024,
+            slidingLayerCount: 40);
+
+        var cells = LlamaCppMemoryEstimator.ResolveCells(
+            gemma, new ModelLoadOptions { ParallelSequences = 8 }, 32768);
+
+        Assert.AreEqual(32768UL, cells.Base);
+        Assert.AreEqual(1536UL * 8, cells.Sliding);
+    }
+
+    [TestMethod]
+    public void ResolveCells_NeverGivesASlidingCacheMoreCellsThanTheContext()
+    {
+        // min(size_base, ...) in llama.cpp: at a context shorter than the window there is nothing to
+        // slide over, and a sliding cache larger than the full one would be nonsense.
+        var gemma = FitFixtures.Model(
+            blockCount: 48,
+            kvElementsPerToken: 8UL * 1 * (512 + 512),
+            swaKvElementsPerToken: 40UL * 8 * (256 + 256),
+            slidingWindow: 4096,
+            slidingLayerCount: 40);
+
+        var cells = LlamaCppMemoryEstimator.ResolveCells(gemma, new ModelLoadOptions(), 2048);
+
+        Assert.AreEqual(2048UL, cells.Base);
+        Assert.AreEqual(2048UL, cells.Sliding);
     }
 
     [TestMethod]

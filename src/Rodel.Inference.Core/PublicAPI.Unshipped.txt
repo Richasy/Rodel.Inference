@@ -278,17 +278,25 @@ Rodel.Inference.Core.IndexedFit.AttentionLayerCount.get -> int?
 Rodel.Inference.Core.IndexedFit.AttentionLayerCount.init -> void
 Rodel.Inference.Core.IndexedFit.BlockCount.get -> int
 Rodel.Inference.Core.IndexedFit.BlockCount.init -> void
-Rodel.Inference.Core.IndexedFit.Deconstruct(out string! Architecture, out int BlockCount, out int EmbeddingLength, out int HeadCountKv, out int KeyLength, out int ValueLength, out int TrainedContextLength, out int? AttentionLayerCount, out ulong RecurrentStateBytes) -> void
+Rodel.Inference.Core.IndexedFit.Deconstruct(out string! Architecture, out int BlockCount, out int EmbeddingLength, out int HeadCountKv, out int KeyLength, out int ValueLength, out int TrainedContextLength, out int? AttentionLayerCount, out ulong RecurrentStateBytes, out ulong? KvElementsPerToken, out ulong SwaKvElementsPerToken, out int SlidingWindow, out int SlidingLayerCount) -> void
 Rodel.Inference.Core.IndexedFit.EmbeddingLength.get -> int
 Rodel.Inference.Core.IndexedFit.EmbeddingLength.init -> void
 Rodel.Inference.Core.IndexedFit.Equals(Rodel.Inference.Core.IndexedFit? other) -> bool
 Rodel.Inference.Core.IndexedFit.HeadCountKv.get -> int
 Rodel.Inference.Core.IndexedFit.HeadCountKv.init -> void
-Rodel.Inference.Core.IndexedFit.IndexedFit(string! Architecture, int BlockCount, int EmbeddingLength, int HeadCountKv, int KeyLength, int ValueLength, int TrainedContextLength, int? AttentionLayerCount = null, ulong RecurrentStateBytes = 0) -> void
+Rodel.Inference.Core.IndexedFit.IndexedFit(string! Architecture, int BlockCount, int EmbeddingLength, int HeadCountKv, int KeyLength, int ValueLength, int TrainedContextLength, int? AttentionLayerCount = null, ulong RecurrentStateBytes = 0, ulong? KvElementsPerToken = null, ulong SwaKvElementsPerToken = 0, int SlidingWindow = 0, int SlidingLayerCount = 0) -> void
 Rodel.Inference.Core.IndexedFit.KeyLength.get -> int
 Rodel.Inference.Core.IndexedFit.KeyLength.init -> void
+Rodel.Inference.Core.IndexedFit.KvElementsPerToken.get -> ulong?
+Rodel.Inference.Core.IndexedFit.KvElementsPerToken.init -> void
 Rodel.Inference.Core.IndexedFit.RecurrentStateBytes.get -> ulong
 Rodel.Inference.Core.IndexedFit.RecurrentStateBytes.init -> void
+Rodel.Inference.Core.IndexedFit.SlidingLayerCount.get -> int
+Rodel.Inference.Core.IndexedFit.SlidingLayerCount.init -> void
+Rodel.Inference.Core.IndexedFit.SlidingWindow.get -> int
+Rodel.Inference.Core.IndexedFit.SlidingWindow.init -> void
+Rodel.Inference.Core.IndexedFit.SwaKvElementsPerToken.get -> ulong
+Rodel.Inference.Core.IndexedFit.SwaKvElementsPerToken.init -> void
 Rodel.Inference.Core.IndexedFit.TrainedContextLength.get -> int
 Rodel.Inference.Core.IndexedFit.TrainedContextLength.init -> void
 Rodel.Inference.Core.IndexedFit.ValueLength.get -> int

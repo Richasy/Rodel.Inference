@@ -53,12 +53,27 @@ public sealed record HardwareProfile(
 /// <param name="FileSizeBytes">Total on-disk size of all artifacts for the model, shards included.</param>
 /// <param name="BlockCount">Number of repeating transformer blocks.</param>
 /// <param name="EmbeddingLength">Embedding width.</param>
-/// <param name="HeadCountKv">
-/// Key/value head count. Under grouped-query attention this is smaller than the query head count,
-/// and it is the one that sizes the KV cache.
+/// <param name="KvElementsPerToken">
+/// Key and value elements one token costs across every block holding a full-context cache, summed
+/// rather than expressed as a width and a count. Per-block geometry makes the scalar form wrong:
+/// <c>gemma4</c> gives its full-attention blocks one KV head and its sliding blocks eight, so no
+/// single head count describes it.
 /// </param>
-/// <param name="KeyLength">Per-head key width.</param>
-/// <param name="ValueLength">Per-head value width.</param>
+/// <param name="SwaKvElementsPerToken">
+/// The same, for blocks attending over a sliding window. Zero unless the model interleaves them.
+/// These are summed separately because the two caches hold a different number of tokens.
+/// </param>
+/// <param name="SlidingWindow">
+/// Tokens a sliding block attends over, or zero when none does. The cache still holds a little more
+/// than this — the backend adds a batch and rounds up — but the window is the fact the model states.
+/// </param>
+/// <param name="KeyLength">Per-head key width of the full-attention blocks, for display.</param>
+/// <param name="ValueLength">Per-head value width of the full-attention blocks, for display.</param>
+/// <param name="HeadCountKv">
+/// KV head count of the full-attention blocks. Nothing sizes anything from it —
+/// <paramref name="KvElementsPerToken"/> already carries the per-block sum — but it is a real fact
+/// about the model and the published index keeps it for readers written before those sums existed.
+/// </param>
 /// <param name="AttentionLayerCount">
 /// How many of <paramref name="BlockCount"/> blocks hold a KV cache. Equal to it for an ordinary
 /// transformer, and smaller for a hybrid model whose remaining blocks hold a recurrent state
@@ -66,6 +81,9 @@ public sealed record HardwareProfile(
 /// <see href="https://github.com/ollama/ollama/pull/12186">#12186</see> fixed by its own
 /// description — "the default logic assumes full attention for all layers" — and what ollama
 /// <see href="https://github.com/ollama/ollama/issues/12692">#12692</see> still reports.
+/// </param>
+/// <param name="SlidingLayerCount">
+/// How many of those cached blocks attend over a sliding window rather than the whole context.
 /// </param>
 /// <param name="RecurrentStateBytes">
 /// The fixed state every non-attention block holds, summed over those blocks, for one sequence.
@@ -81,10 +99,14 @@ public sealed record ModelInfo(
     ulong FileSizeBytes,
     int BlockCount,
     int EmbeddingLength,
-    int HeadCountKv,
+    ulong KvElementsPerToken,
+    ulong SwaKvElementsPerToken,
+    int SlidingWindow,
     int KeyLength,
     int ValueLength,
+    int HeadCountKv,
     int AttentionLayerCount,
+    int SlidingLayerCount,
     ulong RecurrentStateBytes)
 {
     /// <summary>Whether some blocks hold a recurrent state rather than a KV cache.</summary>
@@ -92,6 +114,9 @@ public sealed record ModelInfo(
     /// Derived rather than stored, so it cannot disagree with the counts it describes.
     /// </remarks>
     public bool IsHybrid => AttentionLayerCount < BlockCount;
+
+    /// <summary>Whether some blocks attend over a sliding window rather than the whole context.</summary>
+    public bool HasSlidingWindow => SlidingLayerCount > 0 && SlidingWindow > 0;
 }
 
 /// <summary>How the key/value cache is stored, which trades accuracy for memory.</summary>

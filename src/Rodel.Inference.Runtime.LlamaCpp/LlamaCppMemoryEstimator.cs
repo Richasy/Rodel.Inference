@@ -169,22 +169,26 @@ public static class LlamaCppMemoryEstimator
     /// model that runs, because the estimate said it did not fit.
     /// </para>
     /// <para>
+    /// <b>Sliding-window blocks are charged the window, not the context.</b> An interleaved model
+    /// keeps two caches — <c>llama_kv_cache_iswa</c> allocates one of <c>n_ctx</c> cells and another
+    /// of roughly the window — and charging both at the context is an error that grows with it.
+    /// Measured on <c>gemma-4-12B</c> at its trained 262144: the whole-context reading predicts
+    /// <b>192 GB</b> against a real <b>5.4 GB</b>, reporting a model that loads whole on a 24 GB card
+    /// as needing 199 GB. ollama has the identical defect open as
+    /// <see href="https://github.com/ollama/ollama/issues/16958">#16958</see>, measured at 18.8x on
+    /// Gemma 4 26B at 128k.
+    /// </para>
+    /// <para>
     /// Verified against a real load of Qwen3-0.6B-Q4_0 at 40960 tokens, which reports
     /// <c>llama_kv_cache: size = 4480.00 MiB (40960 cells, 28 layers, 1/1 seqs)</c> and is what this
-    /// returns to the byte.
+    /// returns to the byte; and against <c>gemma-4-12B</c> at 32768, whose two caches report
+    /// 512.00 MiB and 1440.00 MiB.
     /// </para>
     /// </remarks>
     public static ulong KvCacheBytes(ModelInfo model, ModelLoadOptions options, int context)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(options);
-
-        var attentionLayers = Math.Clamp(model.AttentionLayerCount, 0, Math.Max(model.BlockCount, 0));
-
-        var perToken = checked(
-            ((ulong)Math.Max(model.KeyLength, 0) + (ulong)Math.Max(model.ValueLength, 0))
-            * (ulong)Math.Max(model.HeadCountKv, 0)
-            * (ulong)attentionLayers);
 
         // Quantized caches are packed in 32-element blocks carrying a 16-bit scale, so the cost per
         // element is the quantized width plus the amortised scale, not the width alone.
@@ -195,10 +199,87 @@ public static class LlamaCppMemoryEstimator
             _ => 64UL,
         };
 
-        var cache = checked(perToken * (ulong)Math.Max(context, 0) * numerator / 32);
+        var cells = ResolveCells(model, options, context);
+
+        var cache = checked(
+            (model.KvElementsPerToken * cells.Base * numerator / 32)
+            + (model.SwaKvElementsPerToken * cells.Sliding * numerator / 32));
 
         return checked(cache + RecurrentStateBytes(model, options));
     }
+
+    /// <summary>
+    /// How many cells each cache holds.
+    /// </summary>
+    /// <param name="Base">Cells in the full-context cache, across every stream.</param>
+    /// <param name="Sliding">Cells in the sliding-window cache, across every stream.</param>
+    internal readonly record struct CacheCells(ulong Base, ulong Sliding);
+
+    /// <summary>
+    /// Resolves how many cells each cache will hold.
+    /// </summary>
+    /// <param name="model">The inspected model.</param>
+    /// <param name="options">The load options.</param>
+    /// <param name="context">The resolved context length.</param>
+    /// <returns>The cell counts.</returns>
+    /// <remarks>
+    /// <para>
+    /// Two arrangements, and the caller picks between them without knowing it. Leaving
+    /// <c>--parallel</c> unset means the worker omits the flag, <c>llama-server</c> takes its auto
+    /// branch, and the cache is <b>unified</b>: four sequences share one allocation of
+    /// <c>n_ctx</c> cells. Passing a count explicitly leaves <c>kv_unified</c> at its default of
+    /// <c>false</c> (<c>common/common.h:574</c>), and then each of the N streams holds
+    /// <c>n_ctx / N</c> cells (<c>src/llama-context.cpp:287-290</c>).
+    /// </para>
+    /// <para>
+    /// The full-context total is <c>n_ctx</c> either way, which is what the measurement behind
+    /// "concurrency is not a memory lever" found. The sliding total is not: unified, it is one
+    /// window-sized cache shared by all four; split, it is a smaller one per stream, and the
+    /// product is larger.
+    /// </para>
+    /// </remarks>
+    internal static CacheCells ResolveCells(ModelInfo model, ModelLoadOptions options, int context)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(options);
+
+        var total = (ulong)Math.Max(context, 0);
+        var sequences = (ulong)ResolveSequenceCount(options);
+        var unified = options.ParallelSequences <= 1;
+
+        var perStream = unified ? total : Pad(total / Math.Max(sequences, 1), CachePadding);
+        var streams = unified ? 1UL : sequences;
+
+        if (model.SwaKvElementsPerToken == 0 || model.SlidingWindow <= 0)
+        {
+            return new CacheCells(perStream * streams, 0);
+        }
+
+        // src/llama-kv-cache-iswa.cpp:73 — the sliding cache holds the window across whichever
+        // sequences share it, plus one physical batch, rounded up. It never exceeds the base cache,
+        // which is what makes a short context fall back to holding everything.
+        var batch = (ulong)Math.Min(
+            options.BatchSize is { } requested and > 0 ? requested : DefaultPhysicalBatch,
+            DefaultPhysicalBatch);
+
+        var window = (ulong)model.SlidingWindow * (unified ? sequences : 1UL);
+        var sliding = Pad(Math.Min(perStream, window + batch), CachePadding);
+
+        return new CacheCells(perStream * streams, sliding * streams);
+    }
+
+    /// <summary>
+    /// The alignment every cache size is rounded up to.
+    /// </summary>
+    /// <remarks>
+    /// A literal in <c>src/llama-kv-cache-iswa.cpp:73</c>, added for performance under
+    /// <see href="https://github.com/ggml-org/llama.cpp/issues/17037">llama.cpp#17037</see> rather
+    /// than derived from the backend, so it is mirrored as a literal too.
+    /// </remarks>
+    private const ulong CachePadding = 256;
+
+    private static ulong Pad(ulong value, ulong alignment) =>
+        (value + alignment - 1) & ~(alignment - 1);
 
     /// <summary>
     /// Predicts the recurrent state a hybrid model's non-attention blocks hold.

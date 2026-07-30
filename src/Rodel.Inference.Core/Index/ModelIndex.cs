@@ -48,6 +48,14 @@ public sealed record IndexedQuantization(
 /// The state those remaining blocks hold, for one sequence. Zero for an ordinary transformer, and
 /// also for an index written before this was recorded — in both cases there is none to charge.
 /// </param>
+/// <param name="KvElementsPerToken">
+/// Key and value elements one token costs across the full-context blocks, summed. Null means an
+/// older index, and the reader falls back to the scalar geometry above — which is what that build
+/// used and therefore reproduces its answer rather than inventing a new one.
+/// </param>
+/// <param name="SwaKvElementsPerToken">The same, over sliding-window blocks.</param>
+/// <param name="SlidingWindow">Tokens a sliding block attends over, or zero when none does.</param>
+/// <param name="SlidingLayerCount">How many cached blocks slide.</param>
 public sealed record IndexedFit(
     [property: JsonPropertyName("architecture")] string Architecture,
     [property: JsonPropertyName("blockCount")] int BlockCount,
@@ -57,7 +65,11 @@ public sealed record IndexedFit(
     [property: JsonPropertyName("valueLength")] int ValueLength,
     [property: JsonPropertyName("trainedContextLength")] int TrainedContextLength,
     [property: JsonPropertyName("attentionLayerCount")] int? AttentionLayerCount = null,
-    [property: JsonPropertyName("recurrentStateBytes")] ulong RecurrentStateBytes = 0);
+    [property: JsonPropertyName("recurrentStateBytes")] ulong RecurrentStateBytes = 0,
+    [property: JsonPropertyName("kvElementsPerToken")] ulong? KvElementsPerToken = null,
+    [property: JsonPropertyName("swaKvElementsPerToken")] ulong SwaKvElementsPerToken = 0,
+    [property: JsonPropertyName("slidingWindow")] int SlidingWindow = 0,
+    [property: JsonPropertyName("slidingLayerCount")] int SlidingLayerCount = 0);
 
 /// <summary>A model the index knows a short name for.</summary>
 /// <param name="Alias">
