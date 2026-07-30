@@ -174,9 +174,16 @@ internal static class DoctorCommand
         reporter.Blank();
         reporter.Section("Backend", null);
         var accelerators = Runtime.LlamaCpp.AcceleratorProbe.Detect();
-        var candidates = Runtime.LlamaCpp.LlamaCppPayloadResolver.Resolve(
+
+        // What the hardware offers, for the line that reports it.
+        var detected = Runtime.LlamaCpp.LlamaCppPayloadResolver.Resolve(
             accelerators,
             architecture: Runtime.LlamaCpp.AcceleratorProbe.ProcessArchitecture);
+
+        // What a load would actually try, which is the single stated variant when one is pinned.
+        // Resolving these two the same way is how `doctor` came to report a backend the loader
+        // would not have used — the disagreement ADR 0025 already records once.
+        var candidates = context.Backend.ResolveCandidates(accelerators);
 
         reporter.Columns(
         [
@@ -187,7 +194,7 @@ internal static class DoctorCommand
                     : Markup.Escape(string.Join(", ", accelerators)))),
             ConsoleRow.Of(
                 ConsoleCell.Left("candidates"),
-                ConsoleCell.Left($"[grey]{Markup.Escape(string.Join(", ", candidates))}[/]")),
+                ConsoleCell.Left($"[grey]{Markup.Escape(string.Join(", ", detected))}[/]")),
             ConsoleRow.Of(
                 ConsoleCell.Left("selected"),
                 ConsoleCell.Left($"[grey]{Markup.Escape(BackendCommand.DescribeSelection(context.Backend))}[/]")),
