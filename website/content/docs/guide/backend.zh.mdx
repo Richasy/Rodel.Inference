@@ -92,6 +92,30 @@ rin doctor
 
 走到这一步时归档已经通过了校验，所以说「损坏」是一个已知为假的说法。先去看隔离区。
 
+### 扫描本身也会和安装抢
+
+扫描器不需要隔离任何东西就能弄坏一次安装。解压会一次性写入几十个未签名的可执行文件，扫描器随即把
+它们逐个打开，而 Windows 不允许重命名一个内容被持有的目录——偏偏下一步就是重命名，因为 payload 是先
+解压到 `.partial` 名下、完成后再改名的。
+
+在真机上安装 `b10184-win-cuda-13.3-x64` 时实测到：52 个文件全部就位且正确，`llama-server.exe` 也在，
+重命名仍然失败，报的是**暂存**路径拒绝访问。几分钟后同样的安装成功了，除了时间什么都没变。
+
+所以重命名会重试最多 30 秒。如果仍然做不到，安装会说明原因并清掉暂存文件，让下一次尝试从干净状态
+开始，而不是被上一次留下的东西绊住：
+
+```
+  x The payload was downloaded, verified and extracted, but could not be published as
+    'b10184-win-cuda-13.3-x64' within 30 seconds: ... Anti-virus software holding the freshly
+    extracted binaries open is the usual cause; the same install normally succeeds on a second
+    attempt.
+```
+
+<Callout title="为什么不无限期等下去">
+  一个真正不可写的目录必须被报出来，而且要在你以为命令卡死之前报出来。30 秒足以熬过最大 payload 的
+  一次扫描——AMD 那个构建超过 300 MB——同时又不会把一个权限问题变成一桩悬案。
+</Callout>
+
 ## 存在哪里
 
 在 runtimes 目录下，每个 build 与变体一个目录，因此多个可以共存，机器也能从加速构建回落到 CPU 而不必重新

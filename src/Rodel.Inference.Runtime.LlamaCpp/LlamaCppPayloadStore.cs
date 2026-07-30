@@ -364,12 +364,7 @@ public sealed class LlamaCppPayloadStore
         var directory = GetInstallDirectory(id, build);
         var staging = directory + ".partial";
 
-        if (Directory.Exists(staging))
-        {
-            Directory.Delete(staging, recursive: true);
-        }
-
-        Directory.CreateDirectory(staging);
+        await PayloadStaging.PrepareAsync(staging, cancellationToken).ConfigureAwait(false);
 
         PayloadAssetRecord installed;
         try
@@ -382,18 +377,13 @@ public sealed class LlamaCppPayloadStore
         {
             // The archive goes with it. Leaving a rejected download on disk invites a later run, or
             // a person, to treat it as a cache.
-            Directory.Delete(staging, recursive: true);
+            PayloadStaging.Discard(staging);
             throw;
         }
 
         // Extraction happens under a staging name and is renamed once complete, so an interrupted
         // install can never be mistaken for a usable payload by the next run.
-        if (Directory.Exists(directory))
-        {
-            Directory.Delete(directory, recursive: true);
-        }
-
-        Directory.Move(staging, directory);
+        await PayloadStaging.PublishAsync(staging, directory, cancellationToken).ConfigureAwait(false);
 
         var server = FindServerExecutable(directory)
             ?? throw new InvalidOperationException(

@@ -1253,6 +1253,22 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   outright, and ollama [#2519](https://github.com/ollama/ollama/issues/2519),
   [#2648](https://github.com/ollama/ollama/issues/2648) and
   [#3745](https://github.com/ollama/ollama/issues/3745) are the same family against the worker.
+- **DO** retry the rename that publishes an extracted payload. A scanner does not have to quarantine
+  anything to break an install: extraction writes several dozen unsigned executables at once, the
+  scanner opens all of them, and Windows refuses to rename a directory whose contents are held open.
+  Measured installing `b10184-win-cuda-13.3-x64`: all 52 files present and correct including
+  `llama-server.exe`, and `Directory.Move` failed anyway; the same install succeeded minutes later
+  with nothing changed but time.
+  (`src/Rodel.Inference.Payloads/PayloadStaging.cs`)
+- **DO** read *which* path an access denial names. This one names the **staging** directory — the
+  move's source, not its destination — which reads like a permission problem with the wrong
+  directory and sends you to check an ACL that is already correct.
+- **DO** discard the staging directory when publishing finally fails, and retry the delete that
+  prepares it. Otherwise the failure is sticky: the fully extracted `.partial` is left behind, and
+  the next run's first act is the delete that the same scan is still blocking.
+- **DON'T** retry without a bound. A directory that is genuinely unwritable has to be reported
+  before somebody concludes the command has hung; 30 seconds outlasts a scan of the largest payload
+  (the AMD build is over 300 MB) and no more.
 - **DO** record what a payload was verified against and report it. A check that leaves no trace
   cannot be observed, and one that cannot be observed can stop happening silently — Foundry Local
   [#906](https://github.com/microsoft/Foundry-Local/issues/906) is a cache with wrong bytes reporting
