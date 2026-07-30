@@ -109,6 +109,41 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 - **DO** normalize a `RootCommand`'s name when snapshotting a command tree. It takes its name from
   the executable, so the same assertion reads `rin` in production and `Rodel.Inference.Tests` under
   the test host.
+- **DO** verify a new pin by re-introducing the defect it guards and watching it fail. The first
+  version of the capability pin here compared `FitCommand.Describe`'s output with the enum's
+  `ToString` to detect an unnamed flag — and for a single-word capability those are the same string,
+  so it reported eight false positives and would have caught nothing. Counting the names it produced
+  was the assertion that worked. A pin nobody has seen fail is a pin nobody has tested.
+- **DON'T** pin a set by asserting the wording of what it produces. Phrases are prose and get
+  improved; **one phrase per declared member** is a fact, and it fails for exactly the reason the
+  pin exists.
+- **DON'T** declare a member on a closed set without stating in the same change what produces it.
+  `ModelCapabilities.Speculation` and `ModelLayerRole.Draft` were both declared at the foundation,
+  neither could ever be produced, and nothing failed for two years of commits — a package
+  advertising a feature the product does not have. The set now asserts its own producers.
+
+## Deleting from a public API
+
+- **DO** check `PublicAPI.Shipped.txt` and the package feed before accepting "it is public, so it
+  cannot be removed". Measured here: all three consumer-facing packages have nothing but
+  `#nullable enable` in `Shipped`, everything is in `Unshipped`, and
+  `api.nuget.org/v3-flatcontainer/rodel.inference/index.json` returns **404**. ADR 0024's Class 3
+  rule is about a member a consumer might *use*; it does not cover one the package can never emit,
+  and the audit deferred two dead values on a premise that was checkable in one request.
+- **DO** ask whether a consumer could observe the value at all, not merely whether it is public. A
+  capability flag nothing raises and a manifest role nothing writes cannot arrive from this library,
+  so no caller can be relying on receiving one.
+- **DO** check how a persisted enum is serialized before worrying about existing files.
+  `UseStringEnumConverter = true` means manifests hold `"Model"` and `"Projector"`; a value never
+  written cannot appear in a file, so removing it cannot break a read.
+- **DON'T** keep a half-fitting shape because one case fits it. `ModelLayerRole.Draft` is roughly
+  right for an MTP sidecar and wrong for the standalone drafts upstream mostly uses — and kept, it
+  would have been summed into `TotalSizeBytes` and required to exist by `ModelLocator`'s
+  completeness check while `GetModelLayer` never looked at it: a layer that must be present and is
+  never loaded. Re-adding an enum value is one line.
+- **DON'T** run `git checkout -- <file>` to undo a temporary mutation in an uncommitted worktree.
+  It reverts to `HEAD`, which throws away the real change alongside the experiment — it cost a redo
+  of both edits here. Undo the mutation with the inverse edit, or commit first.
 
 ## Native worker supervision
 
