@@ -73,6 +73,21 @@ internal sealed class GgufBuilder
         return this;
     }
 
+    public GgufBuilder BoolArray(string key, params bool[] values)
+    {
+        WriteKey(key);
+        WriteUInt32(_keyValues, 9);
+        WriteUInt32(_keyValues, 7);
+        WriteUInt64(_keyValues, (ulong)values.Length);
+        foreach (var value in values)
+        {
+            _keyValues.Add(value ? (byte)1 : (byte)0);
+        }
+
+        _keyValueCount++;
+        return this;
+    }
+
     public GgufBuilder StringArray(string key, params string[] values)
     {
         WriteKey(key);

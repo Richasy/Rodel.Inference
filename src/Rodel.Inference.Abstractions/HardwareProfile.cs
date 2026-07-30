@@ -51,7 +51,7 @@ public sealed record HardwareProfile(
 /// <param name="TrainedContextLength">The context length the model was trained for.</param>
 /// <param name="Capabilities">What the model supports.</param>
 /// <param name="FileSizeBytes">Total on-disk size of all artifacts for the model, shards included.</param>
-/// <param name="BlockCount">Number of repeating transformer blocks, each of which holds KV cache.</param>
+/// <param name="BlockCount">Number of repeating transformer blocks.</param>
 /// <param name="EmbeddingLength">Embedding width.</param>
 /// <param name="HeadCountKv">
 /// Key/value head count. Under grouped-query attention this is smaller than the query head count,
@@ -59,6 +59,19 @@ public sealed record HardwareProfile(
 /// </param>
 /// <param name="KeyLength">Per-head key width.</param>
 /// <param name="ValueLength">Per-head value width.</param>
+/// <param name="AttentionLayerCount">
+/// How many of <paramref name="BlockCount"/> blocks hold a KV cache. Equal to it for an ordinary
+/// transformer, and smaller for a hybrid model whose remaining blocks hold a recurrent state
+/// instead. Charging a KV cache to every block is what ollama
+/// <see href="https://github.com/ollama/ollama/pull/12186">#12186</see> fixed by its own
+/// description — "the default logic assumes full attention for all layers" — and what ollama
+/// <see href="https://github.com/ollama/ollama/issues/12692">#12692</see> still reports.
+/// </param>
+/// <param name="RecurrentStateBytes">
+/// The fixed state every non-attention block holds, summed over those blocks, for one sequence.
+/// Zero for an ordinary transformer. Unlike a KV cache this does not grow with the context length,
+/// which is the whole reason a hybrid model can be offered a very long context at all.
+/// </param>
 public sealed record ModelInfo(
     string Architecture,
     string? Quantization,
@@ -70,7 +83,16 @@ public sealed record ModelInfo(
     int EmbeddingLength,
     int HeadCountKv,
     int KeyLength,
-    int ValueLength);
+    int ValueLength,
+    int AttentionLayerCount,
+    ulong RecurrentStateBytes)
+{
+    /// <summary>Whether some blocks hold a recurrent state rather than a KV cache.</summary>
+    /// <remarks>
+    /// Derived rather than stored, so it cannot disagree with the counts it describes.
+    /// </remarks>
+    public bool IsHybrid => AttentionLayerCount < BlockCount;
+}
 
 /// <summary>How the key/value cache is stored, which trades accuracy for memory.</summary>
 /// <remarks>

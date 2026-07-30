@@ -16,6 +16,26 @@ namespace Rodel.Inference.Server;
 internal static class MemoryView
 {
     /// <summary>
+    /// Describes a model's block geometry, naming the hybrid split when there is one.
+    /// </summary>
+    /// <param name="model">The inspected model.</param>
+    /// <returns>A phrase such as <c>32 layers</c> or <c>32 layers, 8 with a KV cache</c>.</returns>
+    /// <remarks>
+    /// Shared by <c>fit</c> and <c>run</c> for the same reason the bars are: one fact, printed once.
+    /// The block count alone is actively misleading beside a cache size for a hybrid model, because
+    /// it is the number the cache is <em>not</em> computed from — 32 blocks and a cache sized for 8
+    /// looks like an arithmetic error until the second number is on screen.
+    /// </remarks>
+    public static string Layers(ModelInfo model)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+
+        return model.IsHybrid
+            ? $"{model.BlockCount} layers, {model.AttentionLayerCount} with a KV cache"
+            : $"{model.BlockCount} layers";
+    }
+
+    /// <summary>
     /// Writes the weights, cache and compute bands against a device's free memory.
     /// </summary>
     /// <remarks>
@@ -43,26 +63,35 @@ internal static class MemoryView
 
         // The total is stated against the budget rather than drawn: when it exceeds the device a bar
         // would simply be full, and the capacity is the fact a full bar cannot express.
+        //
+        // Yellow, not red. Red is what Failure prints in, and this plan is advice that is never
+        // enforced - the run proceeds, `llama-server` fits the parameters itself, and the warning
+        // line below states the consequence. Spending the failure colour here would leave nothing
+        // to distinguish a prediction from a load that actually did not start.
         var overflows = estimate.TotalBytes > capacity;
         rows.Add(ConsoleRow.Of(
             ConsoleCell.Left("[bold]total[/]"),
             ConsoleCell.Right(overflows
-                ? $"[bold red]{ConsoleReporter.Format((long)estimate.TotalBytes)}[/]"
+                ? $"[bold yellow]{ConsoleReporter.Format((long)estimate.TotalBytes)}[/]"
                 : $"[bold]{ConsoleReporter.Format((long)estimate.TotalBytes)}[/]"),
             ConsoleCell.Left($"[grey]of {ConsoleReporter.Format((long)capacity)} {Markup.Escape(where)}[/]")));
 
         reporter.Columns(rows);
     }
 
+    /// <summary>
+    /// Draws one band of the breakdown against the budget.
+    /// </summary>
+    /// <remarks>
+    /// A band that exceeds the budget on its own is not recoloured. Its bar is already full while
+    /// its neighbours are not, which says which band is responsible without spending a second
+    /// signal on it — and recolouring would have to overwrite the band's own identity colour, so the
+    /// KV cache band in particular would look unchanged in the case it most often causes.
+    /// </remarks>
     private static ConsoleRow Band(
-        string name, ulong bytes, ulong capacity, char fill, char empty, string colour)
-    {
-        var over = bytes > capacity;
-        return ConsoleRow.Of(
+        string name, ulong bytes, ulong capacity, char fill, char empty, string colour) =>
+        ConsoleRow.Of(
             ConsoleCell.Left(name),
-            ConsoleCell.Right(over
-                ? $"[red]{ConsoleReporter.Format((long)bytes)}[/]"
-                : ConsoleReporter.Format((long)bytes)),
-            ConsoleCell.Left($"[{(over ? "red" : colour)}]{ConsoleLayout.Bar(bytes, capacity, fill, empty)}[/]"));
-    }
+            ConsoleCell.Right(ConsoleReporter.Format((long)bytes)),
+            ConsoleCell.Left($"[{colour}]{ConsoleLayout.Bar(bytes, capacity, fill, empty)}[/]"));
 }

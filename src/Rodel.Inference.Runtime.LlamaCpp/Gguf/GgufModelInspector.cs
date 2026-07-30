@@ -100,6 +100,9 @@ public static partial class GgufModelInspector
         var trainedContext = metadata.GetInt64("context_length") ?? 0;
         Positive(metadata, "context_length", trainedContext);
 
+        var attentionLayers = AttentionLayerCount(metadata, (int)blockCount);
+        var recurrentState = RecurrentStateBytes(metadata, (int)blockCount - attentionLayers);
+
         var parameterCount = metadata.GetInt64("general.parameter_count")
             ?? (metadata.TensorElementCount <= long.MaxValue ? (long)metadata.TensorElementCount : null);
 
@@ -118,7 +121,177 @@ public static partial class GgufModelInspector
             (int)embeddingLength,
             (int)headCountKv,
             (int)keyLength,
-            (int)valueLength);
+            (int)valueLength,
+            attentionLayers,
+            recurrentState);
+    }
+
+    /// <summary>
+    /// Counts the blocks that hold a KV cache.
+    /// </summary>
+    /// <param name="metadata">The parsed header.</param>
+    /// <param name="blockCount">The model's block count.</param>
+    /// <returns>How many blocks allocate a KV cache.</returns>
+    /// <remarks>
+    /// <para>
+    /// A hybrid model interleaves full-attention blocks with blocks holding a fixed recurrent state,
+    /// and only the former allocate a cache that grows with the context. There is no single upstream
+    /// rule for telling them apart — llama.cpp decides it per architecture — so this follows its
+    /// precedence, most explicit first:
+    /// </para>
+    /// <list type="number">
+    /// <item><description>
+    /// <c>attention.recurrent_layers</c>, a per-block flag, read directly
+    /// (<c>llama-arch.cpp</c>: <c>LLM_KV_ATTENTION_RECURRENT_LAYERS</c>).
+    /// </description></item>
+    /// <item><description>
+    /// <c>full_attention_interval</c>, where block <c>i</c> attends when <c>(i + 1) % interval</c> is
+    /// zero — <c>models/qwen35.cpp</c>, shared verbatim by <c>qwen35moe</c> and <c>qwen3next</c>.
+    /// </description></item>
+    /// <item><description>
+    /// zeros in the per-block <c>attention.head_count_kv</c> array, which is how
+    /// <c>granitehybrid</c>, <c>jamba</c>, <c>nemotron_h</c>, <c>plamo2</c> and <c>lfm2</c> spell it.
+    /// </description></item>
+    /// </list>
+    /// <para>
+    /// A model matching none of them is read as an ordinary transformer where every block caches.
+    /// That is deliberately the same answer this project gave before any of this existed, so an
+    /// architecture whose rule is not implemented here over-estimates as it always did rather than
+    /// newly under-estimating — the direction that turns a refusal into an out-of-memory failure.
+    /// </para>
+    /// </remarks>
+    private static int AttentionLayerCount(GgufMetadata metadata, int blockCount)
+    {
+        // An array shorter than the block count says nothing about the blocks it omits. Upstream
+        // requires the exact length; falling through is the same judgement without the assertion.
+        if (metadata.GetInt64Array("attention.recurrent_layers") is { } recurrent
+            && recurrent.Count >= blockCount)
+        {
+            return Count(blockCount, i => recurrent[i] == 0);
+        }
+
+        var declared = metadata.GetInt64("full_attention_interval");
+        if (declared is > 0 || IsQwenHybrid(metadata.Architecture))
+        {
+            // Upstream initializes the interval to four and then reads the key as optional, so a
+            // qwen35 file that omits it is still hybrid. Reading absence as "ordinary transformer"
+            // put such a model back at four times its real cache.
+            var interval = declared is { } value and > 0 ? value : QwenFullAttentionInterval;
+
+            // Multi-token-prediction blocks are appended past the effective stack and are dense
+            // attention: upstream's loop guards the recurrent test with i < n_layer(), where
+            // n_layer() is block_count minus nextn_predict_layers.
+            var effective = blockCount - (int)Math.Clamp(
+                metadata.GetInt64("nextn_predict_layers") ?? 0, 0, blockCount);
+
+            return Sanity(Count(blockCount, i => i >= effective || ((i + 1) % interval) == 0), blockCount);
+        }
+
+        if (metadata.GetInt64Array("attention.head_count_kv") is { } heads && heads.Count >= blockCount)
+        {
+            return Sanity(Count(blockCount, i => heads[i] > 0), blockCount);
+        }
+
+        return blockCount;
+    }
+
+    /// <summary>
+    /// The interval <c>llama-server</c> assumes for a Qwen hybrid that declares none.
+    /// </summary>
+    /// <remarks>
+    /// Not a guess: <c>models/qwen35.cpp</c> writes <c>uint32_t full_attn_interval = 4;</c> before
+    /// reading the key as optional, and <c>qwen35moe.cpp</c> and <c>qwen3next.cpp</c> repeat it.
+    /// </remarks>
+    private const int QwenFullAttentionInterval = 4;
+
+    /// <summary>Architectures whose hybrid split is an interval rather than a per-block array.</summary>
+    private static bool IsQwenHybrid(string architecture) =>
+        architecture is "qwen35" or "qwen35moe" or "qwen3next";
+
+    /// <summary>
+    /// Refuses a count of zero, which would predict a model needing no attention cache at all.
+    /// </summary>
+    /// <remarks>
+    /// Reachable only from metadata that contradicts itself — a declared positive
+    /// <c>head_count_kv</c> alongside a rule that leaves no block attending. Reading it as an
+    /// ordinary transformer keeps the failure in the over-estimating direction.
+    /// </remarks>
+    private static int Sanity(int attending, int blockCount) => attending > 0 ? attending : blockCount;
+
+    private static int Count(int blockCount, Func<int, bool> attends)
+    {
+        var matched = 0;
+        for (var i = 0; i < blockCount; i++)
+        {
+            if (attends(i))
+            {
+                matched++;
+            }
+        }
+
+        return matched;
+    }
+
+    /// <summary>
+    /// Sizes the state the non-attention blocks hold, for one sequence.
+    /// </summary>
+    /// <param name="metadata">The parsed header.</param>
+    /// <param name="recurrentLayers">How many blocks hold a recurrent state.</param>
+    /// <returns>Bytes for one sequence across those blocks.</returns>
+    /// <remarks>
+    /// <para>
+    /// The widths are llama.cpp's <c>n_embd_r</c> and <c>n_embd_s</c> (<c>llama-hparams.cpp</c>), and
+    /// the state is stored as f32 regardless of the KV cache type — it is not a cache and the
+    /// <c>-ctk</c>/<c>-ctv</c> settings do not reach it. It is charged per sequence rather than per
+    /// token, which is why a hybrid model's footprint stops growing with context.
+    /// </para>
+    /// <para>
+    /// <b>Only the state-space form is sized.</b> The same two functions answer differently for RWKV
+    /// (<c>token_shift_count * n_embd</c>), for LFM2's short convolution
+    /// (<c>n_embd * (shortconv.l_cache - 1)</c>) and for Kimi Linear's KDA blocks, and this reader
+    /// has been checked against neither — so those return zero here rather than a number derived
+    /// from a formula nobody has seen produce a measurement. Their states are small; what would not
+    /// be safe is guessing at one that is not.
+    /// </para>
+    /// </remarks>
+    private static ulong RecurrentStateBytes(GgufMetadata metadata, int recurrentLayers)
+    {
+        if (recurrentLayers <= 0)
+        {
+            return 0;
+        }
+
+        var convKernel = metadata.GetInt64("ssm.conv_kernel") ?? 0;
+        var innerSize = metadata.GetInt64("ssm.inner_size") ?? 0;
+        var stateSize = metadata.GetInt64("ssm.state_size") ?? 0;
+        var groupCount = metadata.GetInt64("ssm.group_count") ?? 0;
+
+        if (innerSize <= 0 || stateSize <= 0)
+        {
+            return 0;
+        }
+
+        var convolution = convKernel > 0
+            ? (convKernel - 1) * (innerSize + (2 * groupCount * stateSize))
+            : 0;
+
+        var state = stateSize * innerSize;
+
+        return checked((ulong)(convolution + state) * (ulong)recurrentLayers * sizeof(float));
+    }
+
+    private static int CountWithin(IReadOnlyList<long> values, int blockCount, Func<long, bool> predicate)
+    {
+        var matched = 0;
+        for (var i = 0; i < blockCount && i < values.Count; i++)
+        {
+            if (predicate(values[i]))
+            {
+                matched++;
+            }
+        }
+
+        return matched;
     }
 
     /// <summary>

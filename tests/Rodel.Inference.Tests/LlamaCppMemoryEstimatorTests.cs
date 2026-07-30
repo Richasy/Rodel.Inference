@@ -15,6 +15,11 @@ internal static class FitFixtures
     public const ulong Gib = 1024UL * 1024 * 1024;
 
     /// <summary>A 32-layer, grouped-query model whose numbers are easy to verify by hand.</summary>
+    /// <remarks>
+    /// An ordinary transformer unless a caller says otherwise: every block holds a KV cache and
+    /// none holds a recurrent state, so <c>attentionLayerCount</c> defaults to the block count
+    /// rather than to a constant that would silently stop tracking it.
+    /// </remarks>
     public static ModelInfo Model(
         ulong fileSizeBytes = 4 * Gib,
         int blockCount = 32,
@@ -22,7 +27,9 @@ internal static class FitFixtures
         int headCountKv = 8,
         int keyLength = 128,
         int valueLength = 128,
-        int embeddingLength = 4096) => new(
+        int embeddingLength = 4096,
+        int? attentionLayerCount = null,
+        ulong recurrentStateBytes = 0) => new(
             "llama",
             "Q4_K_M",
             7_000_000_000,
@@ -33,7 +40,9 @@ internal static class FitFixtures
             embeddingLength,
             headCountKv,
             keyLength,
-            valueLength);
+            valueLength,
+            attentionLayerCount ?? blockCount,
+            recurrentStateBytes);
 
     /// <summary>A machine with one discrete accelerator of the given free capacity.</summary>
     public static HardwareProfile Gpu(ulong freeBytes, ulong totalBytes = 0, string id = "CUDA0") =>
@@ -112,6 +121,89 @@ public sealed class LlamaCppMemoryEstimatorTests
         var bytes = LlamaCppMemoryEstimator.KvCacheBytes(qwen3, new ModelLoadOptions(), 40960);
 
         Assert.AreEqual(4480UL * 1024 * 1024, bytes);
+    }
+
+    [TestMethod]
+    public void KvCacheBytes_ChargesOnlyTheBlocksThatHoldACache()
+    {
+        // Pinned to a real measurement. unsloth/Qwen3.5-9B-GGUF Q4_K_M at its trained 262144
+        // context reports, with --log-verbosity 4:
+        //   llama_kv_cache: CUDA0 KV buffer size = 8192.00 MiB
+        // Eight of its thirty-two blocks attend; the rest hold a recurrent state. Charging all
+        // thirty-two predicts 32.0 GB against a real 8.0 GB, which reported a model that fits
+        // easily on a 24 GB card as needing 38.3 GB — ollama fixed the same defect in #12186 and
+        // still has it open as #12692.
+        var hybrid = FitFixtures.Model(
+            blockCount: 32,
+            trainedContext: 262144,
+            headCountKv: 4,
+            keyLength: 256,
+            valueLength: 256,
+            attentionLayerCount: 8);
+
+        var bytes = LlamaCppMemoryEstimator.KvCacheBytes(hybrid, new ModelLoadOptions(), 262144);
+
+        Assert.AreEqual(8192UL * 1024 * 1024, bytes);
+    }
+
+    [TestMethod]
+    public void KvCacheBytes_AddsTheRecurrentStateAMeasuredHybridReported()
+    {
+        // The same load reports the recurrent state as its own buffer:
+        //   llama_memory_recurrent: CUDA0 RS buffer size = 201.00 MiB (4 cells, 32 layers, 4 seqs)
+        // 24 recurrent blocks * (n_embd_r 24576 + n_embd_s 524288) * 4 bytes * 4 sequences.
+        var perSequence = (24576UL + 524288) * 24 * sizeof(float);
+        var hybrid = FitFixtures.Model(
+            blockCount: 32,
+            trainedContext: 262144,
+            headCountKv: 4,
+            keyLength: 256,
+            valueLength: 256,
+            attentionLayerCount: 8,
+            recurrentStateBytes: perSequence);
+
+        var bytes = LlamaCppMemoryEstimator.KvCacheBytes(hybrid, new ModelLoadOptions(), 262144);
+
+        Assert.AreEqual((8192UL * 1024 * 1024) + (201UL * 1024 * 1024), bytes);
+    }
+
+    [TestMethod]
+    public void RecurrentState_ScalesWithSequencesEvenThoughTheCacheDoesNot()
+    {
+        // The one term concurrency really moves. The cache is unified and shared across slots, but
+        // the recurrent memory allocates a cell per sequence (llama-memory-recurrent.cpp), so the
+        // two halves of this number behave in opposite ways: the difference between these is four
+        // more sequences' worth of state and nothing else.
+        const ulong perSequence = 1024;
+        var hybrid = FitFixtures.Model(
+            blockCount: 32,
+            headCountKv: 4,
+            attentionLayerCount: 8,
+            recurrentStateBytes: perSequence);
+
+        var auto = LlamaCppMemoryEstimator.KvCacheBytes(hybrid, new ModelLoadOptions(), 4096);
+        var eight = LlamaCppMemoryEstimator.KvCacheBytes(
+            hybrid,
+            new ModelLoadOptions { ParallelSequences = 8 },
+            4096);
+
+        Assert.AreEqual(perSequence * 4, eight - auto);
+    }
+
+    [TestMethod]
+    public void ResolveSequenceCount_UsesTheBackendsAutoDefaultWhenNothingWasAsked()
+    {
+        // llama-server defaults --parallel to auto (common/arg.cpp: params.n_parallel = -1) and
+        // auto is four slots with a unified cache (tools/server/server.cpp). The worker is started
+        // without the flag unless a caller asked for more than one, so one is what was requested
+        // and four is what runs.
+        Assert.AreEqual(
+            LlamaCppMemoryEstimator.DefaultParallelSequences,
+            LlamaCppMemoryEstimator.ResolveSequenceCount(new ModelLoadOptions()));
+
+        Assert.AreEqual(
+            8,
+            LlamaCppMemoryEstimator.ResolveSequenceCount(new ModelLoadOptions { ParallelSequences = 8 }));
     }
 
     [TestMethod]

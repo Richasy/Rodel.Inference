@@ -11,15 +11,18 @@ description: 加载一个模型到底要多少内存、如何在不加载的前�
 ```
 > rin fit hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
 
-  Model
-    hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 · qwen3 · Q4_0 · 409 MB
-    28 layers · trained context 40960 · chat, completion, tools, structuredoutput, reasoning
-  Hardware
-    CUDA0 · NVIDIA GeForce RTX 4090 · 22.5 GB free of 24.0 GB
-  Plan
-    ctx 40960 · parallel 1 · KV f16
-    weights 409 MB + KV 4.4 GB + compute 30 MB = 4.8 GB
-    28/28 layers on device · fits
+  hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0                                      409 MB
+    qwen3 · Q4_0 · 28 layers · trained context 40960
+    chat · completion · tools · structured output · reasoning
+
+  Memory                                       ctx 40960 · parallel 4 · KV f16
+    weights   409 MB  █·····························
+    KV cache  4.4 GB  ▓▓▓▓▓▓························
+    compute    30 MB  ▒·····························
+    total     4.8 GB  of 22.5 GB free
+
+  CUDA0                                                NVIDIA GeForce RTX 4090
+  ✓ fits · 28/28 layers on device
 ```
 
 产出这些数字的过程中没有加载任何东西。只读了 GGUF 的文件头 —— 一个可能几十 GB 的文件里的几 KB ——
@@ -40,6 +43,51 @@ KV 缓存 = `层数 x KV 头数 x (key 宽度 + value 宽度) x 上下文 x 每�
 llama_kv_cache: size = 4480.00 MiB ( 40960 cells,  28 layers,  1/1 seqs), K (f16): 2240.00 MiB, V (f16): 2240.00 MiB
 ```
 
+## 混合架构模型并非每层都有缓存
+
+上面公式里的「层数」并不总是模型的层数。**混合架构（hybrid）** 模型会把普通注意力层与另一种层交替
+排布，后者持有的是一份很小的递归状态 —— 相当于把状态空间模型嵌进了 transformer。只有注意力层保有
+会随上下文增长的缓存；其余层无论对话多长，占用都是固定的。
+
+Qwen3.5 声明了 `full_attention_interval = 4`，即每 4 层里只有 1 层做全注意力。32 层中只有 8 层持有
+缓存，几何信息那一行会直接写出来：
+
+```
+> rin fit hf:unsloth/Qwen3.5-9B-GGUF:latest
+
+  hf:unsloth/Qwen3.5-9B-GGUF:latest                                     6.1 GB
+    qwen35 · Q4_K_M · 32 layers, 8 with a KV cache · trained context 262144
+    chat · completion · tools · structured output · reasoning · vision
+
+  Memory                                      ctx 262144 · parallel 4 · KV f16
+    weights    6.1 GB  ████████······················
+    KV cache   8.2 GB  ▓▓▓▓▓▓▓▓▓▓▓···················
+    compute    120 MB  ▒·····························
+    total     14.5 GB  of 22.5 GB free
+
+  CUDA0                                                NVIDIA GeForce RTX 4090
+  ✓ fits · 32/32 layers on device
+```
+
+这正是一个 9B 模型能在 24 GB 显卡上开到 262144 上下文的原因。若按 32 层全部有缓存来计价，同一次加载
+会算成 **38.3 GB** 并被报成装不下 —— 而它实际加载完还剩 9 GB 余量。
+
+<Callout title="为什么这个数字是读出来的，而不是假定的">
+上游没有一条统一规则来判断哪些层做注意力，所以三种写法都要读：显式的 `attention.recurrent_layers`
+映射、`full_attention_interval`，以及逐层 `attention.head_count_kv` 数组里的 0 —— 后者是 Granite 4、
+Jamba、Nemotron-H、PLaMo 2 和 LFM2 表达同一件事的方式。三种都不匹配的就是普通 transformer，每层都有
+缓存。
+
+ollama 是先踩了坑才得出同样结论的：它的估算器
+[假定所有层都做全注意力](https://github.com/ollama/ollama/pull/12186)，把一个 Granite 4 模型算成
+37 GB，而实际只要 8 GB；
+[因此被拒绝加载的报告](https://github.com/ollama/ollama/issues/12692)至今仍是 open。
+</Callout>
+
+递归状态被并入缓存那一项，因为加载器回报时就是这么算的。它是唯一一项随**并发数**而非上下文增长的
+开销：缓存在各 slot 间共享，但每个 slot 有自己的递归单元。对这个模型是每 slot 50 MB，按
+`llama-server` 默认的 4 个 slot 合计 201 MB。
+
 ## 装不下的时候
 
 不是抛一句 out of memory 就结束，而是把可行的方案一并算好：
@@ -47,14 +95,21 @@ llama_kv_cache: size = 4480.00 MiB ( 40960 cells,  28 layers,  1/1 seqs), K (f16
 ```
 > rin fit hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --ctx 262144
 
-  Plan
-    ctx 262144 · parallel 1 · KV f16
-    weights 409 MB + KV 28.0 GB + compute 30 MB = 28.4 GB
-    x 21/28 layers fit on device, 7.1 GB would spill to host memory
+  Memory                                      ctx 262144 · parallel 4 · KV f16
+    weights    409 MB  █·····························
+    KV cache  28.0 GB  ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
+    compute     30 MB  ▒·····························
+    total     28.4 GB  of 22.5 GB free
+
+  CUDA0                                                NVIDIA GeForce RTX 4090
+  ✗ does not fit · 21/28 layers on device · 7.1 GB spills to host
+
   What you can do
-    --ctx 65536               7.4 GB  remembers 65536 tokens instead of 262144
-    --kv-cache q8_0          15.3 GB  halves the attention cache, slight quality loss
-    --gpu-layers 21          21.3 GB  runs 7 of 28 layers on the CPU, much slower
+    --ctx 65536       7.4 GB  ✓ fits · remembers 65536 tokens instead of 262144
+    --kv-cache q8_0  15.3 GB  ✓ fits
+                              · halves the attention cache, slight quality loss
+    --gpu-layers 21  21.3 GB  ✓ fits
+                              · runs 7 of 28 layers on the CPU, much slower
 ```
 
 它们按「代价从小到大」排序，每一条都是可以直接执行的命令。缩短上下文只损失历史长度；量化缓存损失
@@ -66,8 +121,11 @@ llama_kv_cache: size = 4480.00 MiB ( 40960 cells,  28 layers,  1/1 seqs), K (f16
 
 <Callout title="上下文长度是总量，不是每轮对话的量">
 `--ctx` 指的是整个缓存，与 `llama-server --ctx-size` 一致。当 `--parallel 8` 时，引擎把这**一份**分配
-切给 8 个 slot，每个拿到 1/8 的 token —— 而不是分配 8 份缓存。这也是为什么「降低并发」从不会被作为
-省显存的方案给出：它买到的是每轮对话的上下文，而不是空闲显存。
+切给 8 个 slot，每个拿到 1/8 的 token —— 而不是分配 8 份缓存。这也是为什么「降低并发」不会被作为省显存
+的方案给出：缓存是共享的，减少 slot 买到的是每轮对话的上下文，而不是空闲显存。
+
+混合架构模型的递归状态是唯一的例外，而它小到不足以改变这条建议：每个 slot 确实各持一份，但对
+Qwen3.5-9B 而言那是 50 MB，而缓存是 8.2 GB。为了回收它把吞吐砍掉四分之三，是把一笔亏本买卖当好事推荐。
 </Callout>
 
 ## 为什么估算值不做保守放大
@@ -88,14 +146,22 @@ llama_kv_cache: size = 4480.00 MiB ( 40960 cells,  28 layers,  1/1 seqs), K (f16
 ```
 > rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --ctx 4096 -p "Reply with exactly: ok"
 
-  Plan
-    qwen3 · 28 layers · ctx 4096
-    weights 409 MB + KV 448 MB + compute 30 MB = 887 MB
-    28/28 layers on device
-  Worker
-    ready in 1.2s
-    CUDA0 holds 798 MB
-    predicted 887 MB on device · 89 MB less than predicted
+  Plan                                            qwen3 · 28 layers · ctx 4096
+    weights   409 MB  █·····························
+    KV cache  448 MB  ▓·····························
+    compute    30 MB  ▒·····························
+    total     887 MB  of 22.5 GB free on CUDA0
+
+  ✓ 28/28 layers on device
+
+  Worker                                                               private
+    running in a private worker: --ctx is decided when a model loads, and a
+    running service holds its own copy for every application on this machine.
+  ✓ ready in 1.1s
+
+  Measured                                                    predicted 887 MB
+    CUDA0       798 MB  held
+    difference  -89 MB  10% less than predicted
 ```
 
 这个差值是真实的，而且有明确解释：全量 offload 时 token embedding 表仍留在主机内存里，所以约 83 MB
@@ -103,6 +169,13 @@ llama_kv_cache: size = 4480.00 MiB ( 40960 cells,  28 layers,  1/1 seqs), K (f16
 
 这个差值被**打印出来**而不是悄悄吸收掉，因为一个「安静地出错」的估算器，正是让十分之一的模型不知不觉
 跑到 CPU 上的原因。
+
+<Callout title="两个预测值都会被点名">
+测量到的是显存，所以同类比较的对象是「预测会落到设备上的那一份」。当计划预测会溢出时，这一份小于
+总量，标题会把两个数都写出来 —— `predicted 28.4 GB total, 21.3 GB of it on device`。只报那一份会让
+屏幕上出现两个不同的数字却共用一个词；而且那一份被钳制在设备容量上，所以它能显示的误差永远不会超过
+一张卡的容量。
+</Callout>
 
 <Callout title="这个测量值从哪来">
 worker 以 log verbosity 4 启动，这是 `llama-server` 逐条报告它分配了哪些 buffer、落在哪个设备上的

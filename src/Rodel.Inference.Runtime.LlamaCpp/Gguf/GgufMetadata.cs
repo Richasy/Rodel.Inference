@@ -219,6 +219,22 @@ public sealed class GgufMetadata
     public long? GetInt64(string key) => AsInt64(Resolve(key));
 
     /// <summary>
+    /// Gets every element of a value upstream writes as one entry per block.
+    /// </summary>
+    /// <param name="key">Key, without the architecture prefix.</param>
+    /// <returns>The elements, or null when the key is absent or is not an array.</returns>
+    /// <remarks>
+    /// <see cref="GetInt64OrMax"/> answers "how wide is a layer" and deliberately cannot answer
+    /// "how many layers are there of each kind": a hybrid model declares
+    /// <c>attention.head_count_kv</c> as <c>[0, 0, 0, 4, ...]</c>, where the zeros mark blocks that
+    /// hold a recurrent state instead of a KV cache, and the maximum of that array is the width of
+    /// the blocks that are <em>not</em> zero. Both readings are needed and neither substitutes for
+    /// the other.
+    /// </remarks>
+    public IReadOnlyList<long>? GetInt64Array(string key) =>
+        Resolve(key) is GgufArray { Values: { } values } ? values : null;
+
+    /// <summary>
     /// Gets an integer that upstream writes either as a scalar or as one value per block.
     /// </summary>
     /// <param name="key">Key, without the architecture prefix.</param>
@@ -226,7 +242,8 @@ public sealed class GgufMetadata
     /// <remarks>
     /// Architectures with per-layer head counts declare an array. The maximum is taken because it is
     /// what bounds the allocation; taking the first element would under-size a model whose layers
-    /// differ, which is the shape of the sliding-window under-estimate in ollama#9987.
+    /// differ, which is the shape of the sliding-window under-estimate in ollama#9987. It is also
+    /// why this is the wrong reader for counting blocks — see <see cref="GetInt64Array"/>.
     /// </remarks>
     public long? GetInt64OrMax(string key)
     {

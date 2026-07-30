@@ -38,6 +38,16 @@ public sealed record IndexedQuantization(
 /// <param name="KeyLength">Per-head key width.</param>
 /// <param name="ValueLength">Per-head value width.</param>
 /// <param name="TrainedContextLength">The context length the model was trained for.</param>
+/// <param name="AttentionLayerCount">
+/// How many blocks hold a KV cache, for a hybrid model whose remaining blocks hold a recurrent
+/// state. Null means an index written before this was recorded, which is read as "every block" —
+/// the assumption that build made anyway. It is nullable rather than zero-defaulted because zero is
+/// a statement (no cache at all) and absence is not.
+/// </param>
+/// <param name="RecurrentStateBytes">
+/// The state those remaining blocks hold, for one sequence. Zero for an ordinary transformer, and
+/// also for an index written before this was recorded — in both cases there is none to charge.
+/// </param>
 public sealed record IndexedFit(
     [property: JsonPropertyName("architecture")] string Architecture,
     [property: JsonPropertyName("blockCount")] int BlockCount,
@@ -45,7 +55,9 @@ public sealed record IndexedFit(
     [property: JsonPropertyName("headCountKv")] int HeadCountKv,
     [property: JsonPropertyName("keyLength")] int KeyLength,
     [property: JsonPropertyName("valueLength")] int ValueLength,
-    [property: JsonPropertyName("trainedContextLength")] int TrainedContextLength);
+    [property: JsonPropertyName("trainedContextLength")] int TrainedContextLength,
+    [property: JsonPropertyName("attentionLayerCount")] int? AttentionLayerCount = null,
+    [property: JsonPropertyName("recurrentStateBytes")] ulong RecurrentStateBytes = 0);
 
 /// <summary>A model the index knows a short name for.</summary>
 /// <param name="Alias">

@@ -31,6 +31,40 @@ public sealed class MachineFitPlannerTests
         new(ModelIndex.CurrentSchemaVersion, DateTimeOffset.UtcNow, models);
 
     [TestMethod]
+    public void Take_PricesAHybridModelFromTheBlocksThatHoldACache()
+    {
+        // The index carries the split so a machine can be told what it can run before anything is
+        // downloaded, and a hybrid model priced as though every block held a cache is exactly the
+        // model this list would wrongly exclude. Priced through the real estimator, because the
+        // scripted one answers from the file size alone and could not tell the two apart.
+        var hardware = SchedulerFixtures.Gpu(24 * SchedulerFixtures.Gib);
+        var runtime = new EstimatingRuntime(hardware);
+
+        var hybrid = new IndexedFit("qwen35", 32, 4096, 4, 256, 256, 262144, 8, 0);
+        var asIfDense = new IndexedFit("qwen35", 32, 4096, 4, 256, 256, 262144);
+
+        var priced = MachineFitPlanner.Take(
+            runtime,
+            Index(Model("hybrid", hybrid, ("Q4_K_M", 6L * 1024 * 1024 * 1024))),
+            hardware,
+            262144);
+
+        var dense = MachineFitPlanner.Take(
+            runtime,
+            Index(Model("hybrid", asIfDense, ("Q4_K_M", 6L * 1024 * 1024 * 1024))),
+            hardware,
+            262144);
+
+        Assert.AreEqual(1, priced.Fits.Count);
+
+        // And an index written before the split was recorded still says nothing about it, so it is
+        // read as every block — the assumption that build made anyway, rather than as no cache at
+        // all, which would silently under-price every model in the index.
+        Assert.AreEqual(0, dense.Fits.Count);
+        Assert.AreEqual(1, dense.TooLarge);
+    }
+
+    [TestMethod]
     public void Take_ListsOnlyWhatFitsEntirelyOnDevice()
     {
         var runtime = new ScriptedRuntime();

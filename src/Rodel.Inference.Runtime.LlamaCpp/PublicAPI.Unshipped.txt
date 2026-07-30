@@ -4,6 +4,7 @@
 ~override Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.ToString() -> string
 const Rodel.Inference.Runtime.LlamaCpp.GgufDescription.DefaultTemplateName = "default" -> string!
 const Rodel.Inference.Runtime.LlamaCpp.GgufDescription.ToolUseTemplateName = "tool_use" -> string!
+const Rodel.Inference.Runtime.LlamaCpp.LlamaCppMemoryEstimator.DefaultParallelSequences = 4 -> int
 const Rodel.Inference.Runtime.LlamaCpp.LlamaCppMemoryEstimator.DefaultPhysicalBatch = 512 -> int
 const Rodel.Inference.Runtime.LlamaCpp.LlamaCppMemoryEstimator.PerDeviceOverheadBytes = 479199232 -> ulong
 override Rodel.Inference.Runtime.LlamaCpp.BackendOffer.Equals(object? obj) -> bool
@@ -126,6 +127,7 @@ Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.Contains(string! key) -> bool
 Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.GetArrayLength(string! key) -> long?
 Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.GetBool(string! key) -> bool?
 Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.GetInt64(string! key) -> long?
+Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.GetInt64Array(string! key) -> System.Collections.Generic.IReadOnlyList<long>?
 Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.GetInt64OrMax(string! key) -> long?
 Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.GetString(string! key) -> string?
 Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.HasRerankHead.get -> bool
@@ -295,6 +297,7 @@ static Rodel.Inference.Runtime.LlamaCpp.LlamaCppMemoryEstimator.ComputeBufferByt
 static Rodel.Inference.Runtime.LlamaCpp.LlamaCppMemoryEstimator.Estimate(Rodel.Inference.ModelInfo! model, Rodel.Inference.ModelLoadOptions! options, Rodel.Inference.HardwareProfile! hardware, ulong marginBytes = 0) -> Rodel.Inference.MemoryEstimate!
 static Rodel.Inference.Runtime.LlamaCpp.LlamaCppMemoryEstimator.KvCacheBytes(Rodel.Inference.ModelInfo! model, Rodel.Inference.ModelLoadOptions! options, int context) -> ulong
 static Rodel.Inference.Runtime.LlamaCpp.LlamaCppMemoryEstimator.ResolveContextLength(Rodel.Inference.ModelInfo! model, Rodel.Inference.ModelLoadOptions! options) -> int
+static Rodel.Inference.Runtime.LlamaCpp.LlamaCppMemoryEstimator.ResolveSequenceCount(Rodel.Inference.ModelLoadOptions! options) -> int
 static Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload.operator !=(Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload? left, Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload? right) -> bool
 static Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload.operator ==(Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload? left, Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload? right) -> bool
 static Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadId.Cpu(string! os, string! arch) -> Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadId

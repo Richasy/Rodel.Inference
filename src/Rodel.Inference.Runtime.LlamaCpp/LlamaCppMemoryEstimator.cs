@@ -44,6 +44,17 @@ public static class LlamaCppMemoryEstimator
     /// </remarks>
     public const int DefaultPhysicalBatch = 512;
 
+    /// <summary>
+    /// The sequence count <c>llama-server</c> chooses when it is not told one.
+    /// </summary>
+    /// <remarks>
+    /// Its own default is auto rather than one (<c>common/arg.cpp</c>:
+    /// <c>params.n_parallel = -1</c>), and auto resolves to four slots with a unified cache
+    /// (<c>tools/server/server.cpp</c>). It matters only for a hybrid model's recurrent state, which
+    /// is charged per sequence; the KV cache is unified and is not multiplied by it.
+    /// </remarks>
+    public const int DefaultParallelSequences = 4;
+
     // Measured, not chosen. Loading Qwen3-0.6B-Q4_0 (n_embd 1024) and varying the physical batch
     // gives a compute buffer exactly linear in it:
     //   ubatch  128 ->   7.50 MiB
@@ -131,7 +142,7 @@ public static class LlamaCppMemoryEstimator
     }
 
     /// <summary>
-    /// Predicts the key/value cache.
+    /// Predicts the key/value cache, and the recurrent state a hybrid model holds beside it.
     /// </summary>
     /// <param name="model">The inspected model.</param>
     /// <param name="options">The load options.</param>
@@ -144,6 +155,18 @@ public static class LlamaCppMemoryEstimator
     /// <c>--parallel 8</c> at <c>--ctx-size 40960</c> gives each sequence 5120 tokens of the same
     /// allocation rather than allocating eight times as much
     /// (<c>llama-context.cpp</c>: <c>n_ctx_seq = kv_unified ? n_ctx : n_ctx / n_seq_max</c>).
+    /// Allocating <c>-np</c> times too much for a hybrid model was a real upstream defect, llama.cpp
+    /// <see href="https://github.com/ggml-org/llama.cpp/pull/19559">#19559</see>.
+    /// </para>
+    /// <para>
+    /// <b>Only the attention blocks are charged.</b> A hybrid model interleaves them with blocks
+    /// holding a fixed recurrent state, and charging a cache to all of them overstates the model
+    /// enormously: measured on Qwen3.5-9B at its trained 262144 context, all 32 blocks predicts
+    /// 32.0 GB where the 8 attention blocks really allocate <c>CUDA0 KV buffer size = 8192.00 MiB</c>.
+    /// ollama fixed the same defect in <see href="https://github.com/ollama/ollama/pull/12186">#12186</see>
+    /// — "the default logic assumes full attention for all layers", 37 GB to 8.0 GB on granite4 —
+    /// and <see href="https://github.com/ollama/ollama/issues/12692">#12692</see> is a user refused a
+    /// model that runs, because the estimate said it did not fit.
     /// </para>
     /// <para>
     /// Verified against a real load of Qwen3-0.6B-Q4_0 at 40960 tokens, which reports
@@ -156,10 +179,12 @@ public static class LlamaCppMemoryEstimator
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(options);
 
+        var attentionLayers = Math.Clamp(model.AttentionLayerCount, 0, Math.Max(model.BlockCount, 0));
+
         var perToken = checked(
             ((ulong)Math.Max(model.KeyLength, 0) + (ulong)Math.Max(model.ValueLength, 0))
             * (ulong)Math.Max(model.HeadCountKv, 0)
-            * (ulong)Math.Max(model.BlockCount, 0));
+            * (ulong)attentionLayers);
 
         // Quantized caches are packed in 32-element blocks carrying a 16-bit scale, so the cost per
         // element is the quantized width plus the amortised scale, not the width alone.
@@ -170,7 +195,71 @@ public static class LlamaCppMemoryEstimator
             _ => 64UL,
         };
 
-        return checked(perToken * (ulong)Math.Max(context, 0) * numerator / 32);
+        var cache = checked(perToken * (ulong)Math.Max(context, 0) * numerator / 32);
+
+        return checked(cache + RecurrentStateBytes(model, options));
+    }
+
+    /// <summary>
+    /// Predicts the recurrent state a hybrid model's non-attention blocks hold.
+    /// </summary>
+    /// <param name="model">The inspected model.</param>
+    /// <param name="options">The load options.</param>
+    /// <returns>State size in bytes, or zero for an ordinary transformer.</returns>
+    /// <remarks>
+    /// <para>
+    /// This is the one term that scales with the sequence count and not with the context: the
+    /// recurrent memory allocates one cell per sequence (<c>llama-memory-recurrent.cpp</c>), where
+    /// the KV cache allocates one per token. It is reported as its own <c>RS buffer size</c> by the
+    /// worker and is folded into the cache term rather than surfaced separately, because the
+    /// measurement this is reconciled against does not separate it either. That is also why it is
+    /// not public: it is a component of one term, not a term of its own.
+    /// </para>
+    /// <para>
+    /// Verified against a real load of Qwen3.5-9B, whose 24 recurrent blocks report
+    /// <c>RS buffer size = 201.00 MiB (4 cells, 32 layers, 4 seqs)</c>, which is what this returns.
+    /// </para>
+    /// </remarks>
+    internal static ulong RecurrentStateBytes(ModelInfo model, ModelLoadOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(options);
+
+        if (model.RecurrentStateBytes == 0)
+        {
+            return 0;
+        }
+
+        return checked(model.RecurrentStateBytes * (ulong)ResolveSequenceCount(options));
+    }
+
+    /// <summary>
+    /// Resolves how many sequences the worker will really be started with.
+    /// </summary>
+    /// <param name="options">The load options.</param>
+    /// <returns>The sequence count.</returns>
+    /// <remarks>
+    /// <para>
+    /// Not simply <see cref="ModelLoadOptions.ParallelSequences"/>. The worker passes
+    /// <c>--parallel</c> only when the caller asked for more than one, and left to itself
+    /// <c>llama-server</c> does not use one: it defaults the setting to auto
+    /// (<c>common/arg.cpp</c>: <c>params.n_parallel = -1</c>) and auto resolves to
+    /// <see cref="DefaultParallelSequences"/> with a unified cache
+    /// (<c>tools/server/server.cpp</c>: <c>n_parallel is set to auto, using n_parallel = 4 and
+    /// kv_unified = true</c>). Predicting one sequence would under-size the recurrent state
+    /// fourfold, and this is the term that sequence count actually moves.
+    /// </para>
+    /// <para>
+    /// Public for the same reason <see cref="ResolveContextLength"/> is: a command that prints the
+    /// configuration beside the prediction has to print the value the prediction used, or the two
+    /// disagree on screen. <c>rin fit</c> reported <c>parallel 1</c> next to a state sized for four.
+    /// </para>
+    /// </remarks>
+    public static int ResolveSequenceCount(ModelLoadOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+
+        return options.ParallelSequences > 1 ? options.ParallelSequences : DefaultParallelSequences;
     }
 
     /// <summary>

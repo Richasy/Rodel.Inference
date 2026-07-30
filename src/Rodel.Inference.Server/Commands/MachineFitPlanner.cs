@@ -176,5 +176,12 @@ internal static class MachineFitPlanner
             shape.EmbeddingLength,
             shape.HeadCountKv,
             shape.KeyLength,
-            shape.ValueLength);
+            shape.ValueLength,
+
+            // An index written before the hybrid split was recorded says nothing about it, and the
+            // reading that matches what that build predicted is "every block holds a cache". A
+            // hybrid model is then over-priced here until the index is refreshed, which is the
+            // previous behaviour rather than a new one.
+            shape.AttentionLayerCount ?? shape.BlockCount,
+            shape.RecurrentStateBytes);
 }
