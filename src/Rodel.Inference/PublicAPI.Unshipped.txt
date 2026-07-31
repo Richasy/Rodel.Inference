@@ -62,6 +62,7 @@ Rodel.Inference.ResolvedEndpoint.Origin.init -> void
 Rodel.Inference.ResolvedEndpoint.ResolvedEndpoint(System.Uri! Endpoint, Rodel.Inference.EndpointOrigin Origin, string! Source) -> void
 Rodel.Inference.ResolvedEndpoint.Source.get -> string!
 Rodel.Inference.ResolvedEndpoint.Source.init -> void
+Rodel.Inference.UsageDetailsExtensions
 static Rodel.Inference.InferenceEngine.CreateAsync(Rodel.Inference.InferenceEngineOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Rodel.Inference.InferenceEngine!>!
 static Rodel.Inference.InferenceEngineOptions.operator !=(Rodel.Inference.InferenceEngineOptions? left, Rodel.Inference.InferenceEngineOptions? right) -> bool
 static Rodel.Inference.InferenceEngineOptions.operator ==(Rodel.Inference.InferenceEngineOptions? left, Rodel.Inference.InferenceEngineOptions? right) -> bool
@@ -69,3 +70,4 @@ static Rodel.Inference.ModeResolution.operator !=(Rodel.Inference.ModeResolution
 static Rodel.Inference.ModeResolution.operator ==(Rodel.Inference.ModeResolution? left, Rodel.Inference.ModeResolution? right) -> bool
 static Rodel.Inference.ResolvedEndpoint.operator !=(Rodel.Inference.ResolvedEndpoint? left, Rodel.Inference.ResolvedEndpoint? right) -> bool
 static Rodel.Inference.ResolvedEndpoint.operator ==(Rodel.Inference.ResolvedEndpoint? left, Rodel.Inference.ResolvedEndpoint? right) -> bool
+static Rodel.Inference.UsageDetailsExtensions.ToInferenceUsage(this Microsoft.Extensions.AI.UsageDetails! details) -> Rodel.Inference.InferenceUsage

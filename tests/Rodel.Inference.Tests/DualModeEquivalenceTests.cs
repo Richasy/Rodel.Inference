@@ -119,9 +119,27 @@ public sealed class DualModeEquivalenceTests
                 .OrderBy(pair => pair.Key, StringComparer.Ordinal)
                 .Select(pair => $"{pair.Key}={pair.Value}"))})",
         UsageContent usage =>
-            $"usage({usage.Details.InputTokenCount},{usage.Details.OutputTokenCount},{usage.Details.TotalTokenCount})",
+            $"usage({usage.Details.InputTokenCount},{usage.Details.OutputTokenCount},"
+            + $"{usage.Details.TotalTokenCount}"
+            + $"{Describe(usage.Details.AdditionalCounts)})",
         _ => content.GetType().Name,
     };
+
+    /// <summary>
+    /// Folds the extra measurements into the comparison.
+    /// </summary>
+    /// <remarks>
+    /// Without this the equivalence property is blind to everything that is not one of the
+    /// library's three token counts — which is where the durations behind a throughput figure
+    /// travel, so the two modes could disagree about them and nothing here would notice.
+    /// </remarks>
+    private static string Describe(IDictionary<string, long>? counts) =>
+        counts is null or { Count: 0 }
+            ? string.Empty
+            : "," + string.Join(
+                ';',
+                counts.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+                    .Select(pair => $"{pair.Key}={pair.Value}"));
 
     private static async Task AssertEquivalentAsync(params InferenceEvent[] events)
     {
@@ -207,6 +225,38 @@ public sealed class DualModeEquivalenceTests
         new InferenceEvent.TextDelta("你好"),
         new InferenceEvent.TextDelta("，世界"),
         new InferenceEvent.Completed(InferenceFinishReason.Stop, new InferenceUsage(3, 3)));
+
+    /// <summary>
+    /// The durations and the reused-prefix count have to survive the wire, or an attached run can
+    /// report what a conversation cost and an embedded one cannot — the difference this whole
+    /// arrangement exists to make unobservable.
+    /// </summary>
+    [TestMethod]
+    public Task BothModes_AgreeOnDurationsAndTheReusedPrefix() => AssertEquivalentAsync(
+        Started(),
+        new InferenceEvent.TextDelta("hi"),
+        new InferenceEvent.Completed(
+            InferenceFinishReason.Stop,
+            new InferenceUsage(421, 100, 412, 9, 90, 5_000)));
+
+    /// <summary>
+    /// The measurement has to arrive intact, not merely identically: two modes that both lost the
+    /// durations would agree with each other and report nothing.
+    /// </summary>
+    [TestMethod]
+    public async Task Client_ReadsTheWholeMeasurementBackFromTheWire()
+    {
+        var original = new InferenceUsage(421, 100, 412, 9, 90, 5_000);
+
+        var events = new List<InferenceEvent>();
+        await foreach (var evt in ThroughTheWireAsync(
+            [Started(), new InferenceEvent.Completed(InferenceFinishReason.Stop, original)]))
+        {
+            events.Add(evt);
+        }
+
+        Assert.AreEqual(original, events.OfType<InferenceEvent.Completed>().Single().Usage);
+    }
 
     [TestMethod]
     public async Task BothModes_AgreeThatAFailureThrows()

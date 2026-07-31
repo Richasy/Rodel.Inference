@@ -170,13 +170,14 @@ internal static class ChatUpdateTranslator
         {
             // Reported as content in the stream, which is where the library looks for it: there is
             // no Usage property on an update, and a consumer that never sees a UsageContent has no
-            // token accounting at all.
+            // token accounting at all. The measurements the library has no property for ride in
+            // AdditionalCounts, which is what that dictionary exists for.
             contents.Add(new UsageContent(new UsageDetails
             {
                 InputTokenCount = counted.PromptTokens,
                 OutputTokenCount = counted.CompletionTokens,
                 TotalTokenCount = counted.TotalTokens,
-            }));
+            }.Record(counted)));
         }
 
         return new ChatResponseUpdate

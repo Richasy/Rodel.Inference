@@ -126,6 +126,73 @@ Text appears when a block finishes, not character by character.
 An answer that stops in the middle of a block is still printed. Withholding it to protect the
 formatting would lose the answer, which is the worse outcome.
 
+## What the conversation cost
+
+When a chat session ends — with `/exit`, by closing standard input, or with Ctrl+C — `rin run`
+prints one summary:
+
+```
+  Session                                                              2 turns
+    prompt         55  18 cached, 469.8 tok/s
+    completion  1,306  434.5 tok/s
+    total       1,361
+```
+
+The numbers come from the backend, not from a stopwatch here. `llama-server` reports how many
+prompt tokens it actually computed and how long each phase took on the final frame of every
+response, so the two rates are prefill and generation as the engine measured them.
+
+**`15 cached`** is the part of the prompt served from a reused KV prefix. In a conversation it grows
+with every turn — the second question re-sends the first question and its answer — and it is the one
+observable that says prefix caching is working. The prefill rate is measured over what was
+*computed*, not over what was billed, so a conversation does not appear to accelerate as more of its
+prompt comes from cache.
+
+<Callout type="info">
+  A session rate is the total tokens over the total time, never the average of the per-turn rates.
+  Averaging rates weights a two-token turn the same as a thousand-token one, which is why `rin`
+  carries durations through every layer and divides once, at the end.
+</Callout>
+
+A turn that ended before the backend reported — interrupted, or cut off by a worker that died —
+never delivers the frame carrying its counts, so it is named rather than absorbed:
+
+```
+  x the worker stopped answering: Unable to read data from the transport connection.
+❯❯❯ /exit
+
+  Session                                                              2 turns
+    prompt           11  333.1 tok/s
+    completion      193  372.3 tok/s
+    total           204
+    not counted  1 turn  ended before reporting, so the total is short
+```
+
+<Callout type="warn">
+  Ctrl+C ends the conversation and still prints the summary. Upstream's equivalent did not — "the
+  timing stats do not print when you use CTRL+C to exit interactive mode"
+  ([llama.cpp#1021](https://github.com/ggml-org/llama.cpp/issues/1021)) — which loses the report for
+  exactly the people who stop a run part-way.
+</Callout>
+
+`rin run <model> "<prompt>"` prints no summary. A single prompt is not a conversation, there is
+nothing to accumulate over, and its output is usually the input to something else.
+
+### Getting the same numbers over HTTP
+
+The daemon publishes them too, on the trailing frame that carries `usage`, under the field names
+`llama-server` uses — so a client already written against it needs no change:
+
+```json
+{"choices":[],"usage":{"prompt_tokens":32,"completion_tokens":1174,"total_tokens":1206,
+ "prompt_tokens_details":{"cached_tokens":15}},
+ "timings":{"cache_n":15,"prompt_n":17,"prompt_ms":16.893,"prompt_per_second":1006.33,
+ "predicted_n":1174,"predicted_ms":3310.368,"predicted_per_second":354.64}}
+```
+
+Ask for it with `"stream_options": {"include_usage": true}`. In .NET the same measurement arrives on
+`UsageContent`, with the durations in `UsageDetails.AdditionalCounts` under those same keys.
+
 ## Redirecting
 
 Send the output anywhere that is not a terminal and `rin` writes plain text with no escape
@@ -136,7 +203,7 @@ sequences and no drawing at all:
 ```
 
 `answer.md` holds the model's Markdown exactly as it was generated — ready to read, commit or feed
-to another tool.
+to another tool. The session summary is not written either, for the same reason.
 
 <Callout type="warn">
   This is deliberate, and it is not the norm. `ollama run model "prompt" > out.txt` writes terminal

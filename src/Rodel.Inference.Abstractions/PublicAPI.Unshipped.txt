@@ -359,14 +359,22 @@ Rodel.Inference.InferenceRequest.Tools.init -> void
 Rodel.Inference.InferenceUsage
 Rodel.Inference.InferenceUsage.CachedPromptTokens.get -> int
 Rodel.Inference.InferenceUsage.CachedPromptTokens.init -> void
+Rodel.Inference.InferenceUsage.CompletionMilliseconds.get -> double?
+Rodel.Inference.InferenceUsage.CompletionMilliseconds.init -> void
 Rodel.Inference.InferenceUsage.CompletionTokens.get -> int
 Rodel.Inference.InferenceUsage.CompletionTokens.init -> void
-Rodel.Inference.InferenceUsage.Deconstruct(out int PromptTokens, out int CompletionTokens, out int CachedPromptTokens) -> void
+Rodel.Inference.InferenceUsage.CompletionTokensPerSecond.get -> double?
+Rodel.Inference.InferenceUsage.Deconstruct(out int PromptTokens, out int CompletionTokens, out int CachedPromptTokens, out int? PromptTokensProcessed, out double? PromptMilliseconds, out double? CompletionMilliseconds) -> void
 Rodel.Inference.InferenceUsage.Equals(Rodel.Inference.InferenceUsage other) -> bool
 Rodel.Inference.InferenceUsage.InferenceUsage() -> void
-Rodel.Inference.InferenceUsage.InferenceUsage(int PromptTokens, int CompletionTokens, int CachedPromptTokens = 0) -> void
+Rodel.Inference.InferenceUsage.InferenceUsage(int PromptTokens, int CompletionTokens, int CachedPromptTokens = 0, int? PromptTokensProcessed = null, double? PromptMilliseconds = null, double? CompletionMilliseconds = null) -> void
+Rodel.Inference.InferenceUsage.PromptMilliseconds.get -> double?
+Rodel.Inference.InferenceUsage.PromptMilliseconds.init -> void
 Rodel.Inference.InferenceUsage.PromptTokens.get -> int
 Rodel.Inference.InferenceUsage.PromptTokens.init -> void
+Rodel.Inference.InferenceUsage.PromptTokensPerSecond.get -> double?
+Rodel.Inference.InferenceUsage.PromptTokensProcessed.get -> int?
+Rodel.Inference.InferenceUsage.PromptTokensProcessed.init -> void
 Rodel.Inference.InferenceUsage.TotalTokens.get -> int
 Rodel.Inference.KvCacheType
 Rodel.Inference.KvCacheType.F16 = 0 -> Rodel.Inference.KvCacheType

@@ -154,6 +154,8 @@ internal static class AttachedRun
         using var writer = AnswerWriter.ForConsole(thinking, spinnerLabel);
         writer.Begin();
 
+        InferenceUsage? usage = null;
+
         try
         {
             await foreach (var update in chat
@@ -176,12 +178,20 @@ internal static class AttachedRun
                         case FunctionCallContent call:
                             writer.Tool(call.Name);
                             break;
+
+                        // The library has no usage property on an update, so the counts arrive as
+                        // content or not at all — and the durations behind a throughput figure ride
+                        // in AdditionalCounts, which is the only channel it offers for a
+                        // measurement that is not one of its three token counts.
+                        case UsageContent counted:
+                            usage = counted.Details.ToInferenceUsage();
+                            break;
                     }
                 }
             }
 
             writer.Complete();
-            return false;
+            return TurnOutcome.Answered(usage);
         }
         catch (ModelLoadException failure)
         {
@@ -195,7 +205,7 @@ internal static class AttachedRun
                 Console.WriteLine($"    {detail}");
             }
 
-            return true;
+            return TurnOutcome.Broken;
         }
         catch (Exception failure) when (failure is HttpRequestException or IOException)
         {
@@ -205,7 +215,7 @@ internal static class AttachedRun
             // session, and the history stays consistent with what the model actually saw.
             writer.Complete();
             Console.WriteLine($"  x the service stopped answering: {failure.Message}");
-            return true;
+            return TurnOutcome.Broken;
         }
     };
 

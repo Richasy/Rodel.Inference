@@ -122,7 +122,15 @@ internal sealed class OpenAiEventReader
 
         if (chunk.Usage is { } usage)
         {
-            _usage = new InferenceUsage(usage.PromptTokens, usage.CompletionTokens);
+            // The cached count was previously dropped here, so a client attached to a service could
+            // never see that prefix caching was working while the daemon had already rendered it.
+            _usage = new InferenceUsage(
+                usage.PromptTokens,
+                usage.CompletionTokens,
+                usage.PromptTokensDetails?.CachedTokens ?? 0,
+                chunk.Timings?.PromptTokens,
+                chunk.Timings?.PromptMilliseconds,
+                chunk.Timings?.PredictedMilliseconds);
         }
 
         foreach (var choice in chunk.Choices ?? [])

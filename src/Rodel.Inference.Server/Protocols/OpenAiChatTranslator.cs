@@ -176,6 +176,7 @@ internal static class OpenAiChatTranslator
                 Model = model,
                 Choices = [],
                 Usage = ToUsage(counted),
+                Timings = ToTimings(counted),
             };
 
             yield return Frame(JsonSerializer.Serialize(chunk, OpenAiJson.Chunk));
@@ -277,6 +278,7 @@ internal static class OpenAiChatTranslator
                 Model = model,
                 Choices = [new CompletionChoiceDto { Index = 0, Message = message, FinishReason = reason }],
                 Usage = usage is { } counted ? ToUsage(counted) : null,
+                Timings = usage is { } timed ? ToTimings(timed) : null,
             },
             null);
     }
@@ -568,6 +570,33 @@ internal static class OpenAiChatTranslator
             ? new PromptTokensDetailsDto { CachedTokens = usage.CachedPromptTokens }
             : null,
     };
+
+    /// <summary>
+    /// Renders the timing block, or nothing when no duration was measured.
+    /// </summary>
+    /// <remarks>
+    /// The rates come from <see cref="InferenceUsage"/>'s own guarded division rather than being
+    /// computed here, so a zero-length measurement yields an absent field instead of an infinity —
+    /// which is what upstream's unguarded quotient produces and what the JSON writer then refuses.
+    /// </remarks>
+    private static TimingsDto? ToTimings(InferenceUsage usage)
+    {
+        if (usage.PromptMilliseconds is null && usage.CompletionMilliseconds is null)
+        {
+            return null;
+        }
+
+        return new TimingsDto
+        {
+            CacheTokens = usage.CachedPromptTokens > 0 ? usage.CachedPromptTokens : null,
+            PromptTokens = usage.PromptTokensProcessed,
+            PromptMilliseconds = usage.PromptMilliseconds,
+            PromptPerSecond = usage.PromptTokensPerSecond,
+            PredictedTokens = usage.CompletionTokens,
+            PredictedMilliseconds = usage.CompletionMilliseconds,
+            PredictedPerSecond = usage.CompletionTokensPerSecond,
+        };
+    }
 
     private static string Chunk(
         string responseId,
