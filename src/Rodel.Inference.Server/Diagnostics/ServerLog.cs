@@ -86,4 +86,20 @@ internal static partial class ServerLog
         string model,
         InferenceErrorKind kind,
         string reason);
+
+    /// <summary>
+    /// Reported when a profile document exists and cannot be read.
+    /// </summary>
+    /// <remarks>
+    /// Listing skips it, so without this the author sees a file in their editor that the daemon
+    /// behaves as though is not there — and the only symptom is a name that resolves to nothing.
+    /// </remarks>
+    /// <param name="logger">The logger.</param>
+    /// <param name="name">The profile's name.</param>
+    /// <param name="reason">The file, the line and what is wrong with it.</param>
+    [LoggerMessage(
+        EventId = 1011,
+        Level = LogLevel.Warning,
+        Message = "Profile {Name} could not be read and is not being served: {Reason}")]
+    public static partial void ProfileUnreadable(ILogger logger, string name, string reason);
 }

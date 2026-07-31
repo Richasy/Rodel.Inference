@@ -55,8 +55,32 @@ internal static partial class ControlPlane
             });
         }
 
+        // Listed alongside the models, because a profile exists to be selected here: it is the only
+        // way a client can ask for a context length, which no protocol has a field for. Marked in
+        // owned_by rather than merged into the model list unmarked — ollama's derived models are
+        // indistinguishable from pulled ones in the listing they share, and a client showing a
+        // picker has no way to explain what it is offering.
+        var (profiles, broken) = await context.Profiles.ListAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var profile in profiles)
+        {
+            list.Data.Add(new ModelDto
+            {
+                Id = profile.Name,
+                Created = 0,
+                OwnedBy = ProfileOwner,
+            });
+        }
+
+        foreach (var failure in broken)
+        {
+            ServerLog.ProfileUnreadable(Log, failure.Name, failure.Describe());
+        }
+
         await WriteJsonAsync(http, list, OpenAiJson.Models).ConfigureAwait(false);
     }
+
+    /// <summary>What <c>owned_by</c> says for a profile, so a client can tell one from a model.</summary>
+    internal const string ProfileOwner = "rodel-inference-profile";
 
     /// <summary>Reports what the scheduler is currently holding.</summary>
     /// <param name="http">The request.</param>
@@ -97,15 +121,33 @@ internal static partial class ControlPlane
         string id,
         CancellationToken cancellationToken)
     {
-        var located = await ModelLocator.LocateAsync(context.Store, id, cancellationToken).ConfigureAwait(false);
-        if (located is not { } model)
+        TargetFailure? failure = null;
+        var found = await TargetLocator
+            .LocateAsync(context.Profiles, context.Store, id, error => failure = error, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (found is not { } target)
         {
             await WriteErrorAsync(
                 http,
-                InferenceErrorKind.ModelNotFound,
-                $"'{id}' is not in the store. {ModelLocator.DescribeHowToGet(id)}").ConfigureAwait(false);
+                failure?.Invalid == true ? InferenceErrorKind.InvalidRequest : InferenceErrorKind.ModelNotFound,
+                failure?.Message ?? $"'{id}' is not in the store.").ConfigureAwait(false);
             return;
         }
+
+        // A profile answers under its own name, because that is the name the caller must keep
+        // sending: resolving it to the model underneath would hand back an id that loses every
+        // setting the profile carries.
+        if (target.Profile is { } profile)
+        {
+            await WriteJsonAsync(
+                http,
+                new ModelDto { Id = profile.Name, Created = 0, OwnedBy = ProfileOwner },
+                OpenAiJson.Model).ConfigureAwait(false);
+            return;
+        }
+
+        var model = target.Model;
 
         // Parsed back from the store's own spelling rather than from what the caller typed, so a
         // short name and its qualified form report the same creation time.
@@ -147,37 +189,42 @@ internal static partial class ControlPlane
             return;
         }
 
-        var located = await ModelLocator
-            .LocateAsync(context.Store, request.Model, cancellationToken)
+        TargetFailure? failure = null;
+        var found = await TargetLocator
+            .LocateAsync(context.Profiles, context.Store, request.Model, error => failure = error, cancellationToken)
             .ConfigureAwait(false);
 
-        if (located is not { } model)
+        if (found is not { } target)
         {
             await WriteErrorAsync(
                 http,
-                InferenceErrorKind.ModelNotFound,
-                $"'{request.Model}' is not in the store. {ModelLocator.DescribeHowToGet(request.Model)}")
-                .ConfigureAwait(false);
+                failure?.Invalid == true ? InferenceErrorKind.InvalidRequest : InferenceErrorKind.ModelNotFound,
+                failure?.Message ?? $"'{request.Model}' is not in the store.").ConfigureAwait(false);
             return;
         }
 
+        var model = target.Model;
+
         try
         {
+            // The profile's options, not the defaults. Loading ahead of time and then serving the
+            // first real request from a worker built differently would make this route actively
+            // misleading — it exists to have the model ready, and ready means ready as configured.
             var lease = await scheduler
-                .AcquireAsync(model.Id, model.Artifacts, new ModelLoadOptions(), cancellationToken)
+                .AcquireAsync(model.Id, model.Artifacts, target.GetLoadOptions(), cancellationToken)
                 .ConfigureAwait(false);
 
             lease.Dispose();
         }
-        catch (ModelLoadException failure)
+        catch (ModelLoadException loadFailure)
         {
-            await WriteErrorAsync(http, failure.Error).ConfigureAwait(false);
+            await WriteErrorAsync(http, loadFailure.Error).ConfigureAwait(false);
             return;
         }
 
         await WriteJsonAsync(
             http,
-            new ModelOperationDto { Model = model.Id.Name, Loaded = true },
+            new ModelOperationDto { Model = target.Name, Loaded = true },
             DaemonJson.ModelOperation).ConfigureAwait(false);
     }
 

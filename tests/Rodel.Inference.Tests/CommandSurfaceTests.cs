@@ -55,6 +55,11 @@ public sealed class CommandSurfaceTests
           probe
             --json
             --install
+          profile
+            ls
+            new <name>
+              --model <model> (required)
+            show <name>
           ps
             --host <host>
             --port <port> = 11922
@@ -163,6 +168,14 @@ public sealed class CommandSurfaceTests
                 if (option.ValueType != typeof(bool))
                 {
                     text.Append(" <").Append(option.Name.TrimStart('-')).Append('>');
+                }
+
+                // Whether an option may be omitted is part of the surface: making one required
+                // breaks every script that left it out, and making one optional changes what a
+                // missing value means. The pin could not see either until it said so.
+                if (option.Required)
+                {
+                    text.Append(" (required)");
                 }
 
                 if (Default(option) is { } value)

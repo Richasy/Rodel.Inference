@@ -3,6 +3,8 @@
 ~override Rodel.Inference.Core.DownloadProgress.ToString() -> string
 ~override Rodel.Inference.Core.GgufShard.Equals(object obj) -> bool
 ~override Rodel.Inference.Core.GgufShard.ToString() -> string
+~override Rodel.Inference.Core.InferenceTarget.Equals(object obj) -> bool
+~override Rodel.Inference.Core.InferenceTarget.ToString() -> string
 ~override Rodel.Inference.Core.LocatedModel.Equals(object obj) -> bool
 ~override Rodel.Inference.Core.LocatedModel.ToString() -> string
 const Rodel.Inference.Core.DaemonEndpoint.DefaultPort = 11922 -> int
@@ -10,6 +12,7 @@ const Rodel.Inference.Core.DaemonEndpoint.ServiceName = "rodel-inference" -> str
 const Rodel.Inference.Core.DaemonEndpoint.WindowsServiceName = "RodelInference" -> string!
 const Rodel.Inference.Core.ModelIndex.CurrentSchemaVersion = 1 -> int
 const Rodel.Inference.Core.ModelIndexCrawler.MaxChainDepth = 6 -> int
+const Rodel.Inference.Core.ProfileDocument.FileSuffix = ".profile.md" -> string!
 const Rodel.Inference.Core.RegistryEndpoints.HuggingFaceVariable = "HF_ENDPOINT" -> string!
 override Rodel.Inference.Core.AdmissionPlan.Equals(object? obj) -> bool
 override Rodel.Inference.Core.AdmissionPlan.GetHashCode() -> int
@@ -17,6 +20,9 @@ override Rodel.Inference.Core.AdmissionPlan.ToString() -> string!
 override Rodel.Inference.Core.AdmissionResult.Equals(object? obj) -> bool
 override Rodel.Inference.Core.AdmissionResult.GetHashCode() -> int
 override Rodel.Inference.Core.AdmissionResult.ToString() -> string!
+override Rodel.Inference.Core.BrokenProfile.Equals(object? obj) -> bool
+override Rodel.Inference.Core.BrokenProfile.GetHashCode() -> int
+override Rodel.Inference.Core.BrokenProfile.ToString() -> string!
 override Rodel.Inference.Core.CrawlReport.Equals(object? obj) -> bool
 override Rodel.Inference.Core.CrawlReport.GetHashCode() -> int
 override Rodel.Inference.Core.CrawlReport.ToString() -> string!
@@ -46,6 +52,10 @@ override Rodel.Inference.Core.IndexedQuantization.ToString() -> string!
 override Rodel.Inference.Core.IndexState.Equals(object? obj) -> bool
 override Rodel.Inference.Core.IndexState.GetHashCode() -> int
 override Rodel.Inference.Core.IndexState.ToString() -> string!
+override Rodel.Inference.Core.InferenceProfile.Equals(object? obj) -> bool
+override Rodel.Inference.Core.InferenceProfile.GetHashCode() -> int
+override Rodel.Inference.Core.InferenceProfile.ToString() -> string!
+override Rodel.Inference.Core.InferenceTarget.GetHashCode() -> int
 override Rodel.Inference.Core.LocatedModel.GetHashCode() -> int
 override Rodel.Inference.Core.ModelArtifact.Equals(object? obj) -> bool
 override Rodel.Inference.Core.ModelArtifact.GetHashCode() -> int
@@ -71,6 +81,9 @@ override Rodel.Inference.Core.ModelResolution.ToString() -> string!
 override Rodel.Inference.Core.ModelSearchResult.Equals(object? obj) -> bool
 override Rodel.Inference.Core.ModelSearchResult.GetHashCode() -> int
 override Rodel.Inference.Core.ModelSearchResult.ToString() -> string!
+override Rodel.Inference.Core.ProfileParseError.Equals(object? obj) -> bool
+override Rodel.Inference.Core.ProfileParseError.GetHashCode() -> int
+override Rodel.Inference.Core.ProfileParseError.ToString() -> string!
 override Rodel.Inference.Core.ProxyReport.Equals(object? obj) -> bool
 override Rodel.Inference.Core.ProxyReport.GetHashCode() -> int
 override Rodel.Inference.Core.ProxyReport.ToString() -> string!
@@ -89,6 +102,9 @@ override Rodel.Inference.Core.SchedulerSnapshot.ToString() -> string!
 override Rodel.Inference.Core.StoreConfiguration.Equals(object? obj) -> bool
 override Rodel.Inference.Core.StoreConfiguration.GetHashCode() -> int
 override Rodel.Inference.Core.StoreConfiguration.ToString() -> string!
+override Rodel.Inference.Core.TargetFailure.Equals(object? obj) -> bool
+override Rodel.Inference.Core.TargetFailure.GetHashCode() -> int
+override Rodel.Inference.Core.TargetFailure.ToString() -> string!
 Rodel.Inference.Core.AdmissionOutcome
 Rodel.Inference.Core.AdmissionOutcome.Evict = 2 -> Rodel.Inference.Core.AdmissionOutcome
 Rodel.Inference.Core.AdmissionOutcome.Load = 1 -> Rodel.Inference.Core.AdmissionOutcome
@@ -139,6 +155,18 @@ Rodel.Inference.Core.BlobStore.List() -> System.Collections.Generic.IReadOnlyLis
 Rodel.Inference.Core.BlobStore.OpenRead(string! digest) -> System.IO.Stream!
 Rodel.Inference.Core.BlobStore.PublishAsync(string! stagingPath, string! expectedDigest, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<string!>
 Rodel.Inference.Core.BlobStore.Remove(string! digest) -> bool
+Rodel.Inference.Core.BrokenProfile
+Rodel.Inference.Core.BrokenProfile.<Clone>$() -> Rodel.Inference.Core.BrokenProfile!
+Rodel.Inference.Core.BrokenProfile.BrokenProfile(string! Name, string! Path, Rodel.Inference.Core.ProfileParseError! Error) -> void
+Rodel.Inference.Core.BrokenProfile.Deconstruct(out string! Name, out string! Path, out Rodel.Inference.Core.ProfileParseError! Error) -> void
+Rodel.Inference.Core.BrokenProfile.Describe() -> string!
+Rodel.Inference.Core.BrokenProfile.Equals(Rodel.Inference.Core.BrokenProfile? other) -> bool
+Rodel.Inference.Core.BrokenProfile.Error.get -> Rodel.Inference.Core.ProfileParseError!
+Rodel.Inference.Core.BrokenProfile.Error.init -> void
+Rodel.Inference.Core.BrokenProfile.Name.get -> string!
+Rodel.Inference.Core.BrokenProfile.Name.init -> void
+Rodel.Inference.Core.BrokenProfile.Path.get -> string!
+Rodel.Inference.Core.BrokenProfile.Path.init -> void
 Rodel.Inference.Core.CrashBackoff
 Rodel.Inference.Core.CrawlReport
 Rodel.Inference.Core.CrawlReport.<Clone>$() -> Rodel.Inference.Core.CrawlReport!
@@ -350,6 +378,36 @@ Rodel.Inference.Core.IndexState.IndexState(Rodel.Inference.Core.ModelIndex! Inde
 Rodel.Inference.Core.IndexState.IsStale.get -> bool
 Rodel.Inference.Core.IndexState.Origin.get -> Rodel.Inference.Core.IndexOrigin
 Rodel.Inference.Core.IndexState.Origin.init -> void
+Rodel.Inference.Core.InferenceProfile
+Rodel.Inference.Core.InferenceProfile.<Clone>$() -> Rodel.Inference.Core.InferenceProfile!
+Rodel.Inference.Core.InferenceProfile.Description.get -> string?
+Rodel.Inference.Core.InferenceProfile.Description.init -> void
+Rodel.Inference.Core.InferenceProfile.Equals(Rodel.Inference.Core.InferenceProfile? other) -> bool
+Rodel.Inference.Core.InferenceProfile.InferenceProfile() -> void
+Rodel.Inference.Core.InferenceProfile.Load.get -> Rodel.Inference.ModelLoadOptions!
+Rodel.Inference.Core.InferenceProfile.Load.init -> void
+Rodel.Inference.Core.InferenceProfile.Messages.get -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.ChatMessage!>!
+Rodel.Inference.Core.InferenceProfile.Messages.init -> void
+Rodel.Inference.Core.InferenceProfile.Model.get -> string!
+Rodel.Inference.Core.InferenceProfile.Model.init -> void
+Rodel.Inference.Core.InferenceProfile.Name.get -> string!
+Rodel.Inference.Core.InferenceProfile.Name.init -> void
+Rodel.Inference.Core.InferenceProfile.Sampling.get -> Rodel.Inference.SamplingOptions?
+Rodel.Inference.Core.InferenceProfile.Sampling.init -> void
+Rodel.Inference.Core.InferenceProfile.System.get -> string?
+Rodel.Inference.Core.InferenceProfile.System.init -> void
+Rodel.Inference.Core.InferenceTarget
+Rodel.Inference.Core.InferenceTarget.Apply(Rodel.Inference.InferenceRequest! request) -> Rodel.Inference.InferenceRequest!
+Rodel.Inference.Core.InferenceTarget.Deconstruct(out Rodel.Inference.Core.LocatedModel Model, out Rodel.Inference.Core.InferenceProfile? Profile) -> void
+Rodel.Inference.Core.InferenceTarget.Equals(Rodel.Inference.Core.InferenceTarget other) -> bool
+Rodel.Inference.Core.InferenceTarget.GetLoadOptions(Rodel.Inference.WorkerPurpose purpose = Rodel.Inference.WorkerPurpose.Generate) -> Rodel.Inference.ModelLoadOptions!
+Rodel.Inference.Core.InferenceTarget.InferenceTarget() -> void
+Rodel.Inference.Core.InferenceTarget.InferenceTarget(Rodel.Inference.Core.LocatedModel Model, Rodel.Inference.Core.InferenceProfile? Profile) -> void
+Rodel.Inference.Core.InferenceTarget.Model.get -> Rodel.Inference.Core.LocatedModel
+Rodel.Inference.Core.InferenceTarget.Model.init -> void
+Rodel.Inference.Core.InferenceTarget.Name.get -> string!
+Rodel.Inference.Core.InferenceTarget.Profile.get -> Rodel.Inference.Core.InferenceProfile?
+Rodel.Inference.Core.InferenceTarget.Profile.init -> void
 Rodel.Inference.Core.LocatedModel
 Rodel.Inference.Core.LocatedModel.Artifacts.get -> Rodel.Inference.ModelArtifacts!
 Rodel.Inference.Core.LocatedModel.Artifacts.init -> void
@@ -586,6 +644,24 @@ Rodel.Inference.Core.PathOrigin.CommandLine = 3 -> Rodel.Inference.Core.PathOrig
 Rodel.Inference.Core.PathOrigin.ConfigurationFile = 1 -> Rodel.Inference.Core.PathOrigin
 Rodel.Inference.Core.PathOrigin.Default = 0 -> Rodel.Inference.Core.PathOrigin
 Rodel.Inference.Core.PathOrigin.Environment = 2 -> Rodel.Inference.Core.PathOrigin
+Rodel.Inference.Core.ProfileApplication
+Rodel.Inference.Core.ProfileDocument
+Rodel.Inference.Core.ProfileParseError
+Rodel.Inference.Core.ProfileParseError.<Clone>$() -> Rodel.Inference.Core.ProfileParseError!
+Rodel.Inference.Core.ProfileParseError.Deconstruct(out int Line, out string! Message) -> void
+Rodel.Inference.Core.ProfileParseError.Describe(string! source) -> string!
+Rodel.Inference.Core.ProfileParseError.Equals(Rodel.Inference.Core.ProfileParseError? other) -> bool
+Rodel.Inference.Core.ProfileParseError.Line.get -> int
+Rodel.Inference.Core.ProfileParseError.Line.init -> void
+Rodel.Inference.Core.ProfileParseError.Message.get -> string!
+Rodel.Inference.Core.ProfileParseError.Message.init -> void
+Rodel.Inference.Core.ProfileParseError.ProfileParseError(int Line, string! Message) -> void
+Rodel.Inference.Core.ProfileStore
+Rodel.Inference.Core.ProfileStore.GetPath(string! name) -> string!
+Rodel.Inference.Core.ProfileStore.ListAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<(System.Collections.Generic.IReadOnlyList<Rodel.Inference.Core.InferenceProfile!>! Profiles, System.Collections.Generic.IReadOnlyList<Rodel.Inference.Core.BrokenProfile!>! Broken)>
+Rodel.Inference.Core.ProfileStore.ProfileStore(string! modelsPath) -> void
+Rodel.Inference.Core.ProfileStore.ReadAsync(string! name, System.Action<Rodel.Inference.Core.ProfileParseError!>? error = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Core.InferenceProfile?>
+Rodel.Inference.Core.ProfileStore.Root.get -> string!
 Rodel.Inference.Core.ProxyProbe
 Rodel.Inference.Core.ProxyReport
 Rodel.Inference.Core.ProxyReport.<Clone>$() -> Rodel.Inference.Core.ProxyReport!
@@ -691,6 +767,16 @@ Rodel.Inference.Core.StorePaths.LlamaCppPayloads.get -> string!
 Rodel.Inference.Core.StorePaths.Models.get -> Rodel.Inference.Core.ResolvedPath!
 Rodel.Inference.Core.StorePaths.OnnxPayloads.get -> string!
 Rodel.Inference.Core.StorePaths.Runtimes.get -> Rodel.Inference.Core.ResolvedPath!
+Rodel.Inference.Core.TargetFailure
+Rodel.Inference.Core.TargetFailure.<Clone>$() -> Rodel.Inference.Core.TargetFailure!
+Rodel.Inference.Core.TargetFailure.Deconstruct(out string! Message, out bool Invalid) -> void
+Rodel.Inference.Core.TargetFailure.Equals(Rodel.Inference.Core.TargetFailure? other) -> bool
+Rodel.Inference.Core.TargetFailure.Invalid.get -> bool
+Rodel.Inference.Core.TargetFailure.Invalid.init -> void
+Rodel.Inference.Core.TargetFailure.Message.get -> string!
+Rodel.Inference.Core.TargetFailure.Message.init -> void
+Rodel.Inference.Core.TargetFailure.TargetFailure(string! Message, bool Invalid = false) -> void
+Rodel.Inference.Core.TargetLocator
 static readonly Rodel.Inference.Core.CrashBackoff.Maximum -> System.TimeSpan
 static readonly Rodel.Inference.Core.ModelIndexCache.RefreshInterval -> System.TimeSpan
 static Rodel.Inference.Core.AdmissionPlan.operator !=(Rodel.Inference.Core.AdmissionPlan? left, Rodel.Inference.Core.AdmissionPlan? right) -> bool
@@ -698,6 +784,8 @@ static Rodel.Inference.Core.AdmissionPlan.operator ==(Rodel.Inference.Core.Admis
 static Rodel.Inference.Core.AdmissionResult.operator !=(Rodel.Inference.Core.AdmissionResult? left, Rodel.Inference.Core.AdmissionResult? right) -> bool
 static Rodel.Inference.Core.AdmissionResult.operator ==(Rodel.Inference.Core.AdmissionResult? left, Rodel.Inference.Core.AdmissionResult? right) -> bool
 static Rodel.Inference.Core.BlobStore.ComputeDigestAsync(string! path, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<string!>
+static Rodel.Inference.Core.BrokenProfile.operator !=(Rodel.Inference.Core.BrokenProfile? left, Rodel.Inference.Core.BrokenProfile? right) -> bool
+static Rodel.Inference.Core.BrokenProfile.operator ==(Rodel.Inference.Core.BrokenProfile? left, Rodel.Inference.Core.BrokenProfile? right) -> bool
 static Rodel.Inference.Core.CrashBackoff.Delay(int consecutiveFailures) -> System.TimeSpan
 static Rodel.Inference.Core.CrawlReport.operator !=(Rodel.Inference.Core.CrawlReport? left, Rodel.Inference.Core.CrawlReport? right) -> bool
 static Rodel.Inference.Core.CrawlReport.operator ==(Rodel.Inference.Core.CrawlReport? left, Rodel.Inference.Core.CrawlReport? right) -> bool
@@ -738,6 +826,10 @@ static Rodel.Inference.Core.IndexedQuantization.operator !=(Rodel.Inference.Core
 static Rodel.Inference.Core.IndexedQuantization.operator ==(Rodel.Inference.Core.IndexedQuantization? left, Rodel.Inference.Core.IndexedQuantization? right) -> bool
 static Rodel.Inference.Core.IndexState.operator !=(Rodel.Inference.Core.IndexState? left, Rodel.Inference.Core.IndexState? right) -> bool
 static Rodel.Inference.Core.IndexState.operator ==(Rodel.Inference.Core.IndexState? left, Rodel.Inference.Core.IndexState? right) -> bool
+static Rodel.Inference.Core.InferenceProfile.operator !=(Rodel.Inference.Core.InferenceProfile? left, Rodel.Inference.Core.InferenceProfile? right) -> bool
+static Rodel.Inference.Core.InferenceProfile.operator ==(Rodel.Inference.Core.InferenceProfile? left, Rodel.Inference.Core.InferenceProfile? right) -> bool
+static Rodel.Inference.Core.InferenceTarget.operator !=(Rodel.Inference.Core.InferenceTarget left, Rodel.Inference.Core.InferenceTarget right) -> bool
+static Rodel.Inference.Core.InferenceTarget.operator ==(Rodel.Inference.Core.InferenceTarget left, Rodel.Inference.Core.InferenceTarget right) -> bool
 static Rodel.Inference.Core.LocatedModel.operator !=(Rodel.Inference.Core.LocatedModel left, Rodel.Inference.Core.LocatedModel right) -> bool
 static Rodel.Inference.Core.LocatedModel.operator ==(Rodel.Inference.Core.LocatedModel left, Rodel.Inference.Core.LocatedModel right) -> bool
 static Rodel.Inference.Core.LogPaths.FileFor(bool isService) -> string!
@@ -776,6 +868,13 @@ static Rodel.Inference.Core.ModelResolver.SelectShards(Rodel.Inference.Core.Mode
 static Rodel.Inference.Core.ModelSearchResult.operator !=(Rodel.Inference.Core.ModelSearchResult? left, Rodel.Inference.Core.ModelSearchResult? right) -> bool
 static Rodel.Inference.Core.ModelSearchResult.operator ==(Rodel.Inference.Core.ModelSearchResult? left, Rodel.Inference.Core.ModelSearchResult? right) -> bool
 static Rodel.Inference.Core.ModelStoreLayout.TryNormalizeDigest(string! digest, out string! normalized) -> bool
+static Rodel.Inference.Core.ProfileApplication.Apply(Rodel.Inference.Core.InferenceProfile! profile, Rodel.Inference.InferenceRequest! request) -> Rodel.Inference.InferenceRequest!
+static Rodel.Inference.Core.ProfileApplication.Merge(Rodel.Inference.SamplingOptions? profile, Rodel.Inference.SamplingOptions? request) -> Rodel.Inference.SamplingOptions?
+static Rodel.Inference.Core.ProfileApplication.WithOverrides(Rodel.Inference.ModelLoadOptions! profile, int? contextLength, int? gpuLayers) -> Rodel.Inference.ModelLoadOptions!
+static Rodel.Inference.Core.ProfileDocument.TryParse(string! name, string! text, out Rodel.Inference.Core.InferenceProfile? profile, out Rodel.Inference.Core.ProfileParseError? error) -> bool
+static Rodel.Inference.Core.ProfileParseError.operator !=(Rodel.Inference.Core.ProfileParseError? left, Rodel.Inference.Core.ProfileParseError? right) -> bool
+static Rodel.Inference.Core.ProfileParseError.operator ==(Rodel.Inference.Core.ProfileParseError? left, Rodel.Inference.Core.ProfileParseError? right) -> bool
+static Rodel.Inference.Core.ProfileStore.IsValidName(string? name) -> bool
 static Rodel.Inference.Core.ProxyProbe.Describe(System.Uri! target) -> Rodel.Inference.Core.ProxyReport!
 static Rodel.Inference.Core.ProxyReport.operator !=(Rodel.Inference.Core.ProxyReport? left, Rodel.Inference.Core.ProxyReport? right) -> bool
 static Rodel.Inference.Core.ProxyReport.operator ==(Rodel.Inference.Core.ProxyReport? left, Rodel.Inference.Core.ProxyReport? right) -> bool
@@ -809,3 +908,6 @@ static Rodel.Inference.Core.StorePaths.ExpandHome(string! root) -> Rodel.Inferen
 static Rodel.Inference.Core.StorePaths.LoadConfigurationAsync(string? path = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Core.StoreConfiguration?>
 static Rodel.Inference.Core.StorePaths.Resolve(string? modelsOverride = null, string? runtimesOverride = null, Rodel.Inference.Core.StoreConfiguration? configuration = null, System.Func<string!, string?>? environment = null) -> Rodel.Inference.Core.StorePaths!
 static Rodel.Inference.Core.StorePaths.SaveConfigurationAsync(Rodel.Inference.Core.StoreConfiguration! configuration, string? path = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+static Rodel.Inference.Core.TargetFailure.operator !=(Rodel.Inference.Core.TargetFailure? left, Rodel.Inference.Core.TargetFailure? right) -> bool
+static Rodel.Inference.Core.TargetFailure.operator ==(Rodel.Inference.Core.TargetFailure? left, Rodel.Inference.Core.TargetFailure? right) -> bool
+static Rodel.Inference.Core.TargetLocator.LocateAsync(Rodel.Inference.Core.ProfileStore! profiles, Rodel.Inference.Core.ModelStore! store, string! name, System.Action<Rodel.Inference.Core.TargetFailure!>? failure = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Core.InferenceTarget?>

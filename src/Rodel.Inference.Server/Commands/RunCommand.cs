@@ -64,20 +64,40 @@ internal static class RunCommand
     {
         var reporter = new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
 
-        if (!ModelReference.TryParse(modelReference, out var reference))
-        {
-            reporter.Failure($"'{modelReference}' is not a valid model reference.");
-            reporter.Detail("Expected [source:]owner/repository[:quantization], for example");
-            reporter.Detail("  hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0");
-            return 2;
-        }
-
         using var context = await CommandContext
             .CreateAsync(
                 modelsDirectory,
                 payloadProgress: reporter.PayloadProgress(),
                 cancellationToken: cancellationToken)
             .ConfigureAwait(false);
+
+        // Looked for before the name is parsed as a model reference, because a profile name is
+        // what the caller typed and the reference is what it stands for. A document that exists
+        // and does not parse stops the run rather than falling through to "no such model", which
+        // would be a true statement about a file the author is looking at.
+        ProfileParseError? unreadable = null;
+        var profile = ProfileStore.IsValidName(modelReference)
+            ? await context.Profiles
+                .ReadAsync(modelReference, error => unreadable = error, cancellationToken)
+                .ConfigureAwait(false)
+            : null;
+
+        if (unreadable is { } parseFailure)
+        {
+            reporter.Failure($"profile '{modelReference}' could not be read");
+            reporter.Detail(parseFailure.Describe(context.Profiles.GetPath(modelReference)));
+            return 1;
+        }
+
+        if (!ModelReference.TryParse(profile?.Model ?? modelReference, out var reference))
+        {
+            reporter.Failure(profile is null
+                ? $"'{modelReference}' is not a profile or a valid model reference."
+                : $"profile '{profile.Name}' names '{profile.Model}', which is not a valid reference.");
+            reporter.Detail("Expected [source:]owner/repository[:quantization], for example");
+            reporter.Detail("  hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0");
+            return 2;
+        }
 
         // A path the account cannot write to is reported before anything is fetched. Discovering it
         // after a multi-gigabyte download, or as a crash loop, is the failure ollama #2147 records.
@@ -108,8 +128,20 @@ internal static class RunCommand
         var (manifest, modelPath, projectorPath, _) = prepared;
         var artifacts = new ModelArtifacts(modelPath, projectorPath);
 
-        var options = new ModelLoadOptions { ContextLength = contextLength, GpuLayers = gpuLayers };
+        // The ordered list is command line, then profile, then the backend's default. A profile's
+        // options do not force a private worker the way a pinned flag does, because the service
+        // resolves the same profile and therefore built its worker the same way — the identity is
+        // the name, not a comparison of values, which ADR 0010 refused for good reason.
+        var options = ProfileApplication.WithOverrides(
+            profile?.Load ?? new ModelLoadOptions(),
+            contextLength,
+            gpuLayers);
+
         var model = new ModelId { Name = reference.ToString(), Digest = manifest.GetModelLayer().Digest };
+
+        // What the service is asked for, and what it echoes back. A profile is served under its own
+        // name, because that name is what carries the settings.
+        var servedAs = profile?.Name ?? model.Name;
 
         var runtime = new LlamaCppRuntime(
             context.Payloads,
@@ -117,6 +149,13 @@ internal static class RunCommand
 
         var plan = await ShowPlanAsync(runtime, reporter, manifest, artifacts, options, cancellationToken)
             .ConfigureAwait(false);
+
+        if (profile is { } selected)
+        {
+            reporter.Blank();
+            reporter.Section("Profile", Markup.Escape(selected.Name));
+            reporter.Note(Markup.Escape(Summarise(selected)));
+        }
 
         // Chosen from the model rather than from the stream: the spinner's whole life is the window
         // before the first event arrives, so a label derived from a ReasoningDelta could only ever
@@ -127,7 +166,7 @@ internal static class RunCommand
         // worker whatever the answer, so asking would be a round trip whose result is discarded.
         var attachable = local || contextLength is not null || gpuLayers is not null
             ? null
-            : await AttachedRun.FindServiceAsync(model.Name, cancellationToken).ConfigureAwait(false);
+            : await AttachedRun.FindServiceAsync(servedAs, cancellationToken).ConfigureAwait(false);
 
         try
         {
@@ -145,12 +184,12 @@ internal static class RunCommand
             if (placement.Target is RunTarget.Attached && attachable is not null)
             {
                 await AttachedRun
-                    .ShowResidencyAsync(reporter, attachable.Endpoint!, model.Name, cancellationToken)
+                    .ShowResidencyAsync(reporter, attachable.Endpoint!, servedAs, cancellationToken)
                     .ConfigureAwait(false);
 
                 Console.WriteLine();
 
-                var chat = await attachable.GetChatClientAsync(model.Name, cancellationToken)
+                var chat = await attachable.GetChatClientAsync(servedAs, cancellationToken)
                     .ConfigureAwait(false);
 
                 var attached = AttachedRun.Exchange(chat, thinking, spinnerLabel);
@@ -165,6 +204,7 @@ internal static class RunCommand
                 model,
                 artifacts,
                 options,
+                profile,
                 prompt,
                 plan.Estimate,
                 thinking,
@@ -182,6 +222,40 @@ internal static class RunCommand
     }
 
     /// <summary>
+    /// Says in one line what a profile brings to the run.
+    /// </summary>
+    /// <remarks>
+    /// Printed because the alternative is a conversation shaped by instructions the person having
+    /// it cannot see. The prompt itself is not shown — it can be pages — but its presence is.
+    /// </remarks>
+    private static string Summarise(InferenceProfile profile)
+    {
+        var parts = new List<string> { profile.Model };
+
+        if (profile.System is { Length: > 0 })
+        {
+            parts.Add("system prompt");
+        }
+
+        if (profile.Messages.Count > 0)
+        {
+            parts.Add($"{profile.Messages.Count}-message prefix");
+        }
+
+        if (profile.Load.ContextLength is { } ctx)
+        {
+            parts.Add($"ctx {ctx}");
+        }
+
+        if (profile.Sampling is not null)
+        {
+            parts.Add("sampling defaults");
+        }
+
+        return string.Join(" · ", parts) + $"  (rin profile show {profile.Name})";
+    }
+
+    /// <summary>
     /// Holds the conversation in a worker this process owns and stops.
     /// </summary>
     /// <remarks>
@@ -195,6 +269,7 @@ internal static class RunCommand
         ModelId model,
         ModelArtifacts artifacts,
         ModelLoadOptions options,
+        InferenceProfile? profile,
         string? prompt,
         MemoryEstimate? predicted,
         ThinkingDisplay thinking,
@@ -250,7 +325,15 @@ internal static class RunCommand
             Console.WriteLine();
 
             ChatExchange exchange = (history, capture, token) =>
-                StreamAsync(worker, new InferenceRequest(history), thinking, spinnerLabel, token, capture);
+                StreamAsync(
+                    worker,
+                    profile is null
+                        ? new InferenceRequest(history)
+                        : ProfileApplication.Apply(profile, new InferenceRequest(history)),
+                    thinking,
+                    spinnerLabel,
+                    token,
+                    capture);
 
             return prompt is null
                 ? await ChatLoopAsync(exchange, cancellationToken).ConfigureAwait(false)

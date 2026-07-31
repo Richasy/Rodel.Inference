@@ -1122,6 +1122,48 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   otherwise would have bought a second executable to host a worker that `rin.exe` can host itself.
   Same family as the `Microsoft.Extensions.Logging.EventLog` entry above.
 
+## A named configuration
+
+- **DON'T** answer a request with the OpenAI error envelope from a helper shared by every route.
+  The five inference handlers looked identical, and the Anthropic one calls `WriteMessagesErrorAsync`
+  because its SDKs branch on the outer `{"type":"error"}` wrapper — a shared resolver that assumed
+  `WriteErrorAsync` would have broken exactly one protocol, silently, in the one place this file
+  already records a rule for. Pass the writer in.
+  (`src/Rodel.Inference.Server/Protocols/ControlPlane.Inference.cs`)
+- **DO** treat a front matter line with no colon at all as an unclosed front matter block, not as a
+  malformed setting. A real typo still carries its colon (`temperture: 0.2`), so a colon-free line
+  is the body — and reporting "not a 'key: value' setting" points at the author's prose and complains
+  about the wrong thing. Found by a test that asserted the other message.
+- **DON'T** use `ConsoleReporter.Note` to print a prompt. It re-flows a sentence to the console
+  width, which is right for advice and wrong for text whose line breaks carry meaning: it turned a
+  bullet list into `- One finding per` / `line, prefixed with` and broke fenced blocks apart. The
+  command exists to show what the model will be sent, so re-wrapping defeats its only purpose. Print
+  the author's own lines, and use `Blank()` for an empty one so no line ends in an indent.
+- **DO** verify a prompt-merging rule by **prompt token count**, not by reading the answer. A 0.6B
+  model ignored "Always answer in French" whether or not the merge worked, so the answer proves
+  nothing. Measured against a real daemon: a caller's system message costs 10 tokens as its own
+  message and **6** when folded into an existing one — replacement would have lowered the total and a
+  second system message would have added 10. Model-independent, and it took one command.
+- **DON'T** adopt a template engine's syntax without the engine. `{{role "user"}}` was considered as
+  a collision-proof separator and rejected: it does not remove the collision (a prompt about
+  templating contains `{{`), and it advertises `{{name}}` substitution the code does not do —
+  the `MarkdownParseOptions.Emoji` mistake this file already records, in a new place.
+- **DO** let a fenced code block stay opaque when scanning a document for structure. The realistic
+  way somebody writes a separator into a prompt is by showing what the format looks like, which puts
+  it in a fence — so tracking fence state removes the case that actually happens. A regex over lines
+  gets this wrong; a scanner that carries the state does not, and it needs no Markdown parser.
+  (`src/Rodel.Inference.Core/Profiles/ProfileDocument.cs`)
+- **DO** check `IsPackable` before referencing one project from another. `Rodel.Inference.Markdown`
+  is vendored for the Server and is not packable; referencing it from `Core`, which is, would ship a
+  NuGet package whose consumers fault at run time on a missing assembly.
+- **DON'T** add a revision comparison to detect an edited configuration when the scheduler already
+  compares load options field by field. An edited profile fails the reuse predicate on its own, so the
+  comparison would restate a decision already made — and it would be a second answer to it.
+- **DO** render whether an option is required when pinning a command surface. `--model` on
+  `rin profile new` is this CLI's first required option, and the pin could not tell required from
+  optional — making one required breaks every script that omitted it, and the test would have passed.
+  (`tests/Rodel.Inference.Tests/CommandSurfaceTests.cs`)
+
 ## Multimodal input
 
 - **DO** read a model's modalities from the **projector**, never from the weights. Measured by
