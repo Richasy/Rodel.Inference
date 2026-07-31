@@ -93,13 +93,15 @@ internal static class MarkdownConsoleRenderer
     /// Renders a fenced or indented code block inside a panel headed by its language.
     /// </summary>
     /// <remarks>
-    /// The body is written as raw <see cref="Text"/>, never as markup: code is exactly the place a
-    /// stray bracket is most likely, and exactly the place it must survive verbatim.
+    /// The body never becomes a markup string: code is exactly the place a stray bracket is most
+    /// likely, and exactly the place it must survive verbatim. Colouring is applied as styled
+    /// segments instead, which cannot misread its own content — an unrecognised language is left
+    /// alone rather than guessed at.
     /// </remarks>
     private static Panel CodeBlock(MarkdownBlock block)
     {
         var body = (block.Literal ?? string.Empty).TrimEnd('\n', '\r');
-        var panel = new Panel(new Text(body))
+        var panel = new Panel(CodeHighlighter.Render(body, block.Info))
         {
             Border = BoxBorder.Rounded,
             BorderStyle = Style.Parse("grey"),

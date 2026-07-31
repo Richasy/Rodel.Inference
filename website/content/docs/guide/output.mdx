@@ -319,3 +319,51 @@ breaks and footnotes.
 
 Raw HTML in an answer is skipped rather than printed, because a terminal cannot render it and the
 tags would only be noise.
+
+### Code is coloured when the language is known
+
+A fenced block whose language is recognised is coloured: comments, string literals, numeric
+literals and the language's reserved words. Everything else is left in the default colour.
+
+```
+╭─python───────────────────────────────────────────────────────────────────╮
+│ def add(a, b):                                                           │
+│     """Adds two numbers."""                                              │
+│     # a comment                                                          │
+│     total = a + b + 0x1F                                                 │
+│     return total  # done                                                 │
+╰──────────────────────────────────────────────────────────────────────────╯
+```
+
+Recognised: `bash` `c` `cpp` `csharp` `css` `dockerfile` `go` `html` `java` `javascript` `json`
+`kotlin` `powershell` `python` `ruby` `rust` `sql` `swift` `typescript` `xml` `yaml`, plus the usual
+aliases (`py`, `js`, `ts`, `sh`, `cs`, `yml`, `rs`, …). The first word of the info string is what
+names the language, so ` ```python title="setup.py" ` works.
+
+**An unrecognised language is left uncoloured** rather than guessed at. A wrong guess about which
+words are keywords is worse than no colour, because it reads as though the tool understood the
+code.
+
+<Callout title="Four categories, not a grammar">
+Comments, strings, numbers and keywords carry nearly all of the legibility. Operators, type names
+and call sites need a real parser for each language and add little on a terminal — and no .NET
+syntax-highlighting library survives this project's constraints: the executable publishes with
+NativeAOT, which rules out TextMate grammars (a native library), Roslyn (not AOT-safe, 13 MB, one
+language) and tree-sitter (native grammars).
+</Callout>
+
+Colours come from the terminal's own sixteen-colour palette rather than a fixed scheme, so they
+follow whatever theme is in use and stay legible on a light background. Redirected output carries
+no colour at all — it is [raw Markdown](#redirecting).
+
+### Mermaid is shown as source
+
+A ```` ```mermaid ```` block is printed as an ordinary code block. It is not drawn as a diagram, and
+that is deliberate: laying out a flowchart on a character grid is the Sugiyama framework, whose
+crossing-minimisation step is NP-hard even for two layers. The tools that attempt it show what it
+costs — `mermaid-ascii` is thousands of lines and still covers only flowcharts, sequence and
+experimental ER diagrams, and d2's ASCII mode is alpha with known label-rendering bugs. Wide
+characters break the grid, which would make it worst for CJK labels.
+
+A drawn diagram that is wrong is worse than the source, because the source can be pasted into any
+renderer unchanged.

@@ -1164,8 +1164,47 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   optional — making one required breaks every script that omitted it, and the test would have passed.
   (`tests/Rodel.Inference.Tests/CommandSurfaceTests.cs`)
 
-## Multimodal input
+## Colouring code in a terminal
 
+- **DO** replace a structural guarantee with an asserted one when you break it. A code block's body
+  was handed to the console as raw `Text`, which *could not* be misread; colouring splits it into
+  styled runs, which could. The scanner returns contiguous offsets covering the input exactly and a
+  test asserts that across every language and a battery of hostile samples — unterminated strings,
+  unterminated block comments, mixed line endings, CJK, emoji. Losslessness is then a property of
+  the shape rather than of care.
+  (`src/Rodel.Inference.Server/Commands/CodeSyntaxScanner.cs`)
+- **DO** build styled output with `Paragraph.Append(text, Style)` rather than a markup string.
+  Markup means escaping, and code is exactly where a stray `[` lives — `items[0]` and a literal
+  `"[red]"` both survive a segment append and neither survives an unescaped markup string.
+- **DON'T** reach for a syntax-highlighting library without checking it against NativeAOT first.
+  Measured: TextMateSharp needs a native Onigwrap library beside the binary, Roslyn is not AOT-safe
+  (dotnet/roslyn#68154) and costs ~13 MB for one language, TreeSitter.DotNet needs native grammars,
+  and ColorCode emits HTML with no token API. Spectre.Console has no highlighter at all. The
+  constraint eliminates the whole category, so a hand-written scanner is the only option rather than
+  the lazy one.
+- **DO** try a multi-character string delimiter before a single-character one. `"""` has to be
+  matched before `"` or a Python docstring is read as an empty string followed by whatever was
+  inside it — which then colours the rest of the block as code.
+- **DO** stop a single-character literal at a line break. Without it one apostrophe in `it's fine`
+  colours everything after it as a string, and a model writes prose inside code comments constantly.
+- **DO** let an unterminated comment or string run to the end of the block rather than abandoning
+  the match. A model's answer is routinely cut off mid-block, and losing the remainder to a failed
+  match is worse than colouring slightly too much.
+- **DO** use the sixteen named colours, not hex. A fixed scheme is legible on the background its
+  author used and can be invisible on the opposite one; the named colours follow the user's terminal
+  theme.
+- **DON'T** believe uneven right-hand padding you see in a dump of ANSI output. Every panel line
+  measured **exactly 76 columns** while looking ragged, because the escape sequences occupy source
+  characters and no screen columns. Strip the escapes and measure, as this file already says for
+  trailing whitespace.
+- **DO** remember that a redirected run emits raw Markdown, so piping `rin run` to anything shows
+  you the source and never the rendering. A rendering check needs a real terminal or a `TestConsole`
+  with `EmitAnsiSequences()`; a shell pipeline silently answers a different question.
+- **DON'T** write a C# raw string literal with `"""` when the content contains `"""`. The
+  fixture for a Python docstring terminated its own literal, and the error points at the line after
+  it rather than at the delimiter. Use four quotes.
+
+## Multimodal input
 - **DO** read a model's modalities from the **projector**, never from the weights. Measured by
   dumping both GGUF headers of `ggml-org/SmolVLM-256M-Instruct-GGUF`: the weights carry no vision
   key at all, while the projector carries `clip.has_vision_encoder`, `clip.vision.block_count` and
