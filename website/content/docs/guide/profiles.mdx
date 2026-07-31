@@ -1,0 +1,265 @@
+---
+title: Profiles
+description: A named binding of a model to how it is loaded and prompted, selectable by any OpenAI client.
+---
+
+A profile is a document that says which model to run, how to load it, and what to say to it before
+the conversation starts. It is stored beside your models, it has a name, and that name works
+everywhere a model name does — on `rin run`, and in the `model` field of any API request.
+
+```
+> rin profile new reviewer --model hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+
+  ✓ created reviewer
+    C:\Users\you\AppData\Local\Rodel.Inference\models\profiles\reviewer.profile.md
+
+    Edit it, then run  rin run reviewer
+```
+
+## Why this exists
+
+**No wire protocol can say how a model is loaded.** Context length, layer offload and cache width are
+decided when the worker process starts, and OpenAI Chat Completions, OpenAI Responses and Anthropic
+Messages have no field for any of them. Before profiles, a client talking to `rin serve` always got
+the backend's defaults, and there was no way to ask for anything else.
+
+A profile is the binding that closes that gap. It is also the only place such a setting can live
+where it means the same thing in every mode — the CLI, the daemon and the embedded .NET engine all
+resolve the same name, so none of them can honour a setting the others ignore.
+
+## The document
+
+A profile is Markdown with a front matter block. The prose sits at column zero, code samples are
+ordinary fenced blocks, and any editor already renders it.
+
+````markdown
+---
+model: hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+description: Terse C# review, one finding per line
+ctx: 8192
+temperature: 0.2
+stop: ["</review>"]
+---
+
+You review C# for correctness, never for style.
+
+Rules:
+- One finding per line, prefixed with `file:line`.
+- If nothing is wrong, reply exactly `no findings`.
+
+## user
+
+Review this:
+
+```csharp
+if (x = 1) { Log("one"); }
+```
+
+## assistant
+
+Program.cs:1 - assignment in a condition; `=` should be `==`.
+````
+
+Everything before the first `## user` or `## assistant` heading is the **system prompt**. Each
+heading after that starts a **message in the prefix** — a fixed conversation inserted ahead of the
+caller's messages on every request. Two or three worked examples steer a small local model far more
+than another paragraph of instructions does.
+
+### Settings
+
+Every setting is optional except `model`. An unrecognised key is refused, naming the line.
+
+| Key | Effect | Decided at |
+|---|---|---|
+| `model` | The model reference to run. Required. | — |
+| `description` | Shown by `rin profile ls`. Never sent to the model. | — |
+| `ctx` | Context length in tokens. | load |
+| `gpuLayers` | Layers to offload; `0` forces CPU. | load |
+| `kvCache` | `f16`, `q8_0` or `q4_0`. | load |
+| `parallel` | Sequences the worker decodes concurrently. | load |
+| `keepAlive` | `30s`, `30m`, `2h`, `0` to unload at once, or `forever`. | load |
+| `temperature`, `topP`, `topK`, `maxTokens`, `repeatPenalty`, `seed` | Sampling defaults. | request |
+| `stop` | Stop sequences, as `["a", "b"]`. | request |
+
+A **load** setting is baked into the worker when it starts, which is why it cannot be expressed in a
+request. A **request** setting only fills in what the caller left unset.
+
+## What a profile does to a request
+
+```
+                    system prompt ─┐
+      caller's system message(s) ──┼──▶ one system message
+                                   │
+              profile's prefix ────┼──▶ the fixed examples
+                                   │
+             caller's messages ────┴──▶ the real conversation
+```
+
+**The system prompts are joined, not replaced.** Many clients send a boilerplate system message of
+their own without being asked, and under a replacement rule that silently erases the instruction the
+profile exists to carry. They are joined into *one* message, separated by a blank line, because that
+is the only shape all three protocols can express — Anthropic's `system` is a single top-level field
+and the Responses API's is `instructions`.
+
+**Sampling is merged field by field.** A caller who sets only `temperature` keeps every other value
+the profile carried.
+
+**Load options are an ordered list:** command line, then profile, then the backend's own default.
+
+<Callout title="What this cannot do">
+A profile cannot override a value the caller *did* send. If you need the caller's system message to
+lose, do not put the instruction in a profile — put it in the application.
+</Callout>
+
+## Inspecting one
+
+`rin profile show` prints what the document parsed to. This is worth running once after any edit: it
+is the only way to see what the model will actually receive.
+
+```
+> rin profile show reviewer
+
+  reviewer                               Terse C# review, one finding per line
+    model  hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+    file   C:\Users\you\AppDa...nce\models\profiles\reviewer.profile.md
+
+  Load                                          applied when the worker starts
+    context  8192
+
+  Sampling                         used where a request leaves the field unset
+    temperature  0.2
+    stop         </review>
+
+  System prompt
+    You review C# for correctness, never for style.
+
+    Rules:
+    - One finding per line, prefixed with `file:line`.
+    - If nothing is wrong, reply exactly `no findings`.
+
+  Message prefix                   2 message(s), inserted before every request
+
+    · user
+    Review this:
+
+    ```csharp
+    if (x = 1) { Log("one"); }
+    ```
+
+    · assistant
+    Program.cs:1 - assignment in a condition; `=` should be `==`.
+```
+
+### When a heading is not a separator
+
+The separator is an ordinary Markdown heading, so a document can contain the text `## user` without
+meaning it. **Fenced content is never a separator** — a prompt that shows what a transcript looks
+like is the realistic case, and it is read as text:
+
+````markdown
+A transcript looks like this, and you must not copy the markers themselves:
+
+```
+## user
+the code
+```
+````
+
+Outside a fence, escape it with a backslash: `\## user`. The backslash does not reach the model.
+If a heading was read as a separator when you did not mean it, `rin profile show` makes it obvious
+at once — the message count will be higher than you expect.
+
+## Running one
+
+```
+> rin run reviewer --local -p "Review this: var x = user.Name; if (x = null) return;"
+
+  Plan                                            qwen3 · 28 layers · ctx 8192
+    weights   409 MB  █·····························
+    KV cache  896 MB  ▓·····························
+    compute    30 MB  ▒·····························
+    total     1.3 GB  of 22.5 GB free on CUDA0
+
+  ✓ 28/28 layers on device
+
+  Profile                                                             reviewer
+    hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 · system prompt · 2-message prefix ·
+    ctx 8192 · sampling defaults  (rin profile show reviewer)
+
+  Worker                                                               private
+    running in a private worker: --local was given.
+  ✓ ready in 1.2s
+
+file:1 - assignment in a condition; `=` should be `==`.
+```
+
+Unlike a pinned `--ctx`, a profile does **not** force a private worker. A service resolves the same
+profile from the same directory, so its worker was built the same way — the identity is the name,
+not a comparison of values.
+
+## Over the API
+
+A profile appears in `/v1/models` and can be selected by any OpenAI-compatible client. It is marked
+in `owned_by`, so a client showing a picker can tell the two apart.
+
+```
+> curl -s http://127.0.0.1:11922/v1/models
+
+{"object":"list","data":[
+  {"id":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0","object":"model","created":1753000000,
+   "owned_by":"rodel-inference"},
+  {"id":"reviewer","object":"model","created":0,
+   "owned_by":"rodel-inference-profile"}]}
+```
+
+Sending `"model": "reviewer"` applies everything the profile carries, including the context length —
+which is the point:
+
+```
+> curl -s http://127.0.0.1:11922/ps
+
+{"models":[{"model":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0","context_length":8192, ...}]}
+```
+
+### Embeddings and reranking
+
+A profile whose only settings are load options works on `/v1/embeddings` and `/v1/rerank`. One that
+carries a system prompt or a message prefix is **refused** there, because those routes have no
+conversation to apply them to:
+
+```
+{"error":{"message":"Profile 'reviewer' carries a system prompt or a message prefix, which this
+ endpoint cannot apply. Name the model itself, 'hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0', or use a profile
+ that only sets load options.","type":"invalid_request_error"}}
+```
+
+Loading the model while quietly dropping the rest of the profile would be the failure this whole
+feature is shaped around avoiding: a setting that appears to have been applied and was not.
+
+## Where they live
+
+Profiles are stored in a `profiles` directory beside your models, as `<name>.profile.md`:
+
+```
+%LOCALAPPDATA%\Rodel.Inference\models\profiles\reviewer.profile.md
+```
+
+Beside the models rather than next to `config.json`, because a Windows service runs as
+`LocalService` and cannot see your `%LOCALAPPDATA%` — a profile written there would be invisible to
+the daemon that has to serve it. They move as a unit when `RODEL_INFERENCE_MODELS` moves, and they
+are ordinary text files, so a team can keep them in a repository.
+
+A name may contain letters, digits, dot, dash and underscore. `rin profile new` refuses a name that
+is already a model in the store, because a profile of that name would shadow it.
+
+## What a profile is not
+
+A profile is **not** a character card. The SillyTavern format and its relatives carry greetings,
+alternate greetings, example dialogue, personas, scenarios and keyword-triggered lorebooks — and
+all of that needs a chat session to be meaningful. It is also, notably, unable to say
+`temperature: 0.2` or `ctx: 8192`: the character card specification has no sampling or load
+parameters at all.
+
+The two halves are complementary rather than competing. This is the infrastructure half: what to
+load, how to load it, and the stateless text that goes in front of every conversation. The session
+half belongs to whatever application is having the conversation.

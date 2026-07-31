@@ -14,7 +14,7 @@ rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local]
 
 | Option | Meaning |
 |---|---|
-| `<model>` | Model reference: a repository like `hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0`. Short names are not accepted — see [Model references](/docs/guide/model-references). |
+| `<model>` | A profile name, or a model reference like `hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0`. A profile is looked for first. Short model names are not accepted — see [Model references](/docs/guide/model-references). |
 | `--ctx` | Context length in tokens. Omit to let the backend decide. |
 | `--gpu-layers` | Layers to offload. Omit to auto-detect; `0` forces CPU. |
 | `--prompt`, `-p` | Run one prompt and exit instead of starting a session. |
@@ -31,6 +31,29 @@ decided when a model loads and the service's copy belongs to every application o
 command says which it did. See [the quickstart](/docs/guide/quickstart).
 
 Inside a session, `/exit` or `/quit` ends it. `Ctrl+C` cancels generation and reaps the worker.
+
+## `rin profile`
+
+Named bindings of a model to how it is loaded and prompted. See [Profiles](/docs/guide/profiles).
+
+```powershell
+rin profile ls
+rin profile show <name>
+rin profile new <name> --model <reference>
+```
+
+| Command | Meaning |
+|---|---|
+| `ls` | List the profiles on this machine, with the model each runs. Also what bare `rin profile` does. |
+| `show <name>` | Print what the document parsed to: settings, system prompt and message prefix. |
+| `new <name> --model <ref>` | Write a profile document to edit. |
+
+`show` is worth running after any edit. The message separator is an ordinary Markdown heading, so a
+document that legitimately contains `## user` outside a code fence would be split by it — `show` is
+what makes that visible rather than merely surprising.
+
+`new` refuses a name that is already a model in the store, because a profile of that name would
+shadow it. `ls` exits `1` when a document exists and could not be read, and names the line.
 
 ## `rin pull`
 

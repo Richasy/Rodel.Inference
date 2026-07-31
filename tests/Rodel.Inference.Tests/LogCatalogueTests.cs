@@ -38,6 +38,7 @@ public sealed class LogCatalogueTests
             ["LogFileUnavailable"] = (1005, LogLevel.Warning, ["Path", "Reason"]),
             ["DiscoveryNoteUnavailable"] = (1006, LogLevel.Warning, ["Path"]),
             ["RequestFailed"] = (1010, LogLevel.Warning, ["Route", "Model", "Kind", "Reason"]),
+            ["ProfileUnreadable"] = (1011, LogLevel.Warning, ["Name", "Reason"]),
         };
 
     private static readonly Dictionary<string, (int Id, LogLevel Level, string[] Fields)> RuntimeEvents =

@@ -1,0 +1,250 @@
+---
+title: 配置档
+description: 把模型与它的加载方式、提示词绑定成一个具名整体，任何 OpenAI 客户端都能按 model id 选中它。
+---
+
+配置档（profile）是一份文档，它说明要跑哪个模型、怎么加载它、以及在对话开始之前对它说什么。它存放在模型
+仓库旁边，有一个名字，而这个名字在任何能写模型名的地方都成立——`rin run` 上，以及任何 API 请求的 `model`
+字段里。
+
+```
+> rin profile new reviewer --model hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+
+  ✓ created reviewer
+    C:\Users\you\AppData\Local\Rodel.Inference\models\profiles\reviewer.profile.md
+
+    Edit it, then run  rin run reviewer
+```
+
+## 它为什么存在
+
+**没有任何传输协议能表达一个模型是怎么加载的。** 上下文长度、层卸载、缓存位宽都是在 worker 进程启动时决定
+的，而 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages 里没有任何一个字段对应它们。在配置档
+之前，连到 `rin serve` 的客户端永远只能拿到后端的默认值，且没有任何办法要别的。
+
+配置档就是补上这个缺口的绑定。它同时也是这类设置唯一能存放、且在每种模式下含义都相同的位置——CLI、daemon
+和 .NET 嵌入式引擎解析的是同一个名字，所以不会出现一边生效、另一边忽略的情况。
+
+## 文档格式
+
+配置档是带 front matter 的 Markdown。散文位于第 0 列，代码样例就是普通的围栏块，任何编辑器本来就能渲染它。
+
+````markdown
+---
+model: hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+description: Terse C# review, one finding per line
+ctx: 8192
+temperature: 0.2
+stop: ["</review>"]
+---
+
+You review C# for correctness, never for style.
+
+Rules:
+- One finding per line, prefixed with `file:line`.
+- If nothing is wrong, reply exactly `no findings`.
+
+## user
+
+Review this:
+
+```csharp
+if (x = 1) { Log("one"); }
+```
+
+## assistant
+
+Program.cs:1 - assignment in a condition; `=` should be `==`.
+````
+
+第一个 `## user` 或 `## assistant` 标题之前的全部内容是**系统提示词**。此后每一个这样的标题开启**前缀中的
+一条消息**——一段固定对话，在每次请求时插入到调用方消息之前。对本地小模型来说，两三个可用的示例比再写一段
+指令有效得多。
+
+### 设置项
+
+除 `model` 外全部可选。无法识别的键会被**拒绝**，并指出所在行号。
+
+| 键 | 作用 | 生效时机 |
+|---|---|---|
+| `model` | 要跑的模型引用。必填。 | — |
+| `description` | `rin profile ls` 里显示。**不会**发给模型。 | — |
+| `ctx` | 上下文长度（token）。 | 加载 |
+| `gpuLayers` | 卸载到加速器的层数；`0` 强制 CPU。 | 加载 |
+| `kvCache` | `f16`、`q8_0` 或 `q4_0`。 | 加载 |
+| `parallel` | worker 并发解码的序列数。 | 加载 |
+| `keepAlive` | `30s`、`30m`、`2h`、`0` 表示立即卸载，`forever` 表示一直保留。 | 加载 |
+| `temperature`、`topP`、`topK`、`maxTokens`、`repeatPenalty`、`seed` | 采样默认值。 | 请求 |
+| `stop` | 停止序列，写作 `["a", "b"]`。 | 请求 |
+
+**加载**类设置在 worker 启动时被烧进去，这正是它无法在请求里表达的原因。**请求**类设置只填补调用方没有指定
+的字段。
+
+## 配置档对一次请求做了什么
+
+```
+                      系统提示词 ─┐
+                调用方的 system ──┼──▶ 合并成一条 system 消息
+                                  │
+                    配置档的前缀 ──┼──▶ 固定的示例对话
+                                  │
+                  调用方的消息 ────┴──▶ 真正的对话
+```
+
+**系统提示词是合并，不是替换。** 很多客户端会不经询问就发一条自己的样板 system 消息，在"替换"规则下它会
+悄悄抹掉配置档存在的全部意义。两者被合并成**一条**消息、以空行分隔，因为这是三个协议都能表达的唯一形状——
+Anthropic 的 `system` 是一个顶层单值字段，Responses 的是 `instructions`。
+
+**采样是逐字段合并的。** 只设置了 `temperature` 的调用方，仍然保留配置档带来的其余全部值。
+
+**加载选项是一条有序列表**：命令行 > 配置档 > 后端自己的默认值。
+
+<Callout title="它做不到什么">
+配置档无法覆盖调用方**确实发送了**的值。如果你需要让调用方的 system 消息失效，那就不要把这条指令放进配置
+档——放进应用里。
+</Callout>
+
+## 检查一个配置档
+
+`rin profile show` 打印文档解析出来的结果。每次编辑之后都值得跑一次：这是唯一能看到模型实际会收到什么的
+途径。
+
+```
+> rin profile show reviewer
+
+  reviewer                               Terse C# review, one finding per line
+    model  hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+    file   C:\Users\you\AppDa...nce\models\profiles\reviewer.profile.md
+
+  Load                                          applied when the worker starts
+    context  8192
+
+  Sampling                         used where a request leaves the field unset
+    temperature  0.2
+    stop         </review>
+
+  System prompt
+    You review C# for correctness, never for style.
+
+    Rules:
+    - One finding per line, prefixed with `file:line`.
+    - If nothing is wrong, reply exactly `no findings`.
+
+  Message prefix                   2 message(s), inserted before every request
+
+    · user
+    Review this:
+
+    ```csharp
+    if (x = 1) { Log("one"); }
+    ```
+
+    · assistant
+    Program.cs:1 - assignment in a condition; `=` should be `==`.
+```
+
+### 什么时候标题不是分隔符
+
+分隔符就是一个普通的 Markdown 标题，所以文档里完全可以出现 `## user` 这段文字而不表示分隔。**围栏内的内容
+永远不是分隔符**——提示词里展示"一份对话记录长什么样"正是现实中最可能发生的情况，它会被当作文本读取：
+
+````markdown
+A transcript looks like this, and you must not copy the markers themselves:
+
+```
+## user
+the code
+```
+````
+
+围栏之外，用反斜杠转义：`\## user`。这个反斜杠不会到达模型。
+
+万一某个标题被当成了分隔符而你并不是这个意思，`rin profile show` 会立刻让它显形——消息条数会比你预期的多。
+
+## 运行一个配置档
+
+```
+> rin run reviewer --local -p "Review this: var x = user.Name; if (x = null) return;"
+
+  Plan                                            qwen3 · 28 layers · ctx 8192
+    weights   409 MB  █·····························
+    KV cache  896 MB  ▓·····························
+    compute    30 MB  ▒·····························
+    total     1.3 GB  of 22.5 GB free on CUDA0
+
+  ✓ 28/28 layers on device
+
+  Profile                                                             reviewer
+    hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 · system prompt · 2-message prefix ·
+    ctx 8192 · sampling defaults  (rin profile show reviewer)
+
+  Worker                                                               private
+    running in a private worker: --local was given.
+  ✓ ready in 1.2s
+
+file:1 - assignment in a condition; `=` should be `==`.
+```
+
+和钉死的 `--ctx` 不同，配置档**不会**强制走私有 worker。服务会从同一个目录解析出同一个配置档，因此它的
+worker 是按同样的方式构建的——身份是名字，而不是对值做比较。
+
+## 通过 API 使用
+
+配置档会出现在 `/v1/models` 里，任何 OpenAI 兼容客户端都能选中它。它在 `owned_by` 上被标记出来，所以做模型
+选择器的客户端能区分两者。
+
+```
+> curl -s http://127.0.0.1:11922/v1/models
+
+{"object":"list","data":[
+  {"id":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0","object":"model","created":1753000000,
+   "owned_by":"rodel-inference"},
+  {"id":"reviewer","object":"model","created":0,
+   "owned_by":"rodel-inference-profile"}]}
+```
+
+发送 `"model": "reviewer"` 会应用配置档携带的全部内容，**包括上下文长度**——这正是重点所在：
+
+```
+> curl -s http://127.0.0.1:11922/ps
+
+{"models":[{"model":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0","context_length":8192, ...}]}
+```
+
+### 嵌入与重排
+
+只设置了加载选项的配置档，在 `/v1/embeddings` 和 `/v1/rerank` 上可以正常使用。带有系统提示词或消息前缀的
+配置档在这两条路由上会被**拒绝**，因为它们没有可供应用这些内容的对话：
+
+```
+{"error":{"message":"Profile 'reviewer' carries a system prompt or a message prefix, which this
+ endpoint cannot apply. Name the model itself, 'hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0', or use a profile
+ that only sets load options.","type":"invalid_request_error"}}
+```
+
+加载模型却悄悄丢掉配置档的其余部分，正是整个特性在极力避免的那类失败：一个看起来生效了、实际没有生效的
+设置。
+
+## 它们存放在哪里
+
+配置档存放在模型仓库旁边的 `profiles` 目录里，文件名为 `<名字>.profile.md`：
+
+```
+%LOCALAPPDATA%\Rodel.Inference\models\profiles\reviewer.profile.md
+```
+
+放在模型旁边而不是 `config.json` 旁边，是因为 Windows 服务以 `LocalService` 身份运行，看不到你的
+`%LOCALAPPDATA%`——写在那里的配置档对必须提供服务的 daemon 是不可见的。当 `RODEL_INFERENCE_MODELS` 移动
+时它们作为一个整体一起移动；它们是普通文本文件，所以团队可以把它们放进代码仓库。
+
+名字可以包含字母、数字、点、短横线和下划线。`rin profile new` 会拒绝一个已经是仓库中模型的名字，因为同名
+配置档会遮蔽它。
+
+## 配置档不是什么
+
+配置档**不是**角色卡。SillyTavern 那套格式及其衍生格式携带开场白、备选开场白、示例对话、用户人设、场景
+设定以及关键词触发的 lorebook——这些全都需要一个对话会话才有意义。而且值得注意的是，角色卡说不出
+`temperature: 0.2` 或 `ctx: 8192`：角色卡规范里**一个采样或加载参数都没有**。
+
+这两半是互补而非竞争关系。这里是基础设施的那一半：加载什么、怎么加载，以及放在每次对话前面的那段无状态
+文本。会话的那一半属于正在进行对话的那个应用。

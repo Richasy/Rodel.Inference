@@ -21,6 +21,66 @@ namespace Rodel.Inference.Server;
 internal static partial class ControlPlane
 {
     /// <summary>
+    /// Turns a caller's model name into a target, answering the caller when it cannot.
+    /// </summary>
+    /// <remarks>
+    /// Shared by all five handlers rather than repeated in each, because the order a profile and a
+    /// model are looked up in is exactly the kind of rule that comes to differ between five copies
+    /// — and the symptom would be one protocol resolving a name differently from another.
+    /// </remarks>
+    /// <param name="http">The request, answered directly when resolution fails.</param>
+    /// <param name="context">The stores to search.</param>
+    /// <param name="modelName">The name as the caller wrote it.</param>
+    /// <param name="purpose">What the worker will be built to do.</param>
+    /// <param name="writeError">
+    /// Renders a refusal in the protocol the request arrived on. Passed in rather than assumed,
+    /// because the Anthropic surface has its own error envelope and answering it with the OpenAI
+    /// one is a documented way to break its SDKs.
+    /// </param>
+    /// <param name="cancellationToken">Cancels reading.</param>
+    /// <returns>The target, or null when the caller has already been answered.</returns>
+    private static async Task<InferenceTarget?> ResolveTargetAsync(
+        HttpContext http,
+        CommandContext context,
+        string modelName,
+        WorkerPurpose purpose,
+        Func<HttpContext, InferenceErrorKind, string, Task> writeError,
+        CancellationToken cancellationToken)
+    {
+        TargetFailure? failure = null;
+        var target = await TargetLocator
+            .LocateAsync(context.Profiles, context.Store, modelName, found => failure = found, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (target is not { } resolved)
+        {
+            await writeError(
+                http,
+                failure?.Invalid == true ? InferenceErrorKind.InvalidRequest : InferenceErrorKind.ModelNotFound,
+                failure?.Message ?? $"'{modelName}' is not in the store.").ConfigureAwait(false);
+            return null;
+        }
+
+        // A prompt and a prefix are statements about a conversation, and these routes have none.
+        // Loading the model the profile names while quietly dropping the rest of it is the
+        // "setting silently ignored" failure this whole feature is shaped around avoiding.
+        if (purpose is not WorkerPurpose.Generate &&
+            resolved.Profile is { } profile &&
+            (profile.System is { Length: > 0 } || profile.Messages.Count > 0))
+        {
+            await writeError(
+                http,
+                InferenceErrorKind.InvalidRequest,
+                $"Profile '{profile.Name}' carries a system prompt or a message prefix, which this "
+                    + $"endpoint cannot apply. Name the model itself, '{profile.Model}', or use a "
+                    + "profile that only sets load options.").ConfigureAwait(false);
+            return null;
+        }
+
+        return resolved;
+    }
+
+    /// <summary>
     /// Serves the rerank surface.
     /// </summary>
     /// <remarks>
@@ -65,18 +125,13 @@ internal static partial class ControlPlane
 
         http.Items[ModelKey] = modelName;
 
-        var located = await ModelLocator.LocateAsync(context.Store, modelName, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (located is not { } model)
+        if (await ResolveTargetAsync(http, context, modelName, WorkerPurpose.Rerank, WriteErrorAsync, cancellationToken)
+                .ConfigureAwait(false) is not { } target)
         {
-            await WriteErrorAsync(
-                http,
-                InferenceErrorKind.ModelNotFound,
-                $"'{modelName}' is not in the store. {ModelLocator.DescribeHowToGet(modelName)}")
-                .ConfigureAwait(false);
             return;
         }
+
+        var model = target.Model;
 
         // Refused before a worker is launched, because the failure otherwise is not a failure: a
         // model with no classification head still produces a number for every document, and the
@@ -96,7 +151,7 @@ internal static partial class ControlPlane
 
         // A third residency for the same model, for the same reason an embedding worker is a second
         // one: the backend flag restricts the process to this job.
-        var options = new ModelLoadOptions { Purpose = WorkerPurpose.Rerank };
+        var options = target.GetLoadOptions(WorkerPurpose.Rerank);
 
         ModelLease lease;
         try
@@ -177,22 +232,17 @@ internal static partial class ControlPlane
 
         http.Items[ModelKey] = modelName;
 
-        var located = await ModelLocator.LocateAsync(context.Store, modelName, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (located is not { } model)
+        if (await ResolveTargetAsync(http, context, modelName, WorkerPurpose.Embed, WriteErrorAsync, cancellationToken)
+                .ConfigureAwait(false) is not { } target)
         {
-            await WriteErrorAsync(
-                http,
-                InferenceErrorKind.ModelNotFound,
-                $"'{modelName}' is not in the store. {ModelLocator.DescribeHowToGet(modelName)}")
-                .ConfigureAwait(false);
             return;
         }
 
+        var model = target.Model;
+
         // A different worker from the chat one, even for the same model: the backend is launched
         // with a flag that restricts the process to embeddings.
-        var options = new ModelLoadOptions { Purpose = WorkerPurpose.Embed };
+        var options = target.GetLoadOptions(WorkerPurpose.Embed);
 
         ModelLease lease;
         try
@@ -342,18 +392,17 @@ internal static partial class ControlPlane
 
         http.Items[ModelKey] = modelName;
 
-        var located = await ModelLocator.LocateAsync(context.Store, modelName, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (located is not { } model)
+        if (await ResolveTargetAsync(http, context, modelName, WorkerPurpose.Generate, WriteErrorAsync, cancellationToken)
+                .ConfigureAwait(false) is not { } target)
         {
-            await WriteErrorAsync(
-                http,
-                InferenceErrorKind.ModelNotFound,
-                $"'{modelName}' is not in the store. {ModelLocator.DescribeHowToGet(modelName)}")
-                .ConfigureAwait(false);
             return;
         }
+
+        var model = target.Model;
+
+        // One call, before the streaming and non-streaming branches diverge, so the two shapes
+        // cannot come to disagree about what the model was actually sent.
+        request = target.Apply(request);
 
         if (await RefuseUnsupportedMediaAsync(request, model, runtime, cancellationToken)
             .ConfigureAwait(false) is { } unsupported)
@@ -366,7 +415,7 @@ internal static partial class ControlPlane
         try
         {
             lease = await scheduler
-                .AcquireAsync(model.Id, model.Artifacts, new ModelLoadOptions(), cancellationToken)
+                .AcquireAsync(model.Id, model.Artifacts, target.GetLoadOptions(), cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (ModelLoadException failure)
@@ -512,18 +561,17 @@ internal static partial class ControlPlane
 
         http.Items[ModelKey] = modelName;
 
-        var located = await ModelLocator.LocateAsync(context.Store, modelName, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (located is not { } model)
+        if (await ResolveTargetAsync(http, context, modelName, WorkerPurpose.Generate, WriteMessagesErrorAsync, cancellationToken)
+                .ConfigureAwait(false) is not { } target)
         {
-            await WriteMessagesErrorAsync(
-                http,
-                InferenceErrorKind.ModelNotFound,
-                $"'{modelName}' is not in the store. {ModelLocator.DescribeHowToGet(modelName)}")
-                .ConfigureAwait(false);
             return;
         }
+
+        var model = target.Model;
+
+        // One call, before the streaming and non-streaming branches diverge, so the two shapes
+        // cannot come to disagree about what the model was actually sent.
+        request = target.Apply(request);
 
         if (await RefuseUnsupportedMediaAsync(request, model, runtime, cancellationToken)
             .ConfigureAwait(false) is { } unsupported)
@@ -537,7 +585,7 @@ internal static partial class ControlPlane
         try
         {
             lease = await scheduler
-                .AcquireAsync(model.Id, model.Artifacts, new ModelLoadOptions(), cancellationToken)
+                .AcquireAsync(model.Id, model.Artifacts, target.GetLoadOptions(), cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (ModelLoadException failure)
@@ -647,18 +695,17 @@ internal static partial class ControlPlane
 
         http.Items[ModelKey] = modelName;
 
-        var located = await ModelLocator.LocateAsync(context.Store, modelName, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (located is not { } model)
+        if (await ResolveTargetAsync(http, context, modelName, WorkerPurpose.Generate, WriteErrorAsync, cancellationToken)
+                .ConfigureAwait(false) is not { } target)
         {
-            await WriteErrorAsync(
-                http,
-                InferenceErrorKind.ModelNotFound,
-                $"'{modelName}' is not in the store. {ModelLocator.DescribeHowToGet(modelName)}")
-                .ConfigureAwait(false);
             return;
         }
+
+        var model = target.Model;
+
+        // One call, before the streaming and non-streaming branches diverge, so the two shapes
+        // cannot come to disagree about what the model was actually sent.
+        request = target.Apply(request);
 
         if (await RefuseUnsupportedMediaAsync(request, model, runtime, cancellationToken)
             .ConfigureAwait(false) is { } unsupported)
@@ -671,7 +718,7 @@ internal static partial class ControlPlane
         try
         {
             lease = await scheduler
-                .AcquireAsync(model.Id, model.Artifacts, new ModelLoadOptions(), cancellationToken)
+                .AcquireAsync(model.Id, model.Artifacts, target.GetLoadOptions(), cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (ModelLoadException failure)

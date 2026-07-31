@@ -29,6 +29,7 @@ internal sealed class CommandContext : IDisposable
         _http.Timeout = TimeSpan.FromMinutes(30);
 
         Store = new ModelStore(paths.Models.Path);
+        Profiles = new ProfileStore(paths.Models.Path);
         Sources = [new HuggingFaceSource(_http, huggingFace.Endpoint), new ModelScopeSource(_http)];
         Downloader = new ModelDownloader(_http, Store.Blobs);
         Payloads = new LlamaCppPayloadStore(_http, paths.LlamaCppPayloads);
@@ -65,6 +66,11 @@ internal sealed class CommandContext : IDisposable
     public ResolvedRegistry ModelIndexEndpoint { get; }
 
     public ModelStore Store { get; }
+
+    /// <summary>
+    /// The profiles on this machine, stored beside the models so the service can read them too.
+    /// </summary>
+    public ProfileStore Profiles { get; }
 
     public IReadOnlyList<IModelSource> Sources { get; }
 

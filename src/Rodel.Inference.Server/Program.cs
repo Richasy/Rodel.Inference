@@ -75,6 +75,7 @@ internal static class Program
         root.Subcommands.Add(BuildBackendCommand(cancellationToken));
         root.Subcommands.Add(BuildProbeCommand(cancellationToken));
         root.Subcommands.Add(BuildConfigCommand(cancellationToken));
+        root.Subcommands.Add(BuildProfileCommand(cancellationToken));
         root.Subcommands.Add(BuildServeCommand(cancellationToken));
         root.Subcommands.Add(BuildPsCommand(cancellationToken));
 
@@ -152,7 +153,7 @@ internal static class Program
     {
         var model = new Argument<string>("model")
         {
-            Description = "Model reference, for example hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0.",
+            Description = "A profile name, or a model reference such as hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0.",
         };
 
         var context = new Option<int?>("--ctx")
@@ -293,6 +294,54 @@ internal static class Program
             result.GetResult(template) is null ? null : result.GetValue(template) ?? string.Empty,
             result.GetValue(modelsDirectory),
             cancellationToken));
+
+        return command;
+    }
+
+    /// <summary>
+    /// Builds the profile commands.
+    /// </summary>
+    /// <remarks>
+    /// A profile is the only way to say how a model is loaded over the API, because no wire
+    /// protocol has a field for context length or layer offload. <c>show</c> is what makes the
+    /// document format safe to use: it prints what the parse produced, so a heading that was read
+    /// as a message separator is visible rather than merely surprising.
+    /// </remarks>
+    /// <param name="cancellationToken">Cancels whatever the invoked command does.</param>
+    /// <returns>The command.</returns>
+    private static Command BuildProfileCommand(CancellationToken cancellationToken)
+    {
+        var command = new Command("profile", "Named bindings of a model to how it is loaded and prompted.");
+        command.SetAction((_, _) => ProfileCommands.ListAsync(cancellationToken));
+
+        var list = new Command("ls", "List the profiles on this machine.");
+        list.SetAction((_, _) => ProfileCommands.ListAsync(cancellationToken));
+        command.Subcommands.Add(list);
+
+        var showName = new Argument<string>("name") { Description = "The profile to show." };
+        var show = new Command("show", "Print what a profile parses to, including its prompt and prefix.")
+        {
+            showName,
+        };
+
+        show.SetAction((result, _) =>
+            ProfileCommands.ShowAsync(result.GetValue(showName)!, cancellationToken));
+        command.Subcommands.Add(show);
+
+        var newName = new Argument<string>("name") { Description = "The profile to create." };
+        var newModel = new Option<string>("--model")
+        {
+            Description = "The model the profile runs.",
+            Required = true,
+        };
+
+        var scaffold = new Command("new", "Write a profile document to edit.") { newName, newModel };
+        scaffold.SetAction((result, _) => ProfileCommands.NewAsync(
+            result.GetValue(newName)!,
+            result.GetValue(newModel)!,
+            cancellationToken));
+
+        command.Subcommands.Add(scaffold);
 
         return command;
     }

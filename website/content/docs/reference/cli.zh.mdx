@@ -14,7 +14,7 @@ rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local]
 
 | 选项 | 含义 |
 |---|---|
-| `<model>` | 模型引用：仓库形式，如 `hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0`。短名字不被接受 —— 见[模型引用](/docs/guide/model-references)。 |
+| `<model>` | 配置档名字，或模型引用（仓库形式，如 `hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0`）。**先按配置档查找**。模型短名字不被接受 —— 见[模型引用](/zh/docs/guide/model-references)。 |
 | `--ctx` | 上下文长度（token）。省略则由后端决定。 |
 | `--gpu-layers` | 卸载到 GPU 的层数。省略则自动探测；`0` 表示强制 CPU。 |
 | `--prompt`、`-p` | 执行单次提问后退出，不进入会话。 |
@@ -30,6 +30,28 @@ rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local]
 命令会说明自己走了哪条。参见[快速开始](/zh/docs/guide/quickstart)。
 
 会话中输入 `/exit` 或 `/quit` 结束。`Ctrl+C` 取消生成并回收 worker。
+
+## `rin profile`
+
+把模型与它的加载方式、提示词绑定成具名整体。参见[配置档](/zh/docs/guide/profiles)。
+
+```powershell
+rin profile ls
+rin profile show <name>
+rin profile new <name> --model <reference>
+```
+
+| 命令 | 含义 |
+|---|---|
+| `ls` | 列出本机的配置档，以及各自运行的模型。直接敲 `rin profile` 也是这个。 |
+| `show <name>` | 打印文档解析出来的结果：设置项、系统提示词、消息前缀。 |
+| `new <name> --model <ref>` | 写出一份可编辑的配置档文档。 |
+
+每次编辑之后都值得跑一次 `show`。消息分隔符就是一个普通的 Markdown 标题，所以一份在代码围栏之外确实含有
+`## user` 的文档会被它切开——`show` 正是让这件事显形、而不是只让人意外的手段。
+
+`new` 会拒绝一个已经是仓库中模型的名字，因为同名配置档会遮蔽它。当某份文档存在却无法读取时，`ls` 以 `1`
+退出，并指出所在行号。
 
 ## `rin pull`
 
