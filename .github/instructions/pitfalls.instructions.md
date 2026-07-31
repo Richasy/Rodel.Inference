@@ -1164,8 +1164,35 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   optional — making one required breaks every script that omitted it, and the test would have passed.
   (`tests/Rodel.Inference.Tests/CommandSurfaceTests.cs`)
 
-## Multimodal input
+## The documentation site
 
+- **DON'T** call a unified plugin when registering it. `remarkPlugins: [remarkMdxMermaid()]` hands
+  remark the *transformer*, which it then invokes with the options object in place of the tree — the
+  build fails with `Cannot use 'in' operator to search for 'children' in undefined` **once per
+  page** (42 errors here), and the message names neither the plugin nor `source.config.ts`. Pass it
+  uncalled. A plugin already is the options-taking factory.
+- **DO** render Mermaid on the server, not in the browser. Measured: `beautiful-mermaid`'s
+  `renderMermaidSVG` is synchronous, needs no DOM, and produced a 6.9 KB SVG in plain Node — so the
+  diagram is computed during `next build` and **0 client chunks mention mermaid or elk**. The
+  official client-side component ships roughly 2 MB (the parser, cytoscape and katex are not
+  tree-shakeable) against a total client bundle of 1.46 MB, and it has to guard against hydration
+  mismatches that React 19 turns into hard errors rather than recovering from.
+  (`website/src/components/mdx/mermaid.tsx`)
+- **DO** pass CSS variables as the diagram's colours rather than resolved values. One build then
+  serves both themes: the SVG references the same custom properties the page does and follows the
+  theme toggle with no JavaScript. Resolving them at build time would bake in whichever theme the
+  builder happened to assume.
+- **DO** fall back to the source when a diagram will not render. A Mermaid diagram type the renderer
+  does not support must not fail the whole build, and the source is what a reader would copy out
+  anyway.
+- **DON'T** trust a green `npm run build` to mean a page renders. It cannot see client-side
+  behaviour, and here it could not see whether the SVG was inline or the runtime had been shipped —
+  both were checked by serving the site and reading the HTML and the emitted chunks.
+- **DO** measure syntax highlighting on the site before adding it: fumadocs enables Shiki by default
+  and emits per-token **CSS variables** (`--shiki-light` / `--shiki-dark`), not inline
+  `style="color:"`. Probing for the latter reports "no highlighting" on a site that has it.
+
+## Multimodal input
 - **DO** read a model's modalities from the **projector**, never from the weights. Measured by
   dumping both GGUF headers of `ggml-org/SmolVLM-256M-Instruct-GGUF`: the weights carry no vision
   key at all, while the projector carries `clip.has_vision_encoder`, `clip.vision.block_count` and

@@ -86,13 +86,13 @@ request. A **request** setting only fills in what the caller left unset.
 
 ## What a profile does to a request
 
-```
-                    system prompt ─┐
-      caller's system message(s) ──┼──▶ one system message
-                                   │
-              profile's prefix ────┼──▶ the fixed examples
-                                   │
-             caller's messages ────┴──▶ the real conversation
+```mermaid
+graph LR
+  P["profile's system prompt"] --> S["one system message"]
+  C["caller's system message"] --> S
+  S --> W["what the worker is sent"]
+  X["profile's message prefix"] --> W
+  Y["caller's messages"] --> W
 ```
 
 **The system prompts are joined, not replaced.** Many clients send a boilerplate system message of
