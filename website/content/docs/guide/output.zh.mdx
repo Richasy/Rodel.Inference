@@ -117,6 +117,67 @@ brief. So maybe just say "42" as the answer. That's concise and clear.
 如果回答在某个块的中途就停了，它仍然会被打印出来。为了保住排版而把内容扣下不发，等于丢失答案，那是更糟的
 结果。
 
+## 这次对话花了多少
+
+一段对话结束时——无论是 `/exit`、关闭标准输入，还是 Ctrl+C——`rin run` 会打印一份汇总：
+
+```
+  Session                                                              2 turns
+    prompt         55  18 cached, 469.8 tok/s
+    completion  1,306  434.5 tok/s
+    total       1,361
+```
+
+这些数字来自后端，而不是这里掐的秒表。`llama-server` 会在每次响应的最后一帧报告它**实际计算**了多少
+prompt token、每个阶段各花了多久，所以那两个速率就是引擎自己量到的 prefill 与生成速度。
+
+**`15 cached`** 是 prompt 中命中已有 KV 前缀、无需重算的部分。在对话里它会逐轮增长——第二个问题会把第一个
+问题连同答案一起重发——它也是唯一能说明前缀缓存确实在起作用的可观测量。prefill 速率是按**实际计算过**的
+token 算的，而不是按计费的 token，所以对话不会因为越来越多 prompt 来自缓存而显得越跑越快。
+
+<Callout type="info">
+  会话速率是「总 token ÷ 总时间」，绝不是把每轮的速率取平均。对速率取平均会让一个两 token 的轮次和一个
+  一千 token 的轮次占同样权重，所以 `rin` 把**时长**贯穿每一层，只在最后除一次。
+</Callout>
+
+某一轮如果在后端上报之前就结束了——被打断，或者 worker 中途死掉——就永远等不到携带计数的那一帧，因此
+它会被明确点出，而不是被悄悄吸收掉：
+
+```
+  x the worker stopped answering: Unable to read data from the transport connection.
+❯❯❯ /exit
+
+  Session                                                              2 turns
+    prompt           11  333.1 tok/s
+    completion      193  372.3 tok/s
+    total           204
+    not counted  1 turn  ended before reporting, so the total is short
+```
+
+<Callout type="warn">
+  Ctrl+C 结束对话时汇总照样会打印。上游的同类功能做不到这点——「用 CTRL+C 退出交互模式时统计信息不会打印」
+  （[llama.cpp#1021](https://github.com/ggml-org/llama.cpp/issues/1021)）——这恰好让中途叫停的那批人拿不到
+  报告。
+</Callout>
+
+`rin run <model> "<prompt>"` 不打印汇总。单次提问不是一段对话，没有可累加的对象，而且它的输出通常是下一个
+工具的输入。
+
+### 通过 HTTP 拿同样的数字
+
+daemon 也会发布这些数字，就挂在携带 `usage` 的那一帧上，字段名沿用 `llama-server` 的写法——所以已经按它
+写好的客户端不用改任何东西：
+
+```json
+{"choices":[],"usage":{"prompt_tokens":32,"completion_tokens":1174,"total_tokens":1206,
+ "prompt_tokens_details":{"cached_tokens":15}},
+ "timings":{"cache_n":15,"prompt_n":17,"prompt_ms":16.893,"prompt_per_second":1006.33,
+ "predicted_n":1174,"predicted_ms":3310.368,"predicted_per_second":354.64}}
+```
+
+用 `"stream_options": {"include_usage": true}` 索取。在 .NET 里，同一份测量会随 `UsageContent` 抵达，
+时长放在 `UsageDetails.AdditionalCounts` 中，键名与上面一致。
+
 ## 重定向
 
 把输出送到任何不是终端的地方，`rin` 就只写纯文本——不带转义序列，也完全不画框：
@@ -125,7 +186,8 @@ brief. So maybe just say "42" as the answer. That's concise and clear.
 > rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 "Explain KV cache" > answer.md
 ```
 
-`answer.md` 里就是模型生成时的原始 Markdown——可以直接阅读、提交，或交给下一个工具处理。
+`answer.md` 里就是模型生成时的原始 Markdown——可以直接阅读、提交，或交给下一个工具处理。会话汇总同样
+不会写进去，理由相同。
 
 <Callout type="warn">
   这是刻意为之，而且并非行业惯例。`ollama run model "prompt" > out.txt` 会把 `\x1b[K` 这类终端光标控制码

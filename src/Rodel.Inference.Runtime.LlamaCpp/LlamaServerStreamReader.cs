@@ -22,13 +22,15 @@ internal sealed class ChatChunkDto
     public UsageDto? Usage { get; set; }
 
     /// <summary>
-    /// The backend's own timing block, which is where the prefix-cache hit lives.
+    /// The backend's own timing block, which is where the prefix-cache hit and the rates live.
     /// </summary>
     /// <remarks>
     /// Not part of the OpenAI shape. <c>llama-server</c> attaches it to the final chunk and reports
     /// the reused prefix as <c>cache_n</c>; OpenAI's own equivalent, <c>cached_tokens</c>, sits under
-    /// <c>usage.prompt_tokens_details</c> and llama-server does not fill it. Reading the field the
-    /// backend actually populates is the only way this number exists at all.
+    /// <c>usage.prompt_tokens_details</c> and llama-server does not fill it. The same block is the
+    /// only channel carrying how long the work took, so it is also where a throughput figure can
+    /// come from at all. It is attached whenever <c>prompt_n >= 0</c>, which is every final chunk —
+    /// <c>timings_per_token</c> only governs the <em>intermediate</em> ones.
     /// </remarks>
     [JsonPropertyName("timings")]
     public TimingsDto? Timings { get; set; }
@@ -39,6 +41,30 @@ internal sealed class TimingsDto
     /// <summary>Prompt tokens served from a reused KV prefix rather than recomputed.</summary>
     [JsonPropertyName("cache_n")]
     public int CacheTokens { get; set; }
+
+    /// <summary>Prompt tokens the backend actually computed.</summary>
+    /// <remarks>
+    /// Read rather than derived from the usage block. Upstream keeps three separate counters — the
+    /// task's token count, the reused prefix length and this one, incremented as chunks are
+    /// processed — so "total minus cached" is an assumption about truncation and context shifting
+    /// rather than a fact, and this field is stated.
+    /// </remarks>
+    [JsonPropertyName("prompt_n")]
+    public int? PromptTokensProcessed { get; set; }
+
+    /// <summary>Wall time spent processing the prompt.</summary>
+    /// <remarks>
+    /// Nullable because these are doubles on the wire and the C++ JSON writer emits a non-finite
+    /// value as <c>null</c>. Only the raw accumulated durations are read here, never upstream's
+    /// derived <c>per_second</c> and <c>per_token_ms</c> quotients: those are the ones that can be
+    /// non-finite, and a rate cannot be summed across turns anyway.
+    /// </remarks>
+    [JsonPropertyName("prompt_ms")]
+    public double? PromptMilliseconds { get; set; }
+
+    /// <summary>Wall time spent generating.</summary>
+    [JsonPropertyName("predicted_ms")]
+    public double? CompletionMilliseconds { get; set; }
 }
 
 internal sealed class ChoiceDto
@@ -226,14 +252,18 @@ public static class LlamaServerStreamReader
 
             if (chunk.Usage is { } reported)
             {
-                // The cache count rides on the backend's timings block rather than in usage, and it
-                // arrives on the same final chunk. Carried through so the OpenAI surface can report
-                // prompt_tokens_details.cached_tokens, which is the one observable that says prefix
-                // caching is working at all.
+                // The cache count and the durations ride on the backend's timings block rather than
+                // in usage, and they arrive on the same final chunk. Carried through so the OpenAI
+                // surface can report prompt_tokens_details.cached_tokens, which is the one
+                // observable that says prefix caching is working at all, and so anything above can
+                // state a throughput without timing the stream itself.
                 usage = new InferenceUsage(
                     reported.PromptTokens,
                     reported.CompletionTokens,
-                    chunk.Timings?.CacheTokens ?? 0);
+                    chunk.Timings?.CacheTokens ?? 0,
+                    chunk.Timings?.PromptTokensProcessed,
+                    chunk.Timings?.PromptMilliseconds,
+                    chunk.Timings?.CompletionMilliseconds);
             }
 
             foreach (var choice in chunk.Choices ?? [])

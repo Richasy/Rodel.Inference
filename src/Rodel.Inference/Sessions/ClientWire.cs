@@ -145,6 +145,10 @@ internal sealed class WireChunk
     [JsonPropertyName("usage")]
     public WireUsage? Usage { get; set; }
 
+    /// <summary>The daemon's timing block, which rides on the same trailing frame as the usage.</summary>
+    [JsonPropertyName("timings")]
+    public WireTimings? Timings { get; set; }
+
     /// <summary>Present only when the daemon reported a failure inside the stream.</summary>
     [JsonPropertyName("error")]
     public WireError? Error { get; set; }
@@ -209,6 +213,36 @@ internal sealed class WireUsage
 
     [JsonPropertyName("completion_tokens")]
     public int CompletionTokens { get; set; }
+
+    /// <summary>Where the reused-prefix count lives on the OpenAI shape.</summary>
+    [JsonPropertyName("prompt_tokens_details")]
+    public WirePromptTokensDetails? PromptTokensDetails { get; set; }
+}
+
+internal sealed class WirePromptTokensDetails
+{
+    [JsonPropertyName("cached_tokens")]
+    public int CachedTokens { get; set; }
+}
+
+/// <summary>
+/// How long the daemon's worker took, read back into the canonical shape.
+/// </summary>
+/// <remarks>
+/// Only the counts and the raw durations are read. The rates the daemon also publishes are derived
+/// from exactly these numbers, so reading them would be a second source for one fact — and they are
+/// the fields that can be absent when a duration was zero.
+/// </remarks>
+internal sealed class WireTimings
+{
+    [JsonPropertyName("prompt_n")]
+    public int? PromptTokens { get; set; }
+
+    [JsonPropertyName("prompt_ms")]
+    public double? PromptMilliseconds { get; set; }
+
+    [JsonPropertyName("predicted_ms")]
+    public double? PredictedMilliseconds { get; set; }
 }
 
 internal sealed class WireErrorEnvelope

@@ -2053,6 +2053,87 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   separate allocation converted on its own, so an expected total must be built the same way or the
   assertion fails by a byte.
 
+## Reporting what a run cost
+
+- **DO** carry **durations** through the canonical layer and derive the rates. A rate cannot be
+  aggregated: a conversation's speed is every token over every millisecond, and the mean of the
+  per-turn rates weights a two-token turn the same as a thousand-token one. Durations sum; rates do
+  not, so a session total and a single turn become the same arithmetic instead of two formulas that
+  can disagree. (`src/Rodel.Inference.Abstractions/InferenceUsage.cs`)
+- **DO** divide once, at the source, and return null rather than a non-finite rate. Upstream
+  computes `1e3 / t_prompt_processing * n_prompt_tokens_processed` with no guard
+  (`server-context.cpp:506`), so a zero-length measurement is an infinity or a NaN; the C++ JSON
+  writer turns those into `null` on the way out, and **`System.Text.Json` throws rather than writing
+  one**. A guard at each rendering site is one that gets forgotten at the fourth site.
+- **DON'T** read a backend field you can derive, and **DON'T** derive one it states separately.
+  They look symmetric and are not: `predicted_n` and `completion_tokens` are the same variable
+  `n_decoded` (`server-context.cpp:2051`, `server-task.cpp:391`), so carrying both stores one fact
+  twice — while `n_prompt_tokens`, `n_prompt_tokens_cache` and `n_prompt_tokens_processed` are three
+  counters, and truncation and context shifting are not guaranteed to keep the subtraction true.
+  Measured on a real second request sharing a prefix they happened to agree (`prompt_tokens: 32`,
+  `cache_n: 15`, `prompt_n: 17`); agreeing in the ordinary case is not being derivable.
+- **DO** measure a prefill rate over the tokens that were **computed**, not the tokens that were
+  billed. Otherwise a conversation appears to accelerate with every turn, because more of its
+  prompt comes from cache each time.
+- **DO** expect `timings` on the final chunk of every `llama-server` response, unconditionally —
+  the block is attached whenever `prompt_n >= 0` (`server-task.cpp:540`), and `timings_per_token`
+  governs only the *intermediate* chunks. It is also the only channel for the reused-prefix count,
+  because upstream does not fill OpenAI's `prompt_tokens_details`.
+- **DON'T** publish upstream's `prompt_per_token_ms` / `predicted_per_token_ms`. Measured across
+  llama.cpp's own tree, they appear only in the producer and its documentation — its web UI, tests
+  and benchmark script all read `per_second`. A field a surface emits is one it must keep correct
+  forever.
+- **DO** accumulate billing totals and timing totals **separately**. A backend that reports counts
+  and no durations still adds to what a conversation cost, and adding its tokens to a numerator
+  whose denominator excludes them inflates every rate — by an amount that grows with the proportion
+  of untimed turns, so it looks plausible rather than broken.
+  (`src/Rodel.Inference.Server/Commands/SessionUsage.cs`)
+- **DO** catch `OperationCanceledException` inside an interactive loop that prints something on the
+  way out. Ctrl+C here sets `e.Cancel = true` and cancels a token, so the exception unwinds past
+  every remaining statement to `Main`'s exit code — and the summary the feature exists to print
+  would never appear for the people who stop a run part-way. That is llama.cpp
+  [#1021](https://github.com/ggml-org/llama.cpp/issues/1021), "the timing stats do not print when
+  you use CTRL+C to exit interactive mode".
+- **DO** count a turn that reported nothing and say the total is short. A cancelled stream never
+  delivers the trailing frame, and a turn that failed mid-answer may have produced tokens too; a
+  quietly low total is worse than one with a caveat, because only one of them can be checked.
+  **DON'T** distinguish "failed" from "interrupted" while doing it — both are "ended before
+  reporting", the remedy for both is nothing, and the rule would exist only to word two sentences
+  differently.
+- **DO** round a sub-millisecond duration **up** when it has to cross an integer-only channel.
+  `UsageDetails.AdditionalCounts` holds `long`, and rounding a fast turn to zero is read back as
+  "measured, and it took no time" — which the rate guard then rejects, turning a fast turn into an
+  unreported one. (`src/Rodel.Inference/Ai/UsageDetailsExtensions.cs`)
+- **DO** render a summary before believing its layout. The heading first carried the generation
+  rate, which the completion row states two lines below it — a duplicate that no assertion caught
+  and that was obvious the moment the four lines were put on screen. Drive the real renderer over a
+  `StringWriter` and read the output.
+- **DO** fold the extra measurements into an existing equivalence test's `Describe`. The dual-mode
+  property compared only the three token counts, so the embedded and attached paths could disagree
+  about durations — or both lose them — and it would have passed.
+  (`tests/Rodel.Inference.Tests/DualModeEquivalenceTests.cs`)
+- **DON'T** assume a `Completed` event's payload is being read because the case exists.
+  `RunCommand.StreamAsync` had no case for `UsageReported` or `Completed` at all, so every count the
+  whole stack carried arrived at the command line and stopped — the same shape as the
+  `ReasoningDelta` case that bound no variable. Assert the mapping against a scripted worker, and
+  confirm the assertion fails when the line is removed.
+
+- **DO** catch `IOException` and `HttpRequestException` around a worker's event stream in the CLI,
+  not only `InferenceEvent.Failed`. A worker killed part-way through an answer severs the socket
+  rather than closing it, nothing turns that into a canonical event, and the exception escapes the
+  chat loop as an **unhandled exception with a stack trace** — measured by killing `llama-server`
+  mid-answer through a real terminal. The attached path had the catch and the private path did not,
+  which is exactly the divergence sharing one chat loop is meant to prevent.
+  (`src/Rodel.Inference.Server/Commands/RunCommand.cs`)
+- **DO** print a newline before a summary when the loop was left at a prompt. Ctrl+C at
+  `Console.ReadLine` returns null with the cursor still after `❯❯❯ `, so the summary is written onto
+  the prompt line and reads `❯❯❯   Session`. Invisible to every test; obvious in one real run.
+- **DON'T** expect `\x03` written into a **ConPTY** to interrupt a process that is not reading
+  input. It is translated to a control event when the input buffer is processed, so it lands only
+  once the application reaches `Console.ReadLine` — a Ctrl+C aimed at the middle of a generation
+  arrives after it finishes. Real consoles raise it asynchronously, so this is a harness limitation
+  and not a defect; verify a mid-turn abort by killing the worker instead.
+
 ## Rendering a model's answer
 
 - **DON'T** style a streaming answer token by token. Markdown is not decidable one token at a time —

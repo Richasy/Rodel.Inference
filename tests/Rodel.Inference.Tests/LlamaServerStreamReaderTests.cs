@@ -66,6 +66,49 @@ public sealed class LlamaServerStreamReaderTests
     }
 
     [TestMethod]
+    public async Task ReadsTheDurationsFromTheBackendsTimingsBlock()
+    {
+        // The only channel carrying how long the work took. `prompt_n` is read rather than derived
+        // from `prompt_tokens` minus `cache_n`: upstream keeps all three as separate counters.
+        var events = await ReadAsync(
+            """
+            data: {"id":"a","choices":[{"delta":{"content":"x"}}]}
+
+            data: {"id":"a","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":421,"completion_tokens":100},"timings":{"cache_n":412,"prompt_n":9,"prompt_ms":90.0,"prompt_per_second":100.0,"predicted_n":100,"predicted_ms":5000.0,"predicted_per_second":20.0}}
+
+            data: [DONE]
+            """);
+
+        var usage = events.OfType<InferenceEvent.Completed>().Single().Usage!.Value;
+
+        Assert.AreEqual(9, usage.PromptTokensProcessed);
+        Assert.AreEqual(90, usage.PromptMilliseconds);
+        Assert.AreEqual(5_000, usage.CompletionMilliseconds);
+        Assert.AreEqual(20, usage.CompletionTokensPerSecond!.Value, 0.001);
+    }
+
+    /// <summary>
+    /// The C++ JSON writer emits a non-finite double as <c>null</c>, which every derived quotient
+    /// in that block can be. Only the raw durations are read, and a null must not fail the parse.
+    /// </summary>
+    [TestMethod]
+    public async Task SurvivesANullInTheTimingsBlock()
+    {
+        var events = await ReadAsync(
+            """
+            data: {"id":"a","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":0},"timings":{"cache_n":5,"prompt_n":0,"prompt_ms":0.0,"prompt_per_second":null,"predicted_ms":null,"predicted_per_second":null}}
+
+            data: [DONE]
+            """);
+
+        var usage = events.OfType<InferenceEvent.Completed>().Single().Usage!.Value;
+
+        Assert.AreEqual(0, usage.PromptMilliseconds);
+        Assert.IsNull(usage.CompletionMilliseconds);
+        Assert.IsNull(usage.PromptTokensPerSecond);
+    }
+
+    [TestMethod]
     public async Task ReportsNoCacheHitWhenTheBackendSentNoTimings()
     {
         // Zero, and the surface omits the field entirely rather than writing a hard zero — "nothing

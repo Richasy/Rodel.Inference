@@ -140,6 +140,11 @@ internal sealed class ChatCompletionChunkDto
     [JsonPropertyName("usage")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public UsageDto? Usage { get; set; }
+
+    /// <summary>Rides on the same trailing frame as the usage it explains.</summary>
+    [JsonPropertyName("timings")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TimingsDto? Timings { get; set; }
 }
 
 internal sealed class ChunkChoiceDto
@@ -247,6 +252,59 @@ internal sealed class PromptTokensDetailsDto
     public int CachedTokens { get; set; }
 }
 
+/// <summary>
+/// How long the work took, under the field names <c>llama-server</c> uses.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Not part of the OpenAI specification. It is published because there is no other channel for
+/// throughput on this surface, and under upstream's names because a client already written against
+/// <c>llama-server</c> then finds what it looks for rather than a second spelling of it.
+/// </para>
+/// <para>
+/// <b>Upstream's two <c>per_token_ms</c> fields are deliberately absent.</b> They are the
+/// reciprocals of the two rates published here, and nothing in llama.cpp's own web UI, tests or
+/// benchmark script reads them — only the producer and its documentation mention them. A field this
+/// surface emits is a field it has to keep correct forever.
+/// </para>
+/// <para>
+/// Every member is nullable, and the block as a whole is omitted when no duration was measured: a
+/// backend that reported nothing and a backend that measured zero are different statements.
+/// </para>
+/// </remarks>
+internal sealed class TimingsDto
+{
+    /// <summary>Prompt tokens served from a reused KV prefix.</summary>
+    [JsonPropertyName("cache_n")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? CacheTokens { get; set; }
+
+    /// <summary>Prompt tokens actually computed, which is what the prefill rate is measured over.</summary>
+    [JsonPropertyName("prompt_n")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? PromptTokens { get; set; }
+
+    [JsonPropertyName("prompt_ms")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? PromptMilliseconds { get; set; }
+
+    [JsonPropertyName("prompt_per_second")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? PromptPerSecond { get; set; }
+
+    [JsonPropertyName("predicted_n")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? PredictedTokens { get; set; }
+
+    [JsonPropertyName("predicted_ms")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? PredictedMilliseconds { get; set; }
+
+    [JsonPropertyName("predicted_per_second")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? PredictedPerSecond { get; set; }
+}
+
 /// <summary>A complete, non-streamed chat completion.</summary>
 internal sealed class ChatCompletionDto
 {
@@ -268,6 +326,11 @@ internal sealed class ChatCompletionDto
     [JsonPropertyName("usage")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public UsageDto? Usage { get; set; }
+
+    /// <summary>Alongside the usage, as upstream also does on its non-streamed shape.</summary>
+    [JsonPropertyName("timings")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TimingsDto? Timings { get; set; }
 }
 
 internal sealed class CompletionChoiceDto

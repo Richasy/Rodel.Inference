@@ -239,6 +239,111 @@ public sealed class OpenAiChatTranslatorTests
         Assert.DoesNotContain("prompt_tokens_details", frames[^2]);
     }
 
+    /// <summary>
+    /// Published under llama-server's own field names, so a client already written against it finds
+    /// what it looks for rather than a second spelling of the same fact. Pinned as exact bytes:
+    /// this is the only channel a client has for throughput.
+    /// </summary>
+    [TestMethod]
+    public async Task ToStream_PublishesTheTimingsBlockOnTheTrailingFrame()
+    {
+        var frames = await StreamAsync(
+            [
+                Started(),
+                new InferenceEvent.Completed(
+                    InferenceFinishReason.Stop,
+                    new InferenceUsage(421, 100, 412, 9, 90, 5_000)),
+            ],
+            includeUsage: true);
+
+        var trailing = frames[^2];
+        StringAssert.Contains(
+            trailing,
+            "\"timings\":{\"cache_n\":412,\"prompt_n\":9,\"prompt_ms\":90,\"prompt_per_second\":100,"
+            + "\"predicted_n\":100,\"predicted_ms\":5000,\"predicted_per_second\":20}");
+    }
+
+    /// <summary>
+    /// Upstream's two <c>per_token_ms</c> fields are reciprocals of the rates published here, and
+    /// nothing in llama.cpp's own web UI, tests or benchmark script reads them. A field this
+    /// surface emits is one it has to keep correct forever.
+    /// </summary>
+    [TestMethod]
+    public async Task ToStream_DoesNotPublishTheReciprocalTimingFields()
+    {
+        var frames = await StreamAsync(
+            [
+                Started(),
+                new InferenceEvent.Completed(
+                    InferenceFinishReason.Stop,
+                    new InferenceUsage(421, 100, 412, 9, 90, 5_000)),
+            ],
+            includeUsage: true);
+
+        Assert.DoesNotContain("per_token_ms", frames[^2]);
+    }
+
+    [TestMethod]
+    public async Task ToStream_OmitsTheTimingsBlockWhenNoDurationWasMeasured()
+    {
+        var frames = await StreamAsync(
+            [
+                Started(),
+                new InferenceEvent.Completed(InferenceFinishReason.Stop, new InferenceUsage(11, 7)),
+            ],
+            includeUsage: true);
+
+        Assert.DoesNotContain("timings", frames[^2]);
+    }
+
+    /// <summary>
+    /// The streamed and the complete shapes are one fact. Answering them from two code paths is how
+    /// they come to disagree, so the non-streamed response carries the same block from the same
+    /// function — and upstream publishes it on both shapes too.
+    /// </summary>
+    [TestMethod]
+    public void ToCompletion_CarriesTheSameTimingsAsTheStream()
+    {
+        var (response, error) = OpenAiChatTranslator.ToCompletion(
+            [
+                Started(),
+                new InferenceEvent.TextDelta("hi"),
+                new InferenceEvent.Completed(
+                    InferenceFinishReason.Stop,
+                    new InferenceUsage(421, 100, 412, 9, 90, 5_000)),
+            ],
+            Id,
+            Model,
+            Created);
+
+        Assert.IsNull(error);
+        Assert.AreEqual(9, response!.Timings!.PromptTokens);
+        Assert.AreEqual(90, response.Timings.PromptMilliseconds);
+        Assert.AreEqual(20, response.Timings.PredictedPerSecond!.Value, 0.001);
+    }
+
+    /// <summary>
+    /// A zero-length measurement makes upstream's unguarded quotient infinite, and
+    /// <c>System.Text.Json</c> throws rather than writing one. The block is still published,
+    /// because the durations themselves are a real measurement.
+    /// </summary>
+    [TestMethod]
+    public async Task ToStream_OmitsARateItCannotDivideRatherThanFailing()
+    {
+        var frames = await StreamAsync(
+            [
+                Started(),
+                new InferenceEvent.Completed(
+                    InferenceFinishReason.Stop,
+                    new InferenceUsage(11, 7, 0, 11, 0, 0)),
+            ],
+            includeUsage: true);
+
+        var trailing = frames[^2];
+        StringAssert.Contains(trailing, "\"prompt_ms\":0");
+        Assert.DoesNotContain("per_second", trailing);
+    }
+
     [TestMethod]
     public async Task ToStream_OmitsUsageWhenItWasNotAskedFor()
     {
