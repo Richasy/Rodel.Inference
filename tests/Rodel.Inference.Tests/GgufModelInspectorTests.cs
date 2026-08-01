@@ -1,4 +1,5 @@
 using Rodel.Inference.Runtime.LlamaCpp;
+using Rodel.Inference.Server;
 
 namespace Rodel.Inference.Tests;
 
@@ -76,6 +77,87 @@ public sealed class GgufModelInspectorTests
         Assert.AreEqual(info.BlockCount, info.AttentionLayerCount);
         Assert.AreEqual(0UL, info.RecurrentStateBytes);
         Assert.IsFalse(info.IsHybrid);
+    }
+
+    [TestMethod]
+    public void Describe_ReadsAFullyRecurrentMambaFromRealMetadata()
+    {
+        // Every value is from QuantFactory/mamba-130m-hf-GGUF Q4_K_M. Its converter writes
+        // head_count = 0 deliberately: there is no attention cache, only a fixed F32 state.
+        var builder = new GgufBuilder();
+        builder.String("general.architecture", "mamba");
+        builder.UInt32Value("general.file_type", 15);
+        builder.UInt32Value("mamba.context_length", 1048576);
+        builder.UInt32Value("mamba.embedding_length", 768);
+        builder.UInt32Value("mamba.attention.head_count", 0);
+        builder.UInt32Value("mamba.block_count", 24);
+        builder.UInt32Value("mamba.ssm.conv_kernel", 4);
+        builder.UInt32Value("mamba.ssm.inner_size", 1536);
+        builder.UInt32Value("mamba.ssm.state_size", 16);
+        builder.UInt32Value("mamba.ssm.time_step_rank", 48);
+
+        var info = Describe(builder);
+
+        Assert.AreEqual(0, info.AttentionLayerCount);
+        Assert.AreEqual(0UL, info.KvElementsPerToken);
+        Assert.AreEqual(0, info.HeadCountKv);
+        Assert.AreEqual((4608UL + 24576) * 24 * sizeof(float), info.RecurrentStateBytes);
+        Assert.IsFalse(info.IsHybrid);
+        Assert.AreEqual("24 layers, recurrent state only", MemoryView.Layers(info));
+    }
+
+    [TestMethod]
+    public void Describe_ReadsAFullyRecurrentRwkvFromRealMetadata()
+    {
+        // Every value is from Mungert/rwkv7-0.1B-g1-GGUF Q4_0. token_shift_count is absent, so
+        // llama.cpp uses its declared default of two when it sizes the R state.
+        var builder = new GgufBuilder();
+        builder.String("general.architecture", "rwkv7");
+        builder.UInt32Value("general.file_type", 2);
+        builder.UInt32Value("rwkv7.context_length", 1048576);
+        builder.UInt32Value("rwkv7.embedding_length", 768);
+        builder.UInt32Value("rwkv7.block_count", 12);
+        builder.UInt32Value("rwkv7.wkv.head_size", 64);
+        builder.UInt32Value("rwkv7.attention.head_count", 0);
+
+        var info = Describe(builder);
+
+        Assert.AreEqual(0, info.AttentionLayerCount);
+        Assert.AreEqual(0UL, info.KvElementsPerToken);
+        Assert.AreEqual((1536UL + 49152) * 12 * sizeof(float), info.RecurrentStateBytes);
+        Assert.IsFalse(info.IsHybrid);
+    }
+
+    [TestMethod]
+    [DataRow("mamba")]
+    [DataRow("mamba2")]
+    [DataRow("rwkv6")]
+    [DataRow("rwkv6qwen2")]
+    [DataRow("rwkv7")]
+    [DataRow("arwkv7")]
+    public void Describe_RecognizesEveryArchitectureLlamaCppMarksFullyRecurrent(string architecture)
+    {
+        var builder = FullyRecurrent(architecture);
+
+        var info = Describe(builder);
+
+        Assert.AreEqual(0, info.AttentionLayerCount);
+        Assert.IsGreaterThan(0UL, info.RecurrentStateBytes);
+    }
+
+    [TestMethod]
+    public void Describe_RejectsAFullyRecurrentModelWithNoStateGeometry()
+    {
+        var builder = new GgufBuilder();
+        builder.String("general.architecture", "mamba");
+        builder.UInt32Value("mamba.context_length", 1048576);
+        builder.UInt32Value("mamba.embedding_length", 768);
+        builder.UInt32Value("mamba.attention.head_count", 0);
+        builder.UInt32Value("mamba.block_count", 24);
+
+        var error = Assert.ThrowsExactly<GgufFormatException>(() => Describe(builder));
+
+        StringAssert.Contains(error.Message, "ssm.conv_kernel");
     }
 
     [TestMethod]
@@ -190,6 +272,21 @@ public sealed class GgufModelInspectorTests
         Assert.IsFalse(info.IsHybrid);
     }
 
+    [TestMethod]
+    public void Describe_DoesNotInventAFullyRecurrentUnknownArchitecture()
+    {
+        // Only llama.cpp's closed recurrent-architecture set may legitimately have no attention
+        // blocks. A contradictory bitmap on anything else falls back to the previous dense estimate
+        // rather than admitting a model with neither a KV cache nor a known recurrent state.
+        var builder = GgufBuilder.Model("llama");
+        builder.BoolArray("llama.attention.recurrent_layers", [.. Enumerable.Repeat(true, 32)]);
+
+        var info = Describe(builder);
+
+        Assert.AreEqual(info.BlockCount, info.AttentionLayerCount);
+        Assert.AreNotEqual(0UL, info.KvElementsPerToken);
+    }
+
     /// <summary>
     /// The header of <c>unsloth/Qwen3.5-9B-GGUF</c> Q4_K_M, as a real load reports it.
     /// </summary>
@@ -224,6 +321,43 @@ public sealed class GgufModelInspectorTests
         if (nextn > 0)
         {
             builder.UInt32Value("qwen35.nextn_predict_layers", (uint)nextn);
+        }
+
+        return builder;
+    }
+
+    private static GgufBuilder FullyRecurrent(string architecture)
+    {
+        var builder = new GgufBuilder();
+        builder.String("general.architecture", architecture);
+        builder.UInt32Value($"{architecture}.context_length", 1048576);
+        builder.UInt32Value($"{architecture}.embedding_length", 768);
+        builder.UInt32Value($"{architecture}.block_count", 12);
+        builder.UInt32Value($"{architecture}.attention.head_count", 0);
+
+        if (architecture is "mamba" or "mamba2")
+        {
+            builder.UInt32Value($"{architecture}.ssm.conv_kernel", 4);
+            builder.UInt32Value($"{architecture}.ssm.inner_size", 1536);
+            builder.UInt32Value($"{architecture}.ssm.state_size", architecture is "mamba2" ? 128u : 16u);
+            builder.UInt32Value($"{architecture}.ssm.time_step_rank", 48);
+            if (architecture is "mamba2")
+            {
+                builder.UInt32Value($"{architecture}.ssm.group_count", 1);
+            }
+        }
+        else
+        {
+            builder.UInt32Value($"{architecture}.wkv.head_size", 64);
+            if (architecture is "rwkv6qwen2" or "arwkv7")
+            {
+                builder.UInt32Value($"{architecture}.token_shift_count", 1);
+            }
+
+            if (architecture is "rwkv6qwen2")
+            {
+                builder.UInt32Value($"{architecture}.attention.head_count_kv", 8);
+            }
         }
 
         return builder;

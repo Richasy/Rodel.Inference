@@ -62,6 +62,11 @@ internal static class KvGeometry
     {
         ArgumentNullException.ThrowIfNull(metadata);
 
+        if (attentionLayers <= 0)
+        {
+            return default;
+        }
+
         var layout = SwaLayout.Read(metadata, blockCount);
 
         // A sliding block may carry its own head widths. Absent, it uses the same ones as the rest,

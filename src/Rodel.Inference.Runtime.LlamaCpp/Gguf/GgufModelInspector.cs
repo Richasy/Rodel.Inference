@@ -75,6 +75,7 @@ public static partial class GgufModelInspector
 
         var blockCount = Required(metadata, "block_count");
         var embeddingLength = Required(metadata, "embedding_length");
+        var attentionLayers = AttentionLayerCount(metadata, (int)blockCount);
 
         // The query head count only appears here as the divisor upstream uses when a model omits the
         // explicit key and value widths.
@@ -93,15 +94,20 @@ public static partial class GgufModelInspector
         // error. Rejecting here is the only place that can tell the difference.
         Positive(metadata, "block_count", blockCount);
         Positive(metadata, "embedding_length", embeddingLength);
-        Positive(metadata, "attention.head_count_kv", headCountKv);
-        Positive(metadata, "attention.key_length", keyLength);
-        Positive(metadata, "attention.value_length", valueLength);
+        if (attentionLayers > 0)
+        {
+            Positive(metadata, "attention.head_count_kv", headCountKv);
+            Positive(metadata, "attention.key_length", keyLength);
+            Positive(metadata, "attention.value_length", valueLength);
+        }
 
         var trainedContext = metadata.GetInt64("context_length") ?? 0;
         Positive(metadata, "context_length", trainedContext);
 
-        var attentionLayers = AttentionLayerCount(metadata, (int)blockCount);
-        var recurrentState = RecurrentStateBytes(metadata, (int)blockCount - attentionLayers);
+        var recurrentState = RecurrentStateBytes(
+            metadata,
+            (int)embeddingLength,
+            (int)blockCount - attentionLayers);
         var cache = KvGeometry.Read(metadata, (int)blockCount, attentionLayers, keyLength, valueLength);
 
         var parameterCount = metadata.GetInt64("general.parameter_count")
@@ -167,12 +173,20 @@ public static partial class GgufModelInspector
     /// </remarks>
     private static int AttentionLayerCount(GgufMetadata metadata, int blockCount)
     {
+        // llama.cpp initializes every block of these architectures as recurrent. Their converters
+        // deliberately write attention.head_count = 0 because there is no attention geometry to
+        // describe; treating that zero as malformed rejects a model the worker can load.
+        if (IsFullyRecurrentArchitecture(metadata.Architecture))
+        {
+            return 0;
+        }
+
         // An array shorter than the block count says nothing about the blocks it omits. Upstream
         // requires the exact length; falling through is the same judgement without the assertion.
         if (metadata.GetInt64Array("attention.recurrent_layers") is { } recurrent
             && recurrent.Count >= blockCount)
         {
-            return Count(blockCount, i => recurrent[i] == 0);
+            return Sanity(Count(blockCount, i => recurrent[i] == 0), blockCount);
         }
 
         var declared = metadata.GetInt64("full_attention_interval");
@@ -223,6 +237,12 @@ public static partial class GgufModelInspector
     /// </remarks>
     private static int Sanity(int attending, int blockCount) => attending > 0 ? attending : blockCount;
 
+    private static bool IsFullyRecurrentArchitecture(string architecture) =>
+        architecture is "mamba" or "mamba2" or "rwkv6" or "rwkv6qwen2" or "rwkv7" or "arwkv7";
+
+    private static bool IsRwkvArchitecture(string architecture) =>
+        architecture is "rwkv6" or "rwkv6qwen2" or "rwkv7" or "arwkv7";
+
     private static int Count(int blockCount, Func<int, bool> attends)
     {
         var matched = 0;
@@ -241,6 +261,7 @@ public static partial class GgufModelInspector
     /// Sizes the state the non-attention blocks hold, for one sequence.
     /// </summary>
     /// <param name="metadata">The parsed header.</param>
+    /// <param name="embeddingLength">The model embedding width.</param>
     /// <param name="recurrentLayers">How many blocks hold a recurrent state.</param>
     /// <returns>Bytes for one sequence across those blocks.</returns>
     /// <remarks>
@@ -251,19 +272,33 @@ public static partial class GgufModelInspector
     /// token, which is why a hybrid model's footprint stops growing with context.
     /// </para>
     /// <para>
-    /// <b>Only the state-space form is sized.</b> The same two functions answer differently for RWKV
-    /// (<c>token_shift_count * n_embd</c>), for LFM2's short convolution
-    /// (<c>n_embd * (shortconv.l_cache - 1)</c>) and for Kimi Linear's KDA blocks, and this reader
-    /// has been checked against neither — so those return zero here rather than a number derived
-    /// from a formula nobody has seen produce a measurement. Their states are small; what would not
-    /// be safe is guessing at one that is not.
+    /// RWKV uses a different pair of widths: <c>token_shift_count * n_embd</c> and
+    /// <c>n_embd * wkv_head_size</c>. Both forms are copied from
+    /// <c>llama_hparams::{n_embd_r,n_embd_s}</c> and have been checked against real GGUF headers.
+    /// LFM2's short convolution and Kimi Linear's KDA state remain deferred until a real artifact
+    /// can pin their complete metadata shape.
     /// </para>
     /// </remarks>
-    private static ulong RecurrentStateBytes(GgufMetadata metadata, int recurrentLayers)
+    private static ulong RecurrentStateBytes(
+        GgufMetadata metadata,
+        int embeddingLength,
+        int recurrentLayers)
     {
         if (recurrentLayers <= 0)
         {
             return 0;
+        }
+
+        if (IsRwkvArchitecture(metadata.Architecture))
+        {
+            var headSize = Required(metadata, "wkv.head_size");
+            var tokenShiftCount = metadata.GetInt64("token_shift_count") ?? 2;
+            Positive(metadata, "wkv.head_size", headSize);
+            Positive(metadata, "token_shift_count", tokenShiftCount);
+
+            var recurrent = checked((ulong)tokenShiftCount * (ulong)embeddingLength);
+            var rwkvState = checked((ulong)embeddingLength * (ulong)headSize);
+            return checked((recurrent + rwkvState) * (ulong)recurrentLayers * sizeof(float));
         }
 
         var convKernel = metadata.GetInt64("ssm.conv_kernel") ?? 0;
@@ -271,7 +306,17 @@ public static partial class GgufModelInspector
         var stateSize = metadata.GetInt64("ssm.state_size") ?? 0;
         var groupCount = metadata.GetInt64("ssm.group_count") ?? 0;
 
-        if (innerSize <= 0 || stateSize <= 0)
+        if (metadata.Architecture is "mamba" or "mamba2")
+        {
+            Positive(metadata, "ssm.conv_kernel", convKernel);
+            Positive(metadata, "ssm.inner_size", innerSize);
+            Positive(metadata, "ssm.state_size", stateSize);
+            if (metadata.Architecture is "mamba2")
+            {
+                Positive(metadata, "ssm.group_count", groupCount);
+            }
+        }
+        else if (innerSize <= 0 || stateSize <= 0)
         {
             return 0;
         }

@@ -1767,7 +1767,7 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   symptom is a refusal to load a model that runs.
   (`src/Rodel.Inference.Runtime.LlamaCpp/LlamaCppMemoryEstimator.cs`)
 - **DON'T** look for one general rule for which blocks attend; there is none. llama.cpp decides it
-  per architecture, in three families: model-wide recurrent (Mamba, Mamba2, RWKV, Falcon-H1), a
+  per architecture, in three families: model-wide recurrent (Mamba, Mamba2 and RWKV), a
   per-block `attention.head_count_kv` array whose **zeros** mark recurrent blocks (Granite Hybrid,
   Jamba, Nemotron-H, PLaMo 2, LFM2, Kimi Linear), and `attention.recurrent_layers` falling back to
   `full_attention_interval` (Qwen3.5, Qwen3.5-MoE, Qwen3-Next, `models/qwen35.cpp`:
@@ -1785,6 +1785,15 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   `n_embd_s = ssm_d_state * ssm_d_inner`, f32, over the recurrent blocks. Measured on the same
   model: `RS buffer size = 201.00 MiB (4 cells, 32 layers, 4 seqs)`. It is the one term concurrency
   really moves, while the cache — unified — is the term it famously does not.
+- **DO** read a known fully recurrent architecture before validating attention geometry. The
+  llama.cpp converters deliberately write `attention.head_count = 0` for Mamba, Mamba2 and RWKV,
+  because there is no attention cache. Rejecting zero first made every one of those supported
+  architectures unreachable. Their state still has to be charged: Mamba uses the SSM formula above,
+  while RWKV uses `R = token_shift_count * n_embd` and
+  `S = n_embd * wkv_head_size`, both f32 per sequence. The shapes are pinned from real
+  `mamba-130m` and `rwkv7-0.1B` GGUFs, not invented fixtures; the demand and backend support are
+  visible in [llama.cpp #8519](https://github.com/ggml-org/llama.cpp/issues/8519) and the Mamba/RWKV
+  regression in [#10351](https://github.com/ggml-org/llama.cpp/issues/10351).
 - **DO** predict the sequence count `llama-server` will actually use, not the one that was
   requested. Its default is **auto**, not one (`common/arg.cpp`: `params.n_parallel = -1`), and auto
   is four slots with a unified cache (`tools/server/server.cpp`: `n_parallel is set to auto, using
@@ -1821,15 +1830,15 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   block, which over-estimates exactly as this project always did; the alternative — reading "no
   per-block array" as "no recurrent state and no cache" — would turn a refusal into an
   out-of-memory failure on a machine nobody testing owns. **DO** refuse a computed count of zero
-  for the same reason: metadata that contradicts itself is read as an ordinary transformer rather
-  than as a model needing no attention cache at all.
+  outside llama.cpp's closed set of fully recurrent architectures for the same reason: contradictory
+  metadata is read as an ordinary transformer rather than as a model needing no attention cache.
 - **DON'T** implement a per-architecture rule you cannot check against a real artifact. This
   repository has twice shipped a green test over invented metadata — the numeric Qualcomm vendor id
   and the `gemma3.vision.block_count` key — and Nemotron-H's extra `n_ff(il) == 0` condition,
   Falcon-H1's every-block-is-both, LFM2's `shortconv.l_cache` state and Kimi Linear's KDA widths are
-  all reachable only through fixtures one would be inventing. They are deferred with the reasoning
-  written down, and each currently errs in the safe direction; a wrong rule with a passing test is
-  worse than a known gap.
+  all reachable only through fixtures one would be inventing. They remain deferred with the
+  reasoning written down; Mamba and RWKV stopped being part of this list only after real artifacts
+  pinned both metadata shapes. A wrong rule with a passing test is worse than a known gap.
 - **DO** read `nextn_predict_layers` before applying a layer-interval rule. GGUF's `block_count` is
   llama.cpp's `n_layer_all` and *includes* appended multi-token-prediction blocks, while the
   recurrent test is guarded by `i < n_layer()` = `n_layer_all - n_layer_nextn`

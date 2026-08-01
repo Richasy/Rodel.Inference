@@ -93,6 +93,36 @@ It is the one term that grows with **concurrency** rather than with context: the
 between slots, but each slot gets its own recurrent cell. For this model that is 50 MB per slot,
 201 MB across the four `llama-server` runs by default.
 
+## Fully recurrent models have no KV cache
+
+Mamba, Mamba2 and RWKV take the same idea all the way through the model: every block carries a fixed
+recurrent state and no block carries an attention cache. Their GGUF files deliberately declare
+`attention.head_count = 0`; that is a description, not missing metadata.
+
+```
+> rin fit hf:QuantFactory/mamba-130m-hf-GGUF:Q4_K_M
+
+  hf:QuantFactory/mamba-130m-hf-GGUF:Q4_K_M                              86 MB
+    mamba · Q4_K_M · 24 layers, recurrent state only · trained context 1048576
+    completion
+
+  Memory                                     ctx 1048576 · parallel 4 · KV f16
+    weights     86 MB  █·····························
+    KV cache    11 MB  ▓·····························
+    compute     22 MB  ▒·····························
+    total      119 MB  of 22.5 GB free
+```
+
+The line still says `KV cache` because it is the common memory band reported by the worker, but for
+this model the 11 MB is four fixed recurrent states, one per default slot. Raising `--ctx` does not
+grow it. Raising the number of parallel sequences does.
+
+<Callout title="A large context is not a large allocation here">
+The `1048576` trained context is an arbitrary default written by the Mamba and RWKV converters.
+These architectures are not context-limited by an attention cache, so reading that number through
+the transformer formula would invent a huge allocation that the worker never makes.
+</Callout>
+
 ## When it does not fit
 
 Rather than failing with an out-of-memory message, the options that would work are priced too:
