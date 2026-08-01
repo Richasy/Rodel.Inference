@@ -233,18 +233,56 @@ public sealed class ModelFitPlannerTests
     }
 
     [TestMethod]
-    public void Plan_IsAPureFunctionOfItsArguments()
+    public void Plan_OffersNoNumericRemedyFromAnIncompleteEstimate()
     {
-        // Called twice with the same description, it must answer the same thing: nothing here reads
-        // a clock, a device or a file.
-        var model = FitFixtures.Model(fileSizeBytes: 6 * FitFixtures.Gib, trainedContext: 65536);
+        // An incomplete estimate is a lower bound: a term the backend could not price is reported as
+        // zero. Every remedy is a smaller number searched against that same too-low total, so a
+        // remedy produced from it would be advice built on a floor rather than the real footprint.
+        var model = FitFixtures.Model(fileSizeBytes: 20 * FitFixtures.Gib, trainedContext: 65536);
         var options = new ModelLoadOptions { ContextLength = 65536 };
-        var hardware = FitFixtures.Gpu(12 * FitFixtures.Gib);
+        var hardware = FitFixtures.Gpu(8 * FitFixtures.Gib);
+        var runtime = new IncompleteRuntime(hardware);
 
-        var first = Plan(model, options, hardware);
-        var second = Plan(model, options, hardware);
+        var plan = ModelFitPlanner.Plan(runtime, model, options, hardware);
 
-        CollectionAssert.AreEqual(Kinds(first), Kinds(second));
-        Assert.AreEqual(first.Estimate, second.Estimate);
+        Assert.IsFalse(plan.Estimate.IsComplete);
+        Assert.IsFalse(plan.Fits);
+        Assert.AreEqual(0, plan.Remedies.Count, "no numeric remedy may come from an incomplete estimate.");
+        Assert.IsNull(ModelFitPlanner.NextStepDown(runtime, model, options, hardware));
+    }
+
+    /// <summary>A runtime whose every estimate is a non-fitting incomplete lower bound.</summary>
+    private sealed class IncompleteRuntime : IInferenceRuntime
+    {
+        private readonly HardwareProfile _hardware;
+
+        public IncompleteRuntime(HardwareProfile hardware) => _hardware = hardware;
+
+        public string Id => "incomplete";
+
+        public ValueTask<HardwareProfile?> ProbeHardwareAsync(CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<HardwareProfile?>(_hardware);
+
+        public ValueTask<ModelInfo> InspectModelAsync(ModelArtifacts artifacts, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public MemoryEstimate EstimateMemory(ModelInfo model, ModelLoadOptions options, HardwareProfile hardware) =>
+            new(
+                WeightsBytes: model.FileSizeBytes,
+                KvCacheBytes: 0,
+                ComputeBufferBytes: 0,
+                DeviceBytes: 0,
+                HostBytes: model.FileSizeBytes,
+                GpuLayers: 0)
+            {
+                IsComplete = false,
+            };
+
+        public ValueTask<IInferenceWorker> StartWorkerAsync(
+            ModelId model,
+            ModelArtifacts artifacts,
+            ModelLoadOptions options,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
     }
 }

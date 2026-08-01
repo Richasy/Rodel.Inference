@@ -19,13 +19,19 @@ internal static class Program
 
     private static async Task<int> Main(string[] args)
     {
-        // Handled before anything else is built, and deliberately not a subcommand. This is the
-        // process that loads ONNX Runtime, which ADR 0001 D2 forbids anywhere that has to stay up;
-        // making it an ordinary command would put it one typo away from being run inside a session
-        // that matters, and it takes positional arguments no person is meant to type.
+        // Handled before anything else is built, and deliberately not a subcommand. These are the
+        // processes that load native inference libraries, which ADR 0001 D2 forbids anywhere that
+        // has to stay up; making either an ordinary command would put it one typo away from being
+        // run inside a session that matters, and both take positional arguments no person is meant
+        // to type.
         if (args.Length > 0 && args[0] == ProbeCommand.WorkerArgument)
         {
             return ProbeCommand.RunWorker(args);
+        }
+
+        if (args.Length > 0 && args[0] == Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerHost.WorkerArgument)
+        {
+            return Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerHost.Run(args);
         }
 
         using var cancellation = new CancellationTokenSource();
@@ -36,6 +42,13 @@ internal static class Program
             e.Cancel = true;
             cancellation.Cancel();
         };
+
+        // A hidden, opt-in manual validation entry for the ONNX Runtime GenAI backend. Routed here
+        // rather than as a command so it never appears in help; PR B adds the product surfaces.
+        if (args.Length > 0 && args[0] == OnnxGenAiManualRun.Argument)
+        {
+            return await OnnxGenAiManualRun.ExecuteAsync(args, cancellation.Token).ConfigureAwait(false);
+        }
 
         var root = BuildRootCommand(cancellation.Token);
 

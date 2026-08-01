@@ -163,6 +163,26 @@ public sealed record MemoryEstimate(
     ulong HostBytes,
     int GpuLayers)
 {
+    /// <summary>
+    /// Whether every term of the footprint was actually accounted for, so the total may be trusted
+    /// as a fit decision.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Complete by default, which is what the llama.cpp estimator produces: it measures or derives
+    /// every term. A backend that cannot price a term sets this to <see langword="false"/> and
+    /// reports what it does know as a documented lower bound — the ONNX Runtime GenAI backend does
+    /// this because the transient compute allocation is unknown until measured, and this repository
+    /// forbids shipping an invented coefficient in its place.
+    /// </para>
+    /// <para>
+    /// An incomplete estimate is not a fit decision. The scheduler must not evict against it or claim
+    /// it fits, and the fit planner must not offer numeric remedies from it — the total is a floor,
+    /// not the real footprint, so acting on it would be acting on a number known to be too low.
+    /// </para>
+    /// </remarks>
+    public bool IsComplete { get; init; } = true;
+
     /// <summary>Total predicted footprint.</summary>
     public ulong TotalBytes => WeightsBytes + KvCacheBytes + ComputeBufferBytes;
 

@@ -13,6 +13,13 @@ package.
 Contains only contracts and the data they exchange: `IInferenceRuntime`, `IInferenceWorker`,
 `InferenceEvent`, `InferenceRequest`, `ModelId`, `ModelCapabilities`, `HardwareProfile`.
 
+The one exception to "contracts only" is `ProcessJob`, an **internal** Windows Job-Object helper that
+ties a worker's process tree to the control plane's lifetime. It lives here — not in either backend —
+because both the llama.cpp and the ONNX Runtime backends launch worker processes and need identical
+supervision, and the ONNX backend must never depend on the llama.cpp backend. It is reached through
+`InternalsVisibleTo` for both runtimes and the tests, adds no public API, and keeps the zero-dependency
+rule (it uses only `kernel32` P/Invokes).
+
 **Does not contain** implementations, I/O, or anything that needs configuration.
 
 ### `src/Rodel.Inference.Core`
@@ -37,10 +44,13 @@ in the Server, which references both.
 
 ### `src/Rodel.Inference.Runtime.OnnxRuntimeGenAI`
 
-The second backend, and the reason the rule above is written down. Today it reports what a machine
-can run ONNX models on; inference through it is deferred (ADR 0022). It has the same shape as its
-sibling and the same dependencies, so a type useful to both belongs in Core or Abstractions rather
-than in either of them.
+The second backend, and the reason the rule above is written down. It reports what a machine can run
+ONNX models on (the NPU probe, D1–D13 of ADR 0022) and, as of ADR 0022 D14, runs generation on a
+CUDA GPU: a version-locked ORT + GenAI payload tuple, a stdio worker child that loads one model and
+serves it (`Worker/`), and the `OnnxGenAiRuntime` that supervises it. The generation library is loaded
+only in the worker child, never in the control plane. It has the same shape as its sibling and the
+same dependencies (Abstractions and `Rodel.Inference.Payloads`, **not** Core, and not the llama.cpp
+backend), so a type useful to both belongs in Core or Abstractions rather than in either of them.
 
 ### `src/Rodel.Inference.Payloads`
 

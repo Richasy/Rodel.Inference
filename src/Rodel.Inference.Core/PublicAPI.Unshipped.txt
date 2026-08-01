@@ -677,9 +677,11 @@ Rodel.Inference.Core.ResidentModel
 Rodel.Inference.Core.ResidentModel.<Clone>$() -> Rodel.Inference.Core.ResidentModel!
 Rodel.Inference.Core.ResidentModel.ActiveLeases.get -> int
 Rodel.Inference.Core.ResidentModel.ActiveLeases.init -> void
-Rodel.Inference.Core.ResidentModel.Deconstruct(out Rodel.Inference.ModelId! Model, out Rodel.Inference.ModelLoadOptions! LoadOptions, out System.Collections.Generic.IReadOnlyDictionary<string!, ulong>! DeviceMemoryBytes, out int ActiveLeases, out System.DateTimeOffset LastUsed) -> void
+Rodel.Inference.Core.ResidentModel.Deconstruct(out Rodel.Inference.ModelId! Model, out Rodel.Inference.ModelLoadOptions! LoadOptions, out System.Collections.Generic.IReadOnlyDictionary<string!, ulong>! DeviceMemoryBytes, out int ActiveLeases, out System.DateTimeOffset LastUsed, out bool DeviceMemoryKnown) -> void
 Rodel.Inference.Core.ResidentModel.DeviceMemoryBytes.get -> System.Collections.Generic.IReadOnlyDictionary<string!, ulong>!
 Rodel.Inference.Core.ResidentModel.DeviceMemoryBytes.init -> void
+Rodel.Inference.Core.ResidentModel.DeviceMemoryKnown.get -> bool
+Rodel.Inference.Core.ResidentModel.DeviceMemoryKnown.init -> void
 Rodel.Inference.Core.ResidentModel.Equals(Rodel.Inference.Core.ResidentModel? other) -> bool
 Rodel.Inference.Core.ResidentModel.IsBusy.get -> bool
 Rodel.Inference.Core.ResidentModel.LastUsed.get -> System.DateTimeOffset
@@ -688,7 +690,7 @@ Rodel.Inference.Core.ResidentModel.LoadOptions.get -> Rodel.Inference.ModelLoadO
 Rodel.Inference.Core.ResidentModel.LoadOptions.init -> void
 Rodel.Inference.Core.ResidentModel.Model.get -> Rodel.Inference.ModelId!
 Rodel.Inference.Core.ResidentModel.Model.init -> void
-Rodel.Inference.Core.ResidentModel.ResidentModel(Rodel.Inference.ModelId! Model, Rodel.Inference.ModelLoadOptions! LoadOptions, System.Collections.Generic.IReadOnlyDictionary<string!, ulong>! DeviceMemoryBytes, int ActiveLeases, System.DateTimeOffset LastUsed) -> void
+Rodel.Inference.Core.ResidentModel.ResidentModel(Rodel.Inference.ModelId! Model, Rodel.Inference.ModelLoadOptions! LoadOptions, System.Collections.Generic.IReadOnlyDictionary<string!, ulong>! DeviceMemoryBytes, int ActiveLeases, System.DateTimeOffset LastUsed, bool DeviceMemoryKnown = true) -> void
 Rodel.Inference.Core.ResidentModelReport
 Rodel.Inference.Core.ResidentModelReport.ActiveRequests.get -> int
 Rodel.Inference.Core.ResidentModelReport.ActiveRequests.set -> void

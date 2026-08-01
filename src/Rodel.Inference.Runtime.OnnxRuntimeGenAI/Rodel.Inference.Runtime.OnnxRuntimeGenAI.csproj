@@ -20,7 +20,14 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Rodel.Inference.Abstractions\Rodel.Inference.Abstractions.csproj" />
     <ProjectReference Include="..\Rodel.Inference.Payloads\Rodel.Inference.Payloads.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Worker lifecycle logging through source-generated LoggerMessage delegates (CA1848). The
+         abstractions only; the control plane wires a provider. -->
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
   </ItemGroup>
 
   <ItemGroup>
@@ -28,6 +35,11 @@
          P/Invoke does, which is why nothing in the control plane may touch the types that make
          one. -->
     <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" />
+
+    <!-- The generation library's managed binding, again managed-only. It P/Invokes
+         "onnxruntime-genai", which the worker child loads from the downloaded, digest-verified
+         payload tuple through the loader search path - never from the control plane. -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntimeGenAI.Managed" />
   </ItemGroup>
 
 </Project>

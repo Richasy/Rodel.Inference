@@ -233,9 +233,6 @@ Rodel.Inference.Runtime.LlamaCpp.LlamaServerWorker.Model.get -> Rodel.Inference.
 Rodel.Inference.Runtime.LlamaCpp.LlamaServerWorker.ProcessId.get -> int
 Rodel.Inference.Runtime.LlamaCpp.LlamaServerWorker.RerankAsync(Rodel.Inference.RerankRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.RerankResult!>
 Rodel.Inference.Runtime.LlamaCpp.LocalBackendBuild
-Rodel.Inference.Runtime.LlamaCpp.ProcessJob
-Rodel.Inference.Runtime.LlamaCpp.ProcessJob.Assign(nint processHandle) -> string?
-Rodel.Inference.Runtime.LlamaCpp.ProcessJob.Dispose() -> void
 Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities
 Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.Audio.get -> bool
 Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.Audio.init -> void
@@ -321,7 +318,6 @@ static Rodel.Inference.Runtime.LlamaCpp.LlamaServerStreamReader.ReadAsync(System
 static Rodel.Inference.Runtime.LlamaCpp.LocalBackendBuild.LocalId.get -> Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayloadId
 static Rodel.Inference.Runtime.LlamaCpp.LocalBackendBuild.ParseBuild(string? text) -> string?
 static Rodel.Inference.Runtime.LlamaCpp.LocalBackendBuild.ReadAsync(string! directory, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Runtime.LlamaCpp.LlamaCppPayload!>
-static Rodel.Inference.Runtime.LlamaCpp.ProcessJob.Create() -> (Rodel.Inference.Runtime.LlamaCpp.ProcessJob? Job, string? Failure)
 static Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.None.get -> Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities
 static Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.operator !=(Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities left, Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities right) -> bool
 static Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities.operator ==(Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities left, Rodel.Inference.Runtime.LlamaCpp.ProjectorCapabilities right) -> bool

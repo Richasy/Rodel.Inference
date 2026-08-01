@@ -110,6 +110,15 @@ public static class ModelFitPlanner
             return new FitPlan(options, estimate, []);
         }
 
+        // An incomplete estimate is a lower bound with a term the backend could not price. Every
+        // remedy is a smaller number searched against that same too-low total, so any it produced
+        // would be advice derived from a footprint known to be wrong. Report the estimate and offer
+        // nothing.
+        if (!estimate.IsComplete)
+        {
+            return new FitPlan(options, estimate, []);
+        }
+
         return new FitPlan(options, estimate, [.. Search(runtime, model, options, hardware, estimate)]);
     }
 
@@ -140,7 +149,13 @@ public static class ModelFitPlanner
         ArgumentNullException.ThrowIfNull(hardware);
 
         var estimate = runtime.EstimateMemory(model, options, hardware);
-        return Search(runtime, model, options, hardware, estimate).FirstOrDefault();
+
+        // No numeric remedy from an incomplete estimate: the ladder searches against a total the
+        // backend could not fully price, so a step it returned would be advice built on a floor
+        // rather than the real footprint.
+        return estimate.IsComplete
+            ? Search(runtime, model, options, hardware, estimate).FirstOrDefault()
+            : null;
     }
 
     private static IEnumerable<FitRemedy> Search(

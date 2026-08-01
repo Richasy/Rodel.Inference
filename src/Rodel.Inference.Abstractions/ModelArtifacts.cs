@@ -1,6 +1,26 @@
 namespace Rodel.Inference;
 
 /// <summary>
+/// The on-disk shape a backend expects a model's artifacts in.
+/// </summary>
+/// <remarks>
+/// A discriminator rather than a guess, because the two shapes are not distinguishable by
+/// inspection and a wrong guess is a load failure with nothing pointing at the cause. A GGUF model
+/// is one file (or a few shards); an ONNX Runtime GenAI model is a <em>directory</em> holding a
+/// <c>genai_config.json</c>, one or more <c>.onnx</c> decoder files and their weights. The backend
+/// that receives an artifact set is chosen by this, so it must be carried rather than inferred from
+/// a path's extension.
+/// </remarks>
+public enum ModelArtifactFormat
+{
+    /// <summary>A single GGUF weights file, optionally with a projector, for the llama.cpp backend.</summary>
+    Gguf,
+
+    /// <summary>A directory laid out as an ONNX Runtime GenAI model, for the ONNX backend.</summary>
+    OnnxGenAiDirectory,
+}
+
+/// <summary>
 /// The files a model consists of, as a loader has to be given them.
 /// </summary>
 /// <remarks>
@@ -30,4 +50,42 @@ public sealed record ModelArtifacts(string ModelPath, string? ProjectorPath = nu
 {
     /// <summary>Whether a projector was pulled alongside the weights.</summary>
     public bool HasProjector => ProjectorPath is { Length: > 0 };
+
+    /// <summary>
+    /// Which on-disk shape these artifacts take, and therefore which backend loads them.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <see cref="ModelArtifactFormat.Gguf"/> so every existing call site — all of
+    /// which build GGUF artifacts positionally — keeps its meaning unchanged. An ONNX GenAI model is
+    /// built through <see cref="OnnxGenAiDirectory"/> instead, which is the only thing that sets this
+    /// to <see cref="ModelArtifactFormat.OnnxGenAiDirectory"/>.
+    /// </remarks>
+    public ModelArtifactFormat Format { get; init; } = ModelArtifactFormat.Gguf;
+
+    /// <summary>
+    /// Whether <see cref="ModelPath"/> names a directory rather than a single file.
+    /// </summary>
+    /// <remarks>
+    /// True only for an ONNX GenAI model, whose artifacts are a directory the backend reads
+    /// <c>genai_config.json</c> and the decoder from. Kept as a derived flag so it cannot disagree
+    /// with <see cref="Format"/>.
+    /// </remarks>
+    public bool IsDirectory => Format == ModelArtifactFormat.OnnxGenAiDirectory;
+
+    /// <summary>
+    /// Builds artifacts for an ONNX Runtime GenAI model directory.
+    /// </summary>
+    /// <param name="directory">The model directory holding <c>genai_config.json</c> and the decoder.</param>
+    /// <returns>Artifacts whose <see cref="Format"/> is <see cref="ModelArtifactFormat.OnnxGenAiDirectory"/>.</returns>
+    /// <remarks>
+    /// A factory rather than a second positional constructor so that the GGUF positional form — the
+    /// overwhelmingly common one — stays the default and no existing call site changes. This does
+    /// not overload the projector or the split-shard semantics of a GGUF model: an ONNX model has
+    /// neither, and its second and later files are named inside the directory it points at.
+    /// </remarks>
+    public static ModelArtifacts OnnxGenAiDirectory(string directory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        return new ModelArtifacts(directory) { Format = ModelArtifactFormat.OnnxGenAiDirectory };
+    }
 }

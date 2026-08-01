@@ -393,17 +393,25 @@ Rodel.Inference.MemoryEstimate.GpuLayers.get -> int
 Rodel.Inference.MemoryEstimate.GpuLayers.init -> void
 Rodel.Inference.MemoryEstimate.HostBytes.get -> ulong
 Rodel.Inference.MemoryEstimate.HostBytes.init -> void
+Rodel.Inference.MemoryEstimate.IsComplete.get -> bool
+Rodel.Inference.MemoryEstimate.IsComplete.init -> void
 Rodel.Inference.MemoryEstimate.KvCacheBytes.get -> ulong
 Rodel.Inference.MemoryEstimate.KvCacheBytes.init -> void
 Rodel.Inference.MemoryEstimate.MemoryEstimate(ulong WeightsBytes, ulong KvCacheBytes, ulong ComputeBufferBytes, ulong DeviceBytes, ulong HostBytes, int GpuLayers) -> void
 Rodel.Inference.MemoryEstimate.TotalBytes.get -> ulong
 Rodel.Inference.MemoryEstimate.WeightsBytes.get -> ulong
 Rodel.Inference.MemoryEstimate.WeightsBytes.init -> void
+Rodel.Inference.ModelArtifactFormat
+Rodel.Inference.ModelArtifactFormat.Gguf = 0 -> Rodel.Inference.ModelArtifactFormat
+Rodel.Inference.ModelArtifactFormat.OnnxGenAiDirectory = 1 -> Rodel.Inference.ModelArtifactFormat
 Rodel.Inference.ModelArtifacts
 Rodel.Inference.ModelArtifacts.<Clone>$() -> Rodel.Inference.ModelArtifacts!
 Rodel.Inference.ModelArtifacts.Deconstruct(out string! ModelPath, out string? ProjectorPath) -> void
 Rodel.Inference.ModelArtifacts.Equals(Rodel.Inference.ModelArtifacts? other) -> bool
+Rodel.Inference.ModelArtifacts.Format.get -> Rodel.Inference.ModelArtifactFormat
+Rodel.Inference.ModelArtifacts.Format.init -> void
 Rodel.Inference.ModelArtifacts.HasProjector.get -> bool
+Rodel.Inference.ModelArtifacts.IsDirectory.get -> bool
 Rodel.Inference.ModelArtifacts.ModelArtifacts(string! ModelPath, string? ProjectorPath = null) -> void
 Rodel.Inference.ModelArtifacts.ModelPath.get -> string!
 Rodel.Inference.ModelArtifacts.ModelPath.init -> void
@@ -588,15 +596,17 @@ Rodel.Inference.WorkerMetrics
 Rodel.Inference.WorkerMetrics.<Clone>$() -> Rodel.Inference.WorkerMetrics!
 Rodel.Inference.WorkerMetrics.ActiveRequests.get -> int
 Rodel.Inference.WorkerMetrics.ActiveRequests.init -> void
-Rodel.Inference.WorkerMetrics.Deconstruct(out ulong ResidentMemoryBytes, out System.Collections.Generic.IReadOnlyDictionary<string!, ulong>! DeviceMemoryBytes, out int ActiveRequests, out System.DateTimeOffset? IdleSince) -> void
+Rodel.Inference.WorkerMetrics.Deconstruct(out ulong ResidentMemoryBytes, out System.Collections.Generic.IReadOnlyDictionary<string!, ulong>! DeviceMemoryBytes, out int ActiveRequests, out System.DateTimeOffset? IdleSince, out bool DeviceMemoryKnown) -> void
 Rodel.Inference.WorkerMetrics.DeviceMemoryBytes.get -> System.Collections.Generic.IReadOnlyDictionary<string!, ulong>!
 Rodel.Inference.WorkerMetrics.DeviceMemoryBytes.init -> void
+Rodel.Inference.WorkerMetrics.DeviceMemoryKnown.get -> bool
+Rodel.Inference.WorkerMetrics.DeviceMemoryKnown.init -> void
 Rodel.Inference.WorkerMetrics.Equals(Rodel.Inference.WorkerMetrics? other) -> bool
 Rodel.Inference.WorkerMetrics.IdleSince.get -> System.DateTimeOffset?
 Rodel.Inference.WorkerMetrics.IdleSince.init -> void
 Rodel.Inference.WorkerMetrics.ResidentMemoryBytes.get -> ulong
 Rodel.Inference.WorkerMetrics.ResidentMemoryBytes.init -> void
-Rodel.Inference.WorkerMetrics.WorkerMetrics(ulong ResidentMemoryBytes, System.Collections.Generic.IReadOnlyDictionary<string!, ulong>! DeviceMemoryBytes, int ActiveRequests, System.DateTimeOffset? IdleSince) -> void
+Rodel.Inference.WorkerMetrics.WorkerMetrics(ulong ResidentMemoryBytes, System.Collections.Generic.IReadOnlyDictionary<string!, ulong>! DeviceMemoryBytes, int ActiveRequests, System.DateTimeOffset? IdleSince, bool DeviceMemoryKnown = true) -> void
 Rodel.Inference.WorkerPurpose
 Rodel.Inference.WorkerPurpose.Embed = 1 -> Rodel.Inference.WorkerPurpose
 Rodel.Inference.WorkerPurpose.Generate = 0 -> Rodel.Inference.WorkerPurpose
@@ -650,6 +660,7 @@ static Rodel.Inference.MemoryEstimate.operator !=(Rodel.Inference.MemoryEstimate
 static Rodel.Inference.MemoryEstimate.operator ==(Rodel.Inference.MemoryEstimate? left, Rodel.Inference.MemoryEstimate? right) -> bool
 static Rodel.Inference.ModelArtifacts.operator !=(Rodel.Inference.ModelArtifacts? left, Rodel.Inference.ModelArtifacts? right) -> bool
 static Rodel.Inference.ModelArtifacts.operator ==(Rodel.Inference.ModelArtifacts? left, Rodel.Inference.ModelArtifacts? right) -> bool
+static Rodel.Inference.ModelArtifacts.OnnxGenAiDirectory(string! directory) -> Rodel.Inference.ModelArtifacts!
 static Rodel.Inference.ModelId.operator !=(Rodel.Inference.ModelId? left, Rodel.Inference.ModelId? right) -> bool
 static Rodel.Inference.ModelId.operator ==(Rodel.Inference.ModelId? left, Rodel.Inference.ModelId? right) -> bool
 static Rodel.Inference.ModelInfo.operator !=(Rodel.Inference.ModelInfo? left, Rodel.Inference.ModelInfo? right) -> bool

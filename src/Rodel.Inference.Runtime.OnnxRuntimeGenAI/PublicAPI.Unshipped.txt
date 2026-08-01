@@ -1,11 +1,21 @@
 #nullable enable
-~override Rodel.Inference.Runtime.Onnx.OnnxPayloadId.Equals(object obj) -> bool
 const Rodel.Inference.Runtime.Onnx.NpuDetection.ComputeAcceleratorClassGuid = "{f01a9d53-3ff6-48d2-9f97-c8a7004be10c}" -> string!
 const Rodel.Inference.Runtime.Onnx.NpuDetection.DescriptionValue = "DriverDesc" -> string!
 const Rodel.Inference.Runtime.Onnx.NpuDetection.DriverDateValue = "DriverDate" -> string!
 const Rodel.Inference.Runtime.Onnx.NpuDetection.DriverVersionValue = "DriverVersion" -> string!
 const Rodel.Inference.Runtime.Onnx.NpuDetection.HardwareIdValue = "MatchingDeviceId" -> string!
 const Rodel.Inference.Runtime.Onnx.NpuDetection.ProviderValue = "ProviderName" -> string!
+const Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadStore.CudaProviderLibraryName = "onnxruntime_providers_cuda.dll" -> string!
+const Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadStore.GenAiCudaLibraryName = "onnxruntime-genai-cuda.dll" -> string!
+const Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadStore.GenAiLibraryName = "onnxruntime-genai.dll" -> string!
+const Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadStore.RuntimeLibraryName = "onnxruntime.dll" -> string!
+const Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.Architecture = "x64" -> string!
+const Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.GenAiRepository = "microsoft/onnxruntime-genai" -> string!
+const Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.GenAiVersion = "0.15.0" -> string!
+const Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.OnnxRuntimeRepository = "microsoft/onnxruntime" -> string!
+const Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.OnnxRuntimeVersion = "1.28.0" -> string!
+const Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerHost.ProbeArgument = "--probe" -> string!
+const Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerHost.WorkerArgument = "--onnx-genai-worker" -> string!
 const Rodel.Inference.Runtime.Onnx.OnnxPayloadStore.RuntimeLibraryName = "onnxruntime.dll" -> string!
 const Rodel.Inference.Runtime.Onnx.OnnxProbeDocument.CurrentSchemaVersion = 1 -> int
 const Rodel.Inference.Runtime.Onnx.OnnxProbeRunner.RegistrationMarker = "rin-probe-registering:" -> string!
@@ -20,9 +30,19 @@ override Rodel.Inference.Runtime.Onnx.NpuDevice.ToString() -> string!
 override Rodel.Inference.Runtime.Onnx.OnnxEpDevice.Equals(object? obj) -> bool
 override Rodel.Inference.Runtime.Onnx.OnnxEpDevice.GetHashCode() -> int
 override Rodel.Inference.Runtime.Onnx.OnnxEpDevice.ToString() -> string!
+override Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload.GetHashCode() -> int
+override Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload.ToString() -> string!
+~override Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.Equals(object obj) -> bool
+override Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.GetHashCode() -> int
+override Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.ToString() -> string!
+override Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch.GetHashCode() -> int
+override Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch.ToString() -> string!
 override Rodel.Inference.Runtime.Onnx.OnnxPayload.Equals(object? obj) -> bool
 override Rodel.Inference.Runtime.Onnx.OnnxPayload.GetHashCode() -> int
 override Rodel.Inference.Runtime.Onnx.OnnxPayload.ToString() -> string!
+~override Rodel.Inference.Runtime.Onnx.OnnxPayloadId.Equals(object obj) -> bool
 override Rodel.Inference.Runtime.Onnx.OnnxPayloadId.GetHashCode() -> int
 override Rodel.Inference.Runtime.Onnx.OnnxPayloadId.ToString() -> string!
 override Rodel.Inference.Runtime.Onnx.OnnxProbe.Equals(object? obj) -> bool
@@ -130,6 +150,74 @@ Rodel.Inference.Runtime.Onnx.OnnxEpDevice.Metadata.init -> void
 Rodel.Inference.Runtime.Onnx.OnnxEpDevice.OnnxEpDevice(string! ExecutionProvider, string? ExecutionProviderVendor, Rodel.Inference.Runtime.Onnx.OnnxDeviceType DeviceType, string? DeviceVendor, int DeviceVendorId, int DeviceId, string? Description, System.Collections.Generic.IReadOnlyDictionary<string!, string!>! Metadata, System.Collections.Generic.IReadOnlyDictionary<string!, string!>! ProviderMetadata) -> void
 Rodel.Inference.Runtime.Onnx.OnnxEpDevice.ProviderMetadata.get -> System.Collections.Generic.IReadOnlyDictionary<string!, string!>!
 Rodel.Inference.Runtime.Onnx.OnnxEpDevice.ProviderMetadata.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload.<Clone>$() -> Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload!
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload.Deconstruct(out Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple Tuple, out string! Directory, out System.Collections.Generic.IReadOnlyList<string!>! NativeDirectories) -> void
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload.Directory.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload.Directory.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload.Equals(Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload? other) -> bool
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload.NativeDirectories.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload.NativeDirectories.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload.OnnxGenAiPayload(Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple Tuple, string! Directory, System.Collections.Generic.IReadOnlyList<string!>! NativeDirectories) -> void
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload.Tuple.get -> Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload.Tuple.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadResolver
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadStore
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadStore.Find(Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple tuple) -> Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload?
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadStore.GetInstallDirectory(Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple tuple) -> string!
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadStore.InstallAsync(Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple tuple, System.IProgress<Rodel.Inference.Payloads.PayloadProgress>? progress = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload!>
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadStore.OnnxGenAiPayloadStore(System.Net.Http.HttpClient! http, string! rootPath) -> void
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.Deconstruct(out Rodel.Inference.Runtime.Onnx.OnnxGenAiVariant Variant) -> void
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.Equals(Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple other) -> bool
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.GenAiAsset.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.CudaMajor.get -> int?
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.Id.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.IsAccelerated.get -> bool
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.OnnxGenAiPayloadTuple() -> void
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.OnnxGenAiPayloadTuple(Rodel.Inference.Runtime.Onnx.OnnxGenAiVariant Variant) -> void
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.OnnxRuntimeAsset.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.ProviderKey.get -> string?
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.Variant.get -> Rodel.Inference.Runtime.Onnx.OnnxGenAiVariant
+Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.Variant.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxGenAiRuntime
+Rodel.Inference.Runtime.Onnx.OnnxGenAiRuntime.EstimateMemory(Rodel.Inference.ModelInfo! model, Rodel.Inference.ModelLoadOptions! options, Rodel.Inference.HardwareProfile! hardware) -> Rodel.Inference.MemoryEstimate!
+Rodel.Inference.Runtime.Onnx.OnnxGenAiRuntime.Id.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxGenAiRuntime.InspectModelAsync(Rodel.Inference.ModelArtifacts! artifacts, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.ModelInfo!>
+Rodel.Inference.Runtime.Onnx.OnnxGenAiRuntime.OnnxGenAiRuntime(Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadStore! payloads, Rodel.Inference.Runtime.Onnx.OnnxGenAiRuntimeOptions! options, Microsoft.Extensions.Logging.ILogger? logger = null) -> void
+Rodel.Inference.Runtime.Onnx.OnnxGenAiRuntime.ProbeHardwareAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.HardwareProfile?>
+Rodel.Inference.Runtime.Onnx.OnnxGenAiRuntime.StartWorkerAsync(Rodel.Inference.ModelId! model, Rodel.Inference.ModelArtifacts! artifacts, Rodel.Inference.ModelLoadOptions! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.IInferenceWorker!>
+Rodel.Inference.Runtime.Onnx.OnnxGenAiRuntimeOptions
+Rodel.Inference.Runtime.Onnx.OnnxGenAiRuntimeOptions.Launch.get -> Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch?
+Rodel.Inference.Runtime.Onnx.OnnxGenAiRuntimeOptions.Launch.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxGenAiRuntimeOptions.OnnxGenAiRuntimeOptions() -> void
+Rodel.Inference.Runtime.Onnx.OnnxGenAiRuntimeOptions.PayloadProgress.get -> System.IProgress<Rodel.Inference.Payloads.PayloadProgress>?
+Rodel.Inference.Runtime.Onnx.OnnxGenAiRuntimeOptions.PayloadProgress.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxGenAiRuntimeOptions.ReadyTimeout.get -> System.TimeSpan
+Rodel.Inference.Runtime.Onnx.OnnxGenAiRuntimeOptions.ReadyTimeout.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxGenAiVariant
+Rodel.Inference.Runtime.Onnx.OnnxGenAiVariant.Cpu = 2 -> Rodel.Inference.Runtime.Onnx.OnnxGenAiVariant
+Rodel.Inference.Runtime.Onnx.OnnxGenAiVariant.Cuda12 = 1 -> Rodel.Inference.Runtime.Onnx.OnnxGenAiVariant
+Rodel.Inference.Runtime.Onnx.OnnxGenAiVariant.Cuda13 = 0 -> Rodel.Inference.Runtime.Onnx.OnnxGenAiVariant
+Rodel.Inference.Runtime.Onnx.OnnxGenAiWorker
+Rodel.Inference.Runtime.Onnx.OnnxGenAiWorker.CollectMetricsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.WorkerMetrics!>
+Rodel.Inference.Runtime.Onnx.OnnxGenAiWorker.DisposeAsync() -> System.Threading.Tasks.ValueTask
+Rodel.Inference.Runtime.Onnx.OnnxGenAiWorker.EmbedAsync(Rodel.Inference.EmbeddingRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.EmbeddingResult!>
+Rodel.Inference.Runtime.Onnx.OnnxGenAiWorker.InferAsync(Rodel.Inference.InferenceRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Rodel.Inference.InferenceEvent!>!
+Rodel.Inference.Runtime.Onnx.OnnxGenAiWorker.IsHealthy.get -> bool
+Rodel.Inference.Runtime.Onnx.OnnxGenAiWorker.LoadOptions.get -> Rodel.Inference.ModelLoadOptions!
+Rodel.Inference.Runtime.Onnx.OnnxGenAiWorker.Model.get -> Rodel.Inference.ModelId!
+Rodel.Inference.Runtime.Onnx.OnnxGenAiWorker.RerankAsync(Rodel.Inference.RerankRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.RerankResult!>
+Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerHost
+Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch
+Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch.<Clone>$() -> Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch!
+Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch.ArgumentPrefix.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch.ArgumentPrefix.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch.Deconstruct(out string! FileName, out System.Collections.Generic.IReadOnlyList<string!>! ArgumentPrefix) -> void
+Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch.Equals(Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch? other) -> bool
+Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch.FileName.get -> string!
+Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch.FileName.init -> void
+Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch.OnnxGenAiWorkerLaunch(string! FileName, System.Collections.Generic.IReadOnlyList<string!>! ArgumentPrefix) -> void
 Rodel.Inference.Runtime.Onnx.OnnxIrCeiling
 Rodel.Inference.Runtime.Onnx.OnnxNativeLoader
 Rodel.Inference.Runtime.Onnx.OnnxPayload
@@ -344,6 +432,20 @@ static Rodel.Inference.Runtime.Onnx.OnnxDeviceEnumerator.MeasureIrCeiling() -> i
 static Rodel.Inference.Runtime.Onnx.OnnxDeviceEnumerator.RegisterProvider(string! registrationName, string! libraryPath) -> void
 static Rodel.Inference.Runtime.Onnx.OnnxEpDevice.operator !=(Rodel.Inference.Runtime.Onnx.OnnxEpDevice? left, Rodel.Inference.Runtime.Onnx.OnnxEpDevice? right) -> bool
 static Rodel.Inference.Runtime.Onnx.OnnxEpDevice.operator ==(Rodel.Inference.Runtime.Onnx.OnnxEpDevice? left, Rodel.Inference.Runtime.Onnx.OnnxEpDevice? right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload.operator !=(Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload? left, Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload? right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload.operator ==(Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload? left, Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload? right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadResolver.ProcessArchitecture.get -> System.Runtime.InteropServices.Architecture
+static Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadResolver.Resolve(System.Runtime.InteropServices.Architecture architecture) -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple>!
+static Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadStore.FindComplete(string! directory, Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple tuple) -> System.Collections.Generic.IReadOnlyList<string!>?
+static Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadStore.RequiredLibraries(Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple tuple) -> System.Collections.Generic.IReadOnlyList<string!>!
+static Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.operator !=(Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple left, Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple.operator ==(Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple left, Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadTuple right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerHost.BuildArguments(Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload! payload, System.Collections.Generic.IReadOnlyList<string!>! dependencyDirectories, string! modelDirectory, int? contextLength) -> System.Collections.Generic.IReadOnlyList<string!>!
+static Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerHost.BuildProbeArguments(Rodel.Inference.Runtime.Onnx.OnnxGenAiPayload! payload, System.Collections.Generic.IReadOnlyList<string!>! dependencyDirectories) -> System.Collections.Generic.IReadOnlyList<string!>!
+static Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerHost.Run(string![]! args) -> int
+static Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch.ForCurrentExecutable() -> Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch!
+static Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch.operator !=(Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch? left, Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch? right) -> bool
+static Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch.operator ==(Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch? left, Rodel.Inference.Runtime.Onnx.OnnxGenAiWorkerLaunch? right) -> bool
 static Rodel.Inference.Runtime.Onnx.OnnxIrCeiling.Measure(System.Func<byte[]!, bool>! tryLoad) -> int?
 static Rodel.Inference.Runtime.Onnx.OnnxIrCeiling.ReadModelVersion(string! modelPath) -> int?
 static Rodel.Inference.Runtime.Onnx.OnnxNativeLoader.AddSearchDirectory(string! nativeDirectory) -> bool

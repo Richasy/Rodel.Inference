@@ -1,0 +1,343 @@
+using Rodel.Inference.Runtime.Onnx;
+
+namespace Rodel.Inference.Tests;
+
+/// <summary>
+/// The ONNX Runtime GenAI runtime's candidate fallback, hardware probing and honest no-plan
+/// behaviour, driven by a scripted launcher over pre-installed payload directories.
+/// </summary>
+/// <remarks>
+/// No process, no CUDA, no download. Payload directories are pre-created so the real store's
+/// <c>Find</c> returns them without touching the network, and a scripted launcher supplies the
+/// serve and probe outcomes a real machine would.
+/// </remarks>
+[TestClass]
+public sealed class OnnxGenAiRuntimeTests
+{
+    private static readonly ModelId Model = new() { Name = "phi", Digest = null };
+
+    [TestMethod]
+    public void Id_IsStableAndExplicit() =>
+        Assert.AreEqual("onnxruntime-genai", NewRuntime(new FakeLauncher(), Root()).Id);
+
+    [TestMethod]
+    public async Task StartWorkerAsync_FallsThroughToTheNextTupleWhenOneWillNotLoad()
+    {
+        var root = Root();
+        Install(root, OnnxGenAiVariant.Cuda13, OnnxGenAiVariant.Cuda12, OnnxGenAiVariant.Cpu);
+
+        var launcher = new FakeLauncher
+        {
+            Serve = tuple => tuple.Variant == OnnxGenAiVariant.Cuda12
+                ? Ready(new Dictionary<string, ulong> { ["CUDA0"] = 3_000_000_000 }, known: true)
+                : Fail($"{tuple.Id} did not load"),
+        };
+
+        var runtime = NewRuntime(launcher, root);
+        var worker = await runtime.StartWorkerAsync(Model, Model_(root), new ModelLoadOptions()).ConfigureAwait(false);
+
+        await using (worker.ConfigureAwait(false))
+        {
+            // CUDA 13 was tried and rejected; CUDA 12 served. The behavioural fallback, not a driver
+            // table, chose it.
+            CollectionAssert.AreEqual(
+                new[] { "win-x64-cuda13", "win-x64-cuda12" },
+                launcher.ServeAttempts.Select(tuple => tuple.Id).ToArray());
+
+            var metrics = await worker.CollectMetricsAsync().ConfigureAwait(false);
+            Assert.IsTrue(metrics.DeviceMemoryKnown);
+            Assert.AreEqual(3_000_000_000UL, metrics.DeviceMemoryBytes["CUDA0"]);
+        }
+    }
+
+    [TestMethod]
+    public async Task StartWorkerAsync_ThrowsWithEveryReasonWhenNoTupleServes()
+    {
+        var root = Root();
+        Install(root, OnnxGenAiVariant.Cuda13, OnnxGenAiVariant.Cuda12, OnnxGenAiVariant.Cpu);
+
+        var launcher = new FakeLauncher { Serve = tuple => Fail($"{tuple.Id} refused") };
+        var runtime = NewRuntime(launcher, root);
+
+        var failure = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            async () => await runtime.StartWorkerAsync(Model, Model_(root), new ModelLoadOptions())).ConfigureAwait(false);
+
+        StringAssert.Contains(failure.Message, "win-x64-cuda13", StringComparison.Ordinal);
+        StringAssert.Contains(failure.Message, "win-x64-cuda12", StringComparison.Ordinal);
+        StringAssert.Contains(failure.Message, "win-x64-cpu", StringComparison.Ordinal);
+    }
+
+    [TestMethod]
+    public async Task StartWorkerAsync_CarriesAnUnknownFootprintFromTheWorker()
+    {
+        var root = Root();
+        Install(root, OnnxGenAiVariant.Cuda12);
+
+        // The worker loaded but NVML could not measure the allocation: known is false.
+        var launcher = new FakeLauncher { Serve = _ => Ready(new Dictionary<string, ulong>(), known: false) };
+        var runtime = NewRuntime(launcher, root, () => [new OnnxGenAiPayloadTuple(OnnxGenAiVariant.Cuda12)]);
+
+        var worker = await runtime.StartWorkerAsync(Model, Model_(root), new ModelLoadOptions()).ConfigureAwait(false);
+        await using (worker.ConfigureAwait(false))
+        {
+            Assert.IsFalse((await worker.CollectMetricsAsync().ConfigureAwait(false)).DeviceMemoryKnown);
+        }
+    }
+
+    [TestMethod]
+    public async Task StartWorkerAsync_RejectsACandidateWhoseRuntimeIsTooOldForTheModelIr()
+    {
+        var root = Root();
+        Install(root, OnnxGenAiVariant.Cuda13, OnnxGenAiVariant.Cuda12);
+
+        // The model declares IR 13 (the decoder fixture's first bytes). CUDA 13's runtime here accepts
+        // only IR 11 and is rejected before any serve; CUDA 12's accepts 13 and serves.
+        var launcher = new FakeLauncher
+        {
+            Probe = tuple => tuple.Variant == OnnxGenAiVariant.Cuda13
+                ? new OnnxGenAiProbeOutcome(true, null, null, null, MaxIrVersion: 11)
+                : new OnnxGenAiProbeOutcome(true, null, null, null, MaxIrVersion: 13),
+            Serve = _ => Ready(new Dictionary<string, ulong>(), known: false),
+        };
+
+        var runtime = NewRuntime(
+            launcher,
+            root,
+            () =>
+            [
+                new OnnxGenAiPayloadTuple(OnnxGenAiVariant.Cuda13),
+                new OnnxGenAiPayloadTuple(OnnxGenAiVariant.Cuda12),
+            ]);
+
+        var worker = await runtime.StartWorkerAsync(Model, Model_(root), new ModelLoadOptions()).ConfigureAwait(false);
+        await using (worker.ConfigureAwait(false))
+        {
+            // Both candidates were probed; only the one whose ceiling admits IR 13 was served.
+            CollectionAssert.AreEqual(
+                new[] { "win-x64-cuda13", "win-x64-cuda12" },
+                launcher.ProbeAttempts.Select(tuple => tuple.Id).ToArray());
+            CollectionAssert.AreEqual(
+                new[] { "win-x64-cuda12" },
+                launcher.ServeAttempts.Select(tuple => tuple.Id).ToArray());
+        }
+    }
+
+    [TestMethod]
+    public async Task StartWorkerAsync_ThrowsWithTheIrReasonWhenEveryRuntimeIsTooOld()
+    {
+        var root = Root();
+        Install(root, OnnxGenAiVariant.Cpu);
+
+        var launcher = new FakeLauncher
+        {
+            Probe = _ => new OnnxGenAiProbeOutcome(true, null, null, null, MaxIrVersion: 11),
+        };
+        var runtime = NewRuntime(launcher, root, () => [new OnnxGenAiPayloadTuple(OnnxGenAiVariant.Cpu)]);
+
+        var failure = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            async () => await runtime.StartWorkerAsync(Model, Model_(root), new ModelLoadOptions())).ConfigureAwait(false);
+
+        // The exact reason is preserved: the model's IR against the runtime's ceiling.
+        StringAssert.Contains(failure.Message, "ONNX IR 13", StringComparison.Ordinal);
+        StringAssert.Contains(failure.Message, "IR 11", StringComparison.Ordinal);
+        Assert.AreEqual(0, launcher.ServeAttempts.Count, "a candidate rejected on IR must never be served.");
+    }
+
+    [TestMethod]
+    public async Task ProbeHardwareAsync_ReportsADeviceBudgetWhenNvmlAnswered()
+    {
+        var root = Root();
+        Install(root, OnnxGenAiVariant.Cuda12);
+
+        var launcher = new FakeLauncher
+        {
+            Probe = _ => new OnnxGenAiProbeOutcome(true, DeviceTotalBytes: 24_000_000_000, DeviceFreeBytes: 20_000_000_000, null),
+        };
+
+        var runtime = NewRuntime(launcher, root, () => [new OnnxGenAiPayloadTuple(OnnxGenAiVariant.Cuda12)]);
+        var profile = await runtime.ProbeHardwareAsync().ConfigureAwait(false);
+
+        Assert.IsNotNull(profile);
+        Assert.AreEqual("win-x64-cuda12", profile.BackendId);
+        Assert.AreEqual(1, profile.Devices.Count);
+        Assert.AreEqual("CUDA0", profile.Devices[0].Id);
+        Assert.AreEqual(20_000_000_000UL, profile.Devices[0].FreeMemoryBytes);
+    }
+
+    [TestMethod]
+    public async Task ProbeHardwareAsync_ReturnsNoDeviceBudgetWhenNvmlFailed()
+    {
+        var root = Root();
+        Install(root, OnnxGenAiVariant.Cuda12);
+
+        // The provider loaded but NVML could not read memory. No budget is invented; the profile
+        // has no device, which is what makes the scheduler's honest no-plan path launch.
+        var launcher = new FakeLauncher
+        {
+            Probe = _ => new OnnxGenAiProbeOutcome(true, DeviceTotalBytes: null, DeviceFreeBytes: null, null),
+        };
+
+        var runtime = NewRuntime(launcher, root, () => [new OnnxGenAiPayloadTuple(OnnxGenAiVariant.Cuda12)]);
+        var profile = await runtime.ProbeHardwareAsync().ConfigureAwait(false);
+
+        Assert.IsNotNull(profile);
+        Assert.AreEqual(0, profile.Devices.Count);
+    }
+
+    [TestMethod]
+    public async Task ProbeHardwareAsync_FallsThroughAnUnusableCandidate()
+    {
+        var root = Root();
+        Install(root, OnnxGenAiVariant.Cuda13, OnnxGenAiVariant.Cuda12);
+
+        var launcher = new FakeLauncher
+        {
+            Probe = tuple => tuple.Variant == OnnxGenAiVariant.Cuda13
+                ? new OnnxGenAiProbeOutcome(false, null, null, "cublas64_13.dll missing")
+                : new OnnxGenAiProbeOutcome(true, 24_000_000_000, 20_000_000_000, null),
+        };
+
+        var runtime = NewRuntime(launcher, root);
+        var profile = await runtime.ProbeHardwareAsync().ConfigureAwait(false);
+
+        Assert.IsNotNull(profile);
+        Assert.AreEqual("win-x64-cuda12", profile.BackendId);
+    }
+
+    [TestMethod]
+    public async Task ProbeHardwareAsync_ReturnsNullWhenNothingIsInstalled()
+    {
+        // Probing reflects what is installed and usable - it does not download. Nothing on disk is
+        // no probe result, not a fabricated one.
+        var runtime = NewRuntime(new FakeLauncher(), Root());
+        Assert.IsNull(await runtime.ProbeHardwareAsync().ConfigureAwait(false));
+    }
+
+    [TestMethod]
+    public async Task InspectModelAsync_RefusesArtifactsThatAreNotAnOnnxDirectory()
+    {
+        var runtime = NewRuntime(new FakeLauncher(), Root());
+        var gguf = new ModelArtifacts(@"C:\models\model.gguf");
+
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            async () => await runtime.InspectModelAsync(gguf)).ConfigureAwait(false);
+    }
+
+    // ---- helpers -----------------------------------------------------------------------------
+
+    private static OnnxGenAiWorkerHandshake Ready(IReadOnlyDictionary<string, ulong> memory, bool known) =>
+        new(new NoopChannel(), memory, known, Failure: null);
+
+    private static OnnxGenAiWorkerHandshake Fail(string message) =>
+        new(null, new Dictionary<string, ulong>(), false, new InferenceError(InferenceErrorKind.ModelLoadFailed, message));
+
+    private static OnnxGenAiRuntime NewRuntime(
+        FakeLauncher launcher,
+        string root,
+        Func<IReadOnlyList<OnnxGenAiPayloadTuple>>? candidates = null) =>
+        new(
+            new OnnxGenAiPayloadStore(Http(), root),
+            new OnnxGenAiRuntimeOptions(),
+            logger: null,
+            launcher,
+            candidates
+                ?? (() =>
+                [
+                    new OnnxGenAiPayloadTuple(OnnxGenAiVariant.Cuda13),
+                    new OnnxGenAiPayloadTuple(OnnxGenAiVariant.Cuda12),
+                    new OnnxGenAiPayloadTuple(OnnxGenAiVariant.Cpu),
+                ]));
+
+    private static ModelArtifacts Model_(string root)
+    {
+        // A minimal ONNX GenAI model directory so InspectModel/StartWorker have a real path.
+        var directory = Path.Combine(root, "model");
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, "genai_config.json"), """
+            {"model":{"context_length":4096,"type":"phi3","decoder":{"filename":"model.onnx","head_size":96,"hidden_size":3072,"num_hidden_layers":32,"num_key_value_heads":32}}}
+            """);
+        File.WriteAllBytes(Path.Combine(directory, "model.onnx"), [0x08, 0x0d, 0, 0]);
+        return ModelArtifacts.OnnxGenAiDirectory(directory);
+    }
+
+    private static void Install(string root, params OnnxGenAiVariant[] variants)
+    {
+        var store = new OnnxGenAiPayloadStore(Http(), root);
+        foreach (var variant in variants)
+        {
+            var tuple = new OnnxGenAiPayloadTuple(variant);
+            var lib = Path.Combine(store.GetInstallDirectory(tuple), "lib");
+            Directory.CreateDirectory(lib);
+
+            // Every library the tuple requires, so the real store's completeness check reports it
+            // installed without touching the network.
+            foreach (var library in OnnxGenAiPayloadStore.RequiredLibraries(tuple))
+            {
+                File.WriteAllText(Path.Combine(lib, library), "x");
+            }
+        }
+    }
+
+    private static string Root()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "rin-onnxgenai-runtime-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        return root;
+    }
+
+    private static HttpClient Http()
+    {
+        var http = new HttpClient();
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("rin-test");
+        return http;
+    }
+
+    private sealed class FakeLauncher : IOnnxGenAiWorkerLauncher
+    {
+        public List<OnnxGenAiPayloadTuple> ServeAttempts { get; } = [];
+
+        public List<OnnxGenAiPayloadTuple> ProbeAttempts { get; } = [];
+
+        public Func<OnnxGenAiPayloadTuple, OnnxGenAiWorkerHandshake>? Serve { get; set; }
+
+        public Func<OnnxGenAiPayloadTuple, OnnxGenAiProbeOutcome>? Probe { get; set; }
+
+        public ValueTask<OnnxGenAiWorkerHandshake> ServeAsync(
+            OnnxGenAiPayload payload,
+            string modelDirectory,
+            ModelLoadOptions options,
+            CancellationToken cancellationToken)
+        {
+            ServeAttempts.Add(payload.Tuple);
+            return ValueTask.FromResult(Serve?.Invoke(payload.Tuple)
+                ?? new OnnxGenAiWorkerHandshake(null, new Dictionary<string, ulong>(), false,
+                    new InferenceError(InferenceErrorKind.ModelLoadFailed, "no script")));
+        }
+
+        public ValueTask<OnnxGenAiProbeOutcome> ProbeAsync(OnnxGenAiPayload payload, CancellationToken cancellationToken)
+        {
+            ProbeAttempts.Add(payload.Tuple);
+            return ValueTask.FromResult(Probe?.Invoke(payload.Tuple)
+                // A usable candidate with no measured IR ceiling by default, so a serve-focused test
+                // reaches the serve step without the IR gate refusing it.
+                ?? new OnnxGenAiProbeOutcome(true, null, null, null));
+        }
+    }
+
+    private sealed class NoopChannel : IOnnxGenAiWorkerChannel
+    {
+        public bool HasExited => false;
+
+        public ulong ResidentBytes => 0;
+
+        public ValueTask SendAsync(string line, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
+        public ValueTask<string?> ReadFrameAsync(CancellationToken cancellationToken) => ValueTask.FromResult<string?>(null);
+
+        public void KillTree()
+        {
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+}

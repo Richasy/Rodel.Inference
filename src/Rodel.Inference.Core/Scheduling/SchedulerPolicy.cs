@@ -26,7 +26,7 @@ public static class SchedulerPolicy
     /// Orders resident models from most to least evictable.
     /// </summary>
     /// <param name="residents">The models to order.</param>
-    /// <returns>Idle models only, most evictable first.</returns>
+    /// <returns>Idle models with a known device footprint only, most evictable first.</returns>
     /// <remarks>
     /// <para>
     /// Busy models are excluded rather than ranked last. Ranking them last still allows one to be
@@ -34,6 +34,15 @@ public static class SchedulerPolicy
     /// users reported twice as a bug
     /// (<see href="https://github.com/ggml-org/llama.cpp/issues/21678">#21678</see>,
     /// <see href="https://github.com/ggml-org/llama.cpp/pull/23640">#23640</see>).
+    /// </para>
+    /// <para>
+    /// Models whose device footprint is unknown are excluded for a second reason: automatic
+    /// eviction exists only to free the memory a new load needs, and a resident credited with no
+    /// measured device bytes cannot be shown to free any. The ONNX Runtime backend produces this
+    /// state whenever NVML is unavailable — it can name the model it is holding but not how much of
+    /// the device that costs — and unloading it on a guess interrupts a working model to make room
+    /// that may not appear. Such a resident is still expired by keep-alive and removed by an
+    /// explicit unload; it is only kept out of the <em>automatic</em> victim set.
     /// </para>
     /// <para>
     /// Keep-alive comes before recency because it is the only thing the caller said out loud. A
@@ -49,7 +58,7 @@ public static class SchedulerPolicy
         ArgumentNullException.ThrowIfNull(residents);
 
         return [.. residents
-            .Where(resident => !resident.IsBusy)
+            .Where(resident => !resident.IsBusy && resident.DeviceMemoryKnown)
             .OrderBy(resident => EvictionRank(resident.LoadOptions.KeepAlive))
             .ThenBy(resident => resident.LastUsed)
             .ThenBy(resident => resident.Model.ToString(), StringComparer.Ordinal)];
@@ -165,6 +174,23 @@ public static class SchedulerPolicy
         }
 
         var estimate = runtime.EstimateMemory(info, options, snapshot.Hardware);
+
+        // An incomplete estimate is a floor, not a footprint: a term the backend could not price is
+        // reported as zero (the ONNX Runtime GenAI compute allocation, unknown until measured). Its
+        // total is known to be too low, so it must not decide a fit or justify an eviction. This is
+        // the same honest attempt the null-hardware path makes — the worker is the authority on what
+        // it can place — rather than acting on a number that cannot be trusted.
+        if (!estimate.IsComplete)
+        {
+            return new AdmissionPlan(
+                AdmissionOutcome.Load,
+                Reusable: null,
+                [],
+                FitsAfterPlan: false,
+                $"'{model.Name}' is being loaded without a complete memory plan: the backend cannot "
+                    + "predict its full footprint, so nothing is evicted and the worker places what it can.");
+        }
+
         if (estimate.FitsFullyOnDevices)
         {
             return new AdmissionPlan(

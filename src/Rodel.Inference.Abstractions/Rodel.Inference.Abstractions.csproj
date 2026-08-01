@@ -7,6 +7,11 @@
     <IsPackable>true</IsPackable>
     <PackageId>Rodel.Inference.Abstractions</PackageId>
     <Description>Contracts for the Rodel.Inference local inference stack: runtime, worker, model and canonical event-stream abstractions.</Description>
+
+    <!-- ProcessJob's kernel32 LibraryImports generate marshalling code that needs this. It is an
+         internal supervision helper, not part of the ABI floor - no public API and no dependency
+         beyond the BCL is added by it. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
 </Project>

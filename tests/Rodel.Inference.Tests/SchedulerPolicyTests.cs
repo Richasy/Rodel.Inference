@@ -56,6 +56,38 @@ public sealed class SchedulerPolicyTests
     }
 
     [TestMethod]
+    public void OrderForEviction_ExcludesResidentsWhoseDeviceFootprintIsUnknown()
+    {
+        // An ONNX Runtime worker whose device memory NVML could not read reports its footprint as
+        // unknown. Automatic eviction exists to free the memory a new load needs, and unloading a
+        // resident credited with no measured device bytes cannot be shown to free any - so it is
+        // kept out of the victim set entirely, while a resident with a real measurement stays in.
+        var order = Order(
+            SchedulerFixtures.Resident("onnx", 0, deviceMemoryKnown: false),
+            SchedulerFixtures.Resident("llama", 1, deviceMemoryKnown: true));
+
+        CollectionAssert.AreEqual(new[] { "llama" }, order);
+    }
+
+    [TestMethod]
+    public void Decide_EvictsOnlyTheKnownResidentWhenAnUnknownOneShares()
+    {
+        // [unknown ONNX, known llama]: the incoming model fits once the known resident is unloaded,
+        // and the unknown one is never chosen even though it is idle - because its measured
+        // footprint is empty and unloading it would free nothing the planner can count.
+        var hardware = SchedulerFixtures.Gpu(freeBytes: 1 * SchedulerFixtures.Gib, totalBytes: 24 * SchedulerFixtures.Gib);
+
+        var plan = Decide(
+            hardware,
+            requestBytes: 10 * SchedulerFixtures.Gib,
+            SchedulerFixtures.Resident("onnx", 20 * SchedulerFixtures.Gib, deviceMemoryKnown: false),
+            SchedulerFixtures.Resident("llama", 20 * SchedulerFixtures.Gib, deviceMemoryKnown: true));
+
+        Assert.AreEqual(AdmissionOutcome.Evict, plan.Outcome);
+        CollectionAssert.AreEqual(new[] { "llama" }, Victims(plan));
+    }
+
+    [TestMethod]
     public void OrderForEviction_TakesTheShortestKeepAliveFirst()
     {
         var order = Order(
@@ -388,6 +420,30 @@ public sealed class SchedulerPolicyTests
 
         Assert.AreEqual(AdmissionOutcome.Load, plan.Outcome);
         Assert.IsTrue(plan.FitsAfterPlan);
+    }
+
+    [TestMethod]
+    public void Decide_NeverEvictsOrClaimsFitFromAnIncompleteEstimate()
+    {
+        // An incomplete estimate is a floor with a term the backend could not price (the ONNX
+        // Runtime GenAI compute allocation, unknown until measured). Its total is known to be too
+        // low, so it must not justify an eviction or claim a fit: the honest attempt is to load and
+        // let the worker place what it can, exactly like the null-hardware path. Here the model
+        // would "fit" on the stated device if the estimate were trusted, and there is an idle
+        // resident that would be a valid victim - neither must happen.
+        var plan = SchedulerPolicy.Decide(
+            new ScriptedRuntime { CompleteEstimates = false },
+            new SchedulerSnapshot(
+                SchedulerFixtures.Gpu(24 * SchedulerFixtures.Gib),
+                [SchedulerFixtures.Resident("idle", 4 * SchedulerFixtures.Gib)]),
+            SchedulerFixtures.Id("incoming"),
+            SchedulerFixtures.Model(4 * SchedulerFixtures.Gib),
+            new ModelLoadOptions());
+
+        Assert.AreEqual(AdmissionOutcome.Load, plan.Outcome);
+        Assert.AreEqual(0, plan.Evictions.Count);
+        Assert.IsFalse(plan.FitsAfterPlan);
+        StringAssert.Contains(plan.Explanation, "complete memory plan", StringComparison.Ordinal);
     }
 }
 

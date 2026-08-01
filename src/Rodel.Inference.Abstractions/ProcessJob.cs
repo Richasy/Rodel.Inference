@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace Rodel.Inference.Runtime.LlamaCpp;
+namespace Rodel.Inference;
 
 /// <summary>
 /// Ties a child process tree to the lifetime of this process on Windows.
@@ -16,6 +16,14 @@ namespace Rodel.Inference.Runtime.LlamaCpp;
 /// <para>
 /// This also covers the case that a plain <c>Process.Kill(entireProcessTree: true)</c> misses, where
 /// a worker has spawned helpers of its own that outlive it.
+/// </para>
+/// <para>
+/// <b>Internal, and shared from the abstractions floor rather than owned by one backend.</b> Both
+/// the llama.cpp and the ONNX Runtime backends launch worker processes and both need this exact
+/// supervision, and the ONNX backend must never take a dependency on the llama.cpp backend. Placing
+/// it here — the one project both already reference, with zero dependencies beyond the BCL — lets
+/// both reach one implementation through <c>InternalsVisibleTo</c> without either becoming public
+/// API or either runtime referencing the other.
 /// </para>
 /// <para>
 /// Non-Windows platforms get a no-op; process-group handling there is a separate mechanism and is
@@ -36,7 +44,7 @@ namespace Rodel.Inference.Runtime.LlamaCpp;
 /// exists to give for no measured benefit.
 /// </para>
 /// </remarks>
-public sealed partial class ProcessJob : IDisposable
+internal sealed partial class ProcessJob : IDisposable
 {
     private const int JobObjectExtendedLimitInformation = 9;
     private const uint LimitKillOnJobClose = 0x2000;
