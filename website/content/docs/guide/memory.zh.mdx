@@ -88,6 +88,33 @@ ollama 是先踩了坑才得出同样结论的：它的估算器
 开销：缓存在各 slot 间共享，但每个 slot 有自己的递归单元。对这个模型是每 slot 50 MB，按
 `llama-server` 默认的 4 个 slot 合计 201 MB。
 
+## 全递归模型没有 KV 缓存
+
+Mamba、Mamba2 和 RWKV 把同一个思路贯穿整个模型：每个 block 都持有固定递归状态，没有任何 block 持有
+注意力缓存。它们的 GGUF 会刻意声明 `attention.head_count = 0`；这是模型描述，不是元数据缺失。
+
+```
+> rin fit hf:QuantFactory/mamba-130m-hf-GGUF:Q4_K_M
+
+  hf:QuantFactory/mamba-130m-hf-GGUF:Q4_K_M                              86 MB
+    mamba · Q4_K_M · 24 layers, recurrent state only · trained context 1048576
+    completion
+
+  Memory                                     ctx 1048576 · parallel 4 · KV f16
+    weights     86 MB  █·····························
+    KV cache    11 MB  ▓·····························
+    compute     22 MB  ▒·····························
+    total      119 MB  of 22.5 GB free
+```
+
+这一行仍叫 `KV cache`，因为它是 worker 回报的公共内存分区；但对这个模型，11 MB 是 4 份固定递归状态，
+对应默认的 4 个 slot。提高 `--ctx` 不会让它增长，提高并行序列数才会。
+
+<Callout title="这里的长上下文不等于大分配">
+`1048576` 训练上下文是 Mamba 与 RWKV 转换器写入的任意默认值。这些架构不会被注意力缓存限制上下文，
+若把该数字代入 transformer 公式，只会凭空制造一笔 worker 从未分配的巨额内存。
+</Callout>
+
 ## 装不下的时候
 
 不是抛一句 out of memory 就结束，而是把可行的方案一并算好：

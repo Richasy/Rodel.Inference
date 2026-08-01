@@ -109,11 +109,12 @@ public sealed record ModelInfo(
     int SlidingLayerCount,
     ulong RecurrentStateBytes)
 {
-    /// <summary>Whether some blocks hold a recurrent state rather than a KV cache.</summary>
+    /// <summary>Whether the model mixes attention blocks with recurrent blocks.</summary>
     /// <remarks>
-    /// Derived rather than stored, so it cannot disagree with the counts it describes.
+    /// A fully recurrent model has no attention blocks and is not a hybrid. Derived rather than
+    /// stored, so it cannot disagree with the counts it describes.
     /// </remarks>
-    public bool IsHybrid => AttentionLayerCount < BlockCount;
+    public bool IsHybrid => AttentionLayerCount > 0 && AttentionLayerCount < BlockCount;
 
     /// <summary>Whether some blocks attend over a sliding window rather than the whole context.</summary>
     public bool HasSlidingWindow => SlidingLayerCount > 0 && SlidingWindow > 0;

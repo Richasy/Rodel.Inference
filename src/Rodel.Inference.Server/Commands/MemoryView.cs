@@ -16,7 +16,7 @@ namespace Rodel.Inference.Server;
 internal static class MemoryView
 {
     /// <summary>
-    /// Describes a model's block geometry, naming the hybrid and sliding splits when there are any.
+    /// Describes a model's block geometry, naming recurrent and sliding layouts when present.
     /// </summary>
     /// <param name="model">The inspected model.</param>
     /// <returns>A phrase such as <c>48 layers, 40 sliding</c>.</returns>
@@ -32,7 +32,11 @@ internal static class MemoryView
 
         var notes = new List<string>();
 
-        if (model.IsHybrid)
+        if (model.AttentionLayerCount == 0 && model.RecurrentStateBytes > 0)
+        {
+            notes.Add("recurrent state only");
+        }
+        else if (model.IsHybrid)
         {
             notes.Add($"{model.AttentionLayerCount} with a KV cache");
         }

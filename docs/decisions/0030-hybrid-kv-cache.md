@@ -139,3 +139,33 @@ this repository already documents as the expected direction of disagreement.
 `rin fit` and `rin run` now print `32 layers, 8 with a KV cache` for a hybrid, from one shared
 function, because a block count beside a cache size is actively misleading for these models: 32
 blocks and a cache sized for 8 reads as an arithmetic error until the second number is on screen.
+
+## Update — 2026-08-01: fully recurrent models are no longer treated as malformed transformers
+
+D2 named fully recurrent architectures, but the implementation stopped before them and D5 deferred
+their state formulas because no real artifact had been examined. That safe over-estimation did not
+survive the inspector's validation: the llama.cpp converters deliberately write
+`attention.head_count = 0`, and the inspector rejected zero before it could over-estimate anything.
+Mamba, Mamba2 and RWKV were therefore refused before a worker was launched.
+
+Two published artifacts now pin the shapes rather than a synthetic fixture:
+
+- `QuantFactory/mamba-130m-hf-GGUF` Q4_K_M declares 24 blocks, embedding width 768,
+  `head_count = 0`, `ssm.conv_kernel = 4`, `ssm.inner_size = 1536` and
+  `ssm.state_size = 16`.
+- `Mungert/rwkv7-0.1B-g1-GGUF` Q4_0 declares 12 blocks, embedding width 768,
+  `head_count = 0` and `wkv.head_size = 64`; it omits `token_shift_count`, so llama.cpp uses its
+  source default of two.
+
+The closed set in `llm_arch_is_recurrent` — Mamba, Mamba2, RWKV6, RWKV6-Qwen2, RWKV7 and ARWKV7 —
+now has zero attention layers. Attention head and width validation applies only when at least one
+attention layer exists. Their state is priced from llama.cpp's own two formulas, in F32 per
+sequence: the SSM form already used for hybrids, and RWKV's
+`R = token_shift_count * n_embd`, `S = n_embd * wkv_head_size`.
+
+This changes no unknown architecture's fallback. A zero attention count remains invalid unless the
+architecture is in that closed upstream set, and missing recurrent geometry is rejected rather than
+silently priced as zero. The support is worth making reachable: Codestral Mamba alone drew 98
+reactions in [llama.cpp #8519](https://github.com/ggml-org/llama.cpp/issues/8519), while
+[llama.cpp #10351](https://github.com/ggml-org/llama.cpp/issues/10351) demonstrates that both Mamba
+and RWKV already run through the same backend paths this project launches.
