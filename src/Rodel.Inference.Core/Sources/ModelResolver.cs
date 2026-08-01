@@ -79,7 +79,49 @@ public sealed class ModelResolver
                 continue;
             }
 
+            // An ONNX Runtime GenAI repository declares itself by carrying one or more
+            // genai_config.json files; a GGUF repository never does. So detecting them is what routes
+            // between the two, and it leaves GGUF resolution below untouched for every GGUF repo.
+            var onnxVariants = FindOnnxVariants(artifact);
             var file = SelectFile(artifact, reference.Tag);
+            if (onnxVariants.Count > 0)
+            {
+                var onnxMatches = reference.Tag is null
+                    ? []
+                    : onnxVariants
+                        .Where(candidate => candidate.Leaf is { } leaf
+                            && string.Equals(leaf, reference.Tag, StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+
+                if (onnxMatches.Count > 1)
+                {
+                    return ResolveOnnx(source, artifact, reference.Tag, onnxVariants);
+                }
+
+                if (onnxMatches.Count == 1)
+                {
+                    if (file is not null)
+                    {
+                        throw new InvalidOperationException(
+                            $"'{reference.Tag}' is ambiguous in '{artifact.Repository}': it names "
+                            + $"both an ONNX Runtime GenAI variant at '{onnxMatches[0].Root}' and "
+                            + $"the GGUF file '{file.Path}'. Use a repository that publishes one "
+                            + "format under that tag.");
+                    }
+
+                    return BuildOnnx(source, artifact, onnxMatches[0]);
+                }
+
+                // A mixed repository keeps the existing GGUF behavior: an explicit quantization,
+                // or the ordinary no-tag preference order, still selects GGUF. ONNX is selected
+                // only by an exact variant leaf. When there is no GGUF candidate, the ONNX resolver
+                // gives its precise missing/ambiguous/no-tag error.
+                if (file is null)
+                {
+                    return ResolveOnnx(source, artifact, reference.Tag, onnxVariants);
+                }
+            }
+
             if (file is null)
             {
                 // The repository exists and the quantization does not. Substituting a different one
@@ -217,20 +259,139 @@ public sealed class ModelResolver
             .ToList();
     }
 
+    /// <summary>The config file every ONNX Runtime GenAI model directory carries at its root.</summary>
+    public const string OnnxConfigFileName = "genai_config.json";
+
+    /// <summary>
+    /// Finds every ONNX Runtime GenAI variant a repository publishes.
+    /// </summary>
+    /// <remarks>
+    /// A candidate variant is an exact directory that holds a <c>genai_config.json</c>. The variant
+    /// root is that directory, and the tag that selects it is the root's last path segment — so
+    /// <c>cuda/cuda-int4-rtn-block-32/genai_config.json</c> is the variant <c>cuda-int4-rtn-block-32</c>.
+    /// </remarks>
+    /// <param name="artifact">The repository.</param>
+    /// <returns>The variants, by root in a stable order; empty when the repository publishes none.</returns>
+    public static IReadOnlyList<OnnxVariantCandidate> FindOnnxVariants(ModelArtifact artifact)
+    {
+        ArgumentNullException.ThrowIfNull(artifact);
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var candidates = new List<OnnxVariantCandidate>();
+
+        foreach (var file in artifact.Files)
+        {
+            var normalized = file.Path.Replace('\\', '/');
+            if (!LastSegment(normalized).Equals(OnnxConfigFileName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var root = ParentOf(normalized);
+            if (seen.Add(root))
+            {
+                var leaf = LastSegment(root);
+                candidates.Add(new OnnxVariantCandidate(root, leaf.Length == 0 ? null : leaf));
+            }
+        }
+
+        return [.. candidates.OrderBy(c => c.Root, StringComparer.Ordinal)];
+    }
+
+    /// <summary>
+    /// Resolves an ONNX Runtime GenAI reference to a variant, refusing rather than guessing.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A tag names a variant by its leaf directory. With no tag and more than one variant, the
+    /// reference is refused with the leaves listed — the choice is never made on hardware or
+    /// popularity, exactly as a short name is refused rather than expanded. With a tag that names no
+    /// variant, the alternatives are listed. A tag that matches two variants under different parents
+    /// is ambiguous and cannot be distinguished, because a tag carries no slash — so the full roots
+    /// are listed.
+    /// </para>
+    /// </remarks>
+    private static ModelResolution ResolveOnnx(
+        IModelSource source,
+        ModelArtifact artifact,
+        string? tag,
+        IReadOnlyList<OnnxVariantCandidate> variants)
+    {
+        if (tag is null)
+        {
+            if (variants.Count == 1)
+            {
+                return BuildOnnx(source, artifact, variants[0]);
+            }
+
+            throw new InvalidOperationException(
+                $"'{artifact.Repository}' publishes {variants.Count} ONNX Runtime GenAI variants; name one "
+                + $"as a tag. Available: {DescribeLeaves(variants)}. For example: "
+                + $"rin pull hf:{artifact.Repository}:{variants.First(v => v.Leaf is not null).Leaf}");
+        }
+
+        var matches = variants
+            .Where(v => v.Leaf is { } leaf && string.Equals(leaf, tag, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        return matches.Count switch
+        {
+            1 => BuildOnnx(source, artifact, matches[0]),
+            0 => throw new InvalidOperationException(
+                $"'{artifact.Repository}' publishes no ONNX Runtime GenAI variant named '{tag}'. "
+                + $"Available: {DescribeLeaves(variants)}."),
+            _ => throw new InvalidOperationException(
+                $"'{tag}' is ambiguous in '{artifact.Repository}': it names {matches.Count} variants under "
+                + "different directories, and a tag cannot contain '/'. Full roots: "
+                + $"{string.Join(", ", matches.Select(m => m.Root))}."),
+        };
+    }
+
+    private static ModelResolution BuildOnnx(
+        IModelSource source,
+        ModelArtifact artifact,
+        OnnxVariantCandidate variant)
+    {
+        var files = artifact.Files
+            .Where(f => IsUnderRoot(f.Path.Replace('\\', '/'), variant.Root))
+            .OrderBy(f => f.Path.Replace('\\', '/'), StringComparer.Ordinal)
+            .ToList();
+
+        return ModelResolution.ForOnnx(source, artifact, new OnnxVariantResolution(variant.Root, variant.Leaf, files));
+    }
+
+    private static bool IsUnderRoot(string path, string root) =>
+        root.Length == 0 || path.StartsWith(root + "/", StringComparison.Ordinal);
+
+    private static string DescribeLeaves(IReadOnlyList<OnnxVariantCandidate> variants) =>
+        string.Join(", ", variants.Select(v => v.Leaf ?? "(repository root)"));
+
+    private static string LastSegment(string path)
+    {
+        var slash = path.LastIndexOf('/');
+        return slash < 0 ? path : path[(slash + 1)..];
+    }
+
+    private static string ParentOf(string path)
+    {
+        var slash = path.LastIndexOf('/');
+        return slash < 0 ? string.Empty : path[..slash];
+    }
+
     private IEnumerable<IModelSource> SelectSources(ModelSourceId requested) =>
         requested is ModelSourceId.Auto
             ? _sources
             : _sources.Where(s => s.Id == requested);
 }
-
-/// <summary>What a model reference resolved to.</summary>
 /// <param name="Source">The registry it was found in.</param>
 /// <param name="Artifact">The repository.</param>
-/// <param name="File">The weights file to fetch, or the first shard of a split model.</param>
-/// <param name="Shards">
-/// Every shard of the model, in order. One entry for a single-file model.
+/// <param name="File">
+/// The weights file to fetch for a GGUF model, or the first shard of a split one. For an ONNX model
+/// this is the variant's <c>genai_config.json</c>, a representative file only; the real file set is
+/// <see cref="Onnx"/>.
 /// </param>
-/// <param name="Projector">The projector to fetch alongside, when the model is multimodal.</param>
+/// <param name="Shards">Every shard of a GGUF model, in order. Empty for an ONNX model.</param>
+/// <param name="Projector">The GGUF projector to fetch alongside, when the model is multimodal.</param>
 public sealed record ModelResolution(
     IModelSource Source,
     ModelArtifact Artifact,
@@ -238,9 +399,68 @@ public sealed record ModelResolution(
     IReadOnlyList<ModelFile> Shards,
     ModelFile? Projector)
 {
+    /// <summary>The on-disk shape the resolved files take, and therefore which backend loads them.</summary>
+    public ModelArtifactFormat Format { get; init; } = ModelArtifactFormat.Gguf;
+
+    /// <summary>
+    /// The resolved ONNX Runtime GenAI variant, when <see cref="Format"/> is
+    /// <see cref="ModelArtifactFormat.OnnxGenAiDirectory"/>; null for a GGUF model.
+    /// </summary>
+    /// <remarks>
+    /// A separate shape rather than an overload of <see cref="Shards"/> and <see cref="Projector"/>:
+    /// those mean "the shards of one GGUF weights file" and "a GGUF projector", and an ONNX variant
+    /// is neither. Keeping them empty and null for ONNX, and carrying the variant here, means no
+    /// field silently means two different things.
+    /// </remarks>
+    public OnnxVariantResolution? Onnx { get; init; }
+
     /// <summary>Total size of every file that has to be fetched.</summary>
-    public long TotalSizeBytes => Shards.Sum(s => s.SizeBytes) + (Projector?.SizeBytes ?? 0);
+    public long TotalSizeBytes => Onnx is { } onnx
+        ? onnx.TotalSizeBytes
+        : Shards.Sum(s => s.SizeBytes) + (Projector?.SizeBytes ?? 0);
 
     /// <summary>Whether the weights are published as several shards.</summary>
     public bool IsSplit => Shards.Count > 1;
+
+    /// <summary>Builds an ONNX Runtime GenAI resolution.</summary>
+    /// <param name="source">The registry it was found in.</param>
+    /// <param name="artifact">The repository.</param>
+    /// <param name="variant">The resolved variant.</param>
+    /// <returns>The resolution.</returns>
+    public static ModelResolution ForOnnx(IModelSource source, ModelArtifact artifact, OnnxVariantResolution variant)
+    {
+        ArgumentNullException.ThrowIfNull(variant);
+        return new ModelResolution(source, artifact, variant.ConfigFile, [], null)
+        {
+            Format = ModelArtifactFormat.OnnxGenAiDirectory,
+            Onnx = variant,
+        };
+    }
+}
+
+/// <summary>
+/// One ONNX Runtime GenAI variant published in a repository — a directory that holds a
+/// <c>genai_config.json</c>.
+/// </summary>
+/// <param name="Root">The repository-relative variant root, empty for a config at the repository root.</param>
+/// <param name="Leaf">The last path segment of the root — the tag that selects it — or null for the repo root.</param>
+public sealed record OnnxVariantCandidate(string Root, string? Leaf);
+
+/// <summary>A resolved ONNX Runtime GenAI variant and every file it consists of.</summary>
+/// <param name="Root">The repository-relative variant root, empty for a config at the repository root.</param>
+/// <param name="Leaf">The tag that selects it, or null for the repo root.</param>
+/// <param name="Files">
+/// Every file beneath the root, in a stable order. All of them are part of the model, including
+/// inert <c>.py</c> content, which is stored but never executed.
+/// </param>
+public sealed record OnnxVariantResolution(string Root, string? Leaf, IReadOnlyList<ModelFile> Files)
+{
+    /// <summary>Total size of every file in the variant.</summary>
+    public long TotalSizeBytes => Files.Sum(f => f.SizeBytes);
+
+    /// <summary>The variant's <c>genai_config.json</c>.</summary>
+    /// <exception cref="InvalidOperationException">The variant has no config file.</exception>
+    public ModelFile ConfigFile => Files.FirstOrDefault(f =>
+            System.IO.Path.GetFileName(f.Path).Equals(ModelResolver.OnnxConfigFileName, StringComparison.OrdinalIgnoreCase))
+        ?? throw new InvalidOperationException($"ONNX variant '{Root}' has no {ModelResolver.OnnxConfigFileName}.");
 }

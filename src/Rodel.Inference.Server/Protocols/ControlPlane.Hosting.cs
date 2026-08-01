@@ -94,12 +94,10 @@ internal static partial class ControlPlane
         var runtimes = context.Paths.Runtimes.ToString();
         ServerLog.Paths(log, models, runtimes, fileLog.Path);
 
-        var runtime = new LlamaCppRuntime(
-            context.Payloads,
-            context.Backend,
-            logger: factory.CreateLogger("Rodel.Inference.Backend"));
+        var runtimeRegistry = context.CreateRuntimes(factory);
+        var runtime = (LlamaCppRuntime)runtimeRegistry[ModelArtifactFormat.Gguf];
 
-        await using var scheduler = new ModelScheduler(runtime);
+        await using var scheduler = new ModelScheduler(runtimeRegistry);
 
         if (options.ApiKey is { Length: > 0 } key)
         {

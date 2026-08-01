@@ -29,6 +29,26 @@ public interface IInferenceRuntime
     ValueTask<HardwareProfile?> ProbeHardwareAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Discovers the devices this backend can use for a specific artifact set.
+    /// </summary>
+    /// <param name="artifacts">The model whose provider requirements may constrain the probe.</param>
+    /// <param name="cancellationToken">Cancels the probe.</param>
+    /// <returns>The hardware profile, or null when the backend is unusable for these artifacts.</returns>
+    /// <remarks>
+    /// The default delegates to the model-independent probe, which is correct for llama.cpp: one
+    /// payload can place any GGUF model it supports. ONNX Runtime GenAI overrides this because a
+    /// model directory pins its execution provider in <c>genai_config.json</c>; probing CUDA for a
+    /// CPU variant would put the memory estimate on a device the worker will never use.
+    /// </remarks>
+    ValueTask<HardwareProfile?> ProbeModelHardwareAsync(
+        ModelArtifacts artifacts,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(artifacts);
+        return ProbeHardwareAsync(cancellationToken);
+    }
+
+    /// <summary>
     /// Reads a model artifact's metadata without loading its weights.
     /// </summary>
     /// <param name="artifacts">The files the model consists of.</param>

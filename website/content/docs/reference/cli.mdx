@@ -15,8 +15,8 @@ rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local]
 | Option | Meaning |
 |---|---|
 | `<model>` | A profile name, or a model reference like `hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0`. A profile is looked for first. Short model names are not accepted — see [Model references](/docs/guide/model-references). |
-| `--ctx` | Context length in tokens. Omit to let the backend decide. |
-| `--gpu-layers` | Layers to offload. Omit to auto-detect; `0` forces CPU. |
+| `--ctx` | Context length in tokens for GGUF models. ONNX models use their exported context and currently reject an override. |
+| `--gpu-layers` | GGUF only: layers to offload. Omit to auto-detect; `0` forces CPU. |
 | `--prompt`, `-p` | Run one prompt and exit instead of starting a session. |
 | `--local` | Use a private worker even when a service is available. |
 | `--thinking` | What to do with a reasoning model's thinking. `auto` (default) shows it on a terminal and never in redirected output; `always` includes it wherever the answer goes; `never` hides it. See [Reading the output](/docs/guide/output#waiting-and-thinking). |
@@ -126,11 +126,13 @@ rin fit <model> [--ctx <n>] [--parallel <n>] [--models-dir <path>]
 | Option | Meaning |
 |---|---|
 | `<model>` | A model reference that is already in the store. |
-| `--ctx` | Context length to price. Omit to use the model's trained length. |
-| `--parallel` | Concurrent sequences to price. |
+| `--ctx` | GGUF only: context length to price. ONNX models use their exported context. |
+| `--parallel` | GGUF only: concurrent sequences to price. The ONNX worker is single-flight. |
 | `--models-dir` | Override the models directory for this command. |
 
-Exits `0` when the load fits and `1` when it does not, so it can gate a script.
+For a GGUF model, exits `0` when the load fits and `1` when it does not, so it can gate a script.
+For an ONNX model the estimate is an explicitly incomplete lower bound: a successful inspection
+exits `0`, but makes no fit claim and offers no remedies.
 
 ## `rin show`
 
@@ -139,6 +141,9 @@ Report what a stored model **is**, as opposed to what it would cost.
 ```powershell
 rin show <model> [--template [<name>]] [--models-dir <path>]
 ```
+
+`--template` lists or reads templates from a GGUF model. ONNX models use
+`tokenizer_config.json`; passing `--template` to one is refused rather than ignored.
 
 ```
   qwen2.5-0.5b-instruct                                    qwen2 · 630M · Q2_K

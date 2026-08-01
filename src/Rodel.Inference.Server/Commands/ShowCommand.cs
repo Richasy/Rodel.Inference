@@ -61,11 +61,25 @@ internal static class ShowCommand
         }
 
         var manifest = await context.Store.ReadAsync(reference, cancellationToken).ConfigureAwait(false);
-        if (manifest is null || !context.Store.Blobs.Contains(manifest.GetModelLayer().Digest))
+        if (manifest is null || !manifest.Layers.All(layer => context.Store.Blobs.Contains(layer.Digest)))
         {
             reporter.Failure($"'{reference}' is not in the store.");
             reporter.Detail($"fetch it first with: rin pull {reference}");
             return 1;
+        }
+
+        if (manifest.IsOnnxDirectory)
+        {
+            if (templateName is not null)
+            {
+                reporter.Failure(
+                    "ONNX Runtime GenAI templates are carried in tokenizer_config.json and are not "
+                    + "exposed by rin show --template; that option reads GGUF templates only.");
+                return 1;
+            }
+
+            return await ShowOnnxAsync(context, reporter, reference, manifest, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         var artifacts = new ModelArtifacts(
@@ -90,6 +104,59 @@ internal static class ShowCommand
             ? WriteTemplate(reporter, description, templateName)
             : Write(reporter, reference, manifest, description);
     }
+
+    /// <summary>
+    /// Reports an ONNX Runtime GenAI model's facts, read from <c>genai_config.json</c> without the
+    /// GGUF parser.
+    /// </summary>
+    private static async Task<int> ShowOnnxAsync(
+        CommandContext context,
+        ConsoleReporter reporter,
+        ModelReference reference,
+        ModelManifest manifest,
+        CancellationToken cancellationToken)
+    {
+        var artifacts = ModelAcquisition.Artifacts(context, manifest);
+        var runtime = context.CreateOnnxRuntime();
+
+        ModelInfo info;
+        try
+        {
+            info = await runtime.InspectModelAsync(artifacts, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception failure) when (failure is IOException or InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
+        {
+            reporter.Failure($"'{reference}' could not be read.");
+            reporter.Detail(failure.Message);
+            return 1;
+        }
+
+        var glyphs = reporter.Glyphs;
+        var variant = manifest.OnnxRoot is { Length: > 0 } root ? root.Split('/', '\\')[^1] : "(repository root)";
+
+        reporter.Blank();
+        reporter.Section(reference.ToString(), ConsoleReporter.Format((long)info.FileSizeBytes));
+        reporter.Rich($"[grey]onnx runtime genai {glyphs.Separator} variant {Markup.Escape(variant)} "
+            + $"{glyphs.Separator} {Markup.Escape(info.Architecture)}[/]");
+
+        reporter.Blank();
+        reporter.Section("Model", null);
+        reporter.Detail($"blocks {info.BlockCount} {glyphs.Separator} hidden {info.EmbeddingLength} "
+            + $"{glyphs.Separator} kv heads {info.HeadCountKv} {glyphs.Separator} head size {info.KeyLength}");
+        reporter.Detail($"trained context {info.TrainedContextLength.ToString(CultureInfo.InvariantCulture)}");
+        reporter.Detail($"capabilities: {FitCommand.Describe(info.Capabilities, glyphs)}");
+
+        reporter.Blank();
+        reporter.Section("Provenance", null);
+        reporter.Detail($"{manifest.Repository} @ {Short(manifest.Revision)}");
+        reporter.Detail($"{manifest.Layers.Count} files {glyphs.Separator} "
+            + $"{manifest.License ?? "licence not declared"} {glyphs.Separator} "
+            + $"base {manifest.BaseModel ?? "none declared"}");
+        reporter.Blank();
+        return 0;
+    }
+
+    private static string Short(string revision) => revision.Length > 8 ? revision[..8] : revision;
 
     /// <summary>
     /// Prints one template's source, unabridged.
@@ -204,7 +271,7 @@ internal static class ShowCommand
         // Shortened through the middle. A digest is 71 characters and unbreakable, so printed whole
         // it wraps to a line of its own with the indent left dangling above it — and both ends are
         // what anybody actually compares.
-        Add(rows, "digest", ConsoleLayout.Ellipsis(manifest.GetModelLayer().Digest, 32));
+        Add(rows, "digest", ConsoleLayout.Ellipsis(manifest.ModelDigest, 32));
         Add(rows, "base model", manifest.BaseModel);
         Add(rows, "licence", manifest.License);
         Add(rows, "fine-tune", description.Finetune);

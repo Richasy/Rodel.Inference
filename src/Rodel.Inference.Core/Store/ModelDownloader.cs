@@ -68,6 +68,63 @@ public sealed class ModelDownloader
         }
 
         var staging = _blobs.GetStagingPath(digest);
+        if (await TransferAsync(uri, staging, displayPath, progress, cancellationToken).ConfigureAwait(false))
+        {
+            // A 416 means the staged file is already the full length; verification decides good.
+            return await _blobs.PublishAsync(staging, digest, cancellationToken).ConfigureAwait(false);
+        }
+
+        return await _blobs.PublishAsync(staging, digest, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Fetches one non-LFS file verified against its Git blob SHA-1, unless the store already holds
+    /// its content.
+    /// </summary>
+    /// <param name="uri">Where to fetch from.</param>
+    /// <param name="sourceSha1">The Git blob object id the source published, as <c>sha1:{hex}</c>.</param>
+    /// <param name="knownLocalDigest">
+    /// The SHA-256 a prior manifest recorded for this file, if known, so a cache hit can avoid the
+    /// transfer; null when it has never been fetched.
+    /// </param>
+    /// <param name="displayPath">The file name used in progress reports.</param>
+    /// <param name="progress">Receives progress updates.</param>
+    /// <param name="cancellationToken">Cancels the transfer.</param>
+    /// <returns>The local SHA-256 digest the file was stored under, and its blob path.</returns>
+    /// <exception cref="InvalidDataException">The fetched content did not match the Git blob SHA-1.</exception>
+    public async ValueTask<(string LocalDigest, string Path)> FetchGitBlobAsync(
+        Uri uri,
+        string sourceSha1,
+        string? knownLocalDigest,
+        string displayPath,
+        IProgress<DownloadProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceSha1);
+
+        if (knownLocalDigest is { Length: > 0 } && _blobs.Contains(knownLocalDigest))
+        {
+            return (knownLocalDigest, _blobs.GetPath(knownLocalDigest));
+        }
+
+        var staging = _blobs.GetSourceStagingPath(sourceSha1);
+        await TransferAsync(uri, staging, displayPath, progress, cancellationToken).ConfigureAwait(false);
+        return await _blobs.PublishFromGitBlobAsync(staging, sourceSha1, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Transfers a file to a staging path, resuming an interrupted attempt.
+    /// </summary>
+    /// <returns><see langword="true"/> when the server reported the range was already satisfied.</returns>
+    /// <exception cref="IOException">The transfer ended before the full length; the partial is kept.</exception>
+    private async ValueTask<bool> TransferAsync(
+        Uri uri,
+        string staging,
+        string displayPath,
+        IProgress<DownloadProgress>? progress,
+        CancellationToken cancellationToken)
+    {
         var resumeFrom = File.Exists(staging) ? new FileInfo(staging).Length : 0L;
 
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
@@ -90,8 +147,7 @@ public sealed class ModelDownloader
 
         if (response.StatusCode is HttpStatusCode.RequestedRangeNotSatisfiable)
         {
-            // The staged file is already the full length; verification decides whether it is good.
-            return await _blobs.PublishAsync(staging, digest, cancellationToken).ConfigureAwait(false);
+            return true;
         }
 
         response.EnsureSuccessStatusCode();
@@ -134,7 +190,7 @@ public sealed class ModelDownloader
                 + "the partial file is kept so a later attempt can resume.");
         }
 
-        return await _blobs.PublishAsync(staging, digest, cancellationToken).ConfigureAwait(false);
+        return false;
     }
 
     /// <summary>
@@ -145,6 +201,10 @@ public sealed class ModelDownloader
     /// <param name="layers">Which files to fetch, and what role each plays.</param>
     /// <param name="quantization">The quantization recorded in the manifest.</param>
     /// <param name="progress">Receives progress updates.</param>
+    /// <param name="format">The on-disk shape the stored files take.</param>
+    /// <param name="onnxRoot">
+    /// For an ONNX model, the repository-relative variant root directory; null otherwise.
+    /// </param>
     /// <param name="cancellationToken">Cancels the transfer.</param>
     /// <returns>The manifest describing what was stored.</returns>
     public async ValueTask<ModelManifest> FetchModelAsync(
@@ -153,6 +213,8 @@ public sealed class ModelDownloader
         IReadOnlyList<(ModelLayerRole Role, ModelFile File)> layers,
         string? quantization,
         IProgress<DownloadProgress>? progress = null,
+        ModelArtifactFormat format = ModelArtifactFormat.Gguf,
+        string? onnxRoot = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -163,19 +225,37 @@ public sealed class ModelDownloader
 
         foreach (var (role, file) in layers)
         {
-            if (file.Sha256 is null)
-            {
-                // Without a published digest there is nothing to verify against, and an unverified
-                // multi-gigabyte blob is worse than a clear failure.
-                throw new InvalidOperationException(
-                    $"Registry did not publish a digest for '{file.Path}', so it cannot be verified.");
-            }
-
-            var digest = "sha256:" + file.Sha256;
             var uri = source.GetDownloadUri(artifact.Repository, artifact.Revision, file.Path);
 
-            await FetchAsync(uri, digest, file.Path, progress, cancellationToken).ConfigureAwait(false);
-            stored.Add(new ModelLayer(role, file.Path, digest, file.SizeBytes));
+            if (file.Sha256 is { Length: > 0 } sha256)
+            {
+                // An LFS file's content digest is the SHA-256 the store addresses by, so source and
+                // local digest are the same and there is no distinct provenance to record.
+                var digest = "sha256:" + sha256;
+                await FetchAsync(uri, digest, file.Path, progress, cancellationToken).ConfigureAwait(false);
+                stored.Add(new ModelLayer(role, file.Path, digest, file.SizeBytes));
+            }
+            else if (file.Sha1 is { Length: > 0 } sha1)
+            {
+                // A non-LFS file is verified against its Git blob SHA-1 at the source, then re-hashed
+                // to the local SHA-256 it is stored under. Both are recorded: the local digest is the
+                // CAS identity, the source digest is the provenance the bytes were checked against.
+                var sourceDigest = "sha1:" + sha1;
+                var (localDigest, _) = await FetchGitBlobAsync(
+                        uri, sourceDigest, knownLocalDigest: null, file.Path, progress, cancellationToken)
+                    .ConfigureAwait(false);
+                stored.Add(new ModelLayer(role, file.Path, localDigest, file.SizeBytes)
+                {
+                    SourceDigest = sourceDigest,
+                });
+            }
+            else
+            {
+                // Neither digest: nothing to verify against, and an unverified multi-gigabyte blob is
+                // worse than a clear failure. This is the same rule the SHA-256-only path enforced.
+                throw new InvalidOperationException(
+                    $"Registry published no digest for '{file.Path}', so it cannot be verified.");
+            }
         }
 
         return new ModelManifest
@@ -188,6 +268,8 @@ public sealed class ModelDownloader
             License = artifact.License,
             PulledAt = DateTimeOffset.UtcNow,
             Layers = stored,
+            Format = format,
+            OnnxRoot = onnxRoot,
         };
     }
 }

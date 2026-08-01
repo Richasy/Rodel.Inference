@@ -15,8 +15,8 @@ rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local]
 | 选项 | 含义 |
 |---|---|
 | `<model>` | 配置档名字，或模型引用（仓库形式，如 `hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0`）。**先按配置档查找**。模型短名字不被接受 —— 见[模型引用](/zh/docs/guide/model-references)。 |
-| `--ctx` | 上下文长度（token）。省略则由后端决定。 |
-| `--gpu-layers` | 卸载到 GPU 的层数。省略则自动探测；`0` 表示强制 CPU。 |
+| `--ctx` | GGUF 模型的上下文长度（token）。ONNX 模型使用导出时的上下文，当前拒绝覆盖。 |
+| `--gpu-layers` | 仅 GGUF：卸载到 GPU 的层数。省略则自动探测；`0` 表示强制 CPU。 |
 | `--prompt`、`-p` | 执行单次提问后退出，不进入会话。 |
 | `--local` | 即使有服务可用，也使用私有 worker。 |
 | `--thinking` | 如何处理推理模型的思考内容。`auto`（默认）只在终端显示、重定向时不写入；`always` 无论输出到哪里都写；`never` 完全隐藏。参见[读懂输出](/docs/guide/output#waiting-and-thinking)。 |
@@ -120,11 +120,12 @@ rin fit <model> [--ctx <n>] [--parallel <n>] [--models-dir <path>]
 | 选项 | 含义 |
 |---|---|
 | `<model>` | 已在存储中的模型引用。 |
-| `--ctx` | 要评估的上下文长度。省略则使用模型的训练上下文长度。 |
-| `--parallel` | 要评估的并发序列数。 |
+| `--ctx` | 仅 GGUF：要评估的上下文长度。ONNX 模型使用导出时的上下文。 |
+| `--parallel` | 仅 GGUF：要评估的并发序列数。ONNX worker 为 single-flight。 |
 | `--models-dir` | 为本次命令覆盖模型目录。 |
 
-装得下时退出码为 `0`，装不下为 `1`，因此可以直接用于脚本判断。
+对 GGUF 模型，装得下时退出码为 `0`，装不下为 `1`，因此可以直接用于脚本判断。对 ONNX 模型，估算值是
+明确不完整的下界：成功读取时退出 `0`，但不声称能否装下，也不给补救项。
 
 ## `rin show`
 
@@ -133,6 +134,9 @@ rin fit <model> [--ctx <n>] [--parallel <n>] [--models-dir <path>]
 ```powershell
 rin show <model> [--template [<name>]] [--models-dir <path>]
 ```
+
+`--template` 用于列出或读取 GGUF 模型模板。ONNX 模型使用 `tokenizer_config.json`；对它传入
+`--template` 会被拒绝，而不是静默忽略。
 
 ```
   qwen2.5-0.5b-instruct                                    qwen2 · 630M · Q2_K

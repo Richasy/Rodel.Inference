@@ -1,5 +1,6 @@
 using Rodel.Inference.Core;
 using Rodel.Inference.Runtime.LlamaCpp;
+using Rodel.Inference.Runtime.Onnx;
 
 using Spectre.Console;
 
@@ -49,18 +50,28 @@ internal static class FitCommand
         // Fitting describes a model this machine already holds. Downloading one to answer a question
         // about whether it would fit is the opposite of the point.
         var manifest = await context.Store.ReadAsync(reference, cancellationToken).ConfigureAwait(false);
-        if (manifest is null || !context.Store.Blobs.Contains(manifest.GetModelLayer().Digest))
+        if (manifest is null || !manifest.Layers.All(layer => context.Store.Blobs.Contains(layer.Digest)))
         {
             reporter.Failure($"'{reference}' is not in the store.");
             reporter.Detail($"fetch it first with: rin pull {reference}");
             return 1;
         }
 
-        var artifacts = new ModelArtifacts(
-            context.Store.Blobs.GetPath(manifest.GetModelLayer().Digest),
-            manifest.ProjectorLayer is { } projector
-                ? context.Store.Blobs.GetPath(projector.Digest)
-                : null);
+        var artifacts = ModelAcquisition.Artifacts(context, manifest);
+
+        if (manifest.IsOnnxDirectory)
+        {
+            return await FitOnnxAsync(
+                    context,
+                    reporter,
+                    reference,
+                    manifest,
+                    artifacts,
+                    contextLength,
+                    parallelSequences,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
 
         var runtime = new LlamaCppRuntime(
             context.Payloads,
@@ -162,6 +173,92 @@ internal static class FitCommand
         reporter.Columns(remedies);
         reporter.Blank();
         return 1;
+    }
+
+    /// <summary>
+    /// Prices an ONNX Runtime GenAI model as a documented lower bound.
+    /// </summary>
+    /// <remarks>
+    /// The ONNX estimate is incomplete: the transient compute working set is not priced (no
+    /// coefficient measured on hardware this project has), so it is a floor. It is labelled as one,
+    /// and no fits / does-not-fit verdict and no numeric remedies are printed from it — a floor
+    /// cannot support either, and claiming one would be the confident-and-wrong failure this
+    /// codebase avoids. The runtime is chosen by format; canonical CUDA0 is the single GPU here.
+    /// </remarks>
+    private static async Task<int> FitOnnxAsync(
+        CommandContext context,
+        ConsoleReporter reporter,
+        ModelReference reference,
+        ModelManifest manifest,
+        ModelArtifacts artifacts,
+        int? contextLength,
+        int? parallelSequences,
+        CancellationToken cancellationToken)
+    {
+        var runtime = context.CreateOnnxRuntime();
+        var glyphs = reporter.Glyphs;
+
+        ModelInfo model;
+        try
+        {
+            model = await runtime.InspectModelAsync(artifacts, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
+        {
+            reporter.Failure(ex.Message);
+            return 1;
+        }
+
+        var options = new ModelLoadOptions { ContextLength = contextLength };
+        if (parallelSequences is not null)
+        {
+            reporter.Failure(
+                "The ONNX Runtime GenAI worker is single-flight; --parallel is a llama.cpp option.");
+            return 1;
+        }
+
+        var hardware = await runtime.ProbeModelHardwareAsync(artifacts, cancellationToken).ConfigureAwait(false)
+            ?? new HardwareProfile([], 0, 0, "unknown");
+
+        if (OnnxGenAiRuntime.DescribeUnsupportedLoadOptions(options) is { } unsupported)
+        {
+            reporter.Failure(unsupported);
+            return 1;
+        }
+
+        var estimate = runtime.EstimateMemory(model, options, hardware);
+        var resolvedContext = contextLength is > 0 ? contextLength.Value : model.TrainedContextLength;
+
+        var device = hardware.Devices.Count > 0 ? hardware.Devices[0] : null;
+        var capacity = device?.FreeMemoryBytes ?? hardware.FreeSystemMemoryBytes;
+
+        reporter.Blank();
+        reporter.Section(reference.ToString(), ConsoleReporter.Format((long)model.FileSizeBytes));
+        reporter.Rich($"[grey]onnx runtime genai {glyphs.Separator} {Markup.Escape(model.Architecture)} "
+            + $"{glyphs.Separator} {MemoryView.Layers(model)} {glyphs.Separator} trained context "
+            + $"{model.TrainedContextLength}[/]");
+        reporter.Rich($"[grey]{Markup.Escape(Describe(model.Capabilities, glyphs))}[/]");
+
+        reporter.Blank();
+        reporter.Section("Memory (lower bound)", $"ctx {resolvedContext} {glyphs.Separator} weights + f16 KV cache");
+        MemoryView.Write(reporter, estimate, capacity, device is null ? "host memory" : "free");
+
+        reporter.Blank();
+        if (device is not null)
+        {
+            reporter.Section(device.Id, Markup.Escape(device.Name));
+        }
+        else
+        {
+            reporter.Section("CPU", "no accelerator visible");
+        }
+
+        // A floor, not a verdict. The transient compute allocation is not priced, so this cannot say
+        // whether the model fits; the worker is the authority on what it can place.
+        reporter.Rich($"[grey]{glyphs.Warn} lower bound only: the ONNX compute working set is not "
+            + "priced, so this is a floor rather than a fits / does-not-fit verdict.[/]");
+        reporter.Blank();
+        return 0;
     }
 
     private static string Describe(KvCacheType type) => type switch

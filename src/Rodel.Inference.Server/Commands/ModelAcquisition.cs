@@ -65,8 +65,8 @@ internal static class ModelAcquisition
 
             return new AcquiredModel(
                 stored,
-                SplitModel.GetLoadPath(context.Store.Layout, context.Store.Blobs, stored),
-                stored.ProjectorLayer is { } layer ? context.Store.Blobs.GetPath(layer.Digest) : null,
+                LoadPath(context, stored),
+                ProjectorPathOf(context, stored),
                 WasAlreadyStored: true);
         }
 
@@ -102,7 +102,13 @@ internal static class ModelAcquisition
             + $"{artifact.License ?? "licence not declared"} · "
             + $"base {artifact.BaseModel ?? "none declared"}");
 
-        if (resolution.IsSplit)
+        if (resolution.Onnx is { } variant)
+        {
+            reporter.Detail(
+                $"onnx runtime genai · variant {variant.Leaf ?? "(repository root)"} · "
+                + $"{variant.Files.Count} files, all required");
+        }
+        else if (resolution.IsSplit)
         {
             reporter.Detail($"split model · {resolution.Shards.Count} shards, all required");
         }
@@ -114,14 +120,26 @@ internal static class ModelAcquisition
         }
 
         var layers = new List<(ModelLayerRole, ModelFile)>();
-        foreach (var shard in resolution.Shards)
+        if (resolution.Onnx is { } onnxVariant)
         {
-            layers.Add((ModelLayerRole.Model, shard));
+            // Every file beneath the variant root is part of the model, in a stable order. A .py is
+            // stored as inert content, never executed.
+            foreach (var file in onnxVariant.Files)
+            {
+                layers.Add((ModelLayerRole.Model, file));
+            }
         }
-
-        if (resolution.Projector is { } projector)
+        else
         {
-            layers.Add((ModelLayerRole.Projector, projector));
+            foreach (var shard in resolution.Shards)
+            {
+                layers.Add((ModelLayerRole.Model, shard));
+            }
+
+            if (resolution.Projector is { } projector)
+            {
+                layers.Add((ModelLayerRole.Projector, projector));
+            }
         }
 
         var progress = new Progress<DownloadProgress>(reporter.Report);
@@ -134,9 +152,13 @@ internal static class ModelAcquisition
                     resolution.Source,
                     artifact,
                     layers,
-                    reference.Tag ?? GgufFileName.ReadQuantization(resolution.File.Path),
+                    reference.Tag ?? (resolution.Onnx is null
+                        ? GgufFileName.ReadQuantization(resolution.File.Path)
+                        : null),
                     progress,
-                    cancellationToken)
+                    format: resolution.Format,
+                    onnxRoot: resolution.Onnx?.Root,
+                    cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -160,21 +182,34 @@ internal static class ModelAcquisition
         }
 
         reporter.EndProgress();
-        reporter.Detail("sha256 verified");
+        reporter.Detail(manifest.Layers.Any(l => l.SourceDigest is not null) ? "digests verified" : "sha256 verified");
 
         // Presented under the loader's names before the manifest is written, so a manifest that
         // exists is always one whose model can actually be opened.
         try
         {
-            var presentation = SplitModel.Materialize(context.Store.Layout, context.Store.Blobs, manifest);
-            if (presentation.Contains(SplitModel.Presentation.Copied))
+            if (manifest.IsOnnxDirectory)
             {
-                reporter.Warning(
-                    "This filesystem has no hard links, so the shards were copied. They occupy the "
-                    + "store twice; a store on NTFS does not.");
+                var presentation = OnnxDirectory.Materialize(context.Store.Layout, context.Store.Blobs, manifest);
+                if (presentation.Contains(OnnxDirectory.Presentation.Copied))
+                {
+                    reporter.Warning(
+                        "This filesystem has no hard links, so the model files were copied. They "
+                        + "occupy the store twice; a store on NTFS does not.");
+                }
+            }
+            else
+            {
+                var presentation = SplitModel.Materialize(context.Store.Layout, context.Store.Blobs, manifest);
+                if (presentation.Contains(SplitModel.Presentation.Copied))
+                {
+                    reporter.Warning(
+                        "This filesystem has no hard links, so the shards were copied. They occupy the "
+                        + "store twice; a store on NTFS does not.");
+                }
             }
         }
-        catch (IOException failure)
+        catch (Exception failure) when (failure is IOException or ArgumentException)
         {
             reporter.Failure(failure.Message);
             return null;
@@ -184,9 +219,35 @@ internal static class ModelAcquisition
 
         return new AcquiredModel(
             manifest,
-            SplitModel.GetLoadPath(context.Store.Layout, context.Store.Blobs, manifest),
-            manifest.ProjectorLayer is { } stored2 ? context.Store.Blobs.GetPath(stored2.Digest) : null,
+            LoadPath(context, manifest),
+            ProjectorPathOf(context, manifest),
             WasAlreadyStored: false);
+    }
+
+    /// <summary>The path a loader should be given for a stored model, whichever backend it is for.</summary>
+    private static string LoadPath(CommandContext context, ModelManifest manifest) =>
+        manifest.IsOnnxDirectory
+            ? OnnxDirectory.GetDirectory(context.Store.Layout, manifest)
+            : SplitModel.GetLoadPath(context.Store.Layout, context.Store.Blobs, manifest);
+
+    private static string? ProjectorPathOf(CommandContext context, ModelManifest manifest) =>
+        manifest.ProjectorLayer is { } layer ? context.Store.Blobs.GetPath(layer.Digest) : null;
+
+    /// <summary>
+    /// Builds the artifacts a stored model is loaded from, carrying the format so the right backend
+    /// is chosen.
+    /// </summary>
+    /// <param name="context">Store access.</param>
+    /// <param name="manifest">The stored model.</param>
+    /// <returns>The artifacts, an ONNX directory or a GGUF file with its optional projector.</returns>
+    public static ModelArtifacts Artifacts(CommandContext context, ModelManifest manifest)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(manifest);
+
+        return manifest.IsOnnxDirectory
+            ? ModelArtifacts.OnnxGenAiDirectory(LoadPath(context, manifest))
+            : new ModelArtifacts(LoadPath(context, manifest), ProjectorPathOf(context, manifest));
     }
 
     /// <summary>Writes a stored model's provenance.</summary>
@@ -196,6 +257,17 @@ internal static class ModelAcquisition
     {
         ArgumentNullException.ThrowIfNull(reporter);
         ArgumentNullException.ThrowIfNull(manifest);
+
+        if (manifest.IsOnnxDirectory)
+        {
+            var variant = manifest.OnnxRoot is { Length: > 0 } root
+                ? root.Split('/', '\\')[^1]
+                : "(repository root)";
+            reporter.Detail($"{manifest.Repository} @ {Short(manifest.Revision)} · "
+                + $"onnx runtime genai · variant {variant} · {ConsoleReporter.Format(manifest.TotalSizeBytes)} · "
+                + $"{manifest.License ?? "licence not declared"}");
+            return;
+        }
 
         reporter.Detail($"{manifest.Repository} @ {Short(manifest.Revision)} · "
             + $"{manifest.Quantization ?? "unknown"} · {ConsoleReporter.Format(manifest.TotalSizeBytes)} · "
@@ -234,20 +306,36 @@ internal static class ModelAcquisition
     /// <returns>A message when there is not enough room, otherwise null.</returns>
     private static string? CheckSpace(CommandContext context, ModelResolution resolution)
     {
-        // Only what is missing has to fit: a shard already in the store costs nothing to keep.
+        // Only what is missing has to fit: a blob already in the store costs nothing to keep. A GGUF
+        // file is cached by its SHA-256; an ONNX non-LFS file has no SHA-256 until it is fetched, so
+        // its bytes are counted as required unless an LFS SHA-256 makes it cacheable.
         var required = 0L;
-        foreach (var shard in resolution.Shards)
+
+        if (resolution.Onnx is { } variant)
         {
-            if (shard.Sha256 is null || !context.Store.Blobs.Contains("sha256:" + shard.Sha256))
+            foreach (var file in variant.Files)
             {
-                required += shard.SizeBytes;
+                if (file.Sha256 is not { Length: > 0 } sha || !context.Store.Blobs.Contains("sha256:" + sha))
+                {
+                    required += file.SizeBytes;
+                }
             }
         }
-
-        if (resolution.Projector is { } projector
-            && (projector.Sha256 is null || !context.Store.Blobs.Contains("sha256:" + projector.Sha256)))
+        else
         {
-            required += projector.SizeBytes;
+            foreach (var shard in resolution.Shards)
+            {
+                if (shard.Sha256 is null || !context.Store.Blobs.Contains("sha256:" + shard.Sha256))
+                {
+                    required += shard.SizeBytes;
+                }
+            }
+
+            if (resolution.Projector is { } projector
+                && (projector.Sha256 is null || !context.Store.Blobs.Contains("sha256:" + projector.Sha256)))
+            {
+                required += projector.SizeBytes;
+            }
         }
 
         try

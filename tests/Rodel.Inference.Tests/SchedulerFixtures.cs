@@ -18,9 +18,12 @@ internal sealed class ScriptedRuntime : IInferenceRuntime
     private readonly List<FakeWorker> _launched = [];
     private readonly Queue<Exception> _launchFailures = new();
 
-    public string Id => "scripted";
+    public string Id { get; init; } = "scripted";
 
     public HardwareProfile? Hardware { get; set; } = SchedulerFixtures.Gpu(24 * SchedulerFixtures.Gib);
+
+    /// <summary>Whether a launched worker reports its device footprint as measured.</summary>
+    public bool DeviceMemoryKnown { get; set; } = true;
 
     /// <summary>Every worker this runtime has been asked to start, in order.</summary>
     public IReadOnlyList<FakeWorker> Launched => _launched;
@@ -91,7 +94,7 @@ internal sealed class ScriptedRuntime : IInferenceRuntime
                 [firstDevice] = info.FileSizeBytes,
             };
 
-        var worker = new FakeWorker(model, options, measured);
+        var worker = new FakeWorker(model, options, measured, DeviceMemoryKnown);
         _launched.Add(worker);
         return ValueTask.FromResult<IInferenceWorker>(worker);
     }
@@ -102,12 +105,18 @@ internal sealed class FakeWorker : IInferenceWorker
 {
     private readonly TaskCompletionSource _disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly IReadOnlyDictionary<string, ulong> _deviceMemory;
+    private readonly bool _deviceMemoryKnown;
 
-    public FakeWorker(ModelId model, ModelLoadOptions loadOptions, IReadOnlyDictionary<string, ulong> deviceMemory)
+    public FakeWorker(
+        ModelId model,
+        ModelLoadOptions loadOptions,
+        IReadOnlyDictionary<string, ulong> deviceMemory,
+        bool deviceMemoryKnown = true)
     {
         Model = model;
         LoadOptions = loadOptions;
         _deviceMemory = deviceMemory;
+        _deviceMemoryKnown = deviceMemoryKnown;
     }
 
     public ModelId Model { get; }
@@ -166,7 +175,7 @@ internal sealed class FakeWorker : IInferenceWorker
     }
 
     public ValueTask<WorkerMetrics> CollectMetricsAsync(CancellationToken cancellationToken = default)
-        => ValueTask.FromResult(new WorkerMetrics(0, _deviceMemory, 0, DateTimeOffset.UnixEpoch));
+        => ValueTask.FromResult(new WorkerMetrics(0, _deviceMemory, 0, DateTimeOffset.UnixEpoch, _deviceMemoryKnown));
 
     public ValueTask DisposeAsync()
     {

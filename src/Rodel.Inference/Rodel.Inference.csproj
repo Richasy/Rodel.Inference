@@ -15,6 +15,10 @@
     <ProjectReference Include="..\Rodel.Inference.Abstractions\Rodel.Inference.Abstractions.csproj" />
     <ProjectReference Include="..\Rodel.Inference.Core\Rodel.Inference.Core.csproj" />
     <ProjectReference Include="..\Rodel.Inference.Runtime.LlamaCpp\Rodel.Inference.Runtime.LlamaCpp.csproj" />
+    <!-- The second backend. Embedded mode constructs it, so the facade — the one library allowed to
+         reference a concrete backend — references both. The standalone worker executable it drives
+         is packed per-RID under runtimes/win-x64/native/ (ADR 0022 D15). -->
+    <ProjectReference Include="..\Rodel.Inference.Runtime.OnnxRuntimeGenAI\Rodel.Inference.Runtime.OnnxRuntimeGenAI.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -22,6 +26,18 @@
          of IChatClient are meant to reference exactly this: the middleware pipeline
          (UseFunctionInvocation, telemetry, caching) belongs to the consumer, not to us. -->
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" />
+  </ItemGroup>
+
+  <!-- The standalone ONNX worker executable, injected per-RID into the package's native folder.
+       It is a NativeAOT binary and cannot be built as part of an ordinary cross-platform `dotnet
+       pack`, so it is published separately and its path handed in through $(RinOnnxWorkerBinary);
+       build/pack-onnx-worker.ps1 drives and verifies the whole flow. When the property is unset the
+       item is empty, so an ordinary build and a dev-time pack stay green (the worker is simply
+       absent from that package, which is honest). No binary is ever committed. See ADR 0022 D15. -->
+  <ItemGroup Condition="'$(RinOnnxWorkerBinary)' != '' and Exists('$(RinOnnxWorkerBinary)')">
+    <None Include="$(RinOnnxWorkerBinary)"
+          Pack="true"
+          PackagePath="runtimes/win-x64/native/rin-onnx-worker.exe" />
   </ItemGroup>
 
 </Project>

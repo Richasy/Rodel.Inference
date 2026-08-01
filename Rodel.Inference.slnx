@@ -8,6 +8,7 @@
     <Project Path="src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/Rodel.Inference.Runtime.OnnxRuntimeGenAI.csproj" />
     <Project Path="src/Rodel.Inference.Server/Rodel.Inference.Server.csproj" />
     <Project Path="src/Rodel.Inference.Tray/Rodel.Inference.Tray.csproj" />
+    <Project Path="src/Rodel.Inference.Worker.Onnx/Rodel.Inference.Worker.Onnx.csproj" />
     <Project Path="src/Rodel.Inference/Rodel.Inference.csproj" />
   </Folder>
   <Folder Name="/tests/">

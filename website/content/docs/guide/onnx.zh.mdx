@@ -1,0 +1,155 @@
+---
+title: ONNX 模型
+description: 用与 GGUF 模型完全相同的命令和模型引用来拉取、查看、评估和运行 ONNX Runtime GenAI 模型，以及当前 CUDA 优先切片支持的范围。
+---
+
+Rodel.Inference 运行两类模型。**GGUF** 模型跑在 llama.cpp 后端上；**ONNX Runtime GenAI** 模型——
+微软为 Phi 发布的格式，也是大多数厂商 NPU 构建所用的格式——跑在 ONNX 后端上。你用同样的方式拉取、
+查看、评估和运行两者，用同一套模型引用，并从同一个守护进程对外提供。后端由拉取的内容决定，绝不从
+文件名去猜。
+
+<Callout type="info">
+这是一个 **CUDA 优先切片**。目前 ONNX 后端提供 **NVIDIA GPU 上的文本生成**（以及 CPU）。NPU 会被
+检测但尚未提供推理——见下方 [限制](#限制)。
+</Callout>
+
+## 模型引用指定一个变体
+
+一个 ONNX 仓库会发布若干 **变体**——`cuda`、`cpu`、`directml` 等各占一个目录，每个目录都含有一个
+`genai_config.json`。你用引用的 **tag** 指定想要的变体，tag 就是变体的叶子目录名：
+
+```powershell
+rin pull hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32
+```
+
+语法与 GGUF 完全一致；tag 只是选一个目录而不是一个量化。如果对一个发布了多个变体的仓库省略 tag，
+`rin` 会 **拒绝并列出它们**，而不是替你选——就像它拒绝一个裸短名一样。它绝不根据你的硬件或下载量
+去挑变体。
+
+```powershell
+rin pull hf:microsoft/Phi-3-mini-4k-instruct-onnx
+```
+
+```
+  Model
+    ✗ 'microsoft/Phi-3-mini-4k-instruct-onnx' publishes 5 ONNX Runtime GenAI
+      variants; name one as a tag. Available: cpu-int4-rtn-block-32,
+      cpu-int4-rtn-block-32-acc-level-4, cuda-fp16, cuda-int4-rtn-block-32,
+      directml-int4-awq-block-128. For example: rin pull
+      hf:microsoft/Phi-3-mini-4k-instruct-onnx:cpu-int4-rtn-block-32
+```
+
+## 拉取会存下整个变体
+
+变体目录下的每个文件都属于该模型——配置、解码器 `.onnx` 及其 `.onnx.data` 权重、分词器，以及任何
+惰性的 `.py`（只存储、绝不执行）。大的权重像 GGUF 文件一样按内容寻址；小的配置与分词器文件是普通
+Git blob，按仓库在不可变提交处发布的 Git object id 校验，然后以其 SHA-256 重新入库。变体会以后端
+读取的目录形式呈现，使用硬链接，因此不额外占用磁盘。
+
+当前 CUDA INT4 变体是 **2.1 GB，共 10 个必需文件**。只有每个来源摘要都校验通过、目录也已呈现后，
+拉取才会结束：
+
+```
+    digests verified
+  Stored
+    hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32
+    2.1 GB · 10 file(s)
+
+  Run it with: rin run hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32
+```
+
+`rin list` 会显示每个已存模型使用的后端：
+
+```
+MODEL                                                               SIZE     BACKEND  REVISION  LICENCE
+hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0                                    409 MB   gguf     b5f37287  apache-2.0
+hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32    2.1 GB   onnx     5f5f794c  mit
+```
+
+## 查看与评估
+
+`rin show` 从 `genai_config.json` 读取 ONNX 模型的事实——架构、几何形状与能力——完全不碰 GGUF
+解析器：
+
+```powershell
+rin show hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32
+```
+
+```
+  hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32       2.1 GB
+    onnx runtime genai · variant cuda-int4-rtn-block-32 · phi3
+
+  Model
+    blocks 32 · hidden 3072 · kv heads 32 · head size 96
+    trained context 4096
+    capabilities: chat · completion
+
+  Provenance
+    microsoft/Phi-3-mini-4k-instruct-onnx @ 5f5f794c
+    10 files · mit · base none declared
+```
+
+`rin fit` 会给它定价，但作为 **下界**。权重与键值缓存被精确定价；瞬时计算工作集没有——本项目所在的
+硬件上没有对它测得的系数——所以 `fit` 打印一个下界，且 **不** 给出 fits / does-not-fit 的判定，也
+不给补救项。worker 才是能放下多少的权威。
+
+```
+  hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32       2.1 GB
+    onnx runtime genai · phi3 · 32 layers · trained context 4096
+    chat · completion
+
+  Memory (lower bound)                       ctx 4096 · weights + f16 KV cache
+    weights   2.1 GB  ███···························
+    KV cache  1.5 GB  ▓▓····························
+    compute      0 B  ······························
+    total     3.6 GB  of 20.1 GB free
+
+  CUDA0                                                                  CUDA0
+    ! lower bound only: the ONNX compute working set is not priced, so this is a
+      floor rather than a fits / does-not-fit verdict.
+```
+
+## 运行与对外提供
+
+`rin run` 与 ONNX 模型对话，和 GGUF 完全一样：
+
+```powershell
+rin run hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32 --prompt "Explain a mutex in one sentence."
+```
+
+没有单独的 `rin onnx run`；后端跟随模型走。它打印的计划就是 `fit` 显示的那个下界，而实测占用是从
+worker 读回的，而不是拿去和一个下界比较。
+
+运行中的守护进程通过同一套 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages 接口
+提供 ONNX 模型，因为每个后端都产出同一条规范事件流。把任意 OpenAI 兼容客户端指向守护进程并写上
+ONNX 模型名即可：
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://127.0.0.1:11922/v1", api_key="unused")
+client.chat.completions.create(
+    model="hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32",
+    messages=[{"role": "user", "content": "Hello"}],
+)
+```
+
+同一个模型引用也可从 [.NET SDK](/docs/guide/dotnet) 在 Embedded 和 Client 两种模式下使用。在
+Embedded 模式下，ONNX worker 随 `Rodel.Inference` 包位于 `runtimes/win-x64/native/` 下，并从那里
+定位——绝不从 `PATH`。
+
+## 限制
+
+CUDA 优先切片有意保持窄，并且它选择拒绝而非降级：
+
+- **仅 CUDA 与 CPU。** CUDA 模型跑在 CUDA 构建上，**绝不** 回落到 CPU 构建——那会让一个 GPU 模型
+  在系统内存里跑而不作声。CPU/无 provider 的模型跑在 CPU 构建上。
+- **NPU 会被检测，但尚未提供推理。** 需要厂商 NPU provider（`dml`、`qnn`、`VitisAI`、`OpenVINO`）
+  的模型会在 **任何 payload 下载之前** 被拒绝，并给出点名所需硬件仍待验证的理由。它绝不被悄悄改到
+  CUDA 或 CPU 上跑。[`rin probe`](/docs/guide/npu) 仍会报告该神经处理器。
+- **仅文本生成。** 工具调用、结构化输出、图像、音频、embedding 和 rerank 目前不由 ONNX 后端提供，
+  每一项都会以精确错误被拒；这些请用 llama.cpp 后端。
+- **导出的加载形态是固定的。** `--ctx`、`--gpu-layers`、`--parallel`、自定义 batch/device 与 KV
+  cache 量化都是 llama.cpp 控制项；ONNX 会拒绝，而不是接受后静默忽略。逐请求采样和 `max_tokens`
+  仍然有效。
+- **CUDA 工具包。** 一个 CUDA 版 ONNX 模型需要安装匹配的 NVIDIA CUDA 工具包。后端会依次尝试 CUDA
+  13 与 CUDA 12 构建，加载工具包已存在的那个；两者都缺时，它会说明缺了哪些库。

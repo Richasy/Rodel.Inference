@@ -4,14 +4,14 @@ description: The local model operating layer for .NET — a resident inference s
 ---
 
 Rodel.Inference is not an inference engine. It is the **operating layer** above one: engines
-(llama.cpp today, ONNX Runtime later) are replaceable drivers, and the product is the scheduling,
+(llama.cpp and ONNX Runtime GenAI today) are replaceable drivers, and the product is the scheduling,
 distribution, protocol and governance around them.
 
 <Callout type="warn" title="Status">
   Milestone 3. A model can be fetched, verified, loaded and talked to; a daemon serves the three
   protocol surfaces — OpenAI Chat Completions, OpenAI Responses and Anthropic Messages — with a
   scheduler behind them; and the NuGet package gives .NET applications both modes from one API.
-  Windows service hosting and a second backend are next.
+  Windows service hosting and a CUDA-first second backend are available today.
 </Callout>
 
 ## What makes it different

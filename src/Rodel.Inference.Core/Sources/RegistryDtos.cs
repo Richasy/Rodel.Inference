@@ -45,6 +45,12 @@ internal sealed class HuggingFaceTreeEntryDto
     [JsonPropertyName("size")]
     public long Size { get; set; }
 
+    // The ordinary Git blob object id (SHA-1) of the entry. Present for every file; it is the
+    // content digest for a non-LFS file, and the pointer file's id (not the content) for an LFS one,
+    // which is why an LFS entry's lfs.oid is preferred when present.
+    [JsonPropertyName("oid")]
+    public string? Oid { get; set; }
+
     [JsonPropertyName("lfs")]
     public HuggingFaceLfsDto? Lfs { get; set; }
 }

@@ -135,6 +135,13 @@ public sealed record ModelReference
             return false;
         }
 
+        if (tag is not null && (tag.Contains('/', StringComparison.Ordinal)
+            || tag.Contains('\\', StringComparison.Ordinal)))
+        {
+            error = $"Tag '{tag}' must be one name, not a path.";
+            return false;
+        }
+
         if (name.AsSpan().Count('/') > 1)
         {
             error = $"Repository '{name}' must be in the form owner/repository.";

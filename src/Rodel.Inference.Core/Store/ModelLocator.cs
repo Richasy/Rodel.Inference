@@ -47,13 +47,22 @@ public static class ModelLocator
             return null;
         }
 
-        var digest = manifest.GetModelLayer().Digest;
+        var digest = manifest.ModelDigest;
         if (!manifest.Layers.All(layer => store.Blobs.Contains(layer.Digest)))
         {
             // Every shard, not just the first. A split model missing a later shard cannot load, and
             // reporting it as present would move the failure to load time with nothing pointing at
-            // the cause.
+            // the cause. The same completeness check covers every file of an ONNX directory.
             return null;
+        }
+
+        if (manifest.IsOnnxDirectory)
+        {
+            // An ONNX model is handed to its backend as a directory. The presented directory is the
+            // variant root, laid out at pull time; the load path is that directory, not a file.
+            return new LocatedModel(
+                new ModelId { Name = reference.ToString(), Digest = digest },
+                ModelArtifacts.OnnxGenAiDirectory(OnnxDirectory.GetDirectory(store.Layout, manifest)));
         }
 
         return new LocatedModel(

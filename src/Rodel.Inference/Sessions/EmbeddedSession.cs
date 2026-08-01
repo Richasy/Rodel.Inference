@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 
 using Rodel.Inference.Core;
 using Rodel.Inference.Runtime.LlamaCpp;
+using Rodel.Inference.Runtime.Onnx;
 
 namespace Rodel.Inference;
 
@@ -78,7 +79,24 @@ internal sealed class EmbeddedSession : IInferenceSession
                     : configuration.LlamaCppVariant.Trim(),
             });
 
-        return new EmbeddedSession(http, new ModelStore(paths.Models.Path), new ModelScheduler(runtime));
+        // The ONNX backend, driven by the standalone rin-onnx-worker packed under the package's
+        // runtimes/<rid>/native/. A consumer's own process cannot host the worker, so it never
+        // self-relaunches; a missing worker fails at load naming the file to find, not by launching
+        // the consumer's application.
+        var onnx = new OnnxGenAiRuntime(
+            new OnnxGenAiPayloadStore(http, paths.OnnxPayloads),
+            new OnnxGenAiRuntimeOptions
+            {
+                Launch = OnnxGenAiWorkerLocator.ResolveConsumerLaunch(),
+            });
+
+        var scheduler = new ModelScheduler(new Dictionary<ModelArtifactFormat, IInferenceRuntime>
+        {
+            [ModelArtifactFormat.Gguf] = runtime,
+            [ModelArtifactFormat.OnnxGenAiDirectory] = onnx,
+        });
+
+        return new EmbeddedSession(http, new ModelStore(paths.Models.Path), scheduler);
     }
 
     /// <inheritdoc />

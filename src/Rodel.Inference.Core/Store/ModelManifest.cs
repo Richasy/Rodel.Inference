@@ -20,9 +20,31 @@ public enum ModelLayerRole
 /// <summary>One file belonging to a stored model.</summary>
 /// <param name="Role">What the file is for.</param>
 /// <param name="Path">The file name as published by the registry.</param>
-/// <param name="Digest">Content digest, as <c>sha256:{hex}</c>.</param>
+/// <param name="Digest">Local content digest, as <c>sha256:{hex}</c> — the store's CAS identity.</param>
 /// <param name="SizeBytes">Size in bytes.</param>
-public sealed record ModelLayer(ModelLayerRole Role, string Path, string Digest, long SizeBytes);
+public sealed record ModelLayer(ModelLayerRole Role, string Path, string Digest, long SizeBytes)
+{
+    /// <summary>
+    /// The digest the source published for this file, recorded only when it differs from
+    /// <see cref="Digest"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The store always addresses by SHA-256 (<see cref="Digest"/>). When the source's own digest is
+    /// that same SHA-256 — an LFS file, or a ModelScope file — there is nothing to record and this is
+    /// null. When the source verified the file by a different digest, such as a non-LFS file's Git
+    /// blob SHA-1 (<c>sha1:{hex}</c>), that source digest is kept here as provenance: it is what the
+    /// bytes were checked against at the TLS-authenticated source before they were re-hashed to the
+    /// local SHA-256 (ADR 0012 update).
+    /// </para>
+    /// <para>
+    /// Old manifests written before this field existed deserialize it as null, which is correct:
+    /// every file they hold was addressed by the SHA-256 the source also published.
+    /// </para>
+    /// </remarks>
+    [JsonPropertyName("sourceDigest")]
+    public string? SourceDigest { get; init; }
+}
 
 /// <summary>
 /// What a stored model name resolves to.
@@ -44,6 +66,33 @@ public sealed record ModelManifest
     /// <summary>Schema version, so the layout can change without silently misreading old entries.</summary>
     [JsonPropertyName("schemaVersion")]
     public int SchemaVersion { get; init; } = 1;
+
+    /// <summary>
+    /// The on-disk shape the stored files take, and therefore which backend loads them.
+    /// </summary>
+    /// <remarks>
+    /// Recorded rather than inferred from a file extension at load time: a directory of ONNX files
+    /// and a GGUF file are not reliably distinguishable by inspection, and a wrong guess is a load
+    /// failure with nothing pointing at the cause. A manifest written before this field existed has
+    /// no <c>format</c> key, so it deserializes as <see cref="ModelArtifactFormat.Gguf"/> — which is
+    /// what every such manifest is — and its behaviour is unchanged.
+    /// </remarks>
+    [JsonPropertyName("format")]
+    public ModelArtifactFormat Format { get; init; } = ModelArtifactFormat.Gguf;
+
+    /// <summary>
+    /// For an ONNX Runtime GenAI model, the repository-relative directory that is the variant root —
+    /// the exact directory that holds <c>genai_config.json</c>. Null for a GGUF model.
+    /// </summary>
+    /// <remarks>
+    /// Every stored layer's <see cref="ModelLayer.Path"/> is a repository path, so a variant
+    /// published under <c>cuda/cuda-int4-rtn-block-32/</c> has that prefix on each of its files. This
+    /// records the prefix so the directory presentation can lay each file out under its path
+    /// <em>relative to the root</em>, putting <c>genai_config.json</c> at the presented directory's
+    /// top where the backend reads it.
+    /// </remarks>
+    [JsonPropertyName("onnxRoot")]
+    public string? OnnxRoot { get; init; }
 
     /// <summary>Which registry the model came from.</summary>
     [JsonPropertyName("source")]
@@ -99,7 +148,25 @@ public sealed record ModelManifest
 
     /// <summary>Whether the weights are published as several shards.</summary>
     [JsonIgnore]
-    public bool IsSplit => ModelLayers.Count > 1;
+    public bool IsSplit => Format == ModelArtifactFormat.Gguf && ModelLayers.Count > 1;
+
+    /// <summary>Whether the stored files are laid out as an ONNX Runtime GenAI model directory.</summary>
+    [JsonIgnore]
+    public bool IsOnnxDirectory => Format == ModelArtifactFormat.OnnxGenAiDirectory;
+
+    /// <summary>
+    /// The immutable identity of the complete model, as a SHA-256 digest.
+    /// </summary>
+    /// <remarks>
+    /// A GGUF model already has one primary content digest. An ONNX model is a directory, so its
+    /// identity is the digest of the complete sorted (relative path, local SHA-256) set used to name
+    /// its presentation directory. Using its first small config file instead made <c>/ps</c> report
+    /// the digest of <c>added_tokens.json</c> as though it identified 2.1 GB of model weights.
+    /// </remarks>
+    [JsonIgnore]
+    public string ModelDigest => IsOnnxDirectory
+        ? "sha256:" + OnnxDirectory.ComputeIdentity(this)
+        : GetModelLayer().Digest;
 
     /// <summary>The weights layer.</summary>
     /// <returns>The layer whose role is <see cref="ModelLayerRole.Model"/>.</returns>
