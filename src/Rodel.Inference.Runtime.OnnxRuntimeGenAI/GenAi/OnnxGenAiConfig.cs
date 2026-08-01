@@ -74,6 +74,20 @@ internal sealed class OnnxGenAiDecoderDto
 
     [JsonPropertyName("num_key_value_heads")]
     public int? NumKeyValueHeads { get; set; }
+
+    // The execution provider a vendor-compiled model requires. A CUDA build names 'cuda' here; a
+    // CPU build leaves it empty. An NPU build names its vendor provider ('dml', 'qnn', 'VitisAI',
+    // 'OpenVINO'), which is what lets an unsupported provider be refused before a payload is fetched.
+    [JsonPropertyName("session_options")]
+    public OnnxGenAiSessionOptionsDto? SessionOptions { get; set; }
+}
+
+internal sealed class OnnxGenAiSessionOptionsDto
+{
+    // Each element is an object with a single key: the provider name. ONNX Runtime GenAI reads them
+    // in order, so the first is the model's primary requirement.
+    [JsonPropertyName("provider_options")]
+    public List<JsonElement>? ProviderOptions { get; set; }
 }
 
 internal sealed class OnnxGenAiSearchDto

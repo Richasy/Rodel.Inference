@@ -50,6 +50,18 @@ public sealed class ModelStoreLayout
     public string SplitPath => Path.Combine(RootPath, "split");
 
     /// <summary>
+    /// Directory holding ONNX Runtime GenAI models presented as directories under their exact
+    /// relative paths.
+    /// </summary>
+    /// <remarks>
+    /// An ONNX model is a directory the backend reads <c>genai_config.json</c> and its decoder from,
+    /// but the store holds each file as a content-addressed blob. This is where the blobs are
+    /// presented back under their real names, one directory per distinct set of files. See
+    /// <see cref="OnnxDirectory"/>.
+    /// </remarks>
+    public string OnnxPath => Path.Combine(RootPath, "onnx");
+
+    /// <summary>
     /// Resolves the on-disk path for a blob digest.
     /// </summary>
     /// <param name="digest">Digest formatted as <c>sha256:{64 hex chars}</c>.</param>

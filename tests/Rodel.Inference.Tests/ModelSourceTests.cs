@@ -26,7 +26,7 @@ public sealed class ModelSourceTests
         // cardData carries only the repository; the relation exists solely in the tag, and it is
         // the relation that decides whether a repository may be recommended.
         using var handler = new StubHttpMessageHandler()
-            .Map("/tree/main", RegistryFixtures.HuggingFaceTree)
+            .Map("/tree/", RegistryFixtures.HuggingFaceTree)
             .Map("api/models/unsloth/Qwen3.6-27B-GGUF", RegistryFixtures.HuggingFaceQuantizedModel);
 
         var artifact = await CreateHuggingFace(handler).GetArtifactAsync("unsloth/Qwen3.6-27B-GGUF");
@@ -42,7 +42,7 @@ public sealed class ModelSourceTests
     public async Task HuggingFace_SeparatesFineTuneFromQuantization()
     {
         using var handler = new StubHttpMessageHandler()
-            .Map("/tree/main", "[]")
+            .Map("/tree/", "[]")
             .Map("api/models/someone/Qwen3.6-27B-tuned", RegistryFixtures.HuggingFaceFineTuneModel);
 
         var artifact = await CreateHuggingFace(handler).GetArtifactAsync("someone/Qwen3.6-27B-tuned");
@@ -55,7 +55,7 @@ public sealed class ModelSourceTests
     public async Task HuggingFace_ReadsAMultiBaseCardAsAMerge()
     {
         using var handler = new StubHttpMessageHandler()
-            .Map("/tree/main", "[]")
+            .Map("/tree/", "[]")
             .Map("api/models/DavidAU/Qwen3.6-27B-Fable-Fusion-711", RegistryFixtures.HuggingFaceMergeModel);
 
         var artifact = await CreateHuggingFace(handler).GetArtifactAsync("DavidAU/Qwen3.6-27B-Fable-Fusion-711");
@@ -70,7 +70,7 @@ public sealed class ModelSourceTests
         // For an LFS-backed file the outer size is the pointer file, around 135 bytes. Reading it
         // instead of lfs.size would make every large model appear tiny and break fit estimation.
         using var handler = new StubHttpMessageHandler()
-            .Map("/tree/main", RegistryFixtures.HuggingFaceTree)
+            .Map("/tree/", RegistryFixtures.HuggingFaceTree)
             .Map("api/models/unsloth/Qwen3.6-27B-GGUF", RegistryFixtures.HuggingFaceQuantizedModel);
 
         var artifact = await CreateHuggingFace(handler).GetArtifactAsync("unsloth/Qwen3.6-27B-GGUF");
@@ -84,7 +84,7 @@ public sealed class ModelSourceTests
     public async Task HuggingFace_NormalizesDigestCase()
     {
         using var handler = new StubHttpMessageHandler()
-            .Map("/tree/main", RegistryFixtures.HuggingFaceTree)
+            .Map("/tree/", RegistryFixtures.HuggingFaceTree)
             .Map("api/models/unsloth/Qwen3.6-27B-GGUF", RegistryFixtures.HuggingFaceQuantizedModel);
 
         var artifact = await CreateHuggingFace(handler).GetArtifactAsync("unsloth/Qwen3.6-27B-GGUF");
@@ -182,7 +182,7 @@ public sealed class ModelSourceTests
         // The property that makes the content-addressed store work across sources: the same GGUF
         // yields the same blob from either registry, so switching source cannot duplicate bytes.
         using var hfHandler = new StubHttpMessageHandler()
-            .Map("/tree/main", RegistryFixtures.HuggingFaceTree)
+            .Map("/tree/", RegistryFixtures.HuggingFaceTree)
             .Map("api/models/unsloth/Qwen3.6-27B-GGUF", RegistryFixtures.HuggingFaceQuantizedModel);
         using var msHandler = new StubHttpMessageHandler()
             .Map("/repo/files", RegistryFixtures.ModelScopeFiles)
@@ -203,7 +203,7 @@ public sealed class ModelSourceTests
     public async Task ModelFiles_ExcludesProjectorsAndNonGguf()
     {
         using var handler = new StubHttpMessageHandler()
-            .Map("/tree/main", RegistryFixtures.HuggingFaceTree)
+            .Map("/tree/", RegistryFixtures.HuggingFaceTree)
             .Map("api/models/unsloth/Qwen3.6-27B-GGUF", RegistryFixtures.HuggingFaceQuantizedModel);
 
         var artifact = await CreateHuggingFace(handler).GetArtifactAsync("unsloth/Qwen3.6-27B-GGUF");

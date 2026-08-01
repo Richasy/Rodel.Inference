@@ -1,5 +1,6 @@
 using Rodel.Inference.Core;
 using Rodel.Inference.Runtime.LlamaCpp;
+using Rodel.Inference.Runtime.Onnx;
 
 using Spectre.Console;
 
@@ -125,8 +126,8 @@ internal static class RunCommand
             return 1;
         }
 
-        var (manifest, modelPath, projectorPath, _) = prepared;
-        var artifacts = new ModelArtifacts(modelPath, projectorPath);
+        var (manifest, _, _, _) = prepared;
+        var artifacts = ModelAcquisition.Artifacts(context, manifest);
 
         // The ordered list is command line, then profile, then the backend's default. A profile's
         // options do not force a private worker the way a pinned flag does, because the service
@@ -137,18 +138,32 @@ internal static class RunCommand
             contextLength,
             gpuLayers);
 
-        var model = new ModelId { Name = reference.ToString(), Digest = manifest.GetModelLayer().Digest };
+        if (artifacts.Format == ModelArtifactFormat.OnnxGenAiDirectory
+            && OnnxGenAiRuntime.DescribeUnsupportedLoadOptions(options) is { } unsupported)
+        {
+            reporter.Failure(unsupported);
+            return 1;
+        }
+
+        var model = new ModelId { Name = reference.ToString(), Digest = manifest.ModelDigest };
 
         // What the service is asked for, and what it echoes back. A profile is served under its own
         // name, because that name is what carries the settings.
         var servedAs = profile?.Name ?? model.Name;
 
-        var runtime = new LlamaCppRuntime(
-            context.Payloads,
-            context.Backend);
+        var runtimes = context.CreateRuntimes();
 
-        var plan = await ShowPlanAsync(runtime, reporter, manifest, artifacts, options, cancellationToken)
-            .ConfigureAwait(false);
+        var plan = artifacts.Format == ModelArtifactFormat.OnnxGenAiDirectory
+            ? await ShowOnnxPlanAsync(runtimes[artifacts.Format], reporter, artifacts, options, cancellationToken)
+                .ConfigureAwait(false)
+            : await ShowPlanAsync(
+                    (LlamaCppRuntime)runtimes[ModelArtifactFormat.Gguf],
+                    reporter,
+                    manifest,
+                    artifacts,
+                    options,
+                    cancellationToken)
+                .ConfigureAwait(false);
 
         if (profile is { } selected)
         {
@@ -199,7 +214,7 @@ internal static class RunCommand
             }
 
             return await RunPrivatelyAsync(
-                runtime,
+                runtimes,
                 reporter,
                 model,
                 artifacts,
@@ -264,7 +279,7 @@ internal static class RunCommand
     /// allocation are most worth showing exactly then.
     /// </remarks>
     private static async Task<int> RunPrivatelyAsync(
-        LlamaCppRuntime runtime,
+        IReadOnlyDictionary<ModelArtifactFormat, IInferenceRuntime> runtimes,
         ConsoleReporter reporter,
         ModelId model,
         ModelArtifacts artifacts,
@@ -278,8 +293,9 @@ internal static class RunCommand
     {
         // The scheduler owns the worker's lifetime, and the run holds a lease on it. Even with one
         // model on the command line this is the path that runs: it is what applies the keep-alive,
-        // and what retries with one setting reduced when a pinned load does not start.
-        await using var scheduler = new ModelScheduler(runtime);
+        // and what retries with one setting reduced when a pinned load does not start. It spans both
+        // backends, so an ONNX model routes to the ONNX runtime by its format.
+        await using var scheduler = new ModelScheduler(runtimes);
 
         ModelLease lease;
         var startedAt = DateTimeOffset.UtcNow;
@@ -381,7 +397,7 @@ internal static class RunCommand
                 ConsoleCell.Left("[grey]held[/]")));
         }
 
-        if (predicted is { DeviceBytes: > 0 } estimate)
+        if (predicted is { DeviceBytes: > 0, IsComplete: true } estimate)
         {
             // Stated as a signed difference rather than as two numbers to subtract. An estimator
             // that is quietly wrong is what spilled a tenth of a model to the CPU in ollama #17099,
@@ -411,6 +427,7 @@ internal static class RunCommand
     private static string? Predictions(MemoryEstimate? predicted) => predicted switch
     {
         null or { DeviceBytes: 0 } => null,
+        { IsComplete: false } floor => $"lower bound {ConsoleReporter.Format((long)floor.TotalBytes)}",
         { FitsFullyOnDevices: true } fits => $"predicted {ConsoleReporter.Format((long)fits.TotalBytes)}",
         var spills => $"predicted {ConsoleReporter.Format((long)spills.TotalBytes)} total, "
             + $"{ConsoleReporter.Format((long)spills.DeviceBytes)} of it on device",
@@ -425,6 +442,56 @@ internal static class RunCommand
     /// load that would have worked. Advice, not a gate.
     /// </remarks>
     /// <returns>The prediction and the model's declared capabilities.</returns>
+    /// <summary>
+    /// Shows an ONNX Runtime GenAI model's plan as a documented lower bound.
+    /// </summary>
+    /// <remarks>
+    /// The ONNX estimate is incomplete (the compute working set is not priced), so this prints a
+    /// floor and no fits / does-not-fit verdict — the run proceeds and the worker places what it can.
+    /// The failure colour is never spent on a prediction the run does not enforce.
+    /// </remarks>
+    private static async Task<RunPlan> ShowOnnxPlanAsync(
+        IInferenceRuntime runtime,
+        ConsoleReporter reporter,
+        ModelArtifacts artifacts,
+        ModelLoadOptions options,
+        CancellationToken cancellationToken)
+    {
+        var glyphs = reporter.Glyphs;
+
+        ModelInfo info;
+        try
+        {
+            info = await runtime.InspectModelAsync(artifacts, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
+        {
+            reporter.Blank();
+            reporter.Section("Plan", null);
+            reporter.Rich($"[yellow]{glyphs.Warn}[/] [grey]not predictable: {Markup.Escape(ex.Message)}[/]");
+            return new RunPlan(null, ModelCapabilities.None);
+        }
+
+        var hardware = await runtime.ProbeModelHardwareAsync(artifacts, cancellationToken).ConfigureAwait(false)
+            ?? new HardwareProfile([], 0, 0, "unknown");
+        var estimate = runtime.EstimateMemory(info, options, hardware);
+
+        var device = hardware.Devices.Count > 0 ? hardware.Devices[0] : null;
+        var capacity = device?.FreeMemoryBytes ?? hardware.FreeSystemMemoryBytes;
+        var context = options.ContextLength is > 0 ? options.ContextLength.Value : info.TrainedContextLength;
+
+        reporter.Blank();
+        reporter.Section("Plan (lower bound)", $"onnx runtime genai {glyphs.Separator} "
+            + $"{Markup.Escape(info.Architecture)} {glyphs.Separator} {MemoryView.Layers(info)} "
+            + $"{glyphs.Separator} ctx {context}");
+        MemoryView.Write(reporter, estimate, capacity, device is null ? "host memory" : $"free on {device.Id}");
+
+        reporter.Blank();
+        reporter.Rich($"[grey]{glyphs.Warn} lower bound only: the ONNX compute working set is not "
+            + "priced, so no fit verdict is claimed; the worker places what it can.[/]");
+        return new RunPlan(estimate, info.Capabilities);
+    }
+
     private static async Task<RunPlan> ShowPlanAsync(
         LlamaCppRuntime runtime,
         ConsoleReporter reporter,

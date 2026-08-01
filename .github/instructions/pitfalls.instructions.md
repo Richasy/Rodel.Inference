@@ -2284,6 +2284,31 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 
 ## The ONNX Runtime GenAI generation worker
 
+- **DON'T** call a backend's model-independent hardware probe when the model pins a provider. A CPU
+  ONNX variant and a CUDA variant share a runtime type but not a device; probing CUDA for the former
+  paints its memory estimate onto a GPU the worker will never use. Ask the artifact-aware probe,
+  which defaults to the ordinary probe for llama.cpp and filters ONNX candidates from
+  `genai_config.json`. (`src/Rodel.Inference.Abstractions/IInferenceRuntime.cs`)
+- **DO** identify a directory model by the complete file set, not its first layer. The first ONNX
+  manifest layer is `added_tokens.json`, so `/ps` initially called a 306-byte tokenizer fragment the
+  digest of a 2.1 GB model. Use the SHA-256 over sorted `(relative path, local digest)` pairs — the
+  same identity that names its presented directory — and check every layer before `fit` or `show`.
+  (`src/Rodel.Inference.Core/Store/ModelManifest.cs`)
+- **DON'T** accept a GGUF load option just because ONNX shares `ModelLoadOptions`. The exported ONNX
+  graph fixes context allocation, provider and cache representation; accepting `--ctx`,
+  `--gpu-layers`, parallel, batch, device or KV-cache settings while ignoring them makes the plan
+  describe a state the worker never entered. Refuse unsupported non-defaults before probing or
+  launching. (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/OnnxGenAiRuntime.cs`)
+- **DO** test a NuGet worker package by restoring it into an external application. Checking that
+  `Rodel.Inference.nupkg` contained `runtimes/win-x64/native/rin-onnx-worker.exe` passed while the
+  package could not restore: only the facade had been packed, and its five project-reference
+  dependencies were absent. Pack every packable project, restore from that feed, and run forced
+  Embedded mode; file inspection is not consumption. (`build/pack-onnx-worker.ps1`)
+- **DON'T** route an entire repository to ONNX because one directory contains
+  `genai_config.json`. A repository may publish both formats; only an exact variant-leaf tag selects
+  ONNX, while GGUF quantization matching and the no-tag preference order keep their old meaning. If
+  one tag names both, refuse it as ambiguous. (`src/Rodel.Inference.Core/Sources/ModelResolver.cs`)
+
 - **DO** release a single-flight semaphore in an async iterator's `finally`, and remember it runs
   only when the consumer advances *past* the final `yield`. `OnnxGenAiWorker.InferAsync` holds the
   slot until the enumerator moves once more after the terminal event, so a test that awaited the
@@ -2450,3 +2475,94 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   native-directory set or its install record: it is a launch argument only, so completeness and
   integrity checks stay about the archive alone.
   (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/Worker/OnnxGenAiWorkerLauncher.cs`)
+
+## Making an ONNX model a product, not just a worker
+
+- **DON'T** infer a model's backend from a file extension at load time. A directory of ONNX files
+  and a GGUF file are not reliably distinguishable by inspection, and a wrong guess is a load failure
+  with nothing pointing at the cause. Record an explicit `Format` on the manifest, and make a manifest
+  written before the field existed deserialize as GGUF with unchanged behaviour — it has no `format`
+  key and every such manifest *is* GGUF, so the default is correct rather than a guess.
+  (`src/Rodel.Inference.Core/Store/ModelManifest.cs`)
+- **DO** read the Hugging Face tree at the **immutable commit**, not at `main`. The tree endpoint
+  defaults to the mutable branch, and a non-LFS file's Git blob `oid` only describes fixed content if
+  it was read at a fixed revision — the same revision the download URLs already pin. Reading `main`
+  makes the manifest claim a revision whose files a later push could change.
+  (`src/Rodel.Inference.Core/Sources/HuggingFaceSource.cs`)
+- **DON'T** put a SHA-1 into a blob path. A GGUF weights file is LFS-backed and carries a content
+  SHA-256, but the small files an ONNX variant is made of (`genai_config.json`, the tokenizer, an
+  inert `.py`) are ordinary Git blobs, and Hugging Face publishes only their Git object id. Verify
+  that id exactly as Git computes it — `SHA1("blob {size}\0" + bytes)`, from the TLS-authenticated
+  tree API — then **re-hash to SHA-256** and store under that. The store addresses by SHA-256
+  throughout; the SHA-1 is recorded only as `ModelLayer.SourceDigest` provenance. SHA-1 for a Git
+  object id is not a security use, but it still trips `CA5350`, so suppress it locally with the
+  reason. (`src/Rodel.Inference.Core/Store/BlobStore.cs`)
+- **DON'T** reuse `SplitModel` for an ONNX model. A split GGUF is a flat set of shards named by
+  position; an ONNX model is a *tree* addressed by relative paths inside the directory the backend is
+  handed. Give it its own presentation (`OnnxDirectory`), lay each blob out under its exact relative
+  path, and derive the presented directory's identity from the **whole file set** — the sorted set of
+  (relative path, local digest) — not the config alone, or two variants with an identical
+  `genai_config.json` but different weights collide.
+  (`src/Rodel.Inference.Core/Store/OnnxDirectory.cs`)
+- **DO** validate every remote relative path against traversal, drive letters, rooted paths and empty
+  segments before it touches disk, and confirm the resolved full path stays inside the presented
+  directory. A registry-supplied path is attacker-influenced on a path-building code path.
+- **DON'T** materialize a presented directory at load time. It is a write, and a Windows service runs
+  as `LocalService` with a read-only model store by design (ADR 0009), so materializing must happen
+  at pull time — the same rule `SplitModel` follows.
+- **DON'T** choose an ONNX variant. A repository declares itself ONNX by carrying one or more
+  `genai_config.json` files (a GGUF repository never does, which is what routes between them and
+  leaves GGUF quantization selection byte-for-byte unchanged). Name the variant by the existing
+  reference **tag** = the variant's leaf directory, and with several variants and no tag, **refuse**
+  and list the leaves — never pick on hardware or popularity, the same stance a short name takes.
+  Carry the variant as its own typed shape on `ModelResolution`, not by overloading the GGUF
+  shard/projector fields. (`src/Rodel.Inference.Core/Sources/ModelResolver.cs`)
+- **DO** treat the provider named in `genai_config.json` as a **requirement**. A `cuda` model may use
+  the CUDA tuples only and must **never** fall through to the CPU tuple — that is the silently-slower
+  failure Foundry Local [#792](https://github.com/microsoft/Foundry-Local/issues/792) and ollama
+  [#14258](https://github.com/ollama/ollama/issues/14258) both record. A vendor NPU provider (`dml`,
+  `qnn`, `VitisAI`, `OpenVINO`) is refused **before any payload is fetched**, naming the hardware that
+  still needs validation — NPU detection stays, NPU inference does not, and an NPU model is never
+  silently downgraded to CUDA or the CPU.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/GenAi/OnnxGenAiProviderPolicy.cs`)
+- **DON'T** print a fits / does-not-fit verdict or a numeric remedy from an ONNX estimate. The compute
+  working set is not priced, so the estimate is a documented lower bound (`IsComplete = false`), and a
+  floor cannot support a verdict — `rin fit` and `rin run` label it a lower bound and let the worker
+  place what it can. Guard the measured-vs-predicted difference on `IsComplete` too, or an incomplete
+  floor reads as a wildly wrong prediction.
+  (`src/Rodel.Inference.Server/Commands/FitCommand.cs`, `RunCommand.cs`)
+- **DO** carry the runtime id in the scheduler's reuse and failure keys once one scheduler spans two
+  backends. Two backends must never reuse or be confused for each other's worker, and a resident has
+  to record its `Backend` for `/ps` to stay explainable. One resident table across both keeps
+  keep-alive, unload and cross-backend eviction coherent; canonical `CUDA0` is the same single GPU in
+  this slice. (`src/Rodel.Inference.Core/Scheduling/ModelScheduler.cs`)
+- **DON'T** select the runtime by format at the point of use and then inspect an ONNX directory with
+  the GGUF parser. The daemon's media/embedding/rerank refusals ran `LlamaCppRuntime.InspectModelAsync`
+  on `model.Artifacts`; on an ONNX directory that throws `GgufFormatException` and turns a clean
+  "backend does not support this" into a 500. Refuse an ONNX model for embeddings/reranking/media
+  **before** the inspect, from `model.Artifacts.Format`.
+  (`src/Rodel.Inference.Server/Protocols/ControlPlane.Inference.cs`)
+- **DON'T** use `OnnxGenAiWorkerLaunch.ForCurrentExecutable()` for an Embedded engine. It relaunches
+  the *current* process, which in a NuGet consumer's application is the consumer's own program with a
+  hidden switch it knows nothing about — the `ProcessPath`-is-`dotnet` trap `ProbeCommand` documents,
+  aimed at the wrong process. Ship the worker as a **third executable** (`rin-onnx-worker`), locate it
+  from the resolved package assets (beside the app, or `runtimes/<rid>/native/`), never from `PATH`,
+  and only let `rin.exe` — whose `Program` routes the worker switch — fall back to self-hosting.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/OnnxGenAiWorkerLocator.cs`)
+- **DON'T** resolve the consumer's worker launch by throwing at session construction. An Embedded
+  session is built before any ONNX model is loaded, so a missing worker must not fail a GGUF-only
+  session — point the launch at where the worker is expected and let it fail at *launch*, naming the
+  file, only when an ONNX model is actually loaded.
+- **DON'T** try to build a NativeAOT worker inside another project's `dotnet publish` or `dotnet
+  pack`. It is structurally unsafe. Publish the worker separately and inject its path through an
+  MSBuild property (`$(RinOnnxWorkerBinary)`): the Server publish copies it beside `rin.exe` and the
+  facade package packs it under `runtimes/win-x64/native/`, both no-ops when the property is unset so
+  the ordinary cross-platform build and dev-time pack stay green. Drive and verify the flow with a
+  Windows-only script; commit no binary.
+  (`build/pack-onnx-worker.ps1`)
+- **DON'T** add a second constructor overload with an optional parameter beside an existing one. The
+  public-API analyzer rejects it: `RS0026` forbids two overloads with optional parameters, and
+  `RS0027` requires the optional-parameter overload to have the most parameters. Make **every**
+  overload non-optional and delegate the short one to the long one — `ModelScheduler(runtime)` calls
+  `ModelScheduler(runtime, TimeProvider)`.
+  (`src/Rodel.Inference.Core/Scheduling/ModelScheduler.cs`)

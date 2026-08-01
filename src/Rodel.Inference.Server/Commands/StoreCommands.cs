@@ -34,6 +34,7 @@ internal static class ListCommand
             ConsoleRow.Of(
                 ConsoleCell.Left("[grey]MODEL[/]"),
                 ConsoleCell.Right("[grey]SIZE[/]"),
+                ConsoleCell.Left("[grey]BACKEND[/]"),
                 ConsoleCell.Left("[grey]REVISION[/]"),
                 ConsoleCell.Left("[grey]LICENCE[/]")),
         };
@@ -59,6 +60,7 @@ internal static class ListCommand
             rows.Add(ConsoleRow.Of(
                 ConsoleCell.Left(Markup.Escape(reference.ToString())),
                 ConsoleCell.Right(ConsoleReporter.Format(manifest.TotalSizeBytes)),
+                ConsoleCell.Left($"[grey]{(manifest.IsOnnxDirectory ? "onnx" : "gguf")}[/]"),
                 ConsoleCell.Left($"[grey]{Markup.Escape(revision)}[/]"),
                 ConsoleCell.Left(licence)));
         }

@@ -94,6 +94,24 @@ It depends on `Core` only — daemon discovery, the identity handshake and the r
 reaches the notification area through hand-written `[LibraryImport]` declarations. It composes no
 scheduler and hosts no engine: it observes a daemon and never owns one.
 
+### `src/Rodel.Inference.Worker.Onnx`
+
+The `rin-onnx-worker` executable: the standalone child process the ONNX Runtime GenAI backend
+supervises, published with NativeAOT.
+
+A **third** executable, and the reason is process isolation crossed with where the host lives. The
+ONNX Runtime GenAI library is loaded in-process, so it must run in a worker child (ADR 0001 D2); the
+llama.cpp backend gets that child for free from upstream's `llama-server`, but ONNX Runtime ships only
+a library, so this project *is* the child. `rin.exe` can host it by relaunching itself, but an
+arbitrary NuGet consumer running an Embedded engine cannot — relaunching the consumer's own process
+with a hidden switch is wrong — so the worker is a separate binary, located from the resolved package
+assets and packed per-RID under the facade package's `runtimes/<rid>/native/` (ADR 0022 D19).
+
+It does exactly one thing: `OnnxGenAiWorkerHost.Run` when handed the worker switch, and a refusal
+otherwise. It depends only on `Rodel.Inference.Runtime.OnnxRuntimeGenAI`; nothing from `Core` or the
+llama.cpp backend. It is a console-subsystem binary because it speaks a stdio protocol — the opposite
+of the tray, which is a GUI-subsystem binary for the opposite reason.
+
 ### `tests/Rodel.Inference.Tests`
 
 Headless tests. Anything that needs a real model or a real GPU belongs in a separate integration

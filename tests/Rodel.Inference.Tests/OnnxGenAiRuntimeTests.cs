@@ -34,7 +34,7 @@ public sealed class OnnxGenAiRuntimeTests
         };
 
         var runtime = NewRuntime(launcher, root);
-        var worker = await runtime.StartWorkerAsync(Model, Model_(root), new ModelLoadOptions()).ConfigureAwait(false);
+        var worker = await runtime.StartWorkerAsync(Model, Model_(root, "cuda"), new ModelLoadOptions()).ConfigureAwait(false);
 
         await using (worker.ConfigureAwait(false))
         {
@@ -60,11 +60,35 @@ public sealed class OnnxGenAiRuntimeTests
         var runtime = NewRuntime(launcher, root);
 
         var failure = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
-            async () => await runtime.StartWorkerAsync(Model, Model_(root), new ModelLoadOptions())).ConfigureAwait(false);
+            async () => await runtime.StartWorkerAsync(Model, Model_(root, "cuda"), new ModelLoadOptions())).ConfigureAwait(false);
 
+        // A CUDA model is served by the CUDA tuples only. Both are named in the failure, and the CPU
+        // tuple is never even tried — a GPU model never falls through to the CPU.
         StringAssert.Contains(failure.Message, "win-x64-cuda13", StringComparison.Ordinal);
         StringAssert.Contains(failure.Message, "win-x64-cuda12", StringComparison.Ordinal);
-        StringAssert.Contains(failure.Message, "win-x64-cpu", StringComparison.Ordinal);
+        Assert.IsFalse(failure.Message.Contains("win-x64-cpu", StringComparison.Ordinal),
+            "a CUDA model must never fall through to the CPU tuple.");
+        CollectionAssert.DoesNotContain(
+            launcher.ServeAttempts.Select(t => t.Id).ToArray(),
+            "win-x64-cpu");
+    }
+
+    [TestMethod]
+    public async Task StartWorkerAsync_RefusesAnNpuModelBeforeAnyPayloadIsTried()
+    {
+        var root = Root();
+        Install(root, OnnxGenAiVariant.Cuda13, OnnxGenAiVariant.Cuda12, OnnxGenAiVariant.Cpu);
+
+        var launcher = new FakeLauncher { Serve = _ => Ready(new Dictionary<string, ulong>(), known: false) };
+        var runtime = NewRuntime(launcher, root);
+
+        var failure = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            async () => await runtime.StartWorkerAsync(Model, Model_(root, "VitisAI"), new ModelLoadOptions())).ConfigureAwait(false);
+
+        StringAssert.Contains(failure.Message, "does not support", StringComparison.Ordinal);
+        StringAssert.Contains(failure.Message, "AMD Ryzen AI NPU", StringComparison.Ordinal);
+        Assert.AreEqual(0, launcher.ServeAttempts.Count, "an NPU model must be refused before any payload is tried.");
+        Assert.AreEqual(0, launcher.ProbeAttempts.Count);
     }
 
     [TestMethod]
@@ -77,7 +101,7 @@ public sealed class OnnxGenAiRuntimeTests
         var launcher = new FakeLauncher { Serve = _ => Ready(new Dictionary<string, ulong>(), known: false) };
         var runtime = NewRuntime(launcher, root, () => [new OnnxGenAiPayloadTuple(OnnxGenAiVariant.Cuda12)]);
 
-        var worker = await runtime.StartWorkerAsync(Model, Model_(root), new ModelLoadOptions()).ConfigureAwait(false);
+        var worker = await runtime.StartWorkerAsync(Model, Model_(root, "cuda"), new ModelLoadOptions()).ConfigureAwait(false);
         await using (worker.ConfigureAwait(false))
         {
             Assert.IsFalse((await worker.CollectMetricsAsync().ConfigureAwait(false)).DeviceMemoryKnown);
@@ -109,7 +133,7 @@ public sealed class OnnxGenAiRuntimeTests
                 new OnnxGenAiPayloadTuple(OnnxGenAiVariant.Cuda12),
             ]);
 
-        var worker = await runtime.StartWorkerAsync(Model, Model_(root), new ModelLoadOptions()).ConfigureAwait(false);
+        var worker = await runtime.StartWorkerAsync(Model, Model_(root, "cuda"), new ModelLoadOptions()).ConfigureAwait(false);
         await using (worker.ConfigureAwait(false))
         {
             // Both candidates were probed; only the one whose ceiling admits IR 13 was served.
@@ -214,6 +238,56 @@ public sealed class OnnxGenAiRuntimeTests
     }
 
     [TestMethod]
+    public async Task ProbeHardwareAsync_UsesOnlyTheProviderFamilyTheModelRequires()
+    {
+        var root = Root();
+        Install(root, OnnxGenAiVariant.Cuda12, OnnxGenAiVariant.Cpu);
+
+        var launcher = new FakeLauncher
+        {
+            Probe = _ => new OnnxGenAiProbeOutcome(true, null, null, null, MaxIrVersion: 13),
+        };
+        var runtime = NewRuntime(
+            launcher,
+            root,
+            () =>
+            [
+                new OnnxGenAiPayloadTuple(OnnxGenAiVariant.Cuda12),
+                new OnnxGenAiPayloadTuple(OnnxGenAiVariant.Cpu),
+            ]);
+
+        var profile = await runtime
+            .ProbeModelHardwareAsync(Model_(root), CancellationToken.None)
+            .ConfigureAwait(false);
+
+        Assert.IsNotNull(profile);
+        Assert.AreEqual("win-x64-cpu", profile.BackendId);
+        Assert.AreEqual(0, profile.Devices.Count);
+        CollectionAssert.AreEqual(
+            new[] { "win-x64-cpu" },
+            launcher.ProbeAttempts.Select(tuple => tuple.Id).ToArray());
+    }
+
+    [TestMethod]
+    public async Task ProbeHardwareAsync_RefusesAnUnsupportedProviderBeforeProbing()
+    {
+        var root = Root();
+        Install(root, OnnxGenAiVariant.Cuda12, OnnxGenAiVariant.Cpu);
+
+        var launcher = new FakeLauncher();
+        var runtime = NewRuntime(launcher, root);
+
+        var failure = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            async () => await runtime
+                .ProbeModelHardwareAsync(Model_(root, "QNN"), CancellationToken.None)
+                .ConfigureAwait(false))
+            .ConfigureAwait(false);
+
+        StringAssert.Contains(failure.Message, "QNN", StringComparison.OrdinalIgnoreCase);
+        Assert.AreEqual(0, launcher.ProbeAttempts.Count);
+    }
+
+    [TestMethod]
     public async Task InspectModelAsync_RefusesArtifactsThatAreNotAnOnnxDirectory()
     {
         var runtime = NewRuntime(new FakeLauncher(), Root());
@@ -221,6 +295,30 @@ public sealed class OnnxGenAiRuntimeTests
 
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(
             async () => await runtime.InspectModelAsync(gguf)).ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    public void DescribeUnsupportedLoadOptions_RejectsEveryIgnoredLoadKnob()
+    {
+        Assert.IsNull(OnnxGenAiRuntime.DescribeUnsupportedLoadOptions(new ModelLoadOptions()));
+
+        ModelLoadOptions[] unsupported =
+        [
+            new() { Purpose = WorkerPurpose.Embed },
+            new() { ContextLength = 2048 },
+            new() { GpuLayers = 0 },
+            new() { BatchSize = 128 },
+            new() { ParallelSequences = 2 },
+            new() { KvCacheType = KvCacheType.Q8_0 },
+            new() { DeviceIds = ["CUDA0"] },
+        ];
+
+        foreach (var options in unsupported)
+        {
+            Assert.IsNotNull(
+                OnnxGenAiRuntime.DescribeUnsupportedLoadOptions(options),
+                $"The ONNX worker would silently ignore {options}.");
+        }
     }
 
     // ---- helpers -----------------------------------------------------------------------------
@@ -248,14 +346,23 @@ public sealed class OnnxGenAiRuntimeTests
                     new OnnxGenAiPayloadTuple(OnnxGenAiVariant.Cpu),
                 ]));
 
-    private static ModelArtifacts Model_(string root)
+    private static ModelArtifacts Model_(string root, string? provider = null)
     {
-        // A minimal ONNX GenAI model directory so InspectModel/StartWorker have a real path.
+        // A minimal ONNX GenAI model directory so InspectModel/StartWorker have a real path. When a
+        // provider is given it is declared under session_options.provider_options, exactly as a
+        // vendor-compiled model does, so the runtime's provider-family restriction can be exercised.
         var directory = Path.Combine(root, "model");
         Directory.CreateDirectory(directory);
-        File.WriteAllText(Path.Combine(directory, "genai_config.json"), """
-            {"model":{"context_length":4096,"type":"phi3","decoder":{"filename":"model.onnx","head_size":96,"hidden_size":3072,"num_hidden_layers":32,"num_key_value_heads":32}}}
-            """);
+
+        var session = provider is null
+            ? string.Empty
+            : $",\"session_options\":{{\"provider_options\":[{{\"{provider}\":{{}}}}]}}";
+
+        File.WriteAllText(
+            Path.Combine(directory, "genai_config.json"),
+            "{\"model\":{\"context_length\":4096,\"type\":\"phi3\",\"decoder\":{\"filename\":\"model.onnx\","
+            + "\"head_size\":96,\"hidden_size\":3072,\"num_hidden_layers\":32,\"num_key_value_heads\":32"
+            + session + "}}}");
         File.WriteAllBytes(Path.Combine(directory, "model.onnx"), [0x08, 0x0d, 0, 0]);
         return ModelArtifacts.OnnxGenAiDirectory(directory);
     }

@@ -224,4 +224,155 @@ public sealed class ModelDownloaderTests
         Assert.AreEqual("Qwen3.6-27B-IQ4_NL.gguf", manifest.GetModelLayer().Path);
         Assert.IsNotNull(manifest.ProjectorLayer);
     }
+
+    // ----- Non-LFS files verified against a Git blob SHA-1, stored under the local SHA-256. -----
+
+    private static string GitBlobSha1(byte[] content)
+    {
+        var header = Encoding.ASCII.GetBytes($"blob {content.Length}\0");
+        var buffer = new byte[header.Length + content.Length];
+        header.CopyTo(buffer, 0);
+        content.CopyTo(buffer, header.Length);
+#pragma warning disable CA5350 // Git object ids are SHA-1 by definition; not a security use.
+        return "sha1:" + Convert.ToHexStringLower(SHA1.HashData(buffer));
+#pragma warning restore CA5350
+    }
+
+    [TestMethod]
+    public async Task ComputeGitBlobSha1_MatchesKnownGitVectors()
+    {
+        // The universally documented vectors: `git hash-object` of an empty file, and of "hello\n"
+        // (echo hello | git hash-object --stdin). Getting these exactly right is the whole point —
+        // the algorithm is SHA1("blob {size}\0" + bytes), not SHA1(bytes).
+        var empty = Path.Combine(_root, "empty");
+        var hello = Path.Combine(_root, "hello");
+        Directory.CreateDirectory(_root);
+        await File.WriteAllBytesAsync(empty, []);
+        await File.WriteAllBytesAsync(hello, Encoding.ASCII.GetBytes("hello\n"));
+
+        Assert.AreEqual("sha1:e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", await BlobStore.ComputeGitBlobSha1Async(empty));
+        Assert.AreEqual("sha1:ce013625030ba8dba906f756967f9e9ca394464a", await BlobStore.ComputeGitBlobSha1Async(hello));
+    }
+
+    [TestMethod]
+    public async Task FetchGitBlobAsync_StoresUnderLocalSha256AfterVerifyingTheSourceSha1()
+    {
+        var (downloader, blobs, _) = Create();
+        var sourceSha1 = GitBlobSha1(Payload);
+
+        var (localDigest, path) = await downloader.FetchGitBlobAsync(
+            new Uri("https://example.test/genai_config.json"), sourceSha1, knownLocalDigest: null, "genai_config.json");
+
+        // The store addresses by SHA-256, and a SHA-1 never becomes a blob path.
+        Assert.AreEqual(PayloadDigest, localDigest);
+        Assert.IsTrue(blobs.Contains(PayloadDigest));
+        StringAssert.Contains(path, "sha256-");
+        CollectionAssert.AreEqual(Payload, await File.ReadAllBytesAsync(path));
+    }
+
+    [TestMethod]
+    public async Task FetchGitBlobAsync_DeletesTheStagingFileOnASha1Mismatch()
+    {
+        var (downloader, blobs, _) = Create();
+        var wrongSha1 = "sha1:" + new string('0', 40);
+
+        await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            await downloader.FetchGitBlobAsync(
+                new Uri("https://example.test/x"), wrongSha1, knownLocalDigest: null, "x"));
+
+        // A mismatch means the bytes are untrustworthy; they are discarded so a later resume cannot
+        // build on corrupt content, exactly as the SHA-256 path does.
+        Assert.IsFalse(File.Exists(blobs.GetSourceStagingPath(wrongSha1)));
+        Assert.IsFalse(blobs.Contains(PayloadDigest));
+    }
+
+    [TestMethod]
+    public async Task FetchGitBlobAsync_ResumesAndKeepsTheShortTransferDistinct()
+    {
+        var (downloader, blobs, handler) = Create();
+        var sourceSha1 = GitBlobSha1(Payload);
+
+        // A dropped connection is an incomplete transfer, kept for resume — never a digest mismatch.
+        handler.TruncateAfter = 1024;
+        await Assert.ThrowsAsync<IOException>(async () =>
+            await downloader.FetchGitBlobAsync(
+                new Uri("https://example.test/x"), sourceSha1, knownLocalDigest: null, "x"));
+        Assert.AreEqual(1024, new FileInfo(blobs.GetSourceStagingPath(sourceSha1)).Length);
+
+        handler.TruncateAfter = null;
+        var (localDigest, _) = await downloader.FetchGitBlobAsync(
+            new Uri("https://example.test/x"), sourceSha1, knownLocalDigest: null, "x");
+
+        Assert.AreEqual(PayloadDigest, localDigest);
+        Assert.AreEqual(1024L, handler.ObservedRangeStarts[^1]);
+    }
+
+    [TestMethod]
+    public async Task FetchGitBlobAsync_SkipsTheNetworkWhenTheLocalDigestIsKnownAndPresent()
+    {
+        var (downloader, _, handler) = Create();
+        var sourceSha1 = GitBlobSha1(Payload);
+        await downloader.FetchGitBlobAsync(
+            new Uri("https://example.test/x"), sourceSha1, knownLocalDigest: null, "x");
+        var calls = handler.ObservedRangeStarts.Count;
+
+        await downloader.FetchGitBlobAsync(
+            new Uri("https://example.test/x"), sourceSha1, PayloadDigest, "x");
+
+        Assert.AreEqual(calls, handler.ObservedRangeStarts.Count);
+    }
+
+    [TestMethod]
+    public async Task FetchModelAsync_RecordsBothLocalAndSourceDigestForANonLfsFile()
+    {
+        var (downloader, _, _) = Create();
+        var sourceSha1 = GitBlobSha1(Payload)["sha1:".Length..];
+
+        var artifact = new ModelArtifact(
+            ModelSourceId.HuggingFace,
+            "microsoft/Phi-3-mini-4k-instruct-onnx",
+            "abc123",
+            null,
+            ModelRelation.None,
+            "mit",
+            1,
+            []);
+        var source = new HuggingFaceSource(new HttpClient(new RangeAwareHandler(Payload)));
+
+        var manifest = await downloader.FetchModelAsync(
+            source,
+            artifact,
+            [(ModelLayerRole.Model, new ModelFile("cuda/cuda-int4/genai_config.json", Payload.Length, null) { Sha1 = sourceSha1 })],
+            quantization: null,
+            progress: null,
+            format: ModelArtifactFormat.OnnxGenAiDirectory,
+            onnxRoot: "cuda/cuda-int4");
+
+        var layer = manifest.Layers.Single();
+        Assert.AreEqual(PayloadDigest, layer.Digest);
+        Assert.AreEqual("sha1:" + sourceSha1, layer.SourceDigest);
+        Assert.AreEqual(ModelArtifactFormat.OnnxGenAiDirectory, manifest.Format);
+        Assert.AreEqual("cuda/cuda-int4", manifest.OnnxRoot);
+    }
+
+    [TestMethod]
+    public async Task FetchModelAsync_LeavesSourceDigestNullForAnLfsFile()
+    {
+        var (downloader, _, _) = Create();
+        var digestHex = Convert.ToHexStringLower(SHA256.HashData(Payload));
+        var artifact = new ModelArtifact(
+            ModelSourceId.HuggingFace, "o/r", "rev", null, ModelRelation.None, null, 1, []);
+        var source = new HuggingFaceSource(new HttpClient(new RangeAwareHandler(Payload)));
+
+        var manifest = await downloader.FetchModelAsync(
+            source,
+            artifact,
+            [(ModelLayerRole.Model, new ModelFile("m.gguf", Payload.Length, digestHex))],
+            "IQ4_NL");
+
+        // An LFS file's source digest is the SHA-256 the store addresses by, so there is nothing
+        // distinct to record.
+        Assert.IsNull(manifest.Layers.Single().SourceDigest);
+        Assert.AreEqual(ModelArtifactFormat.Gguf, manifest.Format);
+    }
 }

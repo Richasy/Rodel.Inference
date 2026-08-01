@@ -32,12 +32,37 @@ public enum ModelRelation
 /// <param name="Path">Path within the repository.</param>
 /// <param name="SizeBytes">Size in bytes.</param>
 /// <param name="Sha256">
-/// Content digest as lowercase hex, when the registry publishes one. Both supported registries do,
-/// and they agree: the same GGUF has the same digest from either, which is what lets the
+/// Content digest as lowercase hex, when the registry publishes one for the file's content. A
+/// Hugging Face LFS-backed file reports it as <c>lfs.oid</c>, and ModelScope reports it directly;
+/// the same content therefore lands on the same blob from either, which is what lets the
 /// content-addressed store deduplicate across sources.
 /// </param>
 public sealed record ModelFile(string Path, long SizeBytes, string? Sha256)
 {
+    /// <summary>
+    /// The ordinary Git blob object id (SHA-1) of a non-LFS file, as lowercase hex, when the
+    /// registry publishes one instead of a content SHA-256.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A GGUF weights file is always LFS-backed, so it carries a <see cref="Sha256"/>. The small
+    /// files an ONNX Runtime GenAI variant is made of — <c>genai_config.json</c>,
+    /// <c>tokenizer.json</c>, the tokenizer model, the inert <c>.py</c> — are ordinary Git blobs,
+    /// and Hugging Face publishes only their Git object id (<c>oid</c>), which is
+    /// <c>SHA1("blob {size}\0" + bytes)</c>. That is a real content digest taken over the immutable
+    /// commit tree, so it is verifiable; it is simply not the SHA-256 the store addresses by.
+    /// </para>
+    /// <para>
+    /// A SHA-1 never becomes a blob path. The file is verified against this at its source and then
+    /// re-hashed to SHA-256, under which it is stored — so the store's addressing stays SHA-256
+    /// throughout while the source provenance is still recorded (ADR 0012 update).
+    /// </para>
+    /// </remarks>
+    public string? Sha1 { get; init; }
+
+    /// <summary>Whether the registry published any verifiable digest for this file.</summary>
+    public bool HasDigest => Sha256 is { Length: > 0 } || Sha1 is { Length: > 0 };
+
     /// <summary>
     /// Auxiliary GGUF artifacts that are published beside a model but are not one.
     /// </summary>

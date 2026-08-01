@@ -146,10 +146,17 @@ public sealed class ModelStore
         PruneEmptyDirectories(Path.GetDirectoryName(path)!);
 
         var stillReachable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var remaining in List())
+        var remaining = new List<ModelManifest>();
+        foreach (var other in List())
         {
-            var other = await ReadAsync(remaining, cancellationToken).ConfigureAwait(false);
-            foreach (var layer in other?.Layers ?? [])
+            var otherManifest = await ReadAsync(other, cancellationToken).ConfigureAwait(false);
+            if (otherManifest is null)
+            {
+                continue;
+            }
+
+            remaining.Add(otherManifest);
+            foreach (var layer in otherManifest.Layers)
             {
                 stillReachable.Add(layer.Digest);
             }
@@ -170,6 +177,14 @@ public sealed class ModelStore
         if (manifest.IsSplit && !stillReachable.Contains(manifest.GetModelLayer().Digest))
         {
             SplitModel.Remove(_layout, manifest);
+        }
+
+        // An ONNX model's presented directory is shared by identity — the set of files, not one
+        // digest — so its removal is decided against every surviving manifest rather than a single
+        // reachability check.
+        if (manifest.IsOnnxDirectory)
+        {
+            OnnxDirectory.Remove(_layout, manifest, remaining);
         }
 
         return removed;

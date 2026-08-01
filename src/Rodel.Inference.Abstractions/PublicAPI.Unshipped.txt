@@ -242,6 +242,7 @@ Rodel.Inference.IInferenceRuntime.EstimateMemory(Rodel.Inference.ModelInfo! mode
 Rodel.Inference.IInferenceRuntime.Id.get -> string!
 Rodel.Inference.IInferenceRuntime.InspectModelAsync(Rodel.Inference.ModelArtifacts! artifacts, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.ModelInfo!>
 Rodel.Inference.IInferenceRuntime.ProbeHardwareAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.HardwareProfile?>
+Rodel.Inference.IInferenceRuntime.ProbeModelHardwareAsync(Rodel.Inference.ModelArtifacts! artifacts, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.HardwareProfile?>
 Rodel.Inference.IInferenceRuntime.StartWorkerAsync(Rodel.Inference.ModelId! model, Rodel.Inference.ModelArtifacts! artifacts, Rodel.Inference.ModelLoadOptions! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.IInferenceWorker!>
 Rodel.Inference.IInferenceWorker
 Rodel.Inference.IInferenceWorker.CollectMetricsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.WorkerMetrics!>

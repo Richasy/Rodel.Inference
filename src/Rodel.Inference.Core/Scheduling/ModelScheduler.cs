@@ -88,7 +88,8 @@ public sealed class ModelLoadException : InvalidOperationException
 /// </remarks>
 public sealed class ModelScheduler : IAsyncDisposable
 {
-    private readonly IInferenceRuntime _runtime;
+    private readonly Dictionary<ModelArtifactFormat, IInferenceRuntime> _runtimes;
+    private readonly IInferenceRuntime? _default;
     private readonly TimeProvider _time;
     private readonly SemaphoreSlim _admission = new(1, 1);
     private readonly Lock _sync = new();
@@ -98,13 +99,88 @@ public sealed class ModelScheduler : IAsyncDisposable
     private bool _disposed;
 
     /// <summary>Initializes a new instance of the <see cref="ModelScheduler"/> class.</summary>
-    /// <param name="runtime">The backend that probes, prices and launches.</param>
+    /// <param name="runtime">The backend that probes, prices and launches, for every format.</param>
+    /// <remarks>
+    /// The single-runtime form routes every model to one backend, whatever its format. It is what
+    /// the tests and a single-backend deployment use, and it keeps the earlier behaviour exactly.
+    /// </remarks>
+    public ModelScheduler(IInferenceRuntime runtime)
+        : this(runtime, TimeProvider.System)
+    {
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="ModelScheduler"/> class.</summary>
+    /// <param name="runtime">The backend that probes, prices and launches, for every format.</param>
     /// <param name="timeProvider">Clock and timers, so keep-alive expiry is testable.</param>
-    public ModelScheduler(IInferenceRuntime runtime, TimeProvider? timeProvider = null)
+    public ModelScheduler(IInferenceRuntime runtime, TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(runtime);
-        _runtime = runtime;
-        _time = timeProvider ?? TimeProvider.System;
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        _default = runtime;
+        _runtimes = new Dictionary<ModelArtifactFormat, IInferenceRuntime>();
+        _time = timeProvider;
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="ModelScheduler"/> class.</summary>
+    /// <param name="runtimes">The backend runtime for each on-disk format.</param>
+    /// <remarks>
+    /// <para>
+    /// One scheduler, several backends. The runtime that probes, prices, launches and supervises a
+    /// model is chosen from its <see cref="ModelArtifacts.Format"/>, and one resident table spans all
+    /// of them so keep-alive, explicit unload and cross-backend eviction stay coherent — a llama.cpp
+    /// CUDA worker and an ONNX CUDA worker contend for the same device, and a load of one can evict
+    /// the other when the plan proves it frees enough.
+    /// </para>
+    /// <para>
+    /// A worker's reuse and failure keys carry its runtime id, so two backends can never reuse or be
+    /// confused for each other's worker even were two models to share an identity.
+    /// </para>
+    /// </remarks>
+    public ModelScheduler(IReadOnlyDictionary<ModelArtifactFormat, IInferenceRuntime> runtimes)
+        : this(runtimes, TimeProvider.System)
+    {
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="ModelScheduler"/> class.</summary>
+    /// <param name="runtimes">The backend runtime for each on-disk format.</param>
+    /// <param name="timeProvider">Clock and timers, so keep-alive expiry is testable.</param>
+    public ModelScheduler(
+        IReadOnlyDictionary<ModelArtifactFormat, IInferenceRuntime> runtimes,
+        TimeProvider timeProvider)
+    {
+        ArgumentNullException.ThrowIfNull(runtimes);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        if (runtimes.Count == 0)
+        {
+            throw new ArgumentException("At least one runtime must be registered.", nameof(runtimes));
+        }
+
+        _runtimes = new Dictionary<ModelArtifactFormat, IInferenceRuntime>(runtimes);
+        _default = null;
+        _time = timeProvider;
+    }
+
+    /// <summary>
+    /// The backend runtime that serves a given on-disk format.
+    /// </summary>
+    /// <param name="format">The artifacts' format.</param>
+    /// <returns>The runtime for that format.</returns>
+    /// <exception cref="ModelLoadException">No runtime is registered for the format.</exception>
+    private IInferenceRuntime Runtime(ModelArtifactFormat format)
+    {
+        if (_runtimes.TryGetValue(format, out var runtime))
+        {
+            return runtime;
+        }
+
+        if (_default is not null)
+        {
+            return _default;
+        }
+
+        throw new ModelLoadException(new InferenceError(
+            InferenceErrorKind.ModelLoadFailed,
+            $"No backend runtime is registered for {format} models."));
     }
 
     /// <summary>What is resident right now, in eviction order.</summary>
@@ -139,9 +215,11 @@ public sealed class ModelScheduler : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         ObjectDisposedException.ThrowIf(_disposed, this);
 
+        var runtime = Runtime(artifacts.Format);
+
         // A request for something already loaded never queues behind a load. Making it wait would
         // put the latency of the largest model on every caller of the smallest.
-        if (TryLease(model, options) is { } reused)
+        if (TryLease(model, options, runtime.Id) is { } reused)
         {
             return reused;
         }
@@ -153,7 +231,7 @@ public sealed class ModelScheduler : IAsyncDisposable
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                if (TryLease(model, options) is { } loaded)
+                if (TryLease(model, options, runtime.Id) is { } loaded)
                 {
                     return loaded;
                 }
@@ -170,8 +248,10 @@ public sealed class ModelScheduler : IAsyncDisposable
                 // the machine already has back.
                 await PruneAsync().ConfigureAwait(false);
 
-                var hardware = await _runtime.ProbeHardwareAsync(cancellationToken).ConfigureAwait(false);
-                var info = await _runtime.InspectModelAsync(artifacts, cancellationToken).ConfigureAwait(false);
+                var hardware = await runtime
+                    .ProbeModelHardwareAsync(artifacts, cancellationToken)
+                    .ConfigureAwait(false);
+                var info = await runtime.InspectModelAsync(artifacts, cancellationToken).ConfigureAwait(false);
 
                 AdmissionPlan plan;
                 if (hardware is null)
@@ -195,7 +275,7 @@ public sealed class ModelScheduler : IAsyncDisposable
                     }
 
                     plan = SchedulerPolicy.Decide(
-                        _runtime,
+                        runtime,
                         new SchedulerSnapshot(hardware, residents),
                         model,
                         info,
@@ -215,7 +295,7 @@ public sealed class ModelScheduler : IAsyncDisposable
                     continue;
                 }
 
-                return await LoadAsync(model, artifacts, options, info, hardware, plan, cancellationToken)
+                return await LoadAsync(runtime, model, artifacts, options, info, hardware, plan, cancellationToken)
                     .ConfigureAwait(false);
             }
         }
@@ -318,13 +398,15 @@ public sealed class ModelScheduler : IAsyncDisposable
         _admission.Dispose();
     }
 
-    private ModelLease? TryLease(ModelId model, ModelLoadOptions options)
+    private ModelLease? TryLease(ModelId model, ModelLoadOptions options, string runtimeId)
     {
         lock (_sync)
         {
             foreach (var entry in _entries)
             {
-                if (entry.Model != model || !SchedulerPolicy.CanReuse(entry.LoadOptions, options, out _))
+                if (entry.RuntimeId != runtimeId
+                    || entry.Model != model
+                    || !SchedulerPolicy.CanReuse(entry.LoadOptions, options, out _))
                 {
                     continue;
                 }
@@ -422,7 +504,9 @@ public sealed class ModelScheduler : IAsyncDisposable
             lock (_sync)
             {
                 entry = _entries.FirstOrDefault(candidate =>
-                    candidate.Model == victim.Model && candidate.LoadOptions == victim.LoadOptions);
+                    candidate.Model == victim.Model
+                    && candidate.RuntimeId == victim.Backend
+                    && candidate.LoadOptions == victim.LoadOptions);
 
                 if (entry is null)
                 {
@@ -464,6 +548,7 @@ public sealed class ModelScheduler : IAsyncDisposable
         }
     }
     private async Task<ModelLease> LoadAsync(
+        IInferenceRuntime runtime,
         ModelId model,
         ModelArtifacts artifacts,
         ModelLoadOptions options,
@@ -472,20 +557,20 @@ public sealed class ModelScheduler : IAsyncDisposable
         AdmissionPlan plan,
         CancellationToken cancellationToken)
     {
-        var key = FailureKey(model, options);
+        var key = FailureKey(runtime.Id, model, options);
         ThrowIfBackingOff(key, model);
 
         IInferenceWorker worker;
         var launched = options;
         try
         {
-            worker = await _runtime.StartWorkerAsync(model, artifacts, options, cancellationToken)
+            worker = await runtime.StartWorkerAsync(model, artifacts, options, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (Exception failure) when (failure is not OperationCanceledException)
         {
             var remedy = hardware is not null && CanDegrade(options)
-                ? ModelFitPlanner.NextStepDown(_runtime, info, options, hardware)
+                ? ModelFitPlanner.NextStepDown(runtime, info, options, hardware)
                 : null;
 
             if (remedy is null)
@@ -495,7 +580,7 @@ public sealed class ModelScheduler : IAsyncDisposable
 
             try
             {
-                worker = await _runtime
+                worker = await runtime
                     .StartWorkerAsync(model, artifacts, remedy.Options, cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -521,6 +606,7 @@ public sealed class ModelScheduler : IAsyncDisposable
         var metrics = await worker.CollectMetricsAsync(cancellationToken).ConfigureAwait(false);
         var entry = new WorkerEntry(
             worker,
+            runtime.Id,
             model,
             launched,
             metrics.DeviceMemoryBytes,
@@ -552,10 +638,10 @@ public sealed class ModelScheduler : IAsyncDisposable
     private static bool CanDegrade(ModelLoadOptions options)
         => options.ContextLength is not null || options.GpuLayers is not null;
 
-    private static string FailureKey(ModelId model, ModelLoadOptions options)
+    private static string FailureKey(string runtimeId, ModelId model, ModelLoadOptions options)
         => string.Create(
             CultureInfo.InvariantCulture,
-            $"{model}|{options.ContextLength}|{options.ParallelSequences}|{options.GpuLayers}|{options.BatchSize}|{options.KvCacheType}|{string.Join(',', options.DeviceIds)}");
+            $"{runtimeId}|{model}|{options.ContextLength}|{options.ParallelSequences}|{options.GpuLayers}|{options.BatchSize}|{options.KvCacheType}|{string.Join(',', options.DeviceIds)}");
 
     private void ThrowIfBackingOff(string key, ModelId model)
     {
@@ -626,6 +712,7 @@ public sealed class ModelScheduler : IAsyncDisposable
 
     private sealed class WorkerEntry(
         IInferenceWorker worker,
+        string runtimeId,
         ModelId model,
         ModelLoadOptions loadOptions,
         IReadOnlyDictionary<string, ulong> deviceMemoryBytes,
@@ -633,6 +720,8 @@ public sealed class ModelScheduler : IAsyncDisposable
         DateTimeOffset loadedAt)
     {
         public IInferenceWorker Worker { get; } = worker;
+
+        public string RuntimeId { get; } = runtimeId;
 
         public ModelId Model { get; } = model;
 
@@ -651,7 +740,10 @@ public sealed class ModelScheduler : IAsyncDisposable
         public ITimer? Expiry { get; set; }
 
         public ResidentModel ToResident()
-            => new(Model, LoadOptions with { KeepAlive = KeepAlive }, DeviceMemoryBytes, Leases, LastUsed, DeviceMemoryKnown);
+            => new(Model, LoadOptions with { KeepAlive = KeepAlive }, DeviceMemoryBytes, Leases, LastUsed, DeviceMemoryKnown)
+            {
+                Backend = RuntimeId,
+            };
 
         public void CancelExpiry()
         {

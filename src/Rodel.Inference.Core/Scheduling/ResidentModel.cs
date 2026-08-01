@@ -37,6 +37,17 @@ public sealed record ResidentModel(
     DateTimeOffset LastUsed,
     bool DeviceMemoryKnown = true)
 {
+    /// <summary>
+    /// Which backend runtime holds this worker, as the runtime's stable <see cref="IInferenceRuntime.Id"/>.
+    /// </summary>
+    /// <remarks>
+    /// One resident table spans every backend, so a resident has to say which one it belongs to:
+    /// two backends must never reuse each other's worker, and <c>/ps</c> and diagnostics stay
+    /// explainable only when the backend is on the record. Empty for a scheduler built with a single
+    /// runtime, where there is only one backend to name.
+    /// </remarks>
+    public string Backend { get; init; } = string.Empty;
+
     /// <summary>Whether this worker is serving a request and therefore may not be evicted.</summary>
     /// <remarks>
     /// Evicting a busy worker interrupts the request it is serving. llama.cpp's router does exactly

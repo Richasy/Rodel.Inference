@@ -1,0 +1,286 @@
+using Rodel.Inference.Core;
+
+namespace Rodel.Inference.Tests;
+
+/// <summary>
+/// An ONNX Runtime GenAI model is presented as a directory laid out under each file's exact relative
+/// path, from content-addressed blobs. The counterpart to <see cref="SplitModelTests"/> for a tree
+/// of files rather than a flat set of shards.
+/// </summary>
+[TestClass]
+public sealed class OnnxDirectoryTests
+{
+    private static string Digest(char fill) => "sha256:" + new string(fill, 64);
+
+    private static ModelManifest Manifest(string root, params ModelLayer[] layers) => new()
+    {
+        Source = ModelSourceId.HuggingFace,
+        Repository = "microsoft/Phi-3-mini-4k-instruct-onnx",
+        Revision = "abc123",
+        PulledAt = DateTimeOffset.UnixEpoch,
+        Format = ModelArtifactFormat.OnnxGenAiDirectory,
+        OnnxRoot = root,
+        Layers = layers,
+    };
+
+    private static ModelManifest StandardManifest() => Manifest(
+        "cuda/cuda-int4-rtn-block-32",
+        new ModelLayer(ModelLayerRole.Model, "cuda/cuda-int4-rtn-block-32/genai_config.json", Digest('a'), 10),
+        new ModelLayer(ModelLayerRole.Model, "cuda/cuda-int4-rtn-block-32/model.onnx", Digest('b'), 20),
+        new ModelLayer(ModelLayerRole.Model, "cuda/cuda-int4-rtn-block-32/model.onnx.data", Digest('c'), 30),
+        new ModelLayer(ModelLayerRole.Model, "cuda/cuda-int4-rtn-block-32/tokenizer.json", Digest('d'), 40));
+
+    private static string TempRoot()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "rin-onnx-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    private static void WriteBlob(ModelStore store, string digest, long size)
+    {
+        Directory.CreateDirectory(store.Layout.BlobsPath);
+        ModelStoreLayout.TryNormalizeDigest(digest, out var normalized);
+        File.WriteAllBytes(Path.Combine(store.Layout.BlobsPath, normalized), new byte[size]);
+    }
+
+    private static void WriteEveryBlob(ModelStore store, ModelManifest manifest)
+    {
+        foreach (var layer in manifest.Layers)
+        {
+            WriteBlob(store, layer.Digest, layer.SizeBytes);
+        }
+    }
+
+    [TestMethod]
+    public void Materialize_LaysEachFileOutUnderItsRelativePath()
+    {
+        var root = TempRoot();
+        var store = new ModelStore(root);
+        var manifest = StandardManifest();
+        WriteEveryBlob(store, manifest);
+
+        OnnxDirectory.Materialize(store.Layout, store.Blobs, manifest);
+
+        var directory = OnnxDirectory.GetDirectory(store.Layout, manifest);
+
+        // genai_config.json lands at the presented root, not under the repository prefix.
+        Assert.IsTrue(File.Exists(Path.Combine(directory, "genai_config.json")));
+        Assert.IsTrue(File.Exists(Path.Combine(directory, "model.onnx")));
+        Assert.IsTrue(File.Exists(Path.Combine(directory, "model.onnx.data")));
+        Assert.IsTrue(File.Exists(Path.Combine(directory, "tokenizer.json")));
+
+        Directory.Delete(root, recursive: true);
+    }
+
+    [TestMethod]
+    public void Materialize_PreservesNestedSubdirectories()
+    {
+        var root = TempRoot();
+        var store = new ModelStore(root);
+        var manifest = Manifest(
+            "onnx",
+            new ModelLayer(ModelLayerRole.Model, "onnx/genai_config.json", Digest('a'), 10),
+            new ModelLayer(ModelLayerRole.Model, "onnx/weights/model.onnx.data", Digest('b'), 20));
+        WriteEveryBlob(store, manifest);
+
+        OnnxDirectory.Materialize(store.Layout, store.Blobs, manifest);
+        var directory = OnnxDirectory.GetDirectory(store.Layout, manifest);
+
+        Assert.IsTrue(File.Exists(Path.Combine(directory, "weights", "model.onnx.data")));
+
+        Directory.Delete(root, recursive: true);
+    }
+
+    [TestMethod]
+    public void Materialize_UsesLinksNotCopiesOnNtfs()
+    {
+        var root = TempRoot();
+        var store = new ModelStore(root);
+        var manifest = StandardManifest();
+        WriteEveryBlob(store, manifest);
+
+        var results = OnnxDirectory.Materialize(store.Layout, store.Blobs, manifest);
+
+        CollectionAssert.DoesNotContain(results.ToArray(), OnnxDirectory.Presentation.Copied);
+
+        Directory.Delete(root, recursive: true);
+    }
+
+    [TestMethod]
+    public void Materialize_IsIdempotent()
+    {
+        var root = TempRoot();
+        var store = new ModelStore(root);
+        var manifest = StandardManifest();
+        WriteEveryBlob(store, manifest);
+
+        OnnxDirectory.Materialize(store.Layout, store.Blobs, manifest);
+        var second = OnnxDirectory.Materialize(store.Layout, store.Blobs, manifest);
+
+        Assert.IsTrue(second.All(r => r == OnnxDirectory.Presentation.AlreadyPresent));
+
+        Directory.Delete(root, recursive: true);
+    }
+
+    [TestMethod]
+    public void Identity_IsDerivedFromTheWholeFileSetNotTheConfig()
+    {
+        // Two variants with an identical genai_config.json but different weights must not collide.
+        var a = Manifest(
+            "v",
+            new ModelLayer(ModelLayerRole.Model, "v/genai_config.json", Digest('a'), 10),
+            new ModelLayer(ModelLayerRole.Model, "v/model.onnx", Digest('b'), 20));
+        var b = Manifest(
+            "v",
+            new ModelLayer(ModelLayerRole.Model, "v/genai_config.json", Digest('a'), 10),
+            new ModelLayer(ModelLayerRole.Model, "v/model.onnx", Digest('c'), 20));
+
+        Assert.AreNotEqual(OnnxDirectory.ComputeIdentity(a), OnnxDirectory.ComputeIdentity(b));
+    }
+
+    [TestMethod]
+    public void Identity_IsStableRegardlessOfLayerOrder()
+    {
+        var forward = Manifest(
+            "v",
+            new ModelLayer(ModelLayerRole.Model, "v/a", Digest('a'), 10),
+            new ModelLayer(ModelLayerRole.Model, "v/b", Digest('b'), 20));
+        var reversed = Manifest(
+            "v",
+            new ModelLayer(ModelLayerRole.Model, "v/b", Digest('b'), 20),
+            new ModelLayer(ModelLayerRole.Model, "v/a", Digest('a'), 10));
+
+        Assert.AreEqual(OnnxDirectory.ComputeIdentity(forward), OnnxDirectory.ComputeIdentity(reversed));
+    }
+
+    [TestMethod]
+    public void Materialize_RejectsTraversalDriveAndRootedPaths()
+    {
+        // A relative path comes from a remote registry, so it is validated before anything touches
+        // disk. Each unsafe shape is refused where Materialize resolves it.
+        foreach (var (root, path) in new[]
+        {
+            ("v", "v/../escape/x.onnx"),
+            ("v", "v/sub/../../escape/x.onnx"),
+            ("", "C:/windows/system32/x.onnx"),
+            ("", "/etc/passwd"),
+            ("v", "v/a//b.onnx"),
+        })
+        {
+            var root2 = TempRoot();
+            var store = new ModelStore(root2);
+            var manifest = Manifest(root, new ModelLayer(ModelLayerRole.Model, path, Digest('a'), 10));
+
+            Assert.ThrowsExactly<ArgumentException>(
+                () => OnnxDirectory.Materialize(store.Layout, store.Blobs, manifest),
+                $"path '{path}' under root '{root}' should be refused");
+
+            Directory.Delete(root2, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void Materialize_AcceptsANestedRelativePath()
+    {
+        var root = TempRoot();
+        var store = new ModelStore(root);
+        var manifest = Manifest(
+            "v",
+            new ModelLayer(ModelLayerRole.Model, "v/genai_config.json", Digest('a'), 10),
+            new ModelLayer(ModelLayerRole.Model, "v/weights/model.onnx.data", Digest('b'), 20));
+        WriteEveryBlob(store, manifest);
+
+        OnnxDirectory.Materialize(store.Layout, store.Blobs, manifest);
+        var directory = OnnxDirectory.GetDirectory(store.Layout, manifest);
+
+        Assert.IsTrue(File.Exists(Path.Combine(directory, "weights", "model.onnx.data")));
+
+        Directory.Delete(root, recursive: true);
+    }
+
+    [TestMethod]
+    public async Task RemoveAsync_TakesThePresentedDirectoryWithIt()
+    {
+        var root = TempRoot();
+        var store = new ModelStore(root);
+        var manifest = StandardManifest();
+        var reference = ModelReference.Parse("hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32");
+        WriteEveryBlob(store, manifest);
+
+        OnnxDirectory.Materialize(store.Layout, store.Blobs, manifest);
+        await store.WriteAsync(reference, manifest);
+
+        var directory = OnnxDirectory.GetDirectory(store.Layout, manifest);
+        Assert.IsTrue(Directory.Exists(directory));
+
+        await store.RemoveAsync(reference);
+
+        Assert.IsFalse(Directory.Exists(directory));
+
+        Directory.Delete(root, recursive: true);
+    }
+
+    [TestMethod]
+    public async Task RemoveAsync_KeepsADirectoryAnotherManifestStillPresents()
+    {
+        var root = TempRoot();
+        var store = new ModelStore(root);
+        var manifest = StandardManifest();
+        WriteEveryBlob(store, manifest);
+
+        OnnxDirectory.Materialize(store.Layout, store.Blobs, manifest);
+        await store.WriteAsync(ModelReference.Parse("hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32"), manifest);
+        await store.WriteAsync(ModelReference.Parse("hf:someone/mirror:cuda-int4-rtn-block-32"), manifest);
+
+        await store.RemoveAsync(ModelReference.Parse("hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32"));
+
+        Assert.IsTrue(Directory.Exists(OnnxDirectory.GetDirectory(store.Layout, manifest)),
+            "the second name presents the same file set");
+
+        Directory.Delete(root, recursive: true);
+    }
+
+    [TestMethod]
+    public async Task LocateAsync_HandsBackTheOnnxDirectoryAsTheModelPath()
+    {
+        var root = TempRoot();
+        var store = new ModelStore(root);
+        var manifest = StandardManifest();
+        var reference = ModelReference.Parse("hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32");
+        WriteEveryBlob(store, manifest);
+
+        OnnxDirectory.Materialize(store.Layout, store.Blobs, manifest);
+        await store.WriteAsync(reference, manifest);
+
+        var located = await ModelLocator.LocateAsync(store, reference.ToString());
+
+        Assert.IsNotNull(located);
+        Assert.AreEqual(ModelArtifactFormat.OnnxGenAiDirectory, located.Value.Artifacts.Format);
+        Assert.IsTrue(located.Value.Artifacts.IsDirectory);
+        Assert.AreEqual(OnnxDirectory.GetDirectory(store.Layout, manifest), located.Value.Artifacts.ModelPath);
+
+        Directory.Delete(root, recursive: true);
+    }
+
+    [TestMethod]
+    public async Task LocateAsync_RefusesAnOnnxModelMissingAFile()
+    {
+        var root = TempRoot();
+        var store = new ModelStore(root);
+        var manifest = StandardManifest();
+        var reference = ModelReference.Parse("hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32");
+
+        // Write all but the last blob.
+        foreach (var layer in manifest.Layers.Take(manifest.Layers.Count - 1))
+        {
+            WriteBlob(store, layer.Digest, layer.SizeBytes);
+        }
+
+        await store.WriteAsync(reference, manifest);
+
+        Assert.IsNull(await ModelLocator.LocateAsync(store, reference.ToString()));
+
+        Directory.Delete(root, recursive: true);
+    }
+}

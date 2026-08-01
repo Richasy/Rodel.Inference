@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+
 using Rodel.Inference.Core;
 using Rodel.Inference.Payloads;
 using Rodel.Inference.Runtime.LlamaCpp;
@@ -20,6 +22,7 @@ internal sealed class CommandContext : IDisposable
         Paths = paths;
         HuggingFace = huggingFace;
         ModelIndexEndpoint = modelIndex;
+        PayloadProgress = payloadProgress;
 
         // Plain, on purpose. A plain client already follows the Windows system proxy, HTTPS_PROXY
         // and NO_PROXY; configuring one here would duplicate the framework and give one question
@@ -81,6 +84,63 @@ internal sealed class CommandContext : IDisposable
 
     /// <summary>The backend settings every runtime in this process is built from.</summary>
     public LlamaCppRuntimeOptions Backend { get; }
+
+    /// <summary>
+    /// Builds the llama.cpp backend runtime, the one that serves GGUF models.
+    /// </summary>
+    /// <param name="loggerFactory">Where the backend reports worker lifecycle, or null for none.</param>
+    /// <returns>The runtime.</returns>
+    public LlamaCppRuntime CreateLlamaRuntime(ILoggerFactory? loggerFactory = null) =>
+        new(Payloads, Backend, logger: loggerFactory?.CreateLogger("Rodel.Inference.Backend"));
+
+    /// <summary>
+    /// Builds the ONNX Runtime GenAI backend runtime, the one that serves ONNX model directories.
+    /// </summary>
+    /// <param name="loggerFactory">Where the backend reports worker lifecycle, or null for none.</param>
+    /// <returns>The runtime.</returns>
+    /// <remarks>
+    /// The worker is the standalone <c>rin-onnx-worker</c> when it is beside this executable, and a
+    /// self-relaunch of <c>rin.exe</c> otherwise — a fall-back only this executable is allowed,
+    /// because its <c>Program</c> routes the worker switch. An Embedded consumer resolves the worker
+    /// differently, and never self-hosts.
+    /// </remarks>
+    public OnnxGenAiRuntime CreateOnnxRuntime(ILoggerFactory? loggerFactory = null) =>
+        new(
+            OnnxGenAiPayloads,
+            new OnnxGenAiRuntimeOptions
+            {
+                Launch = OnnxGenAiWorkerLocator.Resolve(allowSelfHost: true),
+                PayloadProgress = PayloadProgress,
+            },
+            loggerFactory?.CreateLogger("Rodel.Inference.OnnxBackend"));
+
+    /// <summary>
+    /// Builds the backend runtime registry: one runtime per on-disk format, from one source of truth.
+    /// </summary>
+    /// <param name="loggerFactory">Where the backends report worker lifecycle, or null for none.</param>
+    /// <returns>The registry, to hand to a <see cref="ModelScheduler"/>.</returns>
+    public IReadOnlyDictionary<ModelArtifactFormat, IInferenceRuntime> CreateRuntimes(
+        ILoggerFactory? loggerFactory = null) =>
+        new Dictionary<ModelArtifactFormat, IInferenceRuntime>
+        {
+            [ModelArtifactFormat.Gguf] = CreateLlamaRuntime(loggerFactory),
+            [ModelArtifactFormat.OnnxGenAiDirectory] = CreateOnnxRuntime(loggerFactory),
+        };
+
+    /// <summary>
+    /// Selects the backend runtime that serves a resolved artifact set.
+    /// </summary>
+    /// <param name="runtimes">The registry from <see cref="CreateRuntimes"/>.</param>
+    /// <param name="format">The artifacts' format.</param>
+    /// <returns>The runtime for that format.</returns>
+    public static IInferenceRuntime SelectRuntime(
+        IReadOnlyDictionary<ModelArtifactFormat, IInferenceRuntime> runtimes,
+        ModelArtifactFormat format)
+    {
+        ArgumentNullException.ThrowIfNull(runtimes);
+        return runtimes[format];
+    }
+
 
     /// <summary>Where ONNX Runtime payloads are installed.</summary>
     /// <remarks>

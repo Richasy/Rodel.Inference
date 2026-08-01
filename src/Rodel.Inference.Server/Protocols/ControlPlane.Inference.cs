@@ -133,6 +133,19 @@ internal static partial class ControlPlane
 
         var model = target.Model;
 
+        if (model.Artifacts.Format == ModelArtifactFormat.OnnxGenAiDirectory)
+        {
+            // Refused before a worker is launched, and before the GGUF inspector below is asked to
+            // read an ONNX directory it cannot parse. The ONNX backend serves text generation only.
+            await WriteErrorAsync(
+                http,
+                InferenceErrorKind.InvalidRequest,
+                $"'{modelName}' is served by the ONNX Runtime GenAI backend, which does not support "
+                    + "reranking. Use the llama.cpp backend for a cross-encoder such as "
+                    + "bge-reranker-v2-m3.").ConfigureAwait(false);
+            return;
+        }
+
         // Refused before a worker is launched, because the failure otherwise is not a failure: a
         // model with no classification head still produces a number for every document, and the
         // caller cannot tell that its ranking is noise. This is the whole reason the capability is
@@ -240,6 +253,18 @@ internal static partial class ControlPlane
 
         var model = target.Model;
 
+        if (model.Artifacts.Format == ModelArtifactFormat.OnnxGenAiDirectory)
+        {
+            // Refused before a worker is launched. The ONNX Runtime GenAI generation library has no
+            // embedding entry point, and its directory is not a GGUF the estimator could read.
+            await WriteErrorAsync(
+                http,
+                InferenceErrorKind.InvalidRequest,
+                $"'{modelName}' is served by the ONNX Runtime GenAI backend, which does not serve "
+                    + "embeddings. Use the llama.cpp backend with an embedding model.").ConfigureAwait(false);
+            return;
+        }
+
         // A different worker from the chat one, even for the same model: the backend is launched
         // with a flag that restricts the process to embeddings.
         var options = target.GetLoadOptions(WorkerPurpose.Embed);
@@ -319,6 +344,16 @@ internal static partial class ControlPlane
         if (!images && !audio)
         {
             return null;
+        }
+
+        if (model.Artifacts.Format == ModelArtifactFormat.OnnxGenAiDirectory)
+        {
+            // The ONNX Runtime GenAI backend has no media path in this slice, and its directory
+            // cannot be read by the GGUF inspector below. Refuse here with a precise reason.
+            return $"'{model.Id.Name}' cannot accept "
+                + (images ? "images" : "audio")
+                + ": the ONNX Runtime GenAI backend does not support media input yet. "
+                + "Use the llama.cpp backend for a multimodal model.";
         }
 
         var info = await runtime.InspectModelAsync(model.Artifacts, cancellationToken).ConfigureAwait(false);

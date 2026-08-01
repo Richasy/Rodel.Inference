@@ -43,9 +43,12 @@ public sealed class HuggingFaceSource : IModelSource
             return null;
         }
 
-        // The model endpoint lists file names only; sizes and digests need the tree endpoint.
+        // The tree is read at the immutable commit the model endpoint just reported, never at the
+        // mutable 'main'. Reading 'main' would describe files a subsequent push could change under
+        // a revision the manifest claims is fixed; download URLs use this same revision below.
+        var revision = model.Sha ?? "main";
         var tree = await GetJsonAsync(
-            new Uri(_endpoint, $"api/models/{repository}/tree/main?recursive=true"),
+            new Uri(_endpoint, $"api/models/{repository}/tree/{revision}?recursive=true"),
             RegistryJsonContext.Default.ListHuggingFaceTreeEntryDto,
             cancellationToken).ConfigureAwait(false);
 
@@ -57,10 +60,14 @@ public sealed class HuggingFaceSource : IModelSource
                 continue;
             }
 
-            // An LFS-backed file reports the real content size and digest under lfs; the outer
-            // size for such an entry is the pointer file, not the payload.
+            // An LFS-backed file reports the real content size and SHA-256 under lfs; the outer size
+            // and oid for such an entry describe the pointer file, not the payload. A non-LFS file
+            // has no lfs block, so its content is addressed by the ordinary Git blob SHA-1 in oid.
             var size = entry.Lfs?.Size ?? entry.Size;
-            files.Add(new ModelFile(entry.Path, size, Normalize(entry.Lfs?.Oid)));
+            files.Add(new ModelFile(entry.Path, size, Normalize(entry.Lfs?.Oid))
+            {
+                Sha1 = entry.Lfs is null ? Normalize(entry.Oid) : null,
+            });
         }
 
         var (baseModel, relation) = ReadBaseModel(model);
@@ -68,7 +75,7 @@ public sealed class HuggingFaceSource : IModelSource
         return new ModelArtifact(
             Id,
             model.Id ?? repository,
-            model.Sha ?? "main",
+            revision,
             baseModel,
             relation,
             model.CardData?.License,

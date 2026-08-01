@@ -14,12 +14,18 @@ namespace Rodel.Inference.Runtime.Onnx;
 /// The ONNX IR version the decoder file declares, read from its first bytes, or null when it could
 /// not be read. Compared against a runtime's measured IR ceiling before a worker is launched.
 /// </param>
+/// <param name="RequiredProvider">
+/// The execution provider the model's <c>genai_config.json</c> requires — <c>cuda</c>, a vendor NPU
+/// provider, or null for a CPU/empty model. It decides which payload family may serve the model, and
+/// lets an unsupported provider be refused before any payload is fetched.
+/// </param>
 internal sealed record OnnxGenAiModelDescriptor(
     ModelInfo Info,
     string Directory,
     string ConfigPath,
     string DecoderPath,
-    int? DeclaredIrVersion);
+    int? DeclaredIrVersion,
+    string? RequiredProvider);
 
 /// <summary>
 /// Reads an ONNX Runtime GenAI model directory into static facts, without loading native code.
@@ -136,7 +142,42 @@ internal static class OnnxGenAiModelInspector
             modelRoot,
             configPath,
             decoderPath,
-            OnnxIrCeiling.ReadModelVersion(decoderPath));
+            OnnxIrCeiling.ReadModelVersion(decoderPath),
+            ReadRequiredProvider(decoder.SessionOptions));
+    }
+
+    /// <summary>
+    /// Reads the execution provider a model requires from its decoder session options.
+    /// </summary>
+    /// <remarks>
+    /// Each entry in <c>provider_options</c> is an object with a single key naming a provider, read
+    /// in order, so the first names the model's primary requirement. An empty or absent list is a
+    /// CPU model.
+    /// </remarks>
+    private static string? ReadRequiredProvider(OnnxGenAiSessionOptionsDto? sessionOptions)
+    {
+        if (sessionOptions?.ProviderOptions is not { Count: > 0 } options)
+        {
+            return null;
+        }
+
+        foreach (var option in options)
+        {
+            if (option.ValueKind != System.Text.Json.JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            foreach (var property in option.EnumerateObject())
+            {
+                if (property.Name is { Length: > 0 })
+                {
+                    return property.Name;
+                }
+            }
+        }
+
+        return null;
     }
 
     /// <summary>

@@ -73,6 +73,29 @@ public sealed class BlobStore
     }
 
     /// <summary>
+    /// Resolves the staging path a download keyed by a source digest writes to.
+    /// </summary>
+    /// <param name="sourceDigest">The source digest, as <c>sha256:{hex}</c> or <c>sha1:{hex}</c>.</param>
+    /// <returns>The absolute staging path.</returns>
+    /// <remarks>
+    /// A non-LFS file is verified against a Git blob SHA-1 at its source, and its local SHA-256 is
+    /// not known until it has been downloaded, so it cannot stage under the SHA-256 name a completed
+    /// blob will take. It stages under its source digest instead, which is just as content-keyed —
+    /// an interrupted transfer for the same file resumes — and a SHA-1 name only ever appears under
+    /// <c>partial/</c>, never as a blob path.
+    /// </remarks>
+    public string GetSourceStagingPath(string sourceDigest)
+    {
+        if (!TryNormalizeSourceDigest(sourceDigest, out var normalized))
+        {
+            throw new ArgumentException($"Not a well-formed source digest: '{sourceDigest}'.", nameof(sourceDigest));
+        }
+
+        Directory.CreateDirectory(_layout.PartialPath);
+        return Path.Combine(_layout.PartialPath, normalized);
+    }
+
+    /// <summary>
     /// Publishes a staged file into the store after verifying its digest.
     /// </summary>
     /// <param name="stagingPath">The completed staging file.</param>
@@ -110,6 +133,90 @@ public sealed class BlobStore
 
         File.Move(stagingPath, destination, overwrite: false);
         return destination;
+    }
+
+    /// <summary>
+    /// Publishes a staged non-LFS file, verifying it against the Git blob SHA-1 its source published,
+    /// then re-hashing it to the SHA-256 the store addresses by.
+    /// </summary>
+    /// <param name="stagingPath">The completed staging file.</param>
+    /// <param name="expectedSha1">The Git blob object id the source published, as <c>sha1:{hex}</c>.</param>
+    /// <param name="cancellationToken">Cancels hashing.</param>
+    /// <returns>The local SHA-256 digest the file was stored under, and its blob path.</returns>
+    /// <exception cref="InvalidDataException">The content does not match the expected Git blob SHA-1.</exception>
+    /// <remarks>
+    /// The source SHA-1 is verified exactly as Git computes it — over
+    /// <c>"blob {size}\0"</c> followed by the file bytes — and it comes from the TLS-authenticated
+    /// immutable-commit tree API, so it is a real second-channel check. Only after it passes is the
+    /// local SHA-256 computed and the file published under it; a SHA-1 never reaches a blob path.
+    /// </remarks>
+    public async ValueTask<(string LocalDigest, string Path)> PublishFromGitBlobAsync(
+        string stagingPath,
+        string expectedSha1,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(stagingPath);
+
+        var actualSha1 = await ComputeGitBlobSha1Async(stagingPath, cancellationToken).ConfigureAwait(false);
+        if (!Sha1Equal(actualSha1, expectedSha1))
+        {
+            // A mismatch means the bytes are untrustworthy; deleting them keeps a later resume from
+            // building on corrupt content, exactly as the SHA-256 path does.
+            File.Delete(stagingPath);
+            throw new InvalidDataException(
+                $"Git blob SHA-1 mismatch: expected {expectedSha1}, got {actualSha1}.");
+        }
+
+        var localDigest = await ComputeDigestAsync(stagingPath, cancellationToken).ConfigureAwait(false);
+        var path = await PublishAsync(stagingPath, localDigest, cancellationToken).ConfigureAwait(false);
+        return (localDigest, path);
+    }
+
+    /// <summary>
+    /// Computes a file's Git blob object id (SHA-1), as Git does: over <c>"blob {size}\0"</c> and
+    /// then the file bytes.
+    /// </summary>
+    /// <param name="path">The file to hash.</param>
+    /// <param name="cancellationToken">Cancels hashing.</param>
+    /// <returns>The digest, as <c>sha1:{hex}</c>.</returns>
+    public static async ValueTask<string> ComputeGitBlobSha1Async(
+        string path,
+        CancellationToken cancellationToken = default)
+    {
+        await using var file = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            CopyBufferSize,
+            FileOptions.SequentialScan | FileOptions.Asynchronous);
+
+        // Git object id, not a security digest: the store addresses by SHA-256, and this is only a
+        // provenance check against the exact algorithm Git uses so it can be verified byte for byte.
+#pragma warning disable CA5350 // Git content addressing is SHA-1 by definition; not a security use.
+        using var sha = SHA1.Create();
+#pragma warning restore CA5350
+        var header = System.Text.Encoding.ASCII.GetBytes(
+            $"blob {file.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)}\0");
+        sha.TransformBlock(header, 0, header.Length, null, 0);
+
+        var buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
+        try
+        {
+            int read;
+            while ((read = await file.ReadAsync(buffer.AsMemory(0, CopyBufferSize), cancellationToken)
+                .ConfigureAwait(false)) > 0)
+            {
+                sha.TransformBlock(buffer, 0, read, null, 0);
+            }
+
+            sha.TransformFinalBlock([], 0, 0);
+            return "sha1:" + Convert.ToHexStringLower(sha.Hash!);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     /// <summary>
@@ -213,4 +320,63 @@ public sealed class BlobStore
         ModelStoreLayout.TryNormalizeDigest(left, out var a)
         && ModelStoreLayout.TryNormalizeDigest(right, out var b)
         && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    private static bool Sha1Equal(string left, string right) =>
+        TryNormalizeSourceDigest(left, out var a)
+        && TryNormalizeSourceDigest(right, out var b)
+        && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Validates a source digest and converts it to a staging file-name form.
+    /// </summary>
+    /// <remarks>
+    /// Accepts <c>sha256:{64 hex}</c> and <c>sha1:{40 hex}</c>. The colon becomes a hyphen on disk,
+    /// the same convention <see cref="ModelStoreLayout.TryNormalizeDigest"/> uses, so a SHA-256
+    /// source digest stages under the identical name a completed blob would take.
+    /// </remarks>
+    private static bool TryNormalizeSourceDigest(string digest, out string normalized)
+    {
+        normalized = string.Empty;
+        if (string.IsNullOrEmpty(digest))
+        {
+            return false;
+        }
+
+        var separator = digest.IndexOf(':', StringComparison.Ordinal);
+        if (separator <= 0)
+        {
+            return false;
+        }
+
+        var algorithm = digest.AsSpan(0, separator);
+        var expectedLength = algorithm switch
+        {
+            "sha256" => 64,
+            "sha1" => 40,
+            _ => -1,
+        };
+
+        if (expectedLength < 0)
+        {
+            return false;
+        }
+
+        var hex = digest.AsSpan(separator + 1);
+        if (hex.Length != expectedLength)
+        {
+            return false;
+        }
+
+        foreach (var c in hex)
+        {
+            var isHex = c is >= '0' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F';
+            if (!isHex)
+            {
+                return false;
+            }
+        }
+
+        normalized = string.Concat(algorithm, "-", hex);
+        return true;
+    }
 }

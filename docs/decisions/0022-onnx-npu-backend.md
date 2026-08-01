@@ -720,3 +720,148 @@ reported **3,596,578,816 bytes** of device allocation from the NVML load delta a
 tokens in **34.37 ms** (about **233 tok/s**); the parent path streamed a 48-token answer and a normal
 terminal frame. CUDA 13 was rejected before launch because its required toolkit libraries were
 absent, so this also verifies the behavioural fallback rather than only the worker once selected.
+
+---
+
+## Update — 2026-08-01 — the product integration (PR B)
+
+PR A ended with the backend able to load a CUDA model behind a hidden switch. This slice makes an
+ONNX Runtime GenAI variant a first-class model: pulled, listed, shown, fitted and run through the
+same CLI, served by the daemon, and used through the Embedded/Client SDK — under the *same* model
+reference grammar and the *same* protocol surfaces. It changes no history above; these are additions.
+
+### D15 — One scheduler, a runtime per format, and one resident table across both
+
+The scheduler no longer holds a single runtime. It holds a `format → runtime` registry and chooses
+the backend from `ModelArtifacts.Format`; the single-runtime constructor stays for the tests and a
+single-backend deployment, routing every format to one runtime exactly as before. One resident table
+spans both backends, so keep-alive, explicit unload and cross-backend eviction remain coherent — a
+llama.cpp CUDA worker and an ONNX CUDA worker contend for the same device, and canonical `CUDA0`
+means that one device in this single-GPU slice. A worker's reuse and failure keys carry its runtime
+id, so two backends can never reuse or be confused for each other's worker, and a resident records
+its `Backend` so `/ps` stays explainable. PR A's rules survive intact: an incomplete ONNX estimate is
+a floor that cannot justify an eviction or an admission, and a resident whose device footprint is
+unknown (NVML unavailable) is never an automatic victim. Multi-GPU canonical mapping is deferred, not
+invented.
+
+### D16 — Format is recorded, source digests are verified, and an ONNX model is a presented directory
+
+`ModelManifest` gains an explicit `Format` and an `OnnxRoot`; a manifest written before they existed
+has neither key and deserializes as GGUF with unchanged behaviour, so the backend is never inferred
+from a file extension at load time. A GGUF weights file is LFS-backed and carries a content SHA-256,
+but the small files an ONNX variant is made of — `genai_config.json`, the tokenizer, the inert
+`.py` — are ordinary Git blobs, and Hugging Face publishes only their Git object id. So `ModelFile`
+carries either the LFS SHA-256 or the Git blob SHA-1 (`oid`), the tree is read at the **immutable
+commit** (never mutable `main`) so those ids describe fixed content, and a non-LFS file is verified
+against `SHA1("blob {size}\0" + bytes)` exactly as Git computes it, from the TLS-authenticated tree
+API. Only after that passes is the file re-hashed to the SHA-256 the store addresses by; a SHA-1
+never reaches a blob path, and `ModelLayer` records both the local digest and the source digest when
+they differ. An ONNX model is then presented as a directory — its own `OnnxDirectory`, not
+`SplitModel` — laying each blob out under its exact relative path with hard links, identity derived
+from the sorted set of (relative path, local digest) so two names for the same file set share one
+directory. Materializing is a write, so it happens at pull time, keeping `LocalService` read-only
+(ADR 0009). Every remote path is validated against traversal, drive letters, rooted paths and empty
+segments before it touches disk.
+
+### D17 — A variant is named, never chosen
+
+An ONNX repository declares itself by carrying one or more `genai_config.json` files; a GGUF
+repository never does, which is what routes between the two and leaves GGUF quantization selection
+byte-for-byte unchanged. The variant a caller wants is named by the existing reference **tag**, which
+is the variant's leaf directory (`hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32`) —
+the reference grammar is unchanged and a tag still carries no slash. With several variants and no
+tag, the reference is refused with the leaves listed; the choice is never made on hardware or
+popularity, the same stance a short name takes. `ModelResolution` carries the variant as its own
+typed shape rather than overloading the GGUF shard/projector fields, so no field silently means two
+things. A `.py` under the root is stored as inert content and never executed. ModelScope is
+unchanged; ONNX is HF-first in this slice.
+
+### D18 — The provider in the config is a requirement, and an NPU model is refused, not downgraded
+
+A vendor-compiled model names its execution provider in `genai_config.json`, and that provider is a
+requirement. A `cuda` model may use the CUDA 12/13 tuples only and **never** falls through to the CPU
+tuple — the silently-slower failure Foundry Local
+[#792](https://github.com/microsoft/Foundry-Local/issues/792) and ollama
+[#14258](https://github.com/ollama/ollama/issues/14258) both record. A CPU/empty-provider model uses
+the CPU tuple only. A model that requires a vendor NPU provider (`dml`, `qnn`, `VitisAI`, `OpenVINO`)
+is refused **before any payload is fetched**, with a precise reason naming the hardware that still
+needs validation — NPU **detection** stays (D1–D13), NPU **inference** does not, until it is
+validated on real hardware. An NPU model is never silently run on CUDA or the CPU instead. Because
+the ONNX compute working set is not priced, `rin fit` and `rin run` label the ONNX memory a **lower
+bound** and print no fits / does-not-fit verdict and no numeric remedies for it — a floor cannot
+support either, and the worker is the authority on what it can place.
+
+### D19 — A third executable, because Embedded mode cannot host the worker
+
+The ONNX Runtime GenAI library is loaded in-process, so it must live in a worker child (D4). The
+llama.cpp backend gets that child for free from upstream's `llama-server`; ONNX Runtime ships only a
+library, so the worker is *ours* to host. `rin.exe` can host it by relaunching itself — its `Program`
+routes the worker switch — but an arbitrary NuGet consumer of `Rodel.Inference` running an **Embedded**
+engine cannot: relaunching the consumer's own application with a hidden switch is the
+`ProcessPath`-is-`dotnet` trap `ProbeCommand` already documents, aimed at the wrong process. So the
+worker ships as a **third executable**, `rin-onnx-worker` — a NativeAOT console binary that does only
+`OnnxGenAiWorkerHost.Run` when handed the worker switch and refuses everything else, loading no native
+code otherwise (measured: **3.31 MB**, published clean with zero IL warnings, `--help` prints a
+refusal and exits 64 without loading the generation library). It is analogous to the tray being a
+separate executable (ADR 0011), but for the opposite reason: the tray is separate because of the GUI
+subsystem, this because of process isolation and where the host lives. It is located from the
+resolved package assets — beside the application, or under `runtimes/<rid>/native/` — never from
+`PATH` or an installed service; a consumer that cannot find it gets a precise missing-worker error at
+load, not a wrong process. A NativeAOT binary cannot be built inside another project's `publish` or
+`pack`, so it is published separately and injected through the `$(RinOnnxWorkerBinary)` property: the
+Server publish places it beside `rin.exe` (measured 28.86 → 32.17 MB combined, +11%), and the facade
+package packs it under `runtimes/win-x64/native/`, both no-ops when the property is unset so the
+ordinary cross-platform build and dev-time pack stay green. `build/pack-onnx-worker.ps1` drives and
+verifies the whole flow; no binary is committed.
+
+### D20 — The product path was run, and identity belongs to the directory
+
+Status: Accepted. Date: 2026-08-01.
+
+The integration was not accepted on unit tests or on the hidden worker. The public path pulled
+`microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32` at commit
+`5f5f794c1c23c9d5ee142af85df02a6cc52d6945`: **2.1 GB, 10 files**. Three LFS files matched their
+published SHA-256; seven ordinary Git blobs matched their immutable-tree SHA-1 and were then stored
+under locally computed SHA-256. The directory materialized as hard links, and `rin list`, `show`,
+`fit` and `run` all read it through the ONNX backend. The CLI loaded in 2.4 seconds, reported a
+3.3 GB NVML allocation, and generated. A daemon then served the same resident model through OpenAI
+Chat Completions, OpenAI Responses and Anthropic Messages; the protocol-specific length finish
+reasons and usage all survived the canonical stream.
+
+**A directory model's digest is the directory identity.** The first implementation put
+`manifest.GetModelLayer().Digest` in `ModelId`, which for this model is the 306-byte
+`added_tokens.json`. `/ps` consequently presented that small file's hash as the identity of 2.1 GB
+of model content. It now uses the same SHA-256 over the complete sorted
+`(relative path, local digest)` set that names the presented directory:
+`sha256:d44bf990e7dc1ed6fe2479f1bd948e98802771588637eec16a6c0e54949df030`.
+The first-file check in `fit` and `show` was corrected at the same time: every layer must still be in
+the CAS, just as `ModelLocator` already required.
+
+**The hardware probe is model-aware where a provider is part of the artifact.** A model-independent
+probe is still the right answer for service health and for llama.cpp. It is wrong for an ONNX CPU
+variant: probing CUDA and painting the lower bound onto `CUDA0` describes a device the worker will
+never use. `IInferenceRuntime` therefore has a separate `ProbeModelHardwareAsync` defaulting to the
+ordinary probe; the ONNX runtime overrides it, reads the provider requirement first, and probes only
+that family. An unsupported QNN/VitisAI/OpenVINO/DirectML model is refused before a probe or payload
+download.
+
+**A common option is not automatically a supported option.** The exported graph fixes the provider,
+context allocation and cache representation, and the first worker ignored `ContextLength`,
+`GpuLayers`, batch, device, parallel and KV-cache options while the plan priced some of them. The
+CUDA-first slice now accepts only the default generation load plus scheduler-side keep-alive.
+`--ctx`, `--gpu-layers`, `--parallel`, non-F16 cache, explicit devices and embedding/rerank purposes
+are refused before worker launch. Per-request sampling and `max_tokens` remain supported.
+
+**A mixed repository keeps GGUF addressable.** Detecting any `genai_config.json` originally routed
+the whole repository to ONNX. Resolution now sends only an exact variant-leaf tag to ONNX; an
+existing GGUF quantization, including the no-tag preference order, stays on the old path. A tag that
+names both formats is refused as ambiguous. Tags themselves are one name and reject slash or
+backslash before they reach manifest path construction.
+
+**Packaging is tested by consuming, not inspecting.** The first packaging script packed only the
+facade and found the worker entry inside it, while the resulting package could not restore because
+its five project-reference packages were absent from the feed. The gate now packs every packable
+project, then an external application restored `Rodel.Inference` from that feed and ran the model in
+forced **Embedded** mode using the worker under `runtimes/win-x64/native`. The same package then ran
+in **Client** mode against a published daemon whose worker was beside `rin.exe`. Both completed, and
+stopping either owner left no worker process.

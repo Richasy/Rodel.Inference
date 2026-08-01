@@ -37,4 +37,16 @@
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" />
   </ItemGroup>
 
+  <!-- The standalone ONNX worker beside rin.exe after publish. rin.exe can host the worker itself by
+       relaunching (its Program routes the worker switch), so this copy is a convenience rather than a
+       requirement — but a co-located rin-onnx-worker.exe avoids the self-relaunch and is what the
+       locator prefers. Injected the same way the facade package injects it: a NativeAOT binary
+       cannot be built inside another project's publish, so it is published separately and its path
+       handed in through $(RinOnnxWorkerBinary). No-op when unset, so an ordinary build stays green. -->
+  <Target Name="InjectOnnxWorker"
+          AfterTargets="Publish"
+          Condition="'$(RinOnnxWorkerBinary)' != '' and Exists('$(RinOnnxWorkerBinary)')">
+    <Copy SourceFiles="$(RinOnnxWorkerBinary)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+
 </Project>

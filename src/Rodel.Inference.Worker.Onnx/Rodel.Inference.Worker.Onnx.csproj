@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>rin-onnx-worker</AssemblyName>
+    <RootNamespace>Rodel.Inference.Worker.Onnx</RootNamespace>
+
+    <!-- A third executable, and the reason is Embedded mode. The ONNX Runtime GenAI library is
+         loaded in-process, so it must live in a worker child (ADR 0001 D2). The llama.cpp backend
+         gets that child for free from upstream's llama-server; ONNX Runtime ships only a library, so
+         this project *is* the child. rin.exe can host it by relaunching itself, but an arbitrary
+         NuGet consumer of Rodel.Inference cannot — relaunching its process with a hidden switch is
+         wrong — so the worker ships as this standalone executable, packed per-RID under the facade
+         package and located from the resolved assets (ADR 0022 D15). It is a console-subsystem
+         binary because it speaks a stdio protocol; it is not the tray, which is separate for the
+         opposite reason (a GUI subsystem). -->
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+
+    <!-- It has no CLI, no help, no product surface: it loads nothing unless launched with the hidden
+         worker switch, and otherwise refuses. Not packable on its own; it is injected into the
+         facade package's per-RID native folder by the packaging target. -->
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Only the ONNX backend. The worker host, the native loader and the generation library's
+         managed binding all live there; nothing from Core or the llama.cpp backend is needed. -->
+    <ProjectReference Include="..\Rodel.Inference.Runtime.OnnxRuntimeGenAI\Rodel.Inference.Runtime.OnnxRuntimeGenAI.csproj" />
+  </ItemGroup>
+
+</Project>

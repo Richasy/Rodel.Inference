@@ -84,10 +84,34 @@ public sealed class OnnxGenAiRuntime : IInferenceRuntime
 
     /// <inheritdoc />
     public async ValueTask<HardwareProfile?> ProbeHardwareAsync(CancellationToken cancellationToken = default)
-    {
-        var reasons = new List<string>();
+        => await ProbeCandidatesAsync(_candidates(), cancellationToken).ConfigureAwait(false);
 
-        foreach (var candidate in _candidates())
+    /// <inheritdoc />
+    public async ValueTask<HardwareProfile?> ProbeModelHardwareAsync(
+        ModelArtifacts artifacts,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(artifacts);
+        RequireDirectory(artifacts);
+
+        var descriptor = OnnxGenAiModelInspector.Read(artifacts.ModelPath);
+        var (candidates, refusal) = OnnxGenAiProviderPolicy.Filter(
+            descriptor.RequiredProvider,
+            _candidates());
+
+        if (refusal is not null)
+        {
+            throw new InvalidOperationException(refusal);
+        }
+
+        return await ProbeCandidatesAsync(candidates, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<HardwareProfile?> ProbeCandidatesAsync(
+        IReadOnlyList<OnnxGenAiPayloadTuple> candidates,
+        CancellationToken cancellationToken)
+    {
+        foreach (var candidate in candidates)
         {
             var payload = _payloads.Find(candidate);
             if (payload is null)
@@ -103,7 +127,6 @@ public sealed class OnnxGenAiRuntime : IInferenceRuntime
                 return BuildProfile(candidate, outcome);
             }
 
-            reasons.Add($"{candidate.Id}: {outcome.Failure ?? "the execution provider did not load"}");
             OnnxRuntimeLog.CandidateRejected(_logger, candidate.Id, "probe", outcome.Failure ?? "provider did not load");
         }
 
@@ -123,8 +146,11 @@ public sealed class OnnxGenAiRuntime : IInferenceRuntime
     }
 
     /// <inheritdoc />
-    public MemoryEstimate EstimateMemory(ModelInfo model, ModelLoadOptions options, HardwareProfile hardware) =>
-        OnnxGenAiMemoryEstimator.Estimate(model, options, hardware);
+    public MemoryEstimate EstimateMemory(ModelInfo model, ModelLoadOptions options, HardwareProfile hardware)
+    {
+        ThrowIfUnsupported(options);
+        return OnnxGenAiMemoryEstimator.Estimate(model, options, hardware);
+    }
 
     /// <inheritdoc />
     public async ValueTask<IInferenceWorker> StartWorkerAsync(
@@ -137,14 +163,27 @@ public sealed class OnnxGenAiRuntime : IInferenceRuntime
         ArgumentNullException.ThrowIfNull(artifacts);
         ArgumentNullException.ThrowIfNull(options);
         RequireDirectory(artifacts);
+        ThrowIfUnsupported(options);
 
-        // Read the model's declared ONNX IR version once, so each candidate can be rejected before a
-        // serve worker is launched when the runtime it carries is too old to load the model.
-        var declaredIrVersion = OnnxGenAiModelInspector.Read(artifacts.ModelPath).DeclaredIrVersion;
+        // Read the model's declared geometry once: the ONNX IR version (to reject a runtime too old
+        // to load it) and the required execution provider (to restrict the candidate family before a
+        // payload is fetched, and to refuse an NPU model outright).
+        var descriptor = OnnxGenAiModelInspector.Read(artifacts.ModelPath);
+        var declaredIrVersion = descriptor.DeclaredIrVersion;
+
+        var (candidates, refusal) = OnnxGenAiProviderPolicy.Filter(descriptor.RequiredProvider, _candidates());
+
+        if (refusal is not null)
+        {
+            // Refused before any payload is fetched: an NPU model is never silently downgraded to
+            // CUDA or the CPU. Detection of the neural processor stays; running on it does not, until
+            // it is validated on real hardware (ADR 0022 update).
+            throw new InvalidOperationException(refusal);
+        }
 
         var reasons = new List<string>();
 
-        foreach (var candidate in _candidates())
+        foreach (var candidate in candidates)
         {
             OnnxGenAiPayload payload;
             try
@@ -250,6 +289,73 @@ public sealed class OnnxGenAiRuntime : IInferenceRuntime
         : failure.Detail is { Length: > 0 } detail
             ? $"{failure.Message} ({detail})"
             : failure.Message;
+
+    /// <summary>
+    /// Names a load option the CUDA-first GenAI worker cannot honour, or null for its supported
+    /// default load.
+    /// </summary>
+    /// <param name="options">The requested load options.</param>
+    /// <returns>The refusal, or null when every load-time setting is supported.</returns>
+    /// <remarks>
+    /// Per-request sampling is supported separately. The exported ONNX graph fixes its provider,
+    /// cache representation and context allocation; silently accepting a GGUF load knob would make
+    /// the plan describe a worker state that never existed.
+    /// </remarks>
+    public static string? DescribeUnsupportedLoadOptions(ModelLoadOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+
+        if (options.Purpose is not WorkerPurpose.Generate)
+        {
+            return $"The ONNX Runtime GenAI backend serves text generation only; worker purpose "
+                + $"'{options.Purpose}' is not supported.";
+        }
+
+        if (options.ContextLength is not null)
+        {
+            return "The ONNX Runtime GenAI backend uses the context exported with the model; "
+                + "an explicit context length is not supported yet.";
+        }
+
+        if (options.GpuLayers is not null)
+        {
+            return "The ONNX Runtime GenAI backend places the whole exported graph on its declared "
+                + "provider; --gpu-layers is a llama.cpp option.";
+        }
+
+        if (options.BatchSize is not null)
+        {
+            return "The ONNX Runtime GenAI backend does not expose a load-time batch size.";
+        }
+
+        if (options.ParallelSequences != 1)
+        {
+            return "The ONNX Runtime GenAI worker is single-flight; an explicit parallel sequence "
+                + "count is not supported.";
+        }
+
+        if (options.KvCacheType is not KvCacheType.F16)
+        {
+            return "The ONNX Runtime GenAI backend uses the cache type exported with the model; "
+                + "a quantized KV cache is not supported.";
+        }
+
+        if (options.DeviceIds.Count > 0)
+        {
+            return "The ONNX Runtime GenAI variant declares its provider and device; an explicit "
+                + "device list is not supported.";
+        }
+
+        return null;
+    }
+
+    private static void ThrowIfUnsupported(ModelLoadOptions options)
+    {
+        if (DescribeUnsupportedLoadOptions(options) is { } reason)
+        {
+            throw new InvalidOperationException(reason);
+        }
+    }
 
     private static void RequireDirectory(ModelArtifacts artifacts)
     {

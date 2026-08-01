@@ -44,6 +44,8 @@ public sealed class ModelReferenceTests
     [DataRow("hf::quant")]
     [DataRow("owner/repo/extra")]
     [DataRow("hf:owner/repo:")]
+    [DataRow("hf:owner/repo:cuda/variant")]
+    [DataRow(@"hf:owner/repo:cuda\variant")]
     public void TryParse_RejectsMalformedReferences(string input)
     {
         Assert.IsFalse(ModelReference.TryParse(input, out _));

@@ -212,7 +212,7 @@ public sealed class OnnxGenAiModelTests
             32UL * 1024 * 1024 * 1024,
             "win-x64-cuda12");
 
-        var estimate = runtime.EstimateMemory(info, new ModelLoadOptions { ContextLength = 4096 }, hardware);
+        var estimate = runtime.EstimateMemory(info, new ModelLoadOptions(), hardware);
 
         // KV cache at F16: KvElementsPerToken * context * 2.
         Assert.AreEqual(info.KvElementsPerToken * 4096UL * 2UL, estimate.KvCacheBytes);
