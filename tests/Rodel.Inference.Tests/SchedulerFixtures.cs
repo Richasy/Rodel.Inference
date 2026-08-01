@@ -45,6 +45,12 @@ internal sealed class ScriptedRuntime : IInferenceRuntime
         CancellationToken cancellationToken = default)
         => ValueTask.FromResult(_models[artifacts.ModelPath]);
 
+    /// <summary>
+    /// When false, every estimate is returned as an incomplete lower bound (a term the backend
+    /// could not price), which the scheduler and fit planner must refuse to act on.
+    /// </summary>
+    public bool CompleteEstimates { get; set; } = true;
+
     public MemoryEstimate EstimateMemory(ModelInfo model, ModelLoadOptions options, HardwareProfile hardware)
     {
         ArgumentNullException.ThrowIfNull(model);
@@ -58,7 +64,10 @@ internal sealed class ScriptedRuntime : IInferenceRuntime
             ComputeBufferBytes: 0,
             DeviceBytes: fits ? needed : 0,
             HostBytes: fits ? 0 : needed,
-            GpuLayers: fits ? model.BlockCount : 0);
+            GpuLayers: fits ? model.BlockCount : 0)
+        {
+            IsComplete = CompleteEstimates,
+        };
     }
 
     public ValueTask<IInferenceWorker> StartWorkerAsync(
@@ -309,10 +318,12 @@ internal static class SchedulerFixtures
         TimeSpan? keepAlive = null,
         int activeLeases = 0,
         int lastUsedMinute = 0,
-        string device = "CUDA0") => new(
+        string device = "CUDA0",
+        bool deviceMemoryKnown = true) => new(
             Id(name),
             new ModelLoadOptions { KeepAlive = keepAlive ?? TimeSpan.FromMinutes(5) },
             new Dictionary<string, ulong>(StringComparer.Ordinal) { [device] = deviceBytes },
             activeLeases,
-            new DateTimeOffset(2026, 1, 1, 0, lastUsedMinute, 0, TimeSpan.Zero));
+            new DateTimeOffset(2026, 1, 1, 0, lastUsedMinute, 0, TimeSpan.Zero),
+            deviceMemoryKnown);
 }

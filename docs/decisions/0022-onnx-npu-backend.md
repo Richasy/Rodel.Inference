@@ -510,3 +510,213 @@ reports, so the inference work has a narrow target to aim at and should not assu
 > child process down with `0xC0000409`, on a machine with no neural processor at all; the parent
 > excluded it and the second attempt produced a capture. A second vendor, a second silicon family,
 > the same fatal registration and the same recovery.
+
+### D14 — Inference exists, as a CUDA-first slice, and the launch target is explicit
+
+Status: Accepted. Date: 2026-08-01.
+
+The 2026-07-29 note above priced inference and deferred it. It is now built as the internal worker
+and runtime foundation (PR A): a machine with a CUDA GPU can load an ONNX Runtime GenAI model in a
+supervised worker and generate. The NPU path (D2–D13) is unchanged and dormant; this slice is CUDA
+first because that is the hardware this project has, and it is the path a worker/runtime seam can be
+proven on before the neural processor is reachable.
+
+**Verified on an RTX 4090.** The official ORT 1.28 CUDA 12 release, the GenAI 0.15 CUDA release and
+`microsoft/Phi-3-mini-4k-instruct-onnx` `cuda-int4-rtn-block-32` load and run CUDA-only with
+`Config.ClearProviders(); AppendProvider("cuda"); device_id=0; enable_cuda_graph=0`. First load
+2594.4 ms, TTFT 4.4 ms, 180.54 tok/s; warm load 1375.0 ms, TTFT 2.7 ms, 254.89 tok/s. The native
+directories are both archives' `lib` folders on the loader search path — the GenAI `lib` carries
+`onnxruntime-genai.dll` and `onnxruntime-genai-cuda.dll`, the ORT `lib` carries `onnxruntime.dll` and
+its provider libraries.
+
+**The CUDA 12 versus 13 choice is behavioural, never a driver-version table.** The same machine's
+display driver reports a UMD of 13.3 while the installed toolkit is 12.9, and the CUDA 13 ORT build's
+provider imports `cublas64_13.dll`, which is absent — so CUDA 13 fails to load and CUDA 12 runs. A
+driver-version table would have chosen the broken one. The runtime therefore offers `cuda13`, `cuda12`
+then `cpu` as candidates and lets a load probe pick the one that actually comes up; a failure moves to
+the next tuple, and every reason is kept for the error raised when none works. This is D12's "a model
+runs" measured on a second silicon family, and it reaffirms ADR 0016 D4's refusal of a driver table.
+
+**ORT and GenAI are one version-locked payload tuple, never resolved independently.** The generation
+library and the runtime it calls are released in lockstep and only tested together, so a tuple pins
+ORT 1.28.0 and GenAI 0.15.0 as one decision. This is a *composite* payload — two digest-verified
+archives installed into one directory whose install record lists both — kept separate from the
+`rin probe` ONNX Runtime store by an `onnxgenai-` prefix, so `rin probe --install` is unaffected. The
+native directories are discovered from the archives' contents, not composed from asset names, because
+upstream's GenAI archive extracts to a directory whose name does not always match the asset (the
+`-winml` asset lands in a `-cuda` directory).
+
+**This corrects D5's "the worker stays `rin.exe`".** That the same executable *can* host the worker is
+true and is what PR A ships — the Server relaunches itself with a hidden `--onnx-genai-worker` switch,
+framework-dependent passing the managed assembly and NativeAOT passing nothing, exactly as
+`ProbeCommand` does. But "the same `rin.exe` is sufficient" is too strong: the launch target is now an
+explicit value the runtime is given, not a hard-coded self-relaunch. The Server self-hosts for manual
+validation now; the NuGet SDK's Embedded mode (ADR 0008) still needs a *packaged* worker binary,
+which PR B supplies as a different launch target through the same seam. The managed GenAI binding
+publishes clean under NativeAOT despite its `[DllImport]` interop (measured: `rin.exe` grew to
+28.38 MB), so no second executable is needed to host the worker — but the seam is what keeps that a
+choice rather than an assumption.
+
+**Device memory is measured by NVML from the worker, and "unknown" is not "zero".** WDDM exposes no
+per-process device usage, so the worker reads NVML free memory before and after `Model` construction
+and reports the positive delta as the load's device footprint — a measurement, when it is positive.
+NVML is `nvml.dll`, driver-shipped in System32, and it can be absent or refuse; a missing reading or a
+non-positive delta is reported as **unknown**, never as a measured zero. This propagates to a new
+`DeviceMemoryKnown` flag on `WorkerMetrics` and `ResidentModel`: the scheduler excludes an
+unknown-footprint resident from *automatic* eviction candidates — unloading it to make room cannot be
+shown to free any — while still expiring it by keep-alive and unloading it on explicit demand. The
+canonical device is `CUDA0`, which is NVML index 0 on the single-accelerator machine this slice
+targets; NVML's PCI ordering versus CUDA's compute-capability ordering is a PR B concern for
+multi-GPU hosts, documented rather than hidden. For the admission budget, NVML failing means the
+runtime returns a profile with no device — "no budget" — and the scheduler's honest no-plan path
+launches rather than planning against an invented number.
+
+**The first slice is single-flight, by decision rather than omission.** A worker loads one model once
+and stays alive across sequential requests; the parent serialises `InferAsync` with a semaphore, and
+the worker still runs each generation on its own task so a cancel can reach the active generator.
+Cancellation is `Generator.SetRuntimeOption("terminate_session", "1")` set on the active per-request
+generator under a lock — never a concurrent `Dispose` (upstream `test/c_api_tests.cpp:936`) — and if
+the worker does not stop within a bounded grace its tree is killed and it is marked unhealthy. An end
+of stream with no terminal frame is a crash, not a completion. `EmbedAsync` and `RerankAsync` throw
+precise not-supported errors, tool-bearing and media requests are refused locally rather than dropped,
+and only `Chat` and `Completion` are claimed — constrained output (`OutputConstraint`) is deferred, so
+`StructuredOutput` is not advertised. Unload is process exit, because `Dispose()` on a GenAI model
+leaves device memory behind and the next load grows (onnxruntime-genai
+[#1773](https://github.com/microsoft/onnxruntime-genai/issues/1773)) — the same conclusion the
+llama.cpp `--sleep-idle-seconds` measurement already forced.
+
+**`ProcessJob` moved to the abstractions floor.** Both backends launch worker processes and both need
+the same Job-Object supervision, and the ONNX backend must never depend on the llama.cpp backend — so
+`ProcessJob` is now an internal helper in `Rodel.Inference.Abstractions` with `InternalsVisibleTo` for
+both runtimes and the tests, preserving zero dependencies and no public API.
+
+### D14a — What the PR A review changed
+
+Status: Accepted. Date: 2026-08-01.
+
+A review of the PR A slice found several places where a decision worked but was not defensible, and
+several correctness gaps behind passing tests. Each is corrected here.
+
+**The memory estimate is an incomplete lower bound, not a padded prediction.** The first version
+summed three terms, the third of which — `hidden_size × context × 2` — was an *invented* compute
+coefficient, admitted in its own comment as unmeasured. This repository forbids shipping such a
+coefficient (ADR 0003 D1; the llama.cpp compute term was measured against three real loads before it
+shipped). So the compute term is now reported as **zero** and the estimate carries a new
+`MemoryEstimate.IsComplete = false`. The transient working set of an exported ONNX graph is unknown
+until it is measured on hardware this project does not yet have, and stating that honestly is better
+than a number that reads as precise. An incomplete estimate is not a fit decision: `SchedulerPolicy`
+never evicts against it or claims it fits — it returns the same honest Load/no-plan outcome as the
+null-hardware path — and `ModelFitPlanner` offers no numeric remedy from it, because every remedy is
+a smaller number searched against a total known to be too low. `IsComplete` defaults to true, so the
+llama.cpp estimator, which prices every term, is unchanged.
+
+**A payload is complete only when every native library the tuple needs is present.** `Find` accepted
+a directory holding *either* generic library; it now requires **both** `onnxruntime.dll` and
+`onnxruntime-genai.dll`, and an accelerated tuple additionally requires
+`onnxruntime_providers_cuda.dll` and `onnxruntime-genai-cuda.dll` — without them a CUDA load fails
+deep inside a real worker rather than at install. Completeness is validated in the staging directory
+*before* publish, and the install record is written into staging too, so the published directory is
+complete the instant it appears and a rejected extraction leaves no install directory for the next
+run to mistake for a working one.
+
+**The probe touches native on every path and measures the IR ceiling.** The CPU probe previously
+returned ready without loading anything, so a broken CPU payload looked usable. The probe now loads
+the plain CPU ONNX Runtime path (to measure the IR ceiling through `OnnxDeviceEnumerator.MeasureIrCeiling`)
+and P/Invokes the generation library through a safe `Utils.GetCurrentGpuDeviceId()` call, so a tuple
+whose `onnxruntime-genai.dll` is missing or built against a different ONNX Runtime is rejected in the
+short-lived probe rather than seconds into a real load. The CUDA provider still behaviourally loads.
+`StartWorkerAsync` reads the model's declared IR version once and, for each candidate, rejects it
+with an exact reason — *the model declares ONNX IR 13, but this runtime accepts at most IR 11* —
+before constructing a `Model`, falling through to the next candidate and preserving every reason.
+
+**Chat is claimed only when a chat template exists.** Capabilities were hard-coded to
+`Chat | Completion`. Chat is now derived from a non-empty `chat_template` in a `tokenizer_config.json`
+at the exact model root; a model without one is `Completion` only. Correspondingly the worker no
+longer catches a template failure and concatenates the raw message text — a model with no chat
+template answering a chat request is an explicit request failure, not a plausible-but-wrong prompt
+passed off as an answer.
+
+**The model root is the directory itself, and its size cannot be under-counted.** The inspector no
+longer recurses to find a `genai_config.json` in a subdirectory — a parent holding several variants
+would otherwise load an arbitrary one the caller never named — and `TotalSize` now fails explicitly
+on a file it cannot read rather than omitting it, because a silently omitted file under-counts the
+footprint and lets a model that does not fit be reported as one that does.
+
+**Worker ownership transfers only on a ready frame.** The startup handshake leaked the process and
+its Job handle when the caller cancelled mid-handshake: ownership passed to the channel only on the
+happy path, and cancellation propagated without killing the tree. The handshake is now a seam that
+runs a discard — kill the tree, dispose the process, job and stderr drain — on every path except a
+ready frame, asserted deterministically with fakes. The stderr drain is bounded to a short tail
+rather than accumulating for the worker's life, and its task is owned and observed rather than
+dropped: on success the channel holds it and drains for the worker's lifetime; on failure it is
+awaited after the kill, so it is never unobserved and never deadlocks.
+
+**The stop-sequence scan is bounded.** A stop spanning several token fragments leaked its prefix,
+because the scanner emitted everything up to the current end and searched the whole output on each
+token. It now withholds only the longest suffix that could still become a stop, emits everything
+before it, and flushes the withheld text when generation ends without a match — bounded by the
+longest stop, not by the output length.
+
+### D14b — A secure loader means CUDA dependencies must be added explicitly
+
+Status: Accepted. Date: 2026-08-01.
+
+D14a's completeness check verified that the payload's own libraries were present, and D14's
+behavioural probe verified that the provider loaded. A first real hidden-worker run on the RTX 4090
+showed both were necessary and neither was sufficient: model inspection succeeded, then **both** the
+CUDA 13 and CUDA 12 candidates failed in the provider probe with
+`OrtSessionOptionsAppendExecutionProvider_Cuda: Failed to load shared library`, and the CPU candidate
+then failed correctly because the model's `genai_config.json` requires CUDA. The separate verified
+proof had succeeded only because it added **three** native search directories — the ONNX Runtime
+`lib`, the GenAI `lib`, and `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9\bin` — while the
+worker added only the first two.
+
+**The official ORT archive does not carry the CUDA toolkit.** Inspected PE imports: the CUDA 13
+provider imports `cublas64_13.dll` and `cublasLt64_13.dll`; the CUDA 12 provider imports
+`cublas64_12.dll` and `cublasLt64_12.dll`. The machine has `CUDA_PATH=…\v12.9` with the CUDA 12
+libraries and no CUDA 13 libraries at all — so CUDA 12 could load if its toolkit `bin` were on the
+search path, and CUDA 13 genuinely cannot load on this machine. A driver whose reported UMD is 13.3
+does **not** imply a CUDA 13 toolkit is installed; this is the same lesson D14 recorded for the tuple
+choice, now recorded for the dependency it implies.
+
+**Why the toolkit `bin` is not found automatically.** `OnnxNativeLoader` deliberately calls
+`SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)`, which removes the broad process `PATH`
+so a payload cannot pick up an arbitrary DLL from anywhere on the machine. That is a security
+property worth keeping, and it is exactly why the CUDA runtime libraries — which live outside the
+payload — must be added *explicitly* rather than relied upon to be on `PATH`. Restoring the broad
+`PATH` search would undo the secure loader and is refused.
+
+**The resolver is behavioural and searches only trusted CUDA roots.** For a CUDA tuple it reads the
+required libraries by the tuple's toolkit major (cuBLAS and cuBLASLt for 12 or 13 — never a driver
+table), then searches, in order: version-specific `CUDA_PATH_V*` variables, `CUDA_PATH`, and the
+standard `%ProgramFiles%\NVIDIA GPU Computing Toolkit\CUDA\v*` installations (bounded and filtered) —
+never the whole `PATH`, and with no user-configurable knob. A directory qualifies only when it holds
+every required library; the first qualifying one is added to the worker's `--native` arguments
+alongside the payload directories. A CUDA tuple whose toolkit is absent is refused **before a process
+is spawned**, with a candidate-specific reason that names the missing libraries and, when a
+different-major toolkit is present, says so — turning `Failed to load shared library` into *the CUDA
+13 build imports `cublas64_13.dll`, and only `cublas64_12.dll` is installed*. The CPU tuple adds
+nothing. The dependency directories are launch arguments only: they never enter the payload's native
+directory set or its install record, so completeness and integrity stay about the archive alone.
+
+**The real parent-to-worker path found one more byte that an in-memory protocol test cannot.** After
+CUDA 12 loaded, the first inference command was rejected with `0xE9 is an invalid start of a value`.
+Launching the worker directly and writing the same JSON from Python worked byte for byte: the
+difference was `ProcessStartInfo.StandardInputEncoding = Encoding.UTF8`, whose stream writer emits a
+UTF-8 byte-order mark before its first payload. That preamble became part of the first line-delimited
+JSON frame. The pipe now uses `new UTF8Encoding(false)` explicitly, and a test pins that its preamble
+is empty.
+
+The same run exposed the other half: stdout had been set to UTF-8, but `Console.In` still used the
+Windows console input code page. JSON punctuation is ASCII and survived, so a Chinese prompt was
+silently decoded into different valid text rather than rejected. Both parent and child now set input
+and output to the same no-BOM UTF-8 encoding; a real non-ASCII worker frame is part of the manual
+gate because an in-memory serializer test never crosses the console decoder.
+
+With both fixes in place, the production-shaped hidden path — parent runtime, version-locked payload
+selection, framework-dependent self-relaunch, Job Object, stdio protocol, canonical events — loaded
+the same Phi-3 model through the CUDA 12 candidate and completed normally. A raw worker capture
+reported **3,596,578,816 bytes** of device allocation from the NVML load delta and generated eight
+tokens in **34.37 ms** (about **233 tok/s**); the parent path streamed a 48-token answer and a normal
+terminal frame. CUDA 13 was rejected before launch because its required toolkit libraries were
+absent, so this also verifies the behavioural fallback rather than only the worker once selected.

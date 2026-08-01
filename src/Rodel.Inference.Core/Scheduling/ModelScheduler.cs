@@ -519,7 +519,13 @@ public sealed class ModelScheduler : IAsyncDisposable
         }
 
         var metrics = await worker.CollectMetricsAsync(cancellationToken).ConfigureAwait(false);
-        var entry = new WorkerEntry(worker, model, launched, metrics.DeviceMemoryBytes, _time.GetUtcNow())
+        var entry = new WorkerEntry(
+            worker,
+            model,
+            launched,
+            metrics.DeviceMemoryBytes,
+            metrics.DeviceMemoryKnown,
+            _time.GetUtcNow())
         {
             KeepAlive = launched.KeepAlive,
         };
@@ -623,6 +629,7 @@ public sealed class ModelScheduler : IAsyncDisposable
         ModelId model,
         ModelLoadOptions loadOptions,
         IReadOnlyDictionary<string, ulong> deviceMemoryBytes,
+        bool deviceMemoryKnown,
         DateTimeOffset loadedAt)
     {
         public IInferenceWorker Worker { get; } = worker;
@@ -633,6 +640,8 @@ public sealed class ModelScheduler : IAsyncDisposable
 
         public IReadOnlyDictionary<string, ulong> DeviceMemoryBytes { get; } = deviceMemoryBytes;
 
+        public bool DeviceMemoryKnown { get; } = deviceMemoryKnown;
+
         public int Leases { get; set; }
 
         public DateTimeOffset LastUsed { get; set; } = loadedAt;
@@ -642,7 +651,7 @@ public sealed class ModelScheduler : IAsyncDisposable
         public ITimer? Expiry { get; set; }
 
         public ResidentModel ToResident()
-            => new(Model, LoadOptions with { KeepAlive = KeepAlive }, DeviceMemoryBytes, Leases, LastUsed);
+            => new(Model, LoadOptions with { KeepAlive = KeepAlive }, DeviceMemoryBytes, Leases, LastUsed, DeviceMemoryKnown);
 
         public void CancelExpiry()
         {

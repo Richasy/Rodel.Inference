@@ -128,8 +128,28 @@ public interface IInferenceWorker : IAsyncDisposable
 /// <param name="DeviceMemoryBytes">Device memory per device id, as measured after load.</param>
 /// <param name="ActiveRequests">Requests currently being served.</param>
 /// <param name="IdleSince">When the worker last finished a request, or null if it is busy.</param>
+/// <param name="DeviceMemoryKnown">
+/// Whether <paramref name="DeviceMemoryBytes"/> is a measurement rather than an absence of one.
+/// </param>
+/// <remarks>
+/// <para>
+/// <b>An empty <paramref name="DeviceMemoryBytes"/> is ambiguous, and this resolves it.</b> A
+/// worker that measured zero device bytes and a worker that could not measure them at all both
+/// report an empty dictionary, and the scheduler must not treat the second as the first: crediting
+/// an eviction with a measured-zero footprint frees nothing, and worse, offering a model whose cost
+/// is unknown as an eviction candidate risks unloading it to make room it will not actually free.
+/// </para>
+/// <para>
+/// The llama.cpp backend parses <c>llama-server</c>'s own allocation report and sets this
+/// <see langword="true"/>. The ONNX Runtime backend can only read a whole-device NVML delta around
+/// the load, which is unavailable when NVML is absent or the delta is not positive — so it reports
+/// <see langword="false"/>, and the scheduler keeps such a worker out of automatic eviction while
+/// still expiring it by keep-alive and unloading it on demand.
+/// </para>
+/// </remarks>
 public sealed record WorkerMetrics(
     ulong ResidentMemoryBytes,
     IReadOnlyDictionary<string, ulong> DeviceMemoryBytes,
     int ActiveRequests,
-    DateTimeOffset? IdleSince);
+    DateTimeOffset? IdleSince,
+    bool DeviceMemoryKnown = true);

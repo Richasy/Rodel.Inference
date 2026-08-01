@@ -26,6 +26,13 @@
          package alone carries no runtimes/ folder, and a NativeAOT binary loads the natives from a
          separate directory through AddDllDirectory, transitive dependencies included. -->
     <PackageVersion Include="Microsoft.ML.OnnxRuntime.Managed" Version="1.28.0" />
+
+    <!-- The ONNX Runtime GenAI managed binding, likewise managed-only: 0.29 MB, no runtimes/ folder.
+         The generation library and the ONNX Runtime it calls are treated as one version-locked
+         payload tuple - ORT 1.28.0 with GenAI 0.15.0 - so the managed binding pins the same GenAI
+         version the downloaded native payload does. Verified: Config/Model/Tokenizer/GeneratorParams/
+         Generator publish clean under NativeAOT despite [DllImport] interop. -->
+    <PackageVersion Include="Microsoft.ML.OnnxRuntimeGenAI.Managed" Version="0.15.0" />
   </ItemGroup>
 
   <ItemGroup>

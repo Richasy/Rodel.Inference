@@ -23,12 +23,19 @@ namespace Rodel.Inference.Core;
 /// <param name="DeviceMemoryBytes">Measured device memory per device id.</param>
 /// <param name="ActiveLeases">Callers currently holding this worker.</param>
 /// <param name="LastUsed">When the last lease was released, or when the worker became ready.</param>
+/// <param name="DeviceMemoryKnown">
+/// Whether <paramref name="DeviceMemoryBytes"/> is a measurement rather than an absence of one. A
+/// resident whose device footprint could not be measured — the ONNX Runtime backend when NVML is
+/// unavailable — is excluded from automatic eviction candidates, because unloading it to make room
+/// might free nothing. It is still expired by keep-alive and unloaded on explicit demand.
+/// </param>
 public sealed record ResidentModel(
     ModelId Model,
     ModelLoadOptions LoadOptions,
     IReadOnlyDictionary<string, ulong> DeviceMemoryBytes,
     int ActiveLeases,
-    DateTimeOffset LastUsed)
+    DateTimeOffset LastUsed,
+    bool DeviceMemoryKnown = true)
 {
     /// <summary>Whether this worker is serving a request and therefore may not be evicted.</summary>
     /// <remarks>

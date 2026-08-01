@@ -2280,3 +2280,173 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 - **DO** check the rules by writing the output to a file and counting. Escape bytes, trailing
   whitespace and over-width lines are all invisible on a terminal, which is exactly why they survive
   a visual review — and three defects in this layout were found that way and no other.
+
+
+## The ONNX Runtime GenAI generation worker
+
+- **DO** release a single-flight semaphore in an async iterator's `finally`, and remember it runs
+  only when the consumer advances *past* the final `yield`. `OnnxGenAiWorker.InferAsync` holds the
+  slot until the enumerator moves once more after the terminal event, so a test that awaited the
+  `Completed` frame and then awaited a second request deadlocked — the second was stuck acquiring a
+  slot the first still held. A normal `await foreach` always reads the `false` that runs the finally;
+  a hand-driven enumerator must too.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/Worker/OnnxGenAiWorker.cs`)
+- **DON'T** read a worker's stdout with a token you also cancel to drive graceful cancellation.
+  `DrainAsync` reads with `CancellationToken.None` and drives cancel through a registration (send
+  `cancel`, then kill the tree after a grace, which makes the read return null), so the read and the
+  cancel are not the same event. The cost is that a consumer which abandons the enumerator without
+  cancelling *and* without draining blocks forever in the read — supported callers always do one or
+  the other.
+- **DO** serialize the internal stdio protocol with `JavaScriptEncoder.UnsafeRelaxedJsonEscaping`,
+  even though the frames travel only between this project's own processes. The default encoder writes
+  a Chinese `text_delta` as `\u4F60\u597D`, tripling a CJK token stream one short token at a time — a
+  test asserting the delta arrived readable caught it. Build a source-generated context over explicit
+  options; the reflection serializer is the AOT gate's `IL2026`/`IL3050`.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/Worker/OnnxGenAiProtocol.cs`)
+- **DO** construct both ends of a stdio JSON pipe with `new UTF8Encoding(false)`, never
+  `Encoding.UTF8` and never the child console's default input encoding.
+  `ProcessStartInfo.StandardInputEncoding = Encoding.UTF8` made the stream writer emit a byte-order
+  mark before its first write, so the real worker rejected the first otherwise-valid command with
+  `0xE9 is an invalid start of a value`; direct Python input worked because it wrote no preamble. And
+  with only output fixed, `Console.In` decoded UTF-8 with Windows CP936: JSON punctuation survived,
+  so a Chinese prompt became different valid text and the request reported success. Set
+  `Console.InputEncoding` and `Console.OutputEncoding` to the same no-BOM instance. In-memory
+  serializer tests cannot see bytes the process pipe adds, so pin the empty preamble and run a real
+  non-ASCII frame.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/Worker/OnnxGenAiWorkerLauncher.cs`)
+- **DON'T** choose the CUDA build by reading a driver version. Measured on an RTX 4090: the display
+  driver reports a UMD of 13.3, but the installed toolkit is 12.9, and the CUDA 13 ONNX Runtime
+  build's provider imports `cublas64_13.dll`, which is absent — so CUDA 13 fails to load and CUDA 12
+  runs. A driver-version table picks the broken one. Offer `cuda13`, `cuda12`, `cpu` and let a load
+  probe pick the one that comes up, moving to the next tuple on failure — the same behavioural rule
+  ADR 0016 D4 already imposes for llama.cpp.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/GenAi/OnnxGenAiPayloadResolver.cs`)
+- **DON'T** compose a payload's native directories from asset names. Measured: the GenAI CUDA archive
+  extracts to `onnxruntime-genai-0.15.0-win-x64-cuda/lib`, holding **both** `onnxruntime-genai.dll`
+  and `onnxruntime-genai-cuda.dll`, while the ORT archive's `onnxruntime.dll` is in a differently
+  named directory — and upstream's `-winml` GenAI asset lands in a `-cuda` directory (ADR 0022). Find
+  the directories by locating the two library files, and add both to the loader search path before
+  the first P/Invoke, exactly as the verified proof did.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/GenAi/OnnxGenAiPayloadStore.cs`)
+- **DO** treat an NVML failure as "no device budget", never as zero. WDDM exposes no per-process
+  device usage, so the worker reads NVML free memory before and after `Model` construction and reports
+  the positive delta; `nvml.dll` (System32, driver-shipped) can be absent or refuse, and a missing
+  reading is `DeviceMemoryKnown = false`, which excludes the resident from automatic eviction while
+  leaving keep-alive and explicit unload untouched. Inventing a zero would credit an eviction with
+  memory the machine will not get back.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/GenAi/NvmlMemory.cs`)
+- **DO** cancel a GenAI generation with `Generator.SetRuntimeOption("terminate_session", "1")` set on
+  the active per-request generator under a lock, and clear the shared reference under the same lock
+  before disposing it — a concurrent `Dispose` from another thread is an access violation. Matches
+  upstream `test/c_api_tests.cpp:936`.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/Worker/OnnxGenAiWorkerSession.cs`)
+- **DON'T** believe `Microsoft.ML.OnnxRuntimeGenAI.Managed` is NativeAOT-hostile because its interop
+  is `[DllImport]`. Measured with `Config`, `Model`, `Tokenizer`, `GeneratorParams`, `Generator`,
+  `Sequences` and `TokenizerStream` reachable: the Server publishes clean, `rin.exe` grew to 28.38 MB,
+  and the hidden `--onnx-genai-worker` entry emits a valid frame from the published binary. Same
+  family as the `Microsoft.Extensions.Logging.EventLog` and ONNX Runtime managed entries above.
+- **DON'T** compare two `const` strings in an MSTest assertion. Pinning the version-locked tuple with
+  `Assert.AreEqual("1.28.0", OnnxGenAiPayloadTuple.OnnxRuntimeVersion)` is `MSTEST0032` — a condition
+  known always true. Assert it through a computed value instead (the rendered asset name contains the
+  version), which also fails for the reason the pin exists.
+- **DO** add a `ProjectReference` to `Rodel.Inference.Abstractions` before writing runtime code in
+  `Rodel.Inference.Runtime.OnnxRuntimeGenAI`. The project referenced only `Payloads`, so the first
+  `IInferenceRuntime`/`ModelInfo` use failed with `CS0246` naming BCL-looking types — the reference,
+  not a missing `using`, was the gap.
+- **DON'T** `yield return` inside a `catch` in an async iterator — `CS1631`. Capture the failure into a
+  local in the `catch`, then yield after the `try`/`catch`.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/Worker/OnnxGenAiWorker.cs`)
+- **DON'T** ship an invented compute-buffer coefficient for the ONNX Runtime GenAI estimate. The
+  first version summed `hidden_size × context × 2` and admitted in its own comment it was unmeasured —
+  the exact thing ADR 0003 D1 forbids and the llama.cpp compute term was measured against three real
+  loads to avoid. The transient working set of an exported ONNX graph is **unknown until measured**,
+  and this project has no hardware to measure it on. Report `ComputeBufferBytes = 0` and set the new
+  `MemoryEstimate.IsComplete = false` rather than pretending precision; the total is then a documented
+  lower bound, not a fit decision. `SchedulerPolicy` must not evict or claim fit from an incomplete
+  estimate (return the honest Load/no-plan outcome the null-hardware path uses), and `ModelFitPlanner`
+  must offer no numeric remedy from one, because every remedy is a smaller number searched against a
+  total known to be too low. `IsComplete` defaults to true, so the llama.cpp estimator is unchanged.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/GenAi/OnnxGenAiMemoryEstimator.cs`)
+- **DO** require *every* native library a payload tuple needs before calling it installed, not just
+  one. `Find` accepted a directory holding either generic library; a CUDA tuple additionally needs
+  `onnxruntime_providers_cuda.dll` and `onnxruntime-genai-cuda.dll`, and without them a CUDA load
+  fails deep inside a real worker rather than at install. Validate completeness in the `.partial`
+  staging directory *before* publish, and write the install record into staging too, so a rejected
+  extraction leaves no install directory the next run mistakes for a working one.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/GenAi/OnnxGenAiPayloadStore.cs`)
+- **DON'T** let the probe return ready without touching native. A CPU probe that skipped loading
+  reported a broken CPU payload as usable. Load the plain CPU ONNX Runtime path (which also measures
+  the IR ceiling via `OnnxDeviceEnumerator.MeasureIrCeiling`) and P/Invoke the generation library
+  through a safe `Utils.GetCurrentGpuDeviceId()` call, so a tuple whose `onnxruntime-genai.dll` is
+  missing or built against a different ONNX Runtime is rejected in the short-lived probe rather than
+  seconds into a real load.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/Worker/OnnxGenAiEpProbe.cs`)
+- **DO** reject a candidate whose runtime is too old for the model's ONNX IR before constructing a
+  `Model`. `StartWorkerAsync` reads the decoder's declared IR once and, for each candidate, compares
+  it against the probe's measured ceiling — *the model declares ONNX IR 13, but this runtime accepts
+  at most IR 11* — falling through to the next candidate and preserving every reason. The alternative
+  is several seconds of loading and a failure inside the worker whose real cause only appears in its
+  log. (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/OnnxGenAiRuntime.cs`)
+- **DO** derive the chat capability from a non-empty `chat_template` in a `tokenizer_config.json` at
+  the exact model root, and claim `Completion` always. Hard-coding `Chat | Completion` advertises a
+  capability a template-less model cannot serve. And in the worker, **DON'T** catch a template failure
+  and concatenate the raw message text: a model with no chat template answering a chat request is an
+  explicit request failure, not a plausible-but-wrong prompt passed off as an answer.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/GenAi/OnnxGenAiModelInspector.cs`)
+- **DON'T** recurse to find `genai_config.json`, and **DON'T** silently omit a file whose size cannot
+  be read. The directory the artifacts point at must itself be the model root — recursing into a
+  subdirectory would load an arbitrary variant from a parent the caller never named — and a file
+  measured by opening it (so an unreadable one is caught, not read from metadata and trusted) must
+  fail the inspection, because omitting it under-counts the footprint and lets a model that does not
+  fit be reported as one that does.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/GenAi/OnnxGenAiModelInspector.cs`)
+- **DO** transfer ownership of a worker process only on a ready frame. The startup handshake leaked
+  the process and its Job handle when the caller cancelled mid-handshake, because ownership passed to
+  the channel only on the happy path and cancellation propagated without killing the tree. Run the
+  discard — kill the tree, dispose the process, job and stderr drain — in a `finally` on every path
+  except a ready frame; a seam over the read/build/discard delegates lets this be asserted
+  deterministically with fakes, no real process.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/Worker/OnnxGenAiHandshake.cs`)
+- **DON'T** accumulate a worker's stderr for its whole life, and **DON'T** drop the drain task on
+  success. An unbounded buffer grows without limit and an unread pipe deadlocks the child, so drain
+  for the worker's lifetime into a bounded ring (a few dozen lines) and keep only a failure snippet.
+  The drain task is owned by the channel and awaited after the kill, so it is never an unobserved task
+  and never deadlocks.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/Worker/OnnxGenAiStderrTail.cs`)
+- **DON'T** scan the whole generated output for a stop sequence on every token. It is quadratic, and
+  worse, emitting everything up to the current end streams the leading fragments of a stop that has
+  not fully arrived — `"STOP"` arriving as `"ST"` then `"OP"` leaks `"ST"`. Withhold only the longest
+  suffix that is a prefix of some stop, emit everything before it, and flush the withheld text when
+  generation ends without a match — bounded by the longest stop, not by the output.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/Worker/StopSequenceScanner.cs`)
+- **DO** add the CUDA toolkit `bin` to a CUDA worker's search path explicitly; the secure loader will
+  not find it. `OnnxNativeLoader` calls `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)`,
+  which removes the broad `PATH`, and the official ONNX Runtime archive carries no CUDA toolkit DLLs —
+  so the provider's imports (`cublas64_13.dll`/`cublasLt64_13.dll` for a CUDA 13 build,
+  `cublas64_12.dll`/`cublasLt64_12.dll` for a CUDA 12 build) are absent from the loader's view. The
+  first real RTX 4090 run failed **both** CUDA candidates with
+  `OrtSessionOptionsAppendExecutionProvider_Cuda: Failed to load shared library`, while the separate
+  verified proof had succeeded only because it added three directories — the ORT `lib`, the GenAI
+  `lib`, and `…\CUDA\v12.9\bin`. **DON'T** restore the broad `PATH` search to fix it: that undoes the
+  secure loader. Resolve the toolkit `bin` from trusted CUDA roots and pass it as an extra `--native`.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/Worker/CudaDependencyResolver.cs`)
+- **DON'T** choose the CUDA toolkit by a driver version, and **DON'T** infer a toolkit major from the
+  driver's UMD. The RTX 4090's display driver reports a UMD of 13.3 while only the CUDA 12.9 toolkit
+  is installed, so a CUDA 13 build's `cublas64_13.dll` is nowhere present and a CUDA 12 build's
+  `cublas64_12.dll` is — a driver of 13.3 does **not** imply a toolkit of 13. Read the exact library
+  names the tuple's provider imports (keyed by its own toolkit major) and search for those files;
+  qualify a directory only when all are present. This is the same discipline the CUDA 13-versus-12
+  tuple choice already follows (ADR 0022 D14/D14b; ADR 0016 D4).
+- **DO** search only trusted CUDA roots for the toolkit, and add no config knob: version-specific
+  `CUDA_PATH_V*` (highest first), then `CUDA_PATH`, then the standard
+  `%ProgramFiles%\NVIDIA GPU Computing Toolkit\CUDA\v*` installs (bounded and filtered to `v*`).
+  Adding every `PATH` directory would defeat the secure loader, and a knob is a second answer to a
+  question the environment already answers.
+- **DO** refuse a CUDA candidate whose toolkit is missing **before** spawning the worker, naming the
+  required libraries and any different-major toolkit that is present. It turns
+  `Failed to load shared library` into *the CUDA 13 build imports `cublas64_13.dll`, and only
+  `cublas64_12.dll` is installed*, and it keeps the runtime's candidate fallback intact — CUDA 13 is
+  rejected with a diagnosis, CUDA 12 loads. **DON'T** fold the toolkit directory into the payload's
+  native-directory set or its install record: it is a launch argument only, so completeness and
+  integrity checks stay about the archive alone.
+  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/Worker/OnnxGenAiWorkerLauncher.cs`)

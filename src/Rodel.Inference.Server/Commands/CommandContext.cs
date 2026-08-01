@@ -34,6 +34,7 @@ internal sealed class CommandContext : IDisposable
         Downloader = new ModelDownloader(_http, Store.Blobs);
         Payloads = new LlamaCppPayloadStore(_http, paths.LlamaCppPayloads);
         OnnxPayloads = new OnnxPayloadStore(_http, paths.OnnxPayloads);
+        OnnxGenAiPayloads = new OnnxGenAiPayloadStore(_http, paths.OnnxPayloads);
         Index = new ModelIndexCache(_http, modelIndex.Endpoint, paths.Runtimes.Path);
 
         // Built once and handed to every runtime this process creates. The alternative is each
@@ -88,6 +89,14 @@ internal sealed class CommandContext : IDisposable
     /// location would be a second answer to a question that already has one.
     /// </remarks>
     public OnnxPayloadStore OnnxPayloads { get; }
+
+    /// <summary>Where ONNX Runtime GenAI composite payload tuples are installed.</summary>
+    /// <remarks>
+    /// Shares the ONNX runtimes root with <see cref="OnnxPayloads"/> but installs under a distinct
+    /// <c>onnxgenai-</c> prefix, so the two do not disturb each other and <c>rin probe --install</c>
+    /// is unaffected.
+    /// </remarks>
+    public OnnxGenAiPayloadStore OnnxGenAiPayloads { get; }
 
     /// <summary>The model index, cached on disk and refreshed when it expires.</summary>
     public ModelIndexCache Index { get; }
