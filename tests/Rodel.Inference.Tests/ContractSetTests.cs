@@ -59,7 +59,8 @@ public sealed class ContractSetTests
             | ModelCapabilities.Audio
             | ModelCapabilities.Tools
             | ModelCapabilities.StructuredOutput
-            | ModelCapabilities.Reasoning;
+            | ModelCapabilities.Reasoning
+            | ModelCapabilities.SpeechSynthesis;
 
         ModelCapabilities declared = ModelCapabilities.None;
         foreach (var capability in Enum.GetValues<ModelCapabilities>())

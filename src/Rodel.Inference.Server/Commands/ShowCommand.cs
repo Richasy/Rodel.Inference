@@ -1,6 +1,7 @@
 using System.Globalization;
 
 using Rodel.Inference.Core;
+using Rodel.Inference.Runtime.AudioCpp;
 using Rodel.Inference.Runtime.LlamaCpp;
 
 using Spectre.Console;
@@ -82,6 +83,18 @@ internal static class ShowCommand
                 .ConfigureAwait(false);
         }
 
+        if (manifest.IsAudioCppDirectory)
+        {
+            if (templateName is not null)
+            {
+                reporter.Failure("audio.cpp speech models do not expose chat templates.");
+                return 1;
+            }
+
+            return await ShowAudioCppAsync(context, reporter, reference, manifest, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         var artifacts = new ModelArtifacts(
             context.Store.Blobs.GetPath(manifest.GetModelLayer().Digest),
             manifest.ProjectorLayer is { } projector
@@ -152,6 +165,47 @@ internal static class ShowCommand
         reporter.Detail($"{manifest.Layers.Count} files {glyphs.Separator} "
             + $"{manifest.License ?? "licence not declared"} {glyphs.Separator} "
             + $"base {manifest.BaseModel ?? "none declared"}");
+        reporter.Blank();
+        return 0;
+    }
+
+    private static async Task<int> ShowAudioCppAsync(
+        CommandContext context,
+        ConsoleReporter reporter,
+        ModelReference reference,
+        ModelManifest manifest,
+        CancellationToken cancellationToken)
+    {
+        var artifacts = ModelAcquisition.Artifacts(context, manifest);
+        var runtime = context.CreateAudioCppRuntime();
+
+        ModelInfo info;
+        try
+        {
+            info = await runtime.InspectModelAsync(artifacts, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception failure) when (failure is IOException
+            or InvalidDataException
+            or FileNotFoundException
+            or DirectoryNotFoundException)
+        {
+            reporter.Failure($"'{reference}' could not be read.");
+            reporter.Detail(failure.Message);
+            return 1;
+        }
+
+        var glyphs = reporter.Glyphs;
+        reporter.Blank();
+        reporter.Section(reference.ToString(), ConsoleReporter.Format((long)info.FileSizeBytes));
+        reporter.Rich($"[grey]audio.cpp {glyphs.Separator} {Markup.Escape(info.Architecture)}[/]");
+        reporter.Rich($"[grey]{Markup.Escape(FitCommand.Describe(info.Capabilities, glyphs))}[/]");
+
+        reporter.Blank();
+        reporter.Section("Provenance", null);
+        reporter.Detail($"{manifest.Repository} @ {Short(manifest.Revision)}");
+        reporter.Detail($"{manifest.Layers.Count} files {glyphs.Separator} "
+            + $"{manifest.License ?? "licence not declared"} {glyphs.Separator} "
+            + $"family {manifest.RuntimeFamily ?? "unknown"}");
         reporter.Blank();
         return 0;
     }

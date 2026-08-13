@@ -42,6 +42,7 @@ public sealed class ControlPlaneRouteTests
         "POST /v1/messages",
         "POST /v1/responses",
         "POST /v1/embeddings",
+        "POST /v1/audio/speech",
         "POST /v1/rerank",
         "POST /rerank",
         "POST /models/load",
@@ -68,6 +69,25 @@ public sealed class ControlPlaneRouteTests
         Assert.IsTrue(
             Array.IndexOf(routes, "GET /v1/models") < Array.IndexOf(routes, "GET /v1/models/{*id}"),
             "A catch-all registered first would match the list endpoint.");
+    }
+
+    [TestMethod]
+    public void LoadPurpose_PreloadsAudioModelsForSpeech()
+    {
+        Assert.AreEqual(
+            WorkerPurpose.Synthesize,
+            ControlPlane.LoadPurpose(ModelArtifacts.AudioCppDirectory(@"C:\models\qwen", "qwen3_tts")));
+        Assert.AreEqual(
+            WorkerPurpose.Generate,
+            ControlPlane.LoadPurpose(new ModelArtifacts(@"C:\models\model.gguf")));
+    }
+
+    [TestMethod]
+    public void ServeBanner_AdvertisesTheSpeechEndpoint()
+    {
+        Assert.IsTrue(
+            ServeCommand.EndpointDescriptions.Any(line =>
+                line.StartsWith("POST /v1/audio/speech ", StringComparison.Ordinal)));
     }
 
     [TestMethod]

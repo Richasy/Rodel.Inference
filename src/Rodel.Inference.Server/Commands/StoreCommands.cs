@@ -60,7 +60,12 @@ internal static class ListCommand
             rows.Add(ConsoleRow.Of(
                 ConsoleCell.Left(Markup.Escape(reference.ToString())),
                 ConsoleCell.Right(ConsoleReporter.Format(manifest.TotalSizeBytes)),
-                ConsoleCell.Left($"[grey]{(manifest.IsOnnxDirectory ? "onnx" : "gguf")}[/]"),
+                ConsoleCell.Left($"[grey]{manifest.Format switch
+                {
+                    ModelArtifactFormat.OnnxGenAiDirectory => "onnx",
+                    ModelArtifactFormat.AudioCppDirectory => "audio.cpp",
+                    _ => "gguf",
+                }}[/]"),
                 ConsoleCell.Left($"[grey]{Markup.Escape(revision)}[/]"),
                 ConsoleCell.Left(licence)));
         }

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -182,6 +183,62 @@ internal sealed class ClientSession : IInferenceSession
     }
 
     /// <inheritdoc />
+    public async ValueTask<SpeechSynthesisResult> SynthesizeAsync(
+        string model,
+        SpeechSynthesisRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var options = request.Options;
+        var body = new WireSpeechRequest
+        {
+            Model = model,
+            Input = request.Text,
+            Voice = request.Voice,
+            Language = request.Language,
+            Instructions = request.Instructions,
+            Seed = options?.Seed,
+            Temperature = options?.Temperature,
+            TopP = options?.TopP,
+            TopK = options?.TopK,
+            MaxTokens = options?.MaxTokens,
+            RepetitionPenalty = options?.RepetitionPenalty,
+            VoiceReference = request.VoiceReference is { } reference
+                ? new WireSpeechVoiceReference
+                {
+                    Data = Convert.ToBase64String(reference.Audio.Span),
+                    MediaType = reference.MediaType,
+                    Transcript = reference.Transcript,
+                }
+                : null,
+        };
+
+        using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(_endpoint, "v1/audio/speech"))
+        {
+            Content = JsonContent(body, ClientWireContext.Default.WireSpeechRequest),
+        };
+
+        using var response = await _http
+            .SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+        await ThrowIfFailedAsync(response, cancellationToken).ConfigureAwait(false);
+
+        var mediaType = response.Content.Headers.ContentType?.MediaType;
+        if (!string.Equals(mediaType, "audio/wav", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException(
+                $"The daemon returned content type '{mediaType ?? "(missing)"}' instead of audio/wav.");
+        }
+
+        var audio = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        return new SpeechSynthesisResult(
+            audio,
+            "audio/wav",
+            ReadDuration(response, "X-Rodel-Audio-Duration-Ms"),
+            ReadDuration(response, "X-Rodel-Generation-Duration-Ms"));
+    }
+
+    /// <inheritdoc />
     public ValueTask DisposeAsync()
     {
         // Only what this session created. A client handed in by the caller is still theirs, and may
@@ -198,6 +255,19 @@ internal sealed class ClientSession : IInferenceSession
         T value,
         System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo)
         => new(JsonSerializer.Serialize(value, typeInfo), Encoding.UTF8, "application/json");
+
+    private static TimeSpan? ReadDuration(HttpResponseMessage response, string name)
+    {
+        if (!response.Headers.TryGetValues(name, out var values)
+            || !double.TryParse(values.FirstOrDefault(), NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
+            || !double.IsFinite(value)
+            || value < 0)
+        {
+            return null;
+        }
+
+        return TimeSpan.FromMilliseconds(value);
+    }
 
     private static WireChatRequest ToWire(string model, InferenceRequest request)
     {

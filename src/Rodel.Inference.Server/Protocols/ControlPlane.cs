@@ -97,6 +97,7 @@ internal static partial class ControlPlane
         "anthropic-messages",
         "openai-responses",
         "jina-rerank",
+        "openai-audio-speech",
     ];
 
     private static DaemonIdentity Identity => new()
@@ -160,6 +161,9 @@ internal static partial class ControlPlane
 
         app.MapPost("/v1/embeddings", (HttpContext http, CancellationToken token) =>
             EmbedAsync(http, scheduler, context, token));
+
+        app.MapPost("/v1/audio/speech", (HttpContext http, CancellationToken token) =>
+            SpeechAsync(http, scheduler, context, token));
 
         // Both spellings, because clients disagree and neither is wrong: llama-server registers
         // four aliases, Jina publishes `/v1/rerank`, and Text Embeddings Inference serves `/rerank`.

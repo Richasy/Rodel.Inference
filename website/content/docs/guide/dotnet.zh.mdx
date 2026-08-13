@@ -211,6 +211,22 @@ usage     in=10
 同一个模型既要 chat 又要 embeddings，会产生两个驻留。这是后端的性质而非这里的选择 —— 启用 embeddings
 的那个 flag 会把 worker **限制**为只做这件事。
 
+## 语音合成
+
+```csharp
+#pragma warning disable MEAI001
+
+ITextToSpeechClient speech =
+    await engine.GetTextToSpeechClientAsync("hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice");
+
+var response = await speech.GetAudioAsync(
+    "Hello.",
+    new TextToSpeechOptions { VoiceId = "Vivian", Language = "English" });
+```
+
+它复用同一个 Embedded/Client 接缝，并使用独立的 speech worker purpose。Base 声音克隆、
+VoiceDesign、HTTP 形状和当前 offline WAV 边界见[语音合成](/zh/docs/guide/speech)。
+
 ## 依赖注入
 
 在构建 host 之前把两者都建好，这样不会有任何地方阻塞在异步调用上：
@@ -247,5 +263,4 @@ chat client 与 embedding generator 借用它的会话，因此销毁它们不�
   服务为整台机器持有驻留与自己的存储，所以这些设置只可能在 Embedded 模式下生效 —— 而一个在一种模式下
   有效、在另一种模式下被静默忽略的设置，比没有更糟。这些请用 `rin serve` 和 `rin run`，存储位置用
   `RODEL_INFERENCE_MODELS`。
-- **没有图像与音频。** daemon 的请求读取器只接受文本，因此其他内容会被接受却悄悄到不了模型。
 - **没有内建中间件。** 工具调用、遥测、缓存与重试由你通过 `AsBuilder()` 自行添加。

@@ -1,0 +1,176 @@
+using System.Runtime.InteropServices;
+
+using Rodel.Inference.Payloads;
+
+namespace Rodel.Inference.Runtime.AudioCpp;
+
+/// <summary>audio.cpp payload flavour.</summary>
+public enum AudioCppVariant
+{
+    /// <summary>Portable CPU backend.</summary>
+    Cpu,
+
+    /// <summary>NVIDIA CUDA backend.</summary>
+    Cuda,
+}
+
+/// <summary>An installed audio.cpp server payload.</summary>
+/// <param name="Variant">Backend flavour.</param>
+/// <param name="Release">Pinned upstream release.</param>
+/// <param name="Directory">Extracted payload directory.</param>
+/// <param name="ServerPath">Absolute path to <c>audiocpp_server.exe</c>.</param>
+public sealed record AudioCppPayload(
+    AudioCppVariant Variant,
+    string Release,
+    string Directory,
+    string ServerPath);
+
+/// <summary>Acquires and verifies audio.cpp Windows server payloads.</summary>
+public sealed class AudioCppPayloadStore
+{
+    /// <summary>Upstream repository supplying the native worker.</summary>
+    public const string Repository = "0xShug0/audio.cpp";
+
+    /// <summary>
+    /// Release whose HTTP and model-package contracts this runtime implements.
+    /// </summary>
+    /// <remarks>
+    /// Pinned rather than asking for "latest" on a model load. A server protocol is executable
+    /// code, not a catalogue fact; changing it requires the adapter and its byte snapshots to move
+    /// together.
+    /// </remarks>
+    public const string ReleaseTag = "release-0.5.1";
+
+    private const string ServerFileName = "audiocpp_server.exe";
+
+    private readonly ReleaseCatalog _releases;
+    private readonly PayloadFetcher _fetcher;
+    private readonly string _rootPath;
+
+    /// <summary>Creates a payload store.</summary>
+    /// <param name="http">Client used for GitHub release metadata and assets.</param>
+    /// <param name="rootPath">Directory where audio.cpp payloads are installed.</param>
+    public AudioCppPayloadStore(HttpClient http, string rootPath)
+    {
+        ArgumentNullException.ThrowIfNull(http);
+        ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
+        _releases = new ReleaseCatalog(http, Repository);
+        _fetcher = new PayloadFetcher(http);
+        _rootPath = Path.GetFullPath(rootPath);
+    }
+
+    /// <summary>Candidate payloads for this process, best first.</summary>
+    /// <returns>CUDA then CPU when NVIDIA's driver is present; CPU otherwise.</returns>
+    public static IReadOnlyList<AudioCppVariant> Candidates()
+    {
+        if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture is not Architecture.X64)
+        {
+            return [];
+        }
+
+        return File.Exists(Path.Combine(Environment.SystemDirectory, "nvcuda.dll"))
+            ? [AudioCppVariant.Cuda, AudioCppVariant.Cpu]
+            : [AudioCppVariant.Cpu];
+    }
+
+    /// <summary>Returns an installed payload, or null when it is absent or incomplete.</summary>
+    /// <param name="variant">Payload flavour.</param>
+    public AudioCppPayload? Find(AudioCppVariant variant)
+    {
+        var directory = GetInstallDirectory(variant);
+        var server = FindServer(directory);
+        return server is null ? null : new AudioCppPayload(variant, ReleaseTag, directory, server);
+    }
+
+    /// <summary>Installs a payload unless it is already complete.</summary>
+    /// <param name="variant">Payload flavour.</param>
+    /// <param name="progress">Receives download progress.</param>
+    /// <param name="cancellationToken">Cancels installation.</param>
+    /// <returns>The complete installed payload.</returns>
+    public async ValueTask<AudioCppPayload> InstallAsync(
+        AudioCppVariant variant,
+        IProgress<PayloadProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (Find(variant) is { } existing)
+        {
+            return existing;
+        }
+
+        var release = await _releases.GetByTagAsync(ReleaseTag, cancellationToken).ConfigureAwait(false);
+        var prefix = variant switch
+        {
+            AudioCppVariant.Cpu => "audiocpp-windows-cpu-balance-",
+            AudioCppVariant.Cuda => "audiocpp-windows-cuda-balance-",
+            _ => throw new ArgumentOutOfRangeException(nameof(variant), variant, null),
+        };
+
+        var matches = release.Assets
+            .Where(asset => asset.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                && asset.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        var asset = matches.Count switch
+        {
+            1 => matches[0],
+            0 => throw new InvalidOperationException(
+                $"audio.cpp {ReleaseTag} publishes no '{prefix}*.zip' asset. "
+                + $"Available: {release.DescribeAssets()}"),
+            _ => throw new InvalidOperationException(
+                $"audio.cpp {ReleaseTag} publishes more than one '{prefix}*.zip' asset: "
+                + string.Join(", ", matches.Select(candidate => candidate.Name))),
+        };
+
+        var directory = GetInstallDirectory(variant);
+        var staging = directory + ".partial";
+        await PayloadStaging.PrepareAsync(staging, cancellationToken).ConfigureAwait(false);
+
+        PayloadAssetRecord installed;
+        try
+        {
+            installed = await _fetcher
+                .InstallAsync(asset, staging, progress, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            PayloadStaging.Discard(staging);
+            throw;
+        }
+
+        var stagedServer = FindServer(staging);
+        if (stagedServer is null)
+        {
+            PayloadStaging.Discard(staging);
+            throw new InvalidOperationException(
+                $"Payload '{asset.Name}' verified and extracted, but contains no {ServerFileName}. "
+                + "Anti-virus software quarantining the unsigned executable is the usual cause; "
+                + "check its quarantine before re-downloading.");
+        }
+
+        await PayloadRecord.WriteAsync(staging, [installed], cancellationToken).ConfigureAwait(false);
+        await PayloadStaging.PublishAsync(staging, directory, cancellationToken).ConfigureAwait(false);
+
+        var server = FindServer(directory)
+            ?? throw new InvalidOperationException(
+                $"audio.cpp payload '{variant}' was published but no longer contains {ServerFileName}.");
+
+        return new AudioCppPayload(variant, ReleaseTag, directory, server);
+    }
+
+    /// <summary>Directory one payload flavour installs into.</summary>
+    public string GetInstallDirectory(AudioCppVariant variant) =>
+        Path.Combine(_rootPath, $"audio.cpp-{ReleaseTag}-{variant.ToString().ToLowerInvariant()}");
+
+    private static string? FindServer(string directory)
+    {
+        if (!Directory.Exists(directory))
+        {
+            return null;
+        }
+
+        return Directory
+            .EnumerateFiles(directory, ServerFileName, SearchOption.AllDirectories)
+            .FirstOrDefault();
+    }
+}

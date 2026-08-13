@@ -77,6 +77,17 @@ internal static partial class ControlPlane
             return null;
         }
 
+        if (purpose is not WorkerPurpose.Synthesize
+            && resolved.Model.Artifacts.Format == ModelArtifactFormat.AudioCppDirectory)
+        {
+            await writeError(
+                http,
+                InferenceErrorKind.InvalidRequest,
+                $"'{resolved.Name}' is a speech-synthesis model and cannot serve this endpoint.")
+                .ConfigureAwait(false);
+            return null;
+        }
+
         return resolved;
     }
 

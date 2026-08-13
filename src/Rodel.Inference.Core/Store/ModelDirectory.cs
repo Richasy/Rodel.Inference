@@ -5,17 +5,14 @@ using System.Text;
 namespace Rodel.Inference.Core;
 
 /// <summary>
-/// Presents an ONNX Runtime GenAI model as a directory, laying each content-addressed blob out
-/// under its exact relative path.
+/// Presents a directory-shaped model under the exact relative paths its backend expects.
 /// </summary>
 /// <remarks>
 /// <para>
-/// This is the ONNX counterpart to <see cref="SplitModel"/>, and it deliberately does not reuse it.
-/// A split GGUF is a flat set of shards named by position; an ONNX model is a <em>tree</em> — a
-/// <c>genai_config.json</c>, one or more decoder <c>.onnx</c> and <c>.onnx.data</c> files, the
-/// tokenizer files, and inert <c>.py</c> content — with the config and decoder addressed by their
-/// relative paths inside the directory the backend is handed. So each blob is presented under its
-/// path <em>relative to the variant root</em>, nested subdirectories and all.
+/// This is the directory counterpart to <see cref="SplitModel"/>, and it deliberately does not
+/// reuse it. A split GGUF is a flat set of shards named by position; ONNX Runtime GenAI and
+/// audio.cpp models are trees whose configuration, tokenizer and weights are addressed by their
+/// relative paths inside the directory the backend is handed.
 /// </para>
 /// <para>
 /// <b>Hard links, not copies.</b> The weights are large, so a copy would double them to solve a
@@ -37,7 +34,7 @@ namespace Rodel.Inference.Core;
 /// <c>genai_config.json</c> but different weights.
 /// </para>
 /// </remarks>
-public static partial class OnnxDirectory
+public static partial class ModelDirectory
 {
     /// <summary>How a file came to be present under its expected name.</summary>
     public enum Presentation
@@ -53,27 +50,28 @@ public static partial class OnnxDirectory
     }
 
     /// <summary>
-    /// Returns the directory a loader should be given for a stored ONNX model.
+    /// Returns the directory a loader should be given for a stored directory-shaped model.
     /// </summary>
     /// <param name="layout">The store's layout.</param>
     /// <param name="manifest">The stored model.</param>
     /// <returns>The presented directory path.</returns>
-    /// <exception cref="ArgumentException">The manifest is not an ONNX model.</exception>
+    /// <exception cref="ArgumentException">The manifest is not directory-shaped.</exception>
     public static string GetDirectory(ModelStoreLayout layout, ModelManifest manifest)
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(manifest);
 
-        if (!manifest.IsOnnxDirectory)
+        if (!manifest.IsDirectory)
         {
-            throw new ArgumentException("The manifest is not an ONNX Runtime GenAI model.", nameof(manifest));
+            throw new ArgumentException("The manifest is not a directory-shaped model.", nameof(manifest));
         }
 
-        return Path.Combine(layout.OnnxPath, ComputeIdentity(manifest));
+        var root = manifest.IsOnnxDirectory ? layout.OnnxPath : layout.DirectoryModelsPath;
+        return Path.Combine(root, ComputeIdentity(manifest));
     }
 
     /// <summary>
-    /// Computes the presentation identity of an ONNX model: a digest over the sorted set of its
+    /// Computes the presentation identity of a directory model: a digest over the sorted set of its
     /// files' relative paths and local content digests.
     /// </summary>
     /// <param name="manifest">The stored model.</param>
@@ -83,7 +81,7 @@ public static partial class OnnxDirectory
         ArgumentNullException.ThrowIfNull(manifest);
 
         var lines = manifest.Layers
-            .Select(layer => RelativePath(manifest.OnnxRoot, layer.Path) + "\0" + layer.Digest)
+            .Select(layer => RelativePath(manifest.PresentationRoot, layer.Path) + "\0" + layer.Digest)
             .OrderBy(line => line, StringComparer.Ordinal);
 
         var joined = string.Join('\n', lines);
@@ -91,14 +89,14 @@ public static partial class OnnxDirectory
     }
 
     /// <summary>
-    /// Presents every file of an ONNX model under its relative path.
+    /// Presents every file of a directory model under its relative path.
     /// </summary>
     /// <remarks>Idempotent, and safe to call twice.</remarks>
     /// <param name="layout">The store's layout.</param>
     /// <param name="blobs">The blob store.</param>
     /// <param name="manifest">The stored model.</param>
     /// <returns>How each file was presented.</returns>
-    /// <exception cref="ArgumentException">The manifest is not an ONNX model, or a path is unsafe.</exception>
+    /// <exception cref="ArgumentException">The manifest is not directory-shaped, or a path is unsafe.</exception>
     /// <exception cref="IOException">A file could be neither linked nor copied.</exception>
     public static IReadOnlyList<Presentation> Materialize(
         ModelStoreLayout layout,
@@ -109,9 +107,9 @@ public static partial class OnnxDirectory
         ArgumentNullException.ThrowIfNull(blobs);
         ArgumentNullException.ThrowIfNull(manifest);
 
-        if (!manifest.IsOnnxDirectory)
+        if (!manifest.IsDirectory)
         {
-            throw new ArgumentException("The manifest is not an ONNX Runtime GenAI model.", nameof(manifest));
+            throw new ArgumentException("The manifest is not a directory-shaped model.", nameof(manifest));
         }
 
         var directory = GetDirectory(layout, manifest);
@@ -121,7 +119,7 @@ public static partial class OnnxDirectory
 
         foreach (var layer in manifest.Layers)
         {
-            var relative = RelativePath(manifest.OnnxRoot, layer.Path);
+            var relative = RelativePath(manifest.PresentationRoot, layer.Path);
             var target = ResolveTarget(directory, relative);
             var blob = blobs.GetPath(layer.Digest);
 
@@ -148,7 +146,7 @@ public static partial class OnnxDirectory
     }
 
     /// <summary>
-    /// Removes an ONNX model's presented directory when no remaining manifest shares its identity.
+    /// Removes a model's presented directory when no remaining manifest shares its identity.
     /// </summary>
     /// <param name="layout">The store's layout.</param>
     /// <param name="manifest">The model being removed.</param>
@@ -162,7 +160,7 @@ public static partial class OnnxDirectory
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(remaining);
 
-        if (!manifest.IsOnnxDirectory)
+        if (!manifest.IsDirectory)
         {
             return;
         }
@@ -175,13 +173,14 @@ public static partial class OnnxDirectory
         // store does it.
         foreach (var other in remaining)
         {
-            if (other.IsOnnxDirectory && string.Equals(ComputeIdentity(other), identity, StringComparison.Ordinal))
+            if (other.IsDirectory && string.Equals(ComputeIdentity(other), identity, StringComparison.Ordinal))
             {
                 return;
             }
         }
 
-        var directory = Path.Combine(layout.OnnxPath, identity);
+        var root = manifest.IsOnnxDirectory ? layout.OnnxPath : layout.DirectoryModelsPath;
+        var directory = Path.Combine(root, identity);
         if (Directory.Exists(directory))
         {
             Directory.Delete(directory, recursive: true);
@@ -191,19 +190,19 @@ public static partial class OnnxDirectory
     /// <summary>
     /// The path of a file inside the variant root, as published relative to that root.
     /// </summary>
-    /// <param name="onnxRoot">The repository-relative variant root, or null/empty for the repo root.</param>
+    /// <param name="directoryRoot">The repository-relative model root, or null/empty for the repo root.</param>
     /// <param name="layerPath">The repository path of the file.</param>
     /// <returns>The path relative to the presented directory, with forward slashes.</returns>
-    internal static string RelativePath(string? onnxRoot, string layerPath)
+    internal static string RelativePath(string? directoryRoot, string layerPath)
     {
         var normalized = layerPath.Replace('\\', '/');
 
-        if (string.IsNullOrEmpty(onnxRoot))
+        if (string.IsNullOrEmpty(directoryRoot))
         {
             return normalized;
         }
 
-        var prefix = onnxRoot.Replace('\\', '/').TrimEnd('/') + "/";
+        var prefix = directoryRoot.Replace('\\', '/').TrimEnd('/') + "/";
         return normalized.StartsWith(prefix, StringComparison.Ordinal)
             ? normalized[prefix.Length..]
             : normalized;

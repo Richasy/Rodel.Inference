@@ -78,6 +78,25 @@ public interface IModelSource
     /// <returns>The download address.</returns>
     Uri GetDownloadUri(string repository, string revision, string filePath);
 
+    /// <summary>Reads one small text file at an immutable revision.</summary>
+    /// <param name="repository">Repository path, as <c>owner/name</c>.</param>
+    /// <param name="revision">Immutable revision to read from.</param>
+    /// <param name="filePath">Path within the repository.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The UTF-8 file contents.</returns>
+    /// <remarks>
+    /// Used only after a repository's file shape identifies a possible model package. Reading its
+    /// structured config is what distinguishes two packages with the same file names without
+    /// trusting a repository name controlled by its publisher.
+    /// </remarks>
+    ValueTask<string> ReadTextFileAsync(
+        string repository,
+        string revision,
+        string filePath,
+        CancellationToken cancellationToken = default) =>
+        ValueTask.FromException<string>(
+            new NotSupportedException("This model source does not support reading structured config files."));
+
     /// <summary>
     /// Measures how reachable this registry is from the current network.
     /// </summary>
@@ -89,4 +108,44 @@ public interface IModelSource
     /// <param name="cancellationToken">Cancels the probe.</param>
     /// <returns>Round-trip time, or null when the registry is unreachable.</returns>
     ValueTask<TimeSpan?> ProbeAsync(CancellationToken cancellationToken = default);
+}
+
+internal static class ModelSourceFile
+{
+    private const int MaximumBytes = 1024 * 1024;
+
+    internal static async ValueTask<string> ReadTextAsync(
+        HttpClient http,
+        Uri uri,
+        CancellationToken cancellationToken)
+    {
+        using var response = await http
+            .GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+
+        if (response.Content.Headers.ContentLength is > MaximumBytes)
+        {
+            throw new InvalidDataException($"Model config '{uri}' is larger than {MaximumBytes} bytes.");
+        }
+
+        await using var source = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var memory = new MemoryStream();
+        var buffer = new byte[16 * 1024];
+        var total = 0;
+
+        int read;
+        while ((read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            total += read;
+            if (total > MaximumBytes)
+            {
+                throw new InvalidDataException($"Model config '{uri}' is larger than {MaximumBytes} bytes.");
+            }
+
+            memory.Write(buffer, 0, read);
+        }
+
+        return System.Text.Encoding.UTF8.GetString(memory.GetBuffer(), 0, total);
+    }
 }

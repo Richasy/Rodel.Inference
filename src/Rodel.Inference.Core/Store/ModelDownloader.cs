@@ -202,9 +202,8 @@ public sealed class ModelDownloader
     /// <param name="quantization">The quantization recorded in the manifest.</param>
     /// <param name="progress">Receives progress updates.</param>
     /// <param name="format">The on-disk shape the stored files take.</param>
-    /// <param name="onnxRoot">
-    /// For an ONNX model, the repository-relative variant root directory; null otherwise.
-    /// </param>
+    /// <param name="directoryRoot">Repository-relative root for a directory-shaped model.</param>
+    /// <param name="runtimeFamily">Backend-specific model family, when required.</param>
     /// <param name="cancellationToken">Cancels the transfer.</param>
     /// <returns>The manifest describing what was stored.</returns>
     public async ValueTask<ModelManifest> FetchModelAsync(
@@ -214,7 +213,8 @@ public sealed class ModelDownloader
         string? quantization,
         IProgress<DownloadProgress>? progress = null,
         ModelArtifactFormat format = ModelArtifactFormat.Gguf,
-        string? onnxRoot = null,
+        string? directoryRoot = null,
+        string? runtimeFamily = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -269,7 +269,9 @@ public sealed class ModelDownloader
             PulledAt = DateTimeOffset.UtcNow,
             Layers = stored,
             Format = format,
-            OnnxRoot = onnxRoot,
+            DirectoryRoot = format == ModelArtifactFormat.AudioCppDirectory ? directoryRoot : null,
+            OnnxRoot = format == ModelArtifactFormat.OnnxGenAiDirectory ? directoryRoot : null,
+            RuntimeFamily = runtimeFamily,
         };
     }
 }

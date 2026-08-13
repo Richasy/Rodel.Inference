@@ -14,7 +14,7 @@ rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local]
 
 | 选项 | 含义 |
 |---|---|
-| `<model>` | 配置档名字，或模型引用（仓库形式，如 `hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0`）。**先按配置档查找**。模型短名字不被接受 —— 见[模型引用](/zh/docs/guide/model-references)。 |
+| `<model>` | chat 配置档名字，或 chat 模型引用（如 `hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0`）。speech 模型会被拒绝，并指出应使用的 speech API。**先按配置档查找**。模型短名字不被接受 —— 见[模型引用](/zh/docs/guide/model-references)。 |
 | `--ctx` | GGUF 模型的上下文长度（token）。ONNX 模型使用导出时的上下文，当前拒绝覆盖。 |
 | `--gpu-layers` | 仅 GGUF：卸载到 GPU 的层数。省略则自动探测；`0` 表示强制 CPU。 |
 | `--prompt`、`-p` | 执行单次提问后退出，不进入会话。 |
@@ -81,6 +81,9 @@ rin pull <model> [--models-dir <path>]
 
 拉取一个已经在仓库里的模型不会传输任何数据，并且会明说，所以把它放进每次启动都会跑的脚本里是安全的。
 
+官方 Qwen3-TTS 仓库会作为完整 audio.cpp 模型目录拉取，不转换成 GGUF。完成后不会推荐 `rin run`，
+因为那是 chat 命令；见[语音合成](/zh/docs/guide/speech)。
+
 **中断是安全的。** `Ctrl+C` 会保留已经传输的部分，再跑一次同样的命令即可续传。
 
 <Callout type="info" title="先检查空间">
@@ -124,8 +127,8 @@ rin fit <model> [--ctx <n>] [--parallel <n>] [--models-dir <path>]
 | `--parallel` | 仅 GGUF：要评估的并发序列数。ONNX worker 为 single-flight。 |
 | `--models-dir` | 为本次命令覆盖模型目录。 |
 
-对 GGUF 模型，装得下时退出码为 `0`，装不下为 `1`，因此可以直接用于脚本判断。对 ONNX 模型，估算值是
-明确不完整的下界：成功读取时退出 `0`，但不声称能否装下，也不给补救项。
+对 GGUF 模型，装得下时退出码为 `0`，装不下为 `1`，因此可以直接用于脚本判断。对 ONNX 或
+audio.cpp speech 模型，估算值是明确不完整的下界：成功读取时退出 `0`，但不声称能否装下，也不给补救项。
 
 ## `rin show`
 
@@ -135,8 +138,8 @@ rin fit <model> [--ctx <n>] [--parallel <n>] [--models-dir <path>]
 rin show <model> [--template [<name>]] [--models-dir <path>]
 ```
 
-`--template` 用于列出或读取 GGUF 模型模板。ONNX 模型使用 `tokenizer_config.json`；对它传入
-`--template` 会被拒绝，而不是静默忽略。
+`--template` 用于列出或读取 GGUF 模型模板。ONNX 模型使用 `tokenizer_config.json`，speech 模型则没有
+chat template 面；对两者传入 `--template` 都会被拒绝，而不是静默忽略。
 
 ```
   qwen2.5-0.5b-instruct                                    qwen2 · 630M · Q2_K

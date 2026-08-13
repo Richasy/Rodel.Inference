@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 
 using Rodel.Inference.Core;
+using Rodel.Inference.Runtime.AudioCpp;
 using Rodel.Inference.Runtime.LlamaCpp;
 using Rodel.Inference.Runtime.Onnx;
 
@@ -90,10 +91,15 @@ internal sealed class EmbeddedSession : IInferenceSession
                 Launch = OnnxGenAiWorkerLocator.ResolveConsumerLaunch(),
             });
 
+        var audio = new AudioCppRuntime(
+            new AudioCppPayloadStore(http, paths.AudioCppPayloads),
+            new AudioCppRuntimeOptions());
+
         var scheduler = new ModelScheduler(new Dictionary<ModelArtifactFormat, IInferenceRuntime>
         {
             [ModelArtifactFormat.Gguf] = runtime,
             [ModelArtifactFormat.OnnxGenAiDirectory] = onnx,
+            [ModelArtifactFormat.AudioCppDirectory] = audio,
         });
 
         return new EmbeddedSession(http, new ModelStore(paths.Models.Path), scheduler);
@@ -144,6 +150,26 @@ internal sealed class EmbeddedSession : IInferenceSession
             .ConfigureAwait(false);
 
         return await lease.Worker.EmbedAsync(request, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<SpeechSynthesisResult> SynthesizeAsync(
+        string model,
+        SpeechSynthesisRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var located = await LocateAsync(model, cancellationToken).ConfigureAwait(false);
+
+        using var lease = await _scheduler
+            .AcquireAsync(
+                located.Id,
+                located.Artifacts,
+                new ModelLoadOptions { Purpose = WorkerPurpose.Synthesize },
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        return await lease.Worker.SynthesizeAsync(request, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />

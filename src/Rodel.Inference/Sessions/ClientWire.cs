@@ -305,6 +305,60 @@ internal sealed class WireEmbeddingUsage
     public int TotalTokens { get; set; }
 }
 
+internal sealed class WireSpeechRequest
+{
+    [JsonPropertyName("model")]
+    public string Model { get; set; } = string.Empty;
+
+    [JsonPropertyName("input")]
+    public string Input { get; set; } = string.Empty;
+
+    [JsonPropertyName("voice")]
+    public string? Voice { get; set; }
+
+    [JsonPropertyName("language")]
+    public string? Language { get; set; }
+
+    [JsonPropertyName("instructions")]
+    public string? Instructions { get; set; }
+
+    [JsonPropertyName("response_format")]
+    public string ResponseFormat { get; set; } = "wav";
+
+    [JsonPropertyName("seed")]
+    public ulong? Seed { get; set; }
+
+    [JsonPropertyName("temperature")]
+    public float? Temperature { get; set; }
+
+    [JsonPropertyName("top_p")]
+    public float? TopP { get; set; }
+
+    [JsonPropertyName("top_k")]
+    public int? TopK { get; set; }
+
+    [JsonPropertyName("max_tokens")]
+    public int? MaxTokens { get; set; }
+
+    [JsonPropertyName("repetition_penalty")]
+    public float? RepetitionPenalty { get; set; }
+
+    [JsonPropertyName("voice_reference")]
+    public WireSpeechVoiceReference? VoiceReference { get; set; }
+}
+
+internal sealed class WireSpeechVoiceReference
+{
+    [JsonPropertyName("data")]
+    public string Data { get; set; } = string.Empty;
+
+    [JsonPropertyName("media_type")]
+    public string MediaType { get; set; } = string.Empty;
+
+    [JsonPropertyName("transcript")]
+    public string? Transcript { get; set; }
+}
+
 internal sealed class WireModelList
 {
     [JsonPropertyName("data")]
@@ -323,5 +377,6 @@ internal sealed class WireModel
 [JsonSerializable(typeof(WireErrorEnvelope))]
 [JsonSerializable(typeof(WireEmbeddingsRequest))]
 [JsonSerializable(typeof(WireEmbeddingsResponse))]
+[JsonSerializable(typeof(WireSpeechRequest))]
 [JsonSerializable(typeof(WireModelList))]
 internal sealed partial class ClientWireContext : JsonSerializerContext;

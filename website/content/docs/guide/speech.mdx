@@ -1,0 +1,136 @@
+---
+title: Speech synthesis
+description: Running Qwen3-TTS through the native audio.cpp worker, from OpenAI HTTP or Microsoft.Extensions.AI.
+---
+
+Speech synthesis is a separate model job, not a chat response encoded as audio. Rodel uses
+[audio.cpp](https://github.com/0xShug0/audio.cpp) as an isolated native worker and exposes the result
+through OpenAI's `POST /v1/audio/speech` and Microsoft.Extensions.AI's `ITextToSpeechClient`.
+
+## Pull an official model
+
+The first supported family is Qwen3-TTS in its original Hugging Face Safetensors layout. No model
+conversion is needed:
+
+```powershell
+rin pull hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base
+```
+
+The complete directory is content-verified at its immutable revision and presented under the paths
+audio.cpp expects. `rin show` reads it without loading the weights:
+
+```text
+hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base                                      2.3 GB
+    audio.cpp · qwen3_tts/base
+    speech synthesis
+
+  Provenance
+    Qwen/Qwen3-TTS-12Hz-0.6B-Base @ 5d839924
+    11 files · apache-2.0 · family qwen3_tts
+```
+
+Three upstream variants have different voice inputs:
+
+| Variant | Voice input |
+|---|---|
+| Base | reference WAV, optionally with its transcript |
+| CustomVoice | packaged speaker id such as `Vivian` or `Ryan` |
+| VoiceDesign | natural-language voice instructions |
+
+## .NET
+
+```csharp
+#pragma warning disable MEAI001 // ITextToSpeechClient is evaluation in M.E.AI 10.8.1
+
+using Microsoft.Extensions.AI;
+using Rodel.Inference;
+
+await using var engine = await InferenceEngine.CreateAsync();
+
+ITextToSpeechClient speech =
+    await engine.GetTextToSpeechClientAsync("hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base");
+
+var options = new TextToSpeechOptions
+{
+    Language = "English",
+    AudioFormat = "wav",
+    AdditionalProperties = new AdditionalPropertiesDictionary
+    {
+        ["voice_reference"] = new DataContent(
+            await File.ReadAllBytesAsync("voice.wav"),
+            "audio/wav"),
+        ["reference_text"] = "The words spoken in voice.wav.",
+        ["seed"] = 42UL,
+    },
+};
+
+TextToSpeechResponse response =
+    await speech.GetAudioAsync("Hello from Rodel Inference.", options);
+
+DataContent audio = response.Contents.OfType<DataContent>().Single();
+await File.WriteAllBytesAsync("out.wav", audio.Data.ToArray());
+```
+
+The same client works in both engine modes. Embedded mode starts the native worker as a child;
+Client mode sends the request to the existing daemon so several applications share one loaded
+model.
+
+## HTTP
+
+`POST /v1/audio/speech` takes the OpenAI fields `model`, `input`, `voice`, `instructions`,
+`response_format` and `speed`. The first release returns complete WAV audio; any format other than
+`wav`, or a non-neutral speed, is refused rather than ignored.
+
+Rodel adds one extension for cloning models:
+
+```json
+{
+  "model": "hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+  "input": "Hello from Rodel Inference.",
+  "language": "English",
+  "response_format": "wav",
+  "seed": 42,
+  "voice_reference": {
+    "data": "<base64 WAV>",
+    "media_type": "audio/wav",
+    "transcript": "The words spoken in the reference."
+  }
+}
+```
+
+The response is `audio/wav`. These headers report what the worker measured:
+
+| Header | Meaning |
+|---|---|
+| `X-Rodel-Audio-Duration-Ms` | generated audio duration |
+| `X-Rodel-Generation-Duration-Ms` | wall time spent generating |
+| `X-Rodel-RTF` | wall time divided by audio duration |
+
+## Worker and payload lifecycle
+
+The audio.cpp native library is never loaded into `rin` or into a .NET application. One
+`audiocpp_server` child owns one model; it is enrolled in a Windows Job Object and exits on unload,
+eviction or parent death.
+
+The adapter pins audio.cpp `release-0.5.1`. Its Windows archive is selected from the GitHub release
+API, SHA-256 verified before extraction, and recorded in `rin-payload.json`. CUDA is tried when an
+NVIDIA driver is present; a load failure moves to the CPU archive and keeps both reasons.
+
+Cancellation terminates the worker tree. Upstream cannot cancel a native generation already inside
+the GPU call, and merely abandoning the HTTP response would leave it consuming the device.
+
+## Current boundaries
+
+- Qwen3-TTS is offline-only in the pinned release. `GetStreamingAudioAsync` produces the standard
+  M.E.AI update after the complete WAV exists; it does not claim incremental audio.
+- WAV is the only output format.
+- Base-model reference audio is currently WAV.
+- audio.cpp does not publish model device-allocation metrics. `rin fit` reports model bytes as an
+  explicit lower bound and makes no fit verdict.
+- Each additional audio.cpp family still needs a structural acquisition recipe, request mapping,
+  licence review and parity test.
+
+IndexTTS 2.5 support is being developed in
+[audio.cpp PR #210](https://github.com/0xShug0/audio.cpp/pull/210). Rodel will add its verified
+pull-time conversion path after that implementation is merged and published in a release, rather
+than silently distributing an unmerged native build.

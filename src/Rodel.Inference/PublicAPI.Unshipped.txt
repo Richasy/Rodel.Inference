@@ -22,6 +22,7 @@ Rodel.Inference.InferenceEngine.Endpoint.get -> System.Uri?
 Rodel.Inference.InferenceEngine.GetChatClientAsync(string! model, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Microsoft.Extensions.AI.IChatClient!>!
 Rodel.Inference.InferenceEngine.GetEmbeddingGeneratorAsync(string! model, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Microsoft.Extensions.AI.IEmbeddingGenerator<string!, Microsoft.Extensions.AI.Embedding<float>!>!>!
 Rodel.Inference.InferenceEngine.GetModelsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<string!>!>!
+Rodel.Inference.InferenceEngine.GetTextToSpeechClientAsync(string! model, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Microsoft.Extensions.AI.ITextToSpeechClient!>!
 Rodel.Inference.InferenceEngine.Mode.get -> Rodel.Inference.InferenceMode
 Rodel.Inference.InferenceEngine.Resolution.get -> Rodel.Inference.ModeResolution!
 Rodel.Inference.InferenceEngineOptions

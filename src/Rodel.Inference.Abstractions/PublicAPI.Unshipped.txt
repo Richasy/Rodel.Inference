@@ -703,3 +703,88 @@ virtual Rodel.Inference.InferenceEvent.PrintMembers(System.Text.StringBuilder! b
 virtual Rodel.Inference.OutputConstraint.EqualityContract.get -> System.Type!
 virtual Rodel.Inference.OutputConstraint.Equals(Rodel.Inference.OutputConstraint? other) -> bool
 virtual Rodel.Inference.OutputConstraint.PrintMembers(System.Text.StringBuilder! builder) -> bool
+override Rodel.Inference.SpeechSynthesisOptions.Equals(object? obj) -> bool
+override Rodel.Inference.SpeechSynthesisOptions.GetHashCode() -> int
+override Rodel.Inference.SpeechSynthesisOptions.ToString() -> string!
+override Rodel.Inference.SpeechSynthesisRequest.Equals(object? obj) -> bool
+override Rodel.Inference.SpeechSynthesisRequest.GetHashCode() -> int
+override Rodel.Inference.SpeechSynthesisRequest.ToString() -> string!
+override Rodel.Inference.SpeechSynthesisResult.Equals(object? obj) -> bool
+override Rodel.Inference.SpeechSynthesisResult.GetHashCode() -> int
+override Rodel.Inference.SpeechSynthesisResult.ToString() -> string!
+override Rodel.Inference.SpeechVoiceReference.Equals(object? obj) -> bool
+override Rodel.Inference.SpeechVoiceReference.GetHashCode() -> int
+override Rodel.Inference.SpeechVoiceReference.ToString() -> string!
+Rodel.Inference.IInferenceWorker.SynthesizeAsync(Rodel.Inference.SpeechSynthesisRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.SpeechSynthesisResult!>
+Rodel.Inference.ModelArtifactFormat.AudioCppDirectory = 2 -> Rodel.Inference.ModelArtifactFormat
+Rodel.Inference.ModelArtifacts.RuntimeFamily.get -> string?
+Rodel.Inference.ModelArtifacts.RuntimeFamily.init -> void
+Rodel.Inference.ModelCapabilities.SpeechSynthesis = 512 -> Rodel.Inference.ModelCapabilities
+Rodel.Inference.SpeechSynthesisOptions
+Rodel.Inference.SpeechSynthesisOptions.<Clone>$() -> Rodel.Inference.SpeechSynthesisOptions!
+Rodel.Inference.SpeechSynthesisOptions.Equals(Rodel.Inference.SpeechSynthesisOptions? other) -> bool
+Rodel.Inference.SpeechSynthesisOptions.MaxTokens.get -> int?
+Rodel.Inference.SpeechSynthesisOptions.MaxTokens.init -> void
+Rodel.Inference.SpeechSynthesisOptions.RepetitionPenalty.get -> float?
+Rodel.Inference.SpeechSynthesisOptions.RepetitionPenalty.init -> void
+Rodel.Inference.SpeechSynthesisOptions.Seed.get -> ulong?
+Rodel.Inference.SpeechSynthesisOptions.Seed.init -> void
+Rodel.Inference.SpeechSynthesisOptions.SpeechSynthesisOptions() -> void
+Rodel.Inference.SpeechSynthesisOptions.Temperature.get -> float?
+Rodel.Inference.SpeechSynthesisOptions.Temperature.init -> void
+Rodel.Inference.SpeechSynthesisOptions.TopK.get -> int?
+Rodel.Inference.SpeechSynthesisOptions.TopK.init -> void
+Rodel.Inference.SpeechSynthesisOptions.TopP.get -> float?
+Rodel.Inference.SpeechSynthesisOptions.TopP.init -> void
+Rodel.Inference.SpeechSynthesisRequest
+Rodel.Inference.SpeechSynthesisRequest.<Clone>$() -> Rodel.Inference.SpeechSynthesisRequest!
+Rodel.Inference.SpeechSynthesisRequest.Deconstruct(out string! Text) -> void
+Rodel.Inference.SpeechSynthesisRequest.Equals(Rodel.Inference.SpeechSynthesisRequest? other) -> bool
+Rodel.Inference.SpeechSynthesisRequest.Instructions.get -> string?
+Rodel.Inference.SpeechSynthesisRequest.Instructions.init -> void
+Rodel.Inference.SpeechSynthesisRequest.Language.get -> string?
+Rodel.Inference.SpeechSynthesisRequest.Language.init -> void
+Rodel.Inference.SpeechSynthesisRequest.Options.get -> Rodel.Inference.SpeechSynthesisOptions?
+Rodel.Inference.SpeechSynthesisRequest.Options.init -> void
+Rodel.Inference.SpeechSynthesisRequest.SpeechSynthesisRequest(string! Text) -> void
+Rodel.Inference.SpeechSynthesisRequest.Text.get -> string!
+Rodel.Inference.SpeechSynthesisRequest.Text.init -> void
+Rodel.Inference.SpeechSynthesisRequest.Voice.get -> string?
+Rodel.Inference.SpeechSynthesisRequest.Voice.init -> void
+Rodel.Inference.SpeechSynthesisRequest.VoiceReference.get -> Rodel.Inference.SpeechVoiceReference?
+Rodel.Inference.SpeechSynthesisRequest.VoiceReference.init -> void
+Rodel.Inference.SpeechSynthesisResult
+Rodel.Inference.SpeechSynthesisResult.<Clone>$() -> Rodel.Inference.SpeechSynthesisResult!
+Rodel.Inference.SpeechSynthesisResult.Audio.get -> System.ReadOnlyMemory<byte>
+Rodel.Inference.SpeechSynthesisResult.Audio.init -> void
+Rodel.Inference.SpeechSynthesisResult.AudioDuration.get -> System.TimeSpan?
+Rodel.Inference.SpeechSynthesisResult.AudioDuration.init -> void
+Rodel.Inference.SpeechSynthesisResult.Deconstruct(out System.ReadOnlyMemory<byte> Audio, out string! MediaType, out System.TimeSpan? AudioDuration, out System.TimeSpan? GenerationDuration) -> void
+Rodel.Inference.SpeechSynthesisResult.Equals(Rodel.Inference.SpeechSynthesisResult? other) -> bool
+Rodel.Inference.SpeechSynthesisResult.GenerationDuration.get -> System.TimeSpan?
+Rodel.Inference.SpeechSynthesisResult.GenerationDuration.init -> void
+Rodel.Inference.SpeechSynthesisResult.MediaType.get -> string!
+Rodel.Inference.SpeechSynthesisResult.MediaType.init -> void
+Rodel.Inference.SpeechSynthesisResult.RealTimeFactor.get -> double?
+Rodel.Inference.SpeechSynthesisResult.SpeechSynthesisResult(System.ReadOnlyMemory<byte> Audio, string! MediaType, System.TimeSpan? AudioDuration = null, System.TimeSpan? GenerationDuration = null) -> void
+Rodel.Inference.SpeechVoiceReference
+Rodel.Inference.SpeechVoiceReference.<Clone>$() -> Rodel.Inference.SpeechVoiceReference!
+Rodel.Inference.SpeechVoiceReference.Audio.get -> System.ReadOnlyMemory<byte>
+Rodel.Inference.SpeechVoiceReference.Audio.init -> void
+Rodel.Inference.SpeechVoiceReference.Deconstruct(out System.ReadOnlyMemory<byte> Audio, out string! MediaType, out string? Transcript) -> void
+Rodel.Inference.SpeechVoiceReference.Equals(Rodel.Inference.SpeechVoiceReference? other) -> bool
+Rodel.Inference.SpeechVoiceReference.MediaType.get -> string!
+Rodel.Inference.SpeechVoiceReference.MediaType.init -> void
+Rodel.Inference.SpeechVoiceReference.SpeechVoiceReference(System.ReadOnlyMemory<byte> Audio, string! MediaType, string? Transcript = null) -> void
+Rodel.Inference.SpeechVoiceReference.Transcript.get -> string?
+Rodel.Inference.SpeechVoiceReference.Transcript.init -> void
+Rodel.Inference.WorkerPurpose.Synthesize = 3 -> Rodel.Inference.WorkerPurpose
+static Rodel.Inference.ModelArtifacts.AudioCppDirectory(string! directory, string! family) -> Rodel.Inference.ModelArtifacts!
+static Rodel.Inference.SpeechSynthesisOptions.operator !=(Rodel.Inference.SpeechSynthesisOptions? left, Rodel.Inference.SpeechSynthesisOptions? right) -> bool
+static Rodel.Inference.SpeechSynthesisOptions.operator ==(Rodel.Inference.SpeechSynthesisOptions? left, Rodel.Inference.SpeechSynthesisOptions? right) -> bool
+static Rodel.Inference.SpeechSynthesisRequest.operator !=(Rodel.Inference.SpeechSynthesisRequest? left, Rodel.Inference.SpeechSynthesisRequest? right) -> bool
+static Rodel.Inference.SpeechSynthesisRequest.operator ==(Rodel.Inference.SpeechSynthesisRequest? left, Rodel.Inference.SpeechSynthesisRequest? right) -> bool
+static Rodel.Inference.SpeechSynthesisResult.operator !=(Rodel.Inference.SpeechSynthesisResult? left, Rodel.Inference.SpeechSynthesisResult? right) -> bool
+static Rodel.Inference.SpeechSynthesisResult.operator ==(Rodel.Inference.SpeechSynthesisResult? left, Rodel.Inference.SpeechSynthesisResult? right) -> bool
+static Rodel.Inference.SpeechVoiceReference.operator !=(Rodel.Inference.SpeechVoiceReference? left, Rodel.Inference.SpeechVoiceReference? right) -> bool
+static Rodel.Inference.SpeechVoiceReference.operator ==(Rodel.Inference.SpeechVoiceReference? left, Rodel.Inference.SpeechVoiceReference? right) -> bool

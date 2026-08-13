@@ -27,6 +27,9 @@ public enum WorkerPurpose
     /// reranking. Start it with `--reranking`".
     /// </remarks>
     Rerank,
+
+    /// <summary>Text-to-speech generation only.</summary>
+    Synthesize,
 }
 
 /// <summary>One reranking request, independent of the wire protocol it arrived on.</summary>

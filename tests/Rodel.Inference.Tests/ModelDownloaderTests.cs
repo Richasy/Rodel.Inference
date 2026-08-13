@@ -346,13 +346,14 @@ public sealed class ModelDownloaderTests
             quantization: null,
             progress: null,
             format: ModelArtifactFormat.OnnxGenAiDirectory,
-            onnxRoot: "cuda/cuda-int4");
+            directoryRoot: "cuda/cuda-int4");
 
         var layer = manifest.Layers.Single();
         Assert.AreEqual(PayloadDigest, layer.Digest);
         Assert.AreEqual("sha1:" + sourceSha1, layer.SourceDigest);
         Assert.AreEqual(ModelArtifactFormat.OnnxGenAiDirectory, manifest.Format);
         Assert.AreEqual("cuda/cuda-int4", manifest.OnnxRoot);
+        Assert.IsNull(manifest.DirectoryRoot);
     }
 
     [TestMethod]

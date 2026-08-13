@@ -164,6 +164,9 @@ public sealed class StorePaths
     /// <summary>The subdirectory ONNX Runtime payloads live in, under the runtimes root.</summary>
     private const string OnnxDirectory = "onnx";
 
+    /// <summary>The subdirectory audio.cpp payloads live in, under the runtimes root.</summary>
+    private const string AudioCppDirectory = "audio.cpp";
+
     private StorePaths(ResolvedPath models, ResolvedPath runtimes, string configurationPath)
     {
         Models = models;
@@ -192,6 +195,9 @@ public sealed class StorePaths
 
     /// <summary>Where ONNX Runtime payloads are installed.</summary>
     public string OnnxPayloads => Path.Combine(Runtimes.Path, OnnxDirectory);
+
+    /// <summary>Where audio.cpp payloads are installed.</summary>
+    public string AudioCppPayloads => Path.Combine(Runtimes.Path, AudioCppDirectory);
 
     /// <summary>Where the configuration file is read from and written to.</summary>
     public string ConfigurationPath { get; }

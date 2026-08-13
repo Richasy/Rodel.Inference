@@ -85,9 +85,6 @@ override Rodel.Inference.Core.ModelSearchResult.ToString() -> string!
 override Rodel.Inference.Core.OnnxVariantCandidate.Equals(object? obj) -> bool
 override Rodel.Inference.Core.OnnxVariantCandidate.GetHashCode() -> int
 override Rodel.Inference.Core.OnnxVariantCandidate.ToString() -> string!
-override Rodel.Inference.Core.OnnxVariantResolution.Equals(object? obj) -> bool
-override Rodel.Inference.Core.OnnxVariantResolution.GetHashCode() -> int
-override Rodel.Inference.Core.OnnxVariantResolution.ToString() -> string!
 override Rodel.Inference.Core.ProfileParseError.Equals(object? obj) -> bool
 override Rodel.Inference.Core.ProfileParseError.GetHashCode() -> int
 override Rodel.Inference.Core.ProfileParseError.ToString() -> string!
@@ -458,7 +455,6 @@ Rodel.Inference.Core.ModelArtifact.Source.init -> void
 Rodel.Inference.Core.ModelDownloader
 Rodel.Inference.Core.ModelDownloader.FetchAsync(System.Uri! uri, string! digest, string! displayPath, System.IProgress<Rodel.Inference.Core.DownloadProgress>? progress = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<string!>
 Rodel.Inference.Core.ModelDownloader.FetchGitBlobAsync(System.Uri! uri, string! sourceSha1, string? knownLocalDigest, string! displayPath, System.IProgress<Rodel.Inference.Core.DownloadProgress>? progress = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<(string! LocalDigest, string! Path)>
-Rodel.Inference.Core.ModelDownloader.FetchModelAsync(Rodel.Inference.Core.IModelSource! source, Rodel.Inference.Core.ModelArtifact! artifact, System.Collections.Generic.IReadOnlyList<(Rodel.Inference.Core.ModelLayerRole Role, Rodel.Inference.Core.ModelFile! File)>! layers, string? quantization, System.IProgress<Rodel.Inference.Core.DownloadProgress>? progress = null, Rodel.Inference.ModelArtifactFormat format = Rodel.Inference.ModelArtifactFormat.Gguf, string? onnxRoot = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Core.ModelManifest!>
 Rodel.Inference.Core.ModelDownloader.ModelDownloader(System.Net.Http.HttpClient! http, Rodel.Inference.Core.BlobStore! blobs) -> void
 Rodel.Inference.Core.ModelFile
 Rodel.Inference.Core.ModelFile.<Clone>$() -> Rodel.Inference.Core.ModelFile!
@@ -608,8 +604,6 @@ Rodel.Inference.Core.ModelResolution.Format.get -> Rodel.Inference.ModelArtifact
 Rodel.Inference.Core.ModelResolution.Format.init -> void
 Rodel.Inference.Core.ModelResolution.IsSplit.get -> bool
 Rodel.Inference.Core.ModelResolution.ModelResolution(Rodel.Inference.Core.IModelSource! Source, Rodel.Inference.Core.ModelArtifact! Artifact, Rodel.Inference.Core.ModelFile! File, System.Collections.Generic.IReadOnlyList<Rodel.Inference.Core.ModelFile!>! Shards, Rodel.Inference.Core.ModelFile? Projector) -> void
-Rodel.Inference.Core.ModelResolution.Onnx.get -> Rodel.Inference.Core.OnnxVariantResolution?
-Rodel.Inference.Core.ModelResolution.Onnx.init -> void
 Rodel.Inference.Core.ModelResolution.Projector.get -> Rodel.Inference.Core.ModelFile?
 Rodel.Inference.Core.ModelResolution.Projector.init -> void
 Rodel.Inference.Core.ModelResolution.Shards.get -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Core.ModelFile!>!
@@ -668,11 +662,6 @@ Rodel.Inference.Core.ModelStoreLayout.OnnxPath.get -> string!
 Rodel.Inference.Core.ModelStoreLayout.PartialPath.get -> string!
 Rodel.Inference.Core.ModelStoreLayout.RootPath.get -> string!
 Rodel.Inference.Core.ModelStoreLayout.SplitPath.get -> string!
-Rodel.Inference.Core.OnnxDirectory
-Rodel.Inference.Core.OnnxDirectory.Presentation
-Rodel.Inference.Core.OnnxDirectory.Presentation.AlreadyPresent = 0 -> Rodel.Inference.Core.OnnxDirectory.Presentation
-Rodel.Inference.Core.OnnxDirectory.Presentation.Copied = 2 -> Rodel.Inference.Core.OnnxDirectory.Presentation
-Rodel.Inference.Core.OnnxDirectory.Presentation.Linked = 1 -> Rodel.Inference.Core.OnnxDirectory.Presentation
 Rodel.Inference.Core.OnnxVariantCandidate
 Rodel.Inference.Core.OnnxVariantCandidate.<Clone>$() -> Rodel.Inference.Core.OnnxVariantCandidate!
 Rodel.Inference.Core.OnnxVariantCandidate.Deconstruct(out string! Root, out string? Leaf) -> void
@@ -682,19 +671,6 @@ Rodel.Inference.Core.OnnxVariantCandidate.Leaf.init -> void
 Rodel.Inference.Core.OnnxVariantCandidate.OnnxVariantCandidate(string! Root, string? Leaf) -> void
 Rodel.Inference.Core.OnnxVariantCandidate.Root.get -> string!
 Rodel.Inference.Core.OnnxVariantCandidate.Root.init -> void
-Rodel.Inference.Core.OnnxVariantResolution
-Rodel.Inference.Core.OnnxVariantResolution.<Clone>$() -> Rodel.Inference.Core.OnnxVariantResolution!
-Rodel.Inference.Core.OnnxVariantResolution.ConfigFile.get -> Rodel.Inference.Core.ModelFile!
-Rodel.Inference.Core.OnnxVariantResolution.Deconstruct(out string! Root, out string? Leaf, out System.Collections.Generic.IReadOnlyList<Rodel.Inference.Core.ModelFile!>! Files) -> void
-Rodel.Inference.Core.OnnxVariantResolution.Equals(Rodel.Inference.Core.OnnxVariantResolution? other) -> bool
-Rodel.Inference.Core.OnnxVariantResolution.Files.get -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Core.ModelFile!>!
-Rodel.Inference.Core.OnnxVariantResolution.Files.init -> void
-Rodel.Inference.Core.OnnxVariantResolution.Leaf.get -> string?
-Rodel.Inference.Core.OnnxVariantResolution.Leaf.init -> void
-Rodel.Inference.Core.OnnxVariantResolution.OnnxVariantResolution(string! Root, string? Leaf, System.Collections.Generic.IReadOnlyList<Rodel.Inference.Core.ModelFile!>! Files) -> void
-Rodel.Inference.Core.OnnxVariantResolution.Root.get -> string!
-Rodel.Inference.Core.OnnxVariantResolution.Root.init -> void
-Rodel.Inference.Core.OnnxVariantResolution.TotalSizeBytes.get -> long
 Rodel.Inference.Core.PathOrigin
 Rodel.Inference.Core.PathOrigin.CommandLine = 3 -> Rodel.Inference.Core.PathOrigin
 Rodel.Inference.Core.PathOrigin.ConfigurationFile = 1 -> Rodel.Inference.Core.PathOrigin
@@ -822,6 +798,7 @@ Rodel.Inference.Core.StoreConfiguration.RuntimesPath.get -> string?
 Rodel.Inference.Core.StoreConfiguration.RuntimesPath.init -> void
 Rodel.Inference.Core.StoreConfiguration.StoreConfiguration() -> void
 Rodel.Inference.Core.StorePaths
+Rodel.Inference.Core.StorePaths.AudioCppPayloads.get -> string!
 Rodel.Inference.Core.StorePaths.ConfigurationPath.get -> string!
 Rodel.Inference.Core.StorePaths.LlamaCppPayloads.get -> string!
 Rodel.Inference.Core.StorePaths.Models.get -> Rodel.Inference.Core.ResolvedPath!
@@ -921,7 +898,6 @@ static Rodel.Inference.Core.ModelLocator.DescribeHowToGet(string! name) -> strin
 static Rodel.Inference.Core.ModelLocator.LocateAsync(Rodel.Inference.Core.ModelStore! store, string! name, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Core.LocatedModel?>
 static Rodel.Inference.Core.ModelManifest.operator !=(Rodel.Inference.Core.ModelManifest? left, Rodel.Inference.Core.ModelManifest? right) -> bool
 static Rodel.Inference.Core.ModelManifest.operator ==(Rodel.Inference.Core.ModelManifest? left, Rodel.Inference.Core.ModelManifest? right) -> bool
-static Rodel.Inference.Core.ModelResolution.ForOnnx(Rodel.Inference.Core.IModelSource! source, Rodel.Inference.Core.ModelArtifact! artifact, Rodel.Inference.Core.OnnxVariantResolution! variant) -> Rodel.Inference.Core.ModelResolution!
 static Rodel.Inference.Core.ModelResolution.operator !=(Rodel.Inference.Core.ModelResolution? left, Rodel.Inference.Core.ModelResolution? right) -> bool
 static Rodel.Inference.Core.ModelResolution.operator ==(Rodel.Inference.Core.ModelResolution? left, Rodel.Inference.Core.ModelResolution? right) -> bool
 static Rodel.Inference.Core.ModelResolver.FindOnnxVariants(Rodel.Inference.Core.ModelArtifact! artifact) -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Core.OnnxVariantCandidate!>!
@@ -931,14 +907,52 @@ static Rodel.Inference.Core.ModelResolver.SelectShards(Rodel.Inference.Core.Mode
 static Rodel.Inference.Core.ModelSearchResult.operator !=(Rodel.Inference.Core.ModelSearchResult? left, Rodel.Inference.Core.ModelSearchResult? right) -> bool
 static Rodel.Inference.Core.ModelSearchResult.operator ==(Rodel.Inference.Core.ModelSearchResult? left, Rodel.Inference.Core.ModelSearchResult? right) -> bool
 static Rodel.Inference.Core.ModelStoreLayout.TryNormalizeDigest(string! digest, out string! normalized) -> bool
-static Rodel.Inference.Core.OnnxDirectory.ComputeIdentity(Rodel.Inference.Core.ModelManifest! manifest) -> string!
-static Rodel.Inference.Core.OnnxDirectory.GetDirectory(Rodel.Inference.Core.ModelStoreLayout! layout, Rodel.Inference.Core.ModelManifest! manifest) -> string!
-static Rodel.Inference.Core.OnnxDirectory.Materialize(Rodel.Inference.Core.ModelStoreLayout! layout, Rodel.Inference.Core.BlobStore! blobs, Rodel.Inference.Core.ModelManifest! manifest) -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Core.OnnxDirectory.Presentation>!
-static Rodel.Inference.Core.OnnxDirectory.Remove(Rodel.Inference.Core.ModelStoreLayout! layout, Rodel.Inference.Core.ModelManifest! manifest, System.Collections.Generic.IReadOnlyList<Rodel.Inference.Core.ModelManifest!>! remaining) -> void
 static Rodel.Inference.Core.OnnxVariantCandidate.operator !=(Rodel.Inference.Core.OnnxVariantCandidate? left, Rodel.Inference.Core.OnnxVariantCandidate? right) -> bool
 static Rodel.Inference.Core.OnnxVariantCandidate.operator ==(Rodel.Inference.Core.OnnxVariantCandidate? left, Rodel.Inference.Core.OnnxVariantCandidate? right) -> bool
-static Rodel.Inference.Core.OnnxVariantResolution.operator !=(Rodel.Inference.Core.OnnxVariantResolution? left, Rodel.Inference.Core.OnnxVariantResolution? right) -> bool
-static Rodel.Inference.Core.OnnxVariantResolution.operator ==(Rodel.Inference.Core.OnnxVariantResolution? left, Rodel.Inference.Core.OnnxVariantResolution? right) -> bool
+override Rodel.Inference.Core.DirectoryModelResolution.Equals(object? obj) -> bool
+override Rodel.Inference.Core.DirectoryModelResolution.GetHashCode() -> int
+override Rodel.Inference.Core.DirectoryModelResolution.ToString() -> string!
+Rodel.Inference.Core.DirectoryModelResolution
+Rodel.Inference.Core.DirectoryModelResolution.<Clone>$() -> Rodel.Inference.Core.DirectoryModelResolution!
+Rodel.Inference.Core.DirectoryModelResolution.Deconstruct(out string! Root, out string? Leaf, out string? RuntimeFamily, out System.Collections.Generic.IReadOnlyList<Rodel.Inference.Core.ModelFile!>! Files, out Rodel.Inference.Core.ModelFile! EntryFile) -> void
+Rodel.Inference.Core.DirectoryModelResolution.DirectoryModelResolution(string! Root, string? Leaf, string? RuntimeFamily, System.Collections.Generic.IReadOnlyList<Rodel.Inference.Core.ModelFile!>! Files, Rodel.Inference.Core.ModelFile! EntryFile) -> void
+Rodel.Inference.Core.DirectoryModelResolution.EntryFile.get -> Rodel.Inference.Core.ModelFile!
+Rodel.Inference.Core.DirectoryModelResolution.EntryFile.init -> void
+Rodel.Inference.Core.DirectoryModelResolution.Equals(Rodel.Inference.Core.DirectoryModelResolution? other) -> bool
+Rodel.Inference.Core.DirectoryModelResolution.Files.get -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Core.ModelFile!>!
+Rodel.Inference.Core.DirectoryModelResolution.Files.init -> void
+Rodel.Inference.Core.DirectoryModelResolution.Leaf.get -> string?
+Rodel.Inference.Core.DirectoryModelResolution.Leaf.init -> void
+Rodel.Inference.Core.DirectoryModelResolution.Root.get -> string!
+Rodel.Inference.Core.DirectoryModelResolution.Root.init -> void
+Rodel.Inference.Core.DirectoryModelResolution.RuntimeFamily.get -> string?
+Rodel.Inference.Core.DirectoryModelResolution.RuntimeFamily.init -> void
+Rodel.Inference.Core.DirectoryModelResolution.TotalSizeBytes.get -> long
+Rodel.Inference.Core.HuggingFaceSource.ReadTextFileAsync(string! repository, string! revision, string! filePath, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<string!>
+Rodel.Inference.Core.IModelSource.ReadTextFileAsync(string! repository, string! revision, string! filePath, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<string!>
+Rodel.Inference.Core.ModelDirectory
+Rodel.Inference.Core.ModelDirectory.Presentation
+Rodel.Inference.Core.ModelDirectory.Presentation.AlreadyPresent = 0 -> Rodel.Inference.Core.ModelDirectory.Presentation
+Rodel.Inference.Core.ModelDirectory.Presentation.Copied = 2 -> Rodel.Inference.Core.ModelDirectory.Presentation
+Rodel.Inference.Core.ModelDirectory.Presentation.Linked = 1 -> Rodel.Inference.Core.ModelDirectory.Presentation
+Rodel.Inference.Core.ModelDownloader.FetchModelAsync(Rodel.Inference.Core.IModelSource! source, Rodel.Inference.Core.ModelArtifact! artifact, System.Collections.Generic.IReadOnlyList<(Rodel.Inference.Core.ModelLayerRole Role, Rodel.Inference.Core.ModelFile! File)>! layers, string? quantization, System.IProgress<Rodel.Inference.Core.DownloadProgress>? progress = null, Rodel.Inference.ModelArtifactFormat format = Rodel.Inference.ModelArtifactFormat.Gguf, string? directoryRoot = null, string? runtimeFamily = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Core.ModelManifest!>
+Rodel.Inference.Core.ModelManifest.DirectoryRoot.get -> string?
+Rodel.Inference.Core.ModelManifest.DirectoryRoot.init -> void
+Rodel.Inference.Core.ModelManifest.IsAudioCppDirectory.get -> bool
+Rodel.Inference.Core.ModelManifest.IsDirectory.get -> bool
+Rodel.Inference.Core.ModelManifest.RuntimeFamily.get -> string?
+Rodel.Inference.Core.ModelManifest.RuntimeFamily.init -> void
+Rodel.Inference.Core.ModelResolution.Directory.get -> Rodel.Inference.Core.DirectoryModelResolution?
+Rodel.Inference.Core.ModelResolution.Directory.init -> void
+Rodel.Inference.Core.ModelScopeSource.ReadTextFileAsync(string! repository, string! revision, string! filePath, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<string!>
+Rodel.Inference.Core.ModelStoreLayout.DirectoryModelsPath.get -> string!
+static Rodel.Inference.Core.DirectoryModelResolution.operator !=(Rodel.Inference.Core.DirectoryModelResolution? left, Rodel.Inference.Core.DirectoryModelResolution? right) -> bool
+static Rodel.Inference.Core.DirectoryModelResolution.operator ==(Rodel.Inference.Core.DirectoryModelResolution? left, Rodel.Inference.Core.DirectoryModelResolution? right) -> bool
+static Rodel.Inference.Core.ModelDirectory.ComputeIdentity(Rodel.Inference.Core.ModelManifest! manifest) -> string!
+static Rodel.Inference.Core.ModelDirectory.GetDirectory(Rodel.Inference.Core.ModelStoreLayout! layout, Rodel.Inference.Core.ModelManifest! manifest) -> string!
+static Rodel.Inference.Core.ModelDirectory.Materialize(Rodel.Inference.Core.ModelStoreLayout! layout, Rodel.Inference.Core.BlobStore! blobs, Rodel.Inference.Core.ModelManifest! manifest) -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Core.ModelDirectory.Presentation>!
+static Rodel.Inference.Core.ModelDirectory.Remove(Rodel.Inference.Core.ModelStoreLayout! layout, Rodel.Inference.Core.ModelManifest! manifest, System.Collections.Generic.IReadOnlyList<Rodel.Inference.Core.ModelManifest!>! remaining) -> void
+static Rodel.Inference.Core.ModelResolution.ForDirectory(Rodel.Inference.Core.IModelSource! source, Rodel.Inference.Core.ModelArtifact! artifact, Rodel.Inference.ModelArtifactFormat format, Rodel.Inference.Core.DirectoryModelResolution! directory) -> Rodel.Inference.Core.ModelResolution!
 static Rodel.Inference.Core.ProfileApplication.Apply(Rodel.Inference.Core.InferenceProfile! profile, Rodel.Inference.InferenceRequest! request) -> Rodel.Inference.InferenceRequest!
 static Rodel.Inference.Core.ProfileApplication.Merge(Rodel.Inference.SamplingOptions? profile, Rodel.Inference.SamplingOptions? request) -> Rodel.Inference.SamplingOptions?
 static Rodel.Inference.Core.ProfileApplication.WithOverrides(Rodel.Inference.ModelLoadOptions! profile, int? contextLength, int? gpuLayers) -> Rodel.Inference.ModelLoadOptions!

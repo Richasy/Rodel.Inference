@@ -71,10 +71,23 @@ internal static class PullCommand
             reporter.Detail("nothing was transferred");
         }
 
-        Console.WriteLine();
-        Console.WriteLine($"  Run it with: rin run {reference}");
-        Console.WriteLine();
+        if (DescribeNextStep(acquired.Manifest, reference) is { } next)
+        {
+            Console.WriteLine();
+            Console.WriteLine($"  {next}");
+            Console.WriteLine();
+        }
 
         return 0;
+    }
+
+    internal static string? DescribeNextStep(ModelManifest manifest, ModelReference reference)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(reference);
+
+        return manifest.IsAudioCppDirectory
+            ? null
+            : $"Run it with: rin run {reference}";
     }
 }

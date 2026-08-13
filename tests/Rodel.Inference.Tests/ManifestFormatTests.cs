@@ -36,7 +36,7 @@ public sealed class ManifestFormatTests
         var path = store.GetManifestPath(reference);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 
-        // A manifest as it was written before the format, onnxRoot and sourceDigest fields existed:
+        // A manifest as it was written before the format, directoryRoot and sourceDigest fields existed:
         // no format key at all. It must deserialize as GGUF, with unchanged behaviour.
         await File.WriteAllTextAsync(path, """
             {
@@ -58,6 +58,7 @@ public sealed class ManifestFormatTests
         Assert.AreEqual(ModelArtifactFormat.Gguf, manifest.Format);
         Assert.IsFalse(manifest.IsOnnxDirectory);
         Assert.IsNull(manifest.OnnxRoot);
+        Assert.IsNull(manifest.DirectoryRoot);
         Assert.IsNull(manifest.Layers[0].SourceDigest);
     }
 
@@ -92,10 +93,11 @@ public sealed class ManifestFormatTests
         Assert.IsTrue(read.IsOnnxDirectory);
         Assert.IsFalse(read.IsSplit, "an ONNX directory is not a split GGUF merely because it has several files.");
         Assert.AreEqual(
-            "sha256:" + OnnxDirectory.ComputeIdentity(read),
+            "sha256:" + ModelDirectory.ComputeIdentity(read),
             read.ModelDigest,
             "the complete directory, not its first config file, identifies an ONNX model.");
         Assert.AreEqual("cuda/cuda-int4-rtn-block-32", read.OnnxRoot);
+        Assert.IsNull(read.DirectoryRoot);
         Assert.AreEqual("sha1:bbbb", read.Layers[0].SourceDigest);
         Assert.IsNull(read.Layers[1].SourceDigest);
     }

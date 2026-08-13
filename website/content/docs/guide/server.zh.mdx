@@ -3,8 +3,8 @@ title: 服务端
 description: 把 rin 作为 OpenAI 兼容的常驻服务运行，以及这里的「兼容」到底被验证到了什么程度。
 ---
 
-`rin serve` 启动一个同时说 OpenAI Chat Completions API、OpenAI Responses API 和 Anthropic Messages API
-的常驻服务。把其中任意一种客户端指过来就能用 —— 不需要适配器，也不需要垫片。
+`rin serve` 启动一个同时提供 OpenAI Chat Completions、Responses、Embeddings、Audio Speech
+和 Anthropic Messages 的常驻服务。把其中任意一种客户端指过来就能用 —— 不需要适配器，也不需要垫片。
 
 ```
 > rin serve
@@ -19,6 +19,7 @@ description: 把 rin 作为 OpenAI 兼容的常驻服务运行，以及这里的
     POST /v1/responses          OpenAI responses, streaming and complete
     POST /v1/messages           Anthropic messages, streaming and complete
     POST /v1/embeddings         OpenAI embeddings, float or base64
+    POST /v1/audio/speech       OpenAI text-to-speech, complete WAV
     POST /v1/rerank             cross-encoder reranking, Jina or TEI
     GET  /v1/models             models in the store
     GET  /v1/models/{id}        one model
@@ -28,8 +29,9 @@ description: 把 rin 作为 OpenAI 兼容的常驻服务运行，以及这里的
     GET  /health                who is listening, and readiness
 ```
 
-[Responses 那条路由](/zh/docs/guide/responses)和 [Anthropic 那条路由](/zh/docs/guide/anthropic)
-各有自己的一页：它们是同一条内部事件流的再次渲染，而不是对 Chat Completions 那条的翻译。
+[Responses 那条路由](/zh/docs/guide/responses)、[Anthropic 那条路由](/zh/docs/guide/anthropic)
+和[语音合成路由](/zh/docs/guide/speech)各有自己的一页。Responses 与 Anthropic 是规范文本事件流的
+再次渲染；speech 使用独立的二进制音频契约，不把 WAV 假装成 chat event。
 
 `/health` 会说明自己是谁，而不是返回一个空的 `200`，并且会报出这个构建提供哪些协议面：
 
@@ -47,7 +49,8 @@ description: 把 rin 作为 OpenAI 兼容的常驻服务运行，以及这里的
     "openai-embeddings",
     "anthropic-messages",
     "openai-responses",
-    "jina-rerank"
+    "jina-rerank",
+    "openai-audio-speech"
   ]
 }
 ```
@@ -243,6 +246,7 @@ grammar 是一直作用到采样器的，所以它真的在约束生成，而不
 | 流中出错 | 在流里投递，并且流仍然被正常终止 |
 | 文本 | 非 ASCII 原样写出，不转成 `\uXXXX` |
 | Embeddings | 批量、`float` 与 `base64`、小端 float32 |
+| Speech | 完整 WAV、实测时长与 RTF header、取消会终止 worker |
 
 最后一行不是美观问题。把每个非 ASCII 字符都转义，会让中文或日文的 token 流在传输上大约膨胀三倍：
 
