@@ -31,6 +31,40 @@ rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local]
 
 会话中输入 `/exit` 或 `/quit` 结束。`Ctrl+C` 取消生成并回收 worker。
 
+## `rin speak`
+
+需要时拉取 speech 模型，并合成一份完整 WAV。
+
+```powershell
+rin speak <model> <text> [--voice <id>] [--language <language>]
+          [--instructions <text>] [--reference-audio <wav>]
+          [--reference-text <text>] [--output <wav>] [--local] [--play]
+```
+
+| 选项 | 含义 |
+|---|---|
+| `<model>` | 完整的 Qwen3-TTS 模型引用。 |
+| `<text>` | 要合成的文字；包含空格时需要引号。 |
+| `--voice`、`--speaker` | CustomVoice 的内置 speaker id，例如 `Vivian` 或 `Ryan`。 |
+| `--language` | 模型使用的语言提示。 |
+| `--instructions`、`--instruct` | VoiceDesign 声音描述或 CustomVoice 表达风格。 |
+| `--reference-audio`、`--voice-ref` | Base 声音克隆模型使用的参考 WAV。 |
+| `--reference-text` | 参考 WAV 的转录；必须同时提供 `--reference-audio`。 |
+| `--output`、`-o` | 输出路径，默认 `speech.wav`；完整临时文件会原子替换它。 |
+| `--local` | 即使服务可用，也使用私有 worker。 |
+| `--play` | 完整 WAV 写入后用默认播放器打开。 |
+| `--seed` | 0 到 4,294,967,295 的采样种子。 |
+| `--temperature` | 有限正数采样温度。 |
+| `--top-p` | 0 到 1 的有限 nucleus threshold。 |
+| `--top-k` | 非负 top-k cutoff；0 表示禁用该 cutoff。 |
+| `--max-tokens` | 正数 speech token 上限，不能超过模型声明的 `max_new_tokens`（官方 Qwen3-TTS 模型为 8,192）。 |
+| `--repetition-penalty` | 有限正数重复惩罚。 |
+
+`--voice` 与 `--reference-audio` 属于不同模型模式，不能并用；输出路径也不能覆盖参考音频。命令会打印
+音频时长、生成时间与 RTF，绝不会把 WAV 字节写到标准输出。
+
+Base、CustomVoice 与 VoiceDesign 的完整示例见[语音合成](/zh/docs/guide/speech)。
+
 ## `rin profile`
 
 把模型与它的加载方式、提示词绑定成具名整体。参见[配置档](/zh/docs/guide/profiles)。

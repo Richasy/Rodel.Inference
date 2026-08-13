@@ -133,7 +133,7 @@ internal static class RunCommand
         {
             reporter.Failure(
                 "'rin run' serves chat models; this is a speech-synthesis model. "
-                + "Use the .NET ITextToSpeechClient or POST /v1/audio/speech.");
+                + "Use 'rin speak' for speech synthesis.");
             return 1;
         }
 

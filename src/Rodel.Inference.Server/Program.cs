@@ -77,6 +77,7 @@ internal static class Program
         var root = new RootCommand($"{ProductName} — local model inference service and CLI.");
 
         root.Subcommands.Add(BuildRunCommand(cancellationToken));
+        root.Subcommands.Add(BuildSpeakCommand(cancellationToken));
         root.Subcommands.Add(BuildPullCommand(cancellationToken));
         root.Subcommands.Add(BuildFitCommand(cancellationToken));
         root.Subcommands.Add(BuildShowCommand(cancellationToken));
@@ -260,6 +261,114 @@ internal static class Program
             result.GetValue(context),
             result.GetValue(parallel),
             result.GetValue(modelsDirectory),
+            cancellationToken));
+
+        return command;
+    }
+
+    private static Command BuildSpeakCommand(CancellationToken cancellationToken)
+    {
+        var model = new Argument<string>("model")
+        {
+            Description = "A speech-synthesis model reference.",
+        };
+
+        var text = new Argument<string>("text")
+        {
+            Description = "Text to synthesize.",
+        };
+
+        var voice = new Option<string?>("--voice", "--speaker")
+        {
+            Description = "Packaged voice id for a CustomVoice model.",
+        };
+
+        var language = new Option<string?>("--language")
+        {
+            Description = "Language hint understood by the model.",
+        };
+
+        var instructions = new Option<string?>("--instructions", "--instruct")
+        {
+            Description = "Voice-design or delivery-style instructions.",
+        };
+
+        var referenceAudio = new Option<string?>("--reference-audio", "--voice-ref")
+        {
+            Description = "Reference WAV for a voice-cloning model.",
+        };
+
+        var referenceText = new Option<string?>("--reference-text")
+        {
+            Description = "Transcript of the reference WAV.",
+        };
+
+        var output = new Option<string>("--output", "-o")
+        {
+            Description = "WAV file to write atomically.",
+            DefaultValueFactory = _ => "speech.wav",
+        };
+
+        var local = new Option<bool>("--local")
+        {
+            Description = "Use a private worker even when a service is available.",
+        };
+
+        var play = new Option<bool>("--play")
+        {
+            Description = "Open the completed WAV in the default player.",
+        };
+
+        var seed = new Option<ulong?>("--seed") { Description = "Sampling seed." };
+        var temperature = new Option<float?>("--temperature") { Description = "Sampling temperature." };
+        var topP = new Option<float?>("--top-p") { Description = "Nucleus sampling threshold." };
+        var topK = new Option<int?>("--top-k") { Description = "Top-k sampling cutoff." };
+        var maxTokens = new Option<int?>("--max-tokens") { Description = "Maximum speech tokens." };
+        var repetitionPenalty = new Option<float?>("--repetition-penalty")
+        {
+            Description = "Penalty applied to generated speech tokens.",
+        };
+
+        var command = new Command("speak", "Synthesize text to a WAV file.")
+        {
+            model,
+            text,
+            voice,
+            language,
+            instructions,
+            referenceAudio,
+            referenceText,
+            output,
+            local,
+            play,
+            seed,
+            temperature,
+            topP,
+            topK,
+            maxTokens,
+            repetitionPenalty,
+        };
+
+        command.SetAction((result, _) => SpeakCommand.ExecuteAsync(
+            new SpeakCommandOptions
+            {
+                Model = result.GetValue(model)!,
+                Text = result.GetValue(text)!,
+                Voice = result.GetValue(voice),
+                Language = result.GetValue(language),
+                Instructions = result.GetValue(instructions),
+                ReferenceAudio = result.GetValue(referenceAudio),
+                ReferenceText = result.GetValue(referenceText),
+                Output = result.GetValue(output)!,
+                Local = result.GetValue(local),
+                Play = result.GetValue(play),
+                Seed = result.GetValue(seed),
+                Temperature = result.GetValue(temperature),
+                TopP = result.GetValue(topP),
+                TopK = result.GetValue(topK),
+                MaxTokens = result.GetValue(maxTokens),
+                RepetitionPenalty = result.GetValue(repetitionPenalty),
+            },
             cancellationToken));
 
         return command;

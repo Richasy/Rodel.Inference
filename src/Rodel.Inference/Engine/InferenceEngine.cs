@@ -246,7 +246,7 @@ public sealed class InferenceEngine : IAsyncDisposable
     /// answers are expensive: attaching to a stranger, or hosting a second engine and loading the
     /// same weights twice. The service names itself in the body, and that name is what is checked.
     /// </remarks>
-    private static async ValueTask<bool> ShakeHandsAsync(
+    internal static async ValueTask<EndpointProbeResult> ShakeHandsAsync(
         HttpClient http,
         Uri endpoint,
         string? apiKey,
@@ -266,7 +266,24 @@ public sealed class InferenceEngine : IAsyncDisposable
             using var response = await http.SendAsync(request, deadline.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                return false;
+                if (response.StatusCode is System.Net.HttpStatusCode.NotFound)
+                {
+                    return EndpointProbeResult.Absent;
+                }
+
+                if (response.StatusCode is System.Net.HttpStatusCode.Unauthorized
+                    or System.Net.HttpStatusCode.Forbidden)
+                {
+                    return EndpointProbeResult.Rejected(
+                        $"The service at {endpoint} rejected authentication during its health check. "
+                        + $"Provide its API key through {nameof(InferenceEngineOptions)}."
+                        + $"{nameof(InferenceEngineOptions.ApiKey)} or "
+                        + $"{InferenceEngineOptions.ApiKeyVariable}.");
+                }
+
+                return EndpointProbeResult.Rejected(
+                    $"A service at {endpoint} answered HTTP {(int)response.StatusCode} "
+                    + "during its health check.");
             }
 
             var stream = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
@@ -276,18 +293,20 @@ public sealed class InferenceEngine : IAsyncDisposable
                     .DeserializeAsync(stream, DaemonJson.Identity, deadline.Token)
                     .ConfigureAwait(false);
 
-                return identity?.IsRodelInference ?? false;
+                return identity?.IsRodelInference == true
+                    ? EndpointProbeResult.Available
+                    : EndpointProbeResult.Absent;
             }
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or IOException)
         {
-            return false;
+            return EndpointProbeResult.Absent;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             // The handshake ran out of time. The caller's own cancellation is deliberately not
             // swallowed: that is a caller giving up, not an absent service.
-            return false;
+            return EndpointProbeResult.Absent;
         }
     }
 
@@ -296,7 +315,7 @@ public sealed class InferenceEngine : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(model);
 
         var available = await _session.ListModelsAsync(cancellationToken).ConfigureAwait(false);
-        if (available.Contains(model, StringComparer.Ordinal))
+        if (available.Any(candidate => MatchesAvailableModel(model, candidate)))
         {
             return;
         }
@@ -315,5 +334,26 @@ public sealed class InferenceEngine : IAsyncDisposable
         throw new ModelLoadException(new InferenceError(
             InferenceErrorKind.ModelNotFound,
             $"'{model}' is not available. {where} {known} {ModelLocator.DescribeHowToGet(model)}"));
+    }
+
+    internal static bool MatchesAvailableModel(string requested, string candidate)
+    {
+        if (string.Equals(requested, candidate, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (!ModelReference.TryParse(requested, out var requestedReference)
+            || !ModelReference.TryParse(candidate, out var candidateReference))
+        {
+            return false;
+        }
+
+        return requestedReference.Source == candidateReference.Source
+            && string.Equals(requestedReference.Name, candidateReference.Name, StringComparison.Ordinal)
+            && string.Equals(
+                requestedReference.Tag ?? "latest",
+                candidateReference.Tag ?? "latest",
+                StringComparison.Ordinal);
     }
 }

@@ -640,6 +640,11 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   [#146](https://github.com/microsoft/Foundry-Local/issues/146) is a stop that left a process holding
   the port; ollama's handshake is a bare `HEAD /` with nothing to identify it.
   (`src/Rodel.Inference.Server/Protocols/ControlPlane.cs`)
+- **DON'T** reduce that handshake to a boolean. A connection failure means nobody answered; a 401
+  means a service answered and rejected the credentials. Folding both to false makes an
+  auto-discovered keyed daemon trigger Embedded fallback and load a second copy of the model. Carry
+  an explicit probe failure and name `RODEL_INFERENCE_API_KEY`.
+  (`src/Rodel.Inference/Engine/InferenceEngine.cs`)
 - **DON'T** rely on a fixed default port alone to find a local service. `--port 9999` then makes the
   service invisible to every client — Foundry Local
   [#317](https://github.com/microsoft/Foundry-Local/issues/317) (a fresh port per run breaking
@@ -668,6 +673,14 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 - **DO** report which mode was resolved and why. No comparable SDK does — Foundry Local, LM Studio,
   OllamaSharp and LLamaSharp expose a resolved endpoint at most — and a silently-chosen embedded mode
   costs double the device memory with nothing on screen to say so.
+- **DON'T** turn a failed service model listing into an empty list. A 401 or 500 then becomes "the
+  model is absent", and a command allowed to fall back from an auto-discovered service responds by
+  downloading the model and running a second engine — hiding the service failure and spending device
+  memory for the wrong reason. Propagate the service's error; only a successful list missing the
+  requested id is absence. (`src/Rodel.Inference/Sessions/ClientSession.cs`)
+- **DO** validate the model-list envelope as well as its JSON syntax. A missing `data`, a null entry
+  or an empty/non-qualified id is not an empty store; treating it as one triggers Embedded fallback
+  and hides a broken service response. (`src/Rodel.Inference/Sessions/ClientSession.cs`)
 - **DON'T** treat an SSE stream that ended without its terminal marker as a normal stop. A service
   that dies mid-response otherwise looks exactly like a model that finished, and the caller gets a
   silently truncated answer with nothing to distinguish it — the worst shape a failure can take.
@@ -2605,10 +2618,46 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   quantized package needs its own listening and similarity gate.
   ([audio.cpp GGUF matrix](https://github.com/0xShug0/audio.cpp/blob/238ab6a9e321c17de8e120559f57efeedaeb1345/docs/gguf.md))
 - **DON'T** advertise `rin run` after pulling a speech model. The command is a chat loop and will
-  refuse it; a recommendation that fails is worse than no recommendation. The pull outcome remains
-  complete without inventing a second command before one exists.
+  refuse it; the executable frontend is `rin speak`. A generic pull outcome still must not invent a
+  command that omits variant-required input — Base needs a reference WAV, CustomVoice a speaker and
+  VoiceDesign instructions — because a recommendation that fails is worse than no recommendation.
 - **DO** keep text normalization in the model-family acceptance gate. audio.cpp's IndexTTS2 path
   pronounced English numbers and Chinese percentages/fractions incorrectly until callers
   preprocessed with WeText, and the maintainer explicitly called a complete port a separate project
   ([audio.cpp #99](https://github.com/0xShug0/audio.cpp/issues/99)). A native graph producing audio
   is not yet a language-correct TTS backend.
+- **DO** publish a synthesized WAV atomically. Write a temporary sibling and replace the destination
+  only after the complete file exists, so a failed synthesis cannot destroy yesterday's usable
+  output and a watcher never sees a partial RIFF. audio.cpp
+  [#21](https://github.com/0xShug0/audio.cpp/issues/21) records the same need to expose each complete
+  result rather than hold or partially publish a batch.
+  (`src/Rodel.Inference.Server/Commands/SpeakCommand.cs`)
+- **DON'T** play synthesized audio implicitly. `rin speak` can be scripted even when its output is a
+  terminal, and launching a GUI player is a side effect unrelated to producing the requested file;
+  only explicit `--play` does it.
+- **DO** keep visible progress through the first speech request and report audio duration, wall time
+  and RTF afterwards. CUDA graph warm-up alone measured 68–105 seconds in audio.cpp
+  [#101](https://github.com/0xShug0/audio.cpp/issues/101), while
+  [#169](https://github.com/0xShug0/audio.cpp/issues/169) asks for exactly these performance facts;
+  silence reads as a hung command and wall time alone cannot distinguish useful work from overhead.
+- **DO** expose the reference transcript and sampling controls rather than pretending voice cloning
+  has one deterministic quality. audio.cpp [#67](https://github.com/0xShug0/audio.cpp/issues/67)
+  measured seed and sampler changes altering Qwen output, and an inaccurate transcript produced
+  robotic or distorted speech.
+- **DO** validate a speech sampler against the model-family parser before launching its worker.
+  Qwen3-TTS reads `seed` with `parse_u32_option` and throws from the sampler when temperature is not
+  positive; accepting the canonical `ulong` range or zero temperature in the CLI pays the full model
+  load before reporting a request error. Top-k zero is valid and disables that cutoff, so a generic
+  "positive numbers only" rule is wrong in the other direction. Read the maximum speech-token count
+  from the model's bounded `generation_config.json`; the official models currently say 8192, but
+  compiling that number in would turn model metadata into stale code.
+  (`src/Rodel.Inference.Runtime.AudioCpp/AudioCppSpeechRequestPolicy.cs`,
+  [session parser](https://github.com/0xShug0/audio.cpp/blob/238ab6a9e321c17de8e120559f57efeedaeb1345/src/models/qwen3_tts/session.cpp),
+  [sampler](https://github.com/0xShug0/audio.cpp/blob/238ab6a9e321c17de8e120559f57efeedaeb1345/src/models/qwen3_tts/talker.cpp))
+- **DO** compare a model reference with an omitted tag as the same model as its stored `:latest`
+  form. Pull canonicalizes the manifest reference, so literal string equality made a model the CLI
+  had just pulled appear unavailable and forced the wrong placement.
+  (`src/Rodel.Inference/Engine/InferenceEngine.cs`)
+- **DON'T** make a request-scoped reference WAV into a persisted named voice in the worker. It would
+  add ownership, overwrite and multi-user rules that inference does not need; audio.cpp
+  [#173](https://github.com/0xShug0/audio.cpp/issues/173) records those as frontend concerns.

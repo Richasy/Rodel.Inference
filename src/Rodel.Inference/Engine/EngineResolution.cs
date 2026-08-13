@@ -2,6 +2,15 @@ using Rodel.Inference.Core;
 
 namespace Rodel.Inference;
 
+internal readonly record struct EndpointProbeResult(bool Answered, string? Failure)
+{
+    public static EndpointProbeResult Available => new(true, null);
+
+    public static EndpointProbeResult Absent => new(false, null);
+
+    public static EndpointProbeResult Rejected(string failure) => new(false, failure);
+}
+
 /// <summary>
 /// Decides whether an engine attaches to a service or hosts one, and can say why.
 /// </summary>
@@ -92,7 +101,7 @@ internal static class EngineResolution
         InferenceEngineOptions options,
         Func<string, string?> environment,
         Func<CancellationToken, ValueTask<Uri?>> readRegistration,
-        Func<ResolvedEndpoint, CancellationToken, ValueTask<bool>> probe,
+        Func<ResolvedEndpoint, CancellationToken, ValueTask<EndpointProbeResult>> probe,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -126,7 +135,13 @@ internal static class EngineResolution
             return (null, rejection);
         }
 
-        if (await probe(endpoint, cancellationToken).ConfigureAwait(false))
+        var probeResult = await probe(endpoint, cancellationToken).ConfigureAwait(false);
+        if (probeResult.Failure is not null)
+        {
+            return (null, probeResult.Failure);
+        }
+
+        if (probeResult.Answered)
         {
             var attached = endpoint.ToString();
             return (

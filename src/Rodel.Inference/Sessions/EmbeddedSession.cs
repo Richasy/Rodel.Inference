@@ -161,6 +161,8 @@ internal sealed class EmbeddedSession : IInferenceSession
         ArgumentNullException.ThrowIfNull(request);
         var located = await LocateAsync(model, cancellationToken).ConfigureAwait(false);
 
+        ValidateSpeechRequest(request, located.Artifacts);
+
         using var lease = await _scheduler
             .AcquireAsync(
                 located.Id,
@@ -170,6 +172,35 @@ internal sealed class EmbeddedSession : IInferenceSession
             .ConfigureAwait(false);
 
         return await lease.Worker.SynthesizeAsync(request, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static void ValidateSpeechRequest(
+        SpeechSynthesisRequest request,
+        ModelArtifacts artifacts)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(artifacts);
+
+        string? rejection;
+        try
+        {
+            rejection = AudioCppSpeechRequestPolicy.ValidateForModel(request.Options, artifacts);
+        }
+        catch (Exception failure) when (failure is InvalidDataException
+            or IOException
+            or UnauthorizedAccessException)
+        {
+            throw new ModelLoadException(new InferenceError(
+                InferenceErrorKind.ModelLoadFailed,
+                failure.Message));
+        }
+
+        if (rejection is not null)
+        {
+            throw new ModelLoadException(new InferenceError(
+                InferenceErrorKind.InvalidRequest,
+                rejection));
+        }
     }
 
     /// <inheritdoc />

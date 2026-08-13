@@ -362,13 +362,16 @@ internal sealed class WireSpeechVoiceReference
 internal sealed class WireModelList
 {
     [JsonPropertyName("data")]
-    public List<WireModel>? Data { get; set; }
+    public List<WireModel?>? Data { get; set; }
 }
 
 internal sealed class WireModel
 {
     [JsonPropertyName("id")]
     public string? Id { get; set; }
+
+    [JsonPropertyName("owned_by")]
+    public string? OwnedBy { get; set; }
 }
 
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.Never)]

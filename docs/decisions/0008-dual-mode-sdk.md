@@ -225,6 +225,11 @@ another thing to document and catch.
 - A resolved endpoint always ends in a slash. `new Uri(base, "v1/models")` resolves against the
   containing directory, so `https://gateway/inference` would otherwise become
   `https://gateway/v1/models` and quietly drop the prefix a reverse proxy serves under.
+- **Update (2026-08-13):** the handshake is tri-state, not boolean. No response, a 404, or a
+  successful response without the Rodel identity means “absent” and an auto-discovered candidate may
+  fall back. A 401/403 or another health error proves something answered but failed, so it is
+  propagated; treating it as absence silently launched a second engine whenever a discovered daemon
+  required an API key.
 
 ## Gap analysis against ollama's client library
 

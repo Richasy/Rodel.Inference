@@ -32,6 +32,41 @@ command says which it did. See [the quickstart](/docs/guide/quickstart).
 
 Inside a session, `/exit` or `/quit` ends it. `Ctrl+C` cancels generation and reaps the worker.
 
+## `rin speak`
+
+Pull a speech model when needed and synthesize one complete WAV.
+
+```powershell
+rin speak <model> <text> [--voice <id>] [--language <language>]
+          [--instructions <text>] [--reference-audio <wav>]
+          [--reference-text <text>] [--output <wav>] [--local] [--play]
+```
+
+| Option | Meaning |
+|---|---|
+| `<model>` | Qualified Qwen3-TTS model reference. |
+| `<text>` | Text to synthesize. Quote text containing spaces. |
+| `--voice`, `--speaker` | Packaged speaker id for CustomVoice, such as `Vivian` or `Ryan`. |
+| `--language` | Model language hint. |
+| `--instructions`, `--instruct` | VoiceDesign description or CustomVoice delivery style. |
+| `--reference-audio`, `--voice-ref` | Reference WAV for a Base voice-cloning model. |
+| `--reference-text` | Transcript of the reference WAV; requires `--reference-audio`. |
+| `--output`, `-o` | Output path, default `speech.wav`. A complete temporary file atomically replaces it. |
+| `--local` | Use a private worker even when a service is available. |
+| `--play` | Open the completed WAV in the default player. |
+| `--seed` | Sampling seed from 0 to 4,294,967,295. |
+| `--temperature` | Finite, positive sampling temperature. |
+| `--top-p` | Finite nucleus threshold from 0 to 1. |
+| `--top-k` | Non-negative top-k cutoff; 0 disables the cutoff. |
+| `--max-tokens` | Positive speech-token limit, no greater than the model's declared `max_new_tokens` (8,192 for the official Qwen3-TTS models). |
+| `--repetition-penalty` | Finite, positive repetition penalty. |
+
+`--voice` and `--reference-audio` are different model modes and cannot be combined. The output path
+cannot be the reference path. The command prints audio duration, generation time and RTF; it never
+writes WAV bytes to standard output.
+
+See [Speech synthesis](/docs/guide/speech) for complete Base, CustomVoice and VoiceDesign examples.
+
 ## `rin profile`
 
 Named bindings of a model to how it is loaded and prompted. See [Profiles](/docs/guide/profiles).

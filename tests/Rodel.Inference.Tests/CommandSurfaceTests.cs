@@ -90,6 +90,21 @@ public sealed class CommandSurfaceTests
           show <model>
             --template <template>
             --models-dir <models-dir>
+          speak <model> <text>
+            --voice, --speaker <voice>
+            --language <language>
+            --instructions, --instruct <instructions>
+            --reference-audio, --voice-ref <reference-audio>
+            --reference-text <reference-text>
+            --output, -o <output> = speech.wav
+            --local
+            --play
+            --seed <seed>
+            --temperature <temperature>
+            --top-p <top-p>
+            --top-k <top-k>
+            --max-tokens <max-tokens>
+            --repetition-penalty <repetition-penalty>
         """;
 
     [TestMethod]

@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Http;
 
 using Rodel.Inference.Core;
+using Rodel.Inference.Runtime.AudioCpp;
 
 namespace Rodel.Inference.Server;
 
@@ -130,6 +131,25 @@ internal static partial class ControlPlane
             return;
         }
 
+        string? optionRejection;
+        try
+        {
+            optionRejection = AudioCppSpeechRequestPolicy.ValidateForModel(request.Options, model.Artifacts);
+        }
+        catch (Exception failure) when (failure is InvalidDataException
+            or IOException
+            or UnauthorizedAccessException)
+        {
+            await WriteErrorAsync(http, InferenceErrorKind.ModelLoadFailed, failure.Message).ConfigureAwait(false);
+            return;
+        }
+
+        if (optionRejection is not null)
+        {
+            await WriteErrorAsync(http, InferenceErrorKind.InvalidRequest, optionRejection).ConfigureAwait(false);
+            return;
+        }
+
         ModelLease lease;
         try
         {
@@ -225,6 +245,20 @@ internal static partial class ControlPlane
             }
         }
 
+        var options = new SpeechSynthesisOptions
+        {
+            Seed = body.Seed,
+            Temperature = body.Temperature,
+            TopP = body.TopP,
+            TopK = body.TopK,
+            MaxTokens = body.MaxTokens,
+            RepetitionPenalty = body.RepetitionPenalty,
+        };
+        if (AudioCppSpeechRequestPolicy.ValidateCommon(options) is { } optionRejection)
+        {
+            return (null, optionRejection);
+        }
+
         return (
             new SpeechSynthesisRequest(body.Input)
             {
@@ -232,15 +266,7 @@ internal static partial class ControlPlane
                 Language = body.Language,
                 Instructions = body.Instructions,
                 VoiceReference = reference,
-                Options = new SpeechSynthesisOptions
-                {
-                    Seed = body.Seed,
-                    Temperature = body.Temperature,
-                    TopP = body.TopP,
-                    TopK = body.TopK,
-                    MaxTokens = body.MaxTokens,
-                    RepetitionPenalty = body.RepetitionPenalty,
-                },
+                Options = options,
             },
             null);
     }
