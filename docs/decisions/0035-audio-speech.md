@@ -139,6 +139,76 @@ The first real request also found a protocol requirement not visible in an in-me
 chunked and arrived as an empty document (`failed to parse json at byte 0`). The adapter now uses
 pre-serialized `StringContent`, and a test pins that `Content-Length` is present.
 
+## Update — 2026-08-13 — `rin speak`
+
+The HTTP and .NET surfaces proved the backend, but made a first listen a three-step ritual: pull,
+start a daemon, then compose JSON. `rin speak <model> <text>` is the one-command frontend over the
+same `ITextToSpeechClient`; it does not add another worker protocol.
+
+The command first attaches when a running daemon serves that model. With no daemon, or when an
+auto-discovered daemon lacks the model, it pulls locally when needed and uses Embedded mode.
+An explicit endpoint remains authoritative and never falls back, preserving ADR 0008's one failure
+rule. Only a successful model listing that lacks the requested model triggers the auto-discovered
+fallback; an authorization or service error remains that error rather than being disguised as local
+absence. The health handshake therefore carries available, absent and rejected as three outcomes:
+a keyed daemon returning 401 is present, not permission to launch a second engine. `--local` states
+the private-worker choice. The three Qwen variants remain one axis rather than three commands:
+
+- Base takes `--reference-audio` / `--voice-ref` and optional `--reference-text`;
+- CustomVoice takes `--voice` / `--speaker` and optional style instructions;
+- VoiceDesign takes `--instructions` / `--instruct`.
+
+The default output is `speech.wav`, as requested for the lowest-friction listening path. It is
+written to a temporary sibling and atomically replaces the old output only after the complete WAV
+exists. The sibling is reserved before engine resolution, so a directory or unwritable parent fails
+before a model is loaded. This follows audio.cpp
+[#21](https://github.com/0xShug0/audio.cpp/issues/21), where batch
+output was invisible until all work completed and the fix was immediate, atomic publication.
+Playback is explicit `--play`: a command used in a script must not open a GUI application merely
+because standard output happens to be a terminal.
+
+The command keeps a spinner visible during cold model loading and CUDA graph warm-up — audio.cpp
+[#101](https://github.com/0xShug0/audio.cpp/issues/101) measured a 68–105 second first request on an
+RTX 5070 Ti — and prints audio duration, generation wall time and RTF, the metrics requested in
+audio.cpp [#169](https://github.com/0xShug0/audio.cpp/issues/169). Sampling controls are exposed
+because seed and sampler settings materially changed Qwen voice quality in
+[#67](https://github.com/0xShug0/audio.cpp/issues/67). Reference audio stays request-scoped; the CLI
+does not invent persisted voice ownership or overwrite semantics, the concern upstream records in
+[#173](https://github.com/0xShug0/audio.cpp/issues/173).
+
+Sampler validation happens before scheduler acquisition through one policy owned by the audio.cpp
+runtime and called by the daemon, the CLI and the facade's Embedded session. The common ranges mirror
+the pinned Qwen parser (`uint32` seed, positive finite temperature and repetition penalty, top-p in
+`[0, 1]`, and non-negative top-k). The token ceiling is not baked into the executable: the policy
+reads `max_new_tokens` from that model's bounded `generation_config.json`, so a future model can state
+a different capacity without a code change.
+
+The real CLI E2E found a facade defect outside speech: a reference with no tag and the same stored
+reference rendered as `:latest` resolve to one manifest, but `InferenceEngine` compared their strings
+literally and reported the model missing. Availability now compares parsed references with an
+omitted tag normalized to `latest`.
+
+Measured with the official 0.6B Base model:
+
+- private `--local`: 3.12 s WAV in 7.00 s, RTF 2.244;
+- attached first request: 7.12 s WAV in 7.20 s, RTF 1.011;
+- attached warm request: 3.12 s WAV in 1.15 s, RTF 0.368;
+- stopping the daemon left no audio.cpp worker process.
+
+Closing gap analysis against audio.cpp's CLI and Qwen warm-bench tests:
+
+- **MISSING-COMMON:** none. The command carries the model-family inputs used by all three Qwen
+  variants, the common sampler controls, atomic output and the measurements needed to understand a
+  cold request.
+- **MISSING-NICHE:** batch files, arbitrary `--request-option`, `do_sample`, subtalker-specific
+  controls and partial audio rendering remain upstream-facing diagnostics. Adding them now would
+  expose backend internals through a command whose accepted model set is deliberately Qwen-only;
+  promote a control only when it has a canonical speech meaning or a measured user case.
+- **OK:** voice-id, reference WAV and transcript, language, instructions, seed, temperature, top-p,
+  top-k, maximum tokens and repetition penalty map one-for-one through the canonical request to the
+  worker. Service reuse, private fallback and worker teardown remain control-plane concerns rather
+  than replicas of audio.cpp CLI behavior.
+
 ## Consequences
 
 - Speech models share residency, crash recovery, provenance and Embedded/Client behaviour with the

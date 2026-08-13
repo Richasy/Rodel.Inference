@@ -146,6 +146,10 @@ await using var engine = await InferenceEngine.CreateAsync(new InferenceEngineOp
 });
 ```
 
+只有无法识别出 Rodel.Inference 服务时，自动发现才会回退 Embedded。服务已经应答却拒绝认证或报告健康检查
+错误，不等于“服务不存在”：engine 创建会带着该原因失败，而不会静默在本地再加载一份。自动发现的 daemon
+需要 key 时，设置 `RODEL_INFERENCE_API_KEY`。
+
 ## 工具调用
 
 工具的执行属于中间件，不是本包替你做的事 —— 这意味着由你决定它是否发生：

@@ -155,6 +155,11 @@ await using var engine = await InferenceEngine.CreateAsync(new InferenceEngineOp
 });
 ```
 
+Discovery falls back to Embedded only when no Rodel.Inference service can be identified. A service
+that answers but rejects authentication or reports a health error is not “absent”: engine creation
+fails with that reason instead of silently loading a second copy locally. Set
+`RODEL_INFERENCE_API_KEY` when a discovered daemon requires a key.
+
 ## Tools
 
 Tool execution is middleware, not something this package does for you — which means you decide

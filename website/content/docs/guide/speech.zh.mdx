@@ -7,6 +7,28 @@ description: 通过原生 audio.cpp worker 运行 Qwen3-TTS，并从 OpenAI HTTP
 [audio.cpp](https://github.com/0xShug0/audio.cpp) 作为隔离的原生 worker，并通过 OpenAI
 `POST /v1/audio/speech` 和 Microsoft.Extensions.AI 的 `ITextToSpeechClient` 返回结果。
 
+## 一条命令
+
+正在运行的服务若提供该模型，`rin speak` 就复用服务；没有服务，或自动发现的服务不提供该模型时，命令会
+按需拉取模型并托管一个私有 worker：
+
+```powershell
+rin speak hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base `
+  "Hello from Rodel Inference." `
+  --language English `
+  --voice-ref voice.wav `
+  --reference-text "voice.wav 中说出的文字。"
+```
+
+默认输出是 `speech.wav`。命令先写同目录的临时文件，完整 WAV 就绪后才原子替换旧的 `speech.wav`。
+用 `--output other.wav` 指定名称；写入成功后加 `--play` 才会启动系统默认播放器。
+
+从模型加载到第一次 CUDA graph warm-up 期间，命令会持续显示 spinner；结束后打印音频时长、wall time 与
+RTF。`--local` 始终使用私有 worker；否则 daemon 已经提供该模型时会保留热 worker 供后续调用复用。
+显式配置的 endpoint 是权威选择：它不可用或不提供该模型时，命令会失败，而不会静默改到其他位置执行。
+自动发现的 daemon 也只有在确实不存在时才会回退；认证或健康检查错误会直接报告。带 key 的 daemon 应设置
+`RODEL_INFERENCE_API_KEY`。
+
 ## 拉取官方模型
 
 第一批支持的是 Hugging Face 原始 Safetensors 布局的 Qwen3-TTS，不需要转换模型：
@@ -35,6 +57,27 @@ hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base                                      2.3 GB
 | Base | 参考 WAV，可附带转录文本 |
 | CustomVoice | 模型内置的 speaker id，例如 `Vivian` 或 `Ryan` |
 | VoiceDesign | 用自然语言描述想要的声音 |
+
+三个变体对应的 CLI 写法：
+
+```powershell
+# Base：克隆参考 WAV
+rin speak hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base "Hello." `
+  --voice-ref voice.wav --reference-text "参考音频的转录。"
+
+# CustomVoice：模型内置 speaker
+rin speak hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice "Hello." `
+  --voice Vivian --instructions "温暖、愉快。"
+
+# VoiceDesign：描述想要的声音
+rin speak hf:Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign "Hello." `
+  --instructions "平静的成年旁白。"
+```
+
+未指定时沿用模型的采样默认值。需要复现或比较音质时，可使用 `--seed`、`--temperature`、
+`--top-k`、`--top-p`、`--max-tokens` 与 `--repetition-penalty`。参考转录很重要：
+audio.cpp [#67](https://github.com/0xShug0/audio.cpp/issues/67) 表明，看似合理但不正确的转录可能让
+声音克隆结果变得机械或失真。
 
 ## .NET
 

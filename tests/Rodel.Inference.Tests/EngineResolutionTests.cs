@@ -1,3 +1,5 @@
+using System.Net;
+
 using Rodel.Inference.Core;
 
 namespace Rodel.Inference.Tests;
@@ -32,11 +34,15 @@ public sealed class EngineResolutionTests
     private static Func<CancellationToken, ValueTask<Uri?>> Registration(Uri? endpoint = null)
         => _ => ValueTask.FromResult(endpoint);
 
-    private static Func<ResolvedEndpoint, CancellationToken, ValueTask<bool>> Answers(bool answers = true)
-        => (_, _) => ValueTask.FromResult(answers);
+    private static Func<ResolvedEndpoint, CancellationToken, ValueTask<EndpointProbeResult>> Answers(
+        bool answers = true)
+        => (_, _) => ValueTask.FromResult(
+            answers ? EndpointProbeResult.Available : EndpointProbeResult.Absent);
 
-    private static Func<ResolvedEndpoint, CancellationToken, ValueTask<bool>> AnswersOnly(Uri endpoint)
-        => (candidate, _) => ValueTask.FromResult(candidate.Endpoint == endpoint);
+    private static Func<ResolvedEndpoint, CancellationToken, ValueTask<EndpointProbeResult>> AnswersOnly(
+        Uri endpoint)
+        => (candidate, _) => ValueTask.FromResult(
+            candidate.Endpoint == endpoint ? EndpointProbeResult.Available : EndpointProbeResult.Absent);
 
     private static async Task<(ModeResolution? Resolution, string? Failure)> DecideAsync(
         InferenceEngineOptions options,
@@ -226,6 +232,34 @@ public sealed class EngineResolutionTests
         Assert.AreEqual(InferenceMode.Embedded, resolution!.Mode);
     }
 
+    [TestMethod]
+    public async Task Decide_DoesNotHostWhenADiscoveredServiceRejectsTheProbe()
+    {
+        var (resolution, failure) = await EngineResolution.DecideAsync(
+            new InferenceEngineOptions(),
+            Env(),
+            Registration(Registered),
+            (_, _) => ValueTask.FromResult(EndpointProbeResult.Rejected("authentication failed")));
+
+        Assert.IsNull(resolution);
+        StringAssert.Contains(failure, "authentication failed");
+    }
+
+    [TestMethod]
+    public async Task ShakeHands_ReportsAuthenticationInsteadOfClaimingTheServiceIsAbsent()
+    {
+        using var http = new HttpClient(new StatusHandler(HttpStatusCode.Unauthorized));
+
+        var result = await InferenceEngine.ShakeHandsAsync(
+            http,
+            Registered,
+            apiKey: null,
+            CancellationToken.None);
+
+        Assert.IsFalse(result.Answered);
+        StringAssert.Contains(result.Failure, InferenceEngineOptions.ApiKeyVariable);
+    }
+
     /// <summary>
     /// A typo must not become an application quietly holding its own copy of the model. The value as
     /// written is handed back, rather than being coerced onto the default port the way ollama's
@@ -257,7 +291,7 @@ public sealed class EngineResolutionTests
             (_, _) =>
             {
                 probed = true;
-                return ValueTask.FromResult(true);
+                return ValueTask.FromResult(EndpointProbeResult.Available);
             });
 
         Assert.IsNull(failure);
@@ -332,5 +366,17 @@ public sealed class EngineResolutionTests
             Env((InferenceEngineOptions.EndpointVariable, "0.0.0.0:11922")));
 
         Assert.AreEqual(new Uri("http://127.0.0.1:11922"), resolution!.Endpoint!.Endpoint);
+    }
+
+    private sealed class StatusHandler : HttpMessageHandler
+    {
+        private readonly HttpStatusCode _status;
+
+        public StatusHandler(HttpStatusCode status) => _status = status;
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(_status));
     }
 }

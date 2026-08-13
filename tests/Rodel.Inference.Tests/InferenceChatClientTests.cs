@@ -91,6 +91,17 @@ public sealed class InferenceChatClientTests
 
     private static IChatClient Client(ScriptedSession session) => new InferenceChatClient(session, Model);
 
+    [TestMethod]
+    public void MatchesAvailableModel_TreatsAnOmittedTagAsLatest()
+    {
+        Assert.IsTrue(InferenceEngine.MatchesAvailableModel(
+            "hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+            "hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base:latest"));
+        Assert.IsFalse(InferenceEngine.MatchesAvailableModel(
+            "hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+            "hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base:Q8_0"));
+    }
+
     private static async Task<List<ChatResponseUpdate>> CollectAsync(IChatClient client, string prompt = "hi")
     {
         var updates = new List<ChatResponseUpdate>();

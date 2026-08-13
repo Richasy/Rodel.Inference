@@ -1,3 +1,4 @@
+using Rodel.Inference.Runtime.AudioCpp;
 using Rodel.Inference.Server;
 
 namespace Rodel.Inference.Tests;
@@ -68,5 +69,27 @@ public sealed class OpenAiSpeechTests
 
         Assert.IsNull(request);
         StringAssert.Contains(rejection, "base64");
+    }
+
+    [TestMethod]
+    public void SpeechRequestPolicy_UsesTheModelsDeclaredTokenLimit()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "rin-speech-policy-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        File.WriteAllText(
+            Path.Combine(root, "generation_config.json"),
+            """{"max_new_tokens":8192}""");
+        var artifacts = ModelArtifacts.AudioCppDirectory(root, "qwen3_tts");
+
+        var accepted = AudioCppSpeechRequestPolicy.ValidateForModel(
+            new SpeechSynthesisOptions { MaxTokens = 8192 },
+            artifacts);
+        var refused = AudioCppSpeechRequestPolicy.ValidateForModel(
+            new SpeechSynthesisOptions { MaxTokens = 8193 },
+            artifacts);
+
+        Assert.IsNull(accepted);
+        StringAssert.Contains(refused, "8192");
+        Directory.Delete(root, recursive: true);
     }
 }

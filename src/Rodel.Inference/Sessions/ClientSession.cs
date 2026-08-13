@@ -30,6 +30,8 @@ namespace Rodel.Inference;
 /// </remarks>
 internal sealed class ClientSession : IInferenceSession
 {
+    private const string ProfileOwner = "rodel-inference-profile";
+
     private const string DataPrefix = "data: ";
 
     private readonly HttpClient _http;
@@ -72,19 +74,56 @@ internal sealed class ClientSession : IInferenceSession
             .GetAsync(new Uri(_endpoint, "v1/models"), cancellationToken)
             .ConfigureAwait(false);
 
-        if (!response.IsSuccessStatusCode)
-        {
-            return [];
-        }
+        await ThrowIfFailedAsync(
+                response,
+                cancellationToken,
+                modelCollection: true)
+            .ConfigureAwait(false);
 
         var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         await using (stream.ConfigureAwait(false))
         {
-            var list = await JsonSerializer
-                .DeserializeAsync(stream, ClientWireContext.Default.WireModelList, cancellationToken)
-                .ConfigureAwait(false);
+            WireModelList? list;
+            try
+            {
+                list = await JsonSerializer
+                    .DeserializeAsync(stream, ClientWireContext.Default.WireModelList, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (JsonException failure)
+            {
+                throw InvalidModelListing(failure.Message);
+            }
 
-            return [.. (list?.Data ?? []).Select(entry => entry.Id).OfType<string>()];
+            if (list?.Data is not { } entries)
+            {
+                throw InvalidModelListing("The response has no data array.");
+            }
+
+            var models = new List<string>(entries.Count);
+            foreach (var entry in entries)
+            {
+                var id = entry?.Id;
+                var valid = false;
+                if (string.Equals(entry?.OwnedBy, ProfileOwner, StringComparison.Ordinal))
+                {
+                    valid = ProfileStore.IsValidName(id);
+                }
+                else if (id is not null && ModelReference.TryParse(id, out var reference))
+                {
+                    valid = reference.IsQualified;
+                }
+
+                if (!valid)
+                {
+                    throw InvalidModelListing(
+                        "Every data entry must carry a qualified model id or a valid profile id.");
+                }
+
+                models.Add(id!);
+            }
+
+            return models;
         }
     }
 
@@ -437,7 +476,8 @@ internal sealed class ClientSession : IInferenceSession
 
     private static async ValueTask ThrowIfFailedAsync(
         HttpResponseMessage response,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool modelCollection = false)
     {
         if (response.IsSuccessStatusCode)
         {
@@ -466,9 +506,9 @@ internal sealed class ClientSession : IInferenceSession
         {
             400 => InferenceErrorKind.InvalidRequest,
             401 or 403 => InferenceErrorKind.Unauthorized,
-            404 => InferenceErrorKind.ModelNotFound,
-            502 => InferenceErrorKind.WorkerCrashed,
-            503 => InferenceErrorKind.ModelLoadFailed,
+            404 => modelCollection ? InferenceErrorKind.Internal : InferenceErrorKind.ModelNotFound,
+            502 => modelCollection ? InferenceErrorKind.Internal : InferenceErrorKind.WorkerCrashed,
+            503 => modelCollection ? InferenceErrorKind.Internal : InferenceErrorKind.ModelLoadFailed,
             _ => InferenceErrorKind.Internal,
         };
 
@@ -476,4 +516,10 @@ internal sealed class ClientSession : IInferenceSession
             kind,
             envelope?.Error?.Message ?? $"The service answered {(int)response.StatusCode}."));
     }
+
+    private static ModelLoadException InvalidModelListing(string detail) =>
+        new(new InferenceError(
+            InferenceErrorKind.Internal,
+            "The service returned an invalid model listing.",
+            detail));
 }

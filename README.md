@@ -36,6 +36,13 @@ The gap this fills is a **reliable local-model operating layer for .NET**:
   in-process with no external dependency, or attach to the shared resident service. Ollama's
   architecture cannot offer the former.
 
+Synthesize and play speech with one command; a private worker pulls the model on first use:
+
+```powershell
+rin speak hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice `
+  "Hello from Rodel Inference." --voice Vivian --play
+```
+
 ## Layout
 
 | Project | Role |

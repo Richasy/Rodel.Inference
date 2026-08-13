@@ -11,6 +11,11 @@
          reflection-dependent dependency is rejected when it is introduced, not at release time. -->
     <PublishAot>true</PublishAot>
     <InvariantGlobalization>true</InvariantGlobalization>
+
+    <!-- The output/reference identity check calls GetFileInformationByHandle through LibraryImport.
+         Its generated stub takes a pointer to the native record; no hand-written unsafe logic crosses
+         the command boundary. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
