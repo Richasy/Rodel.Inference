@@ -102,11 +102,12 @@ internal static class ModelAcquisition
             + $"{artifact.License ?? "licence not declared"} · "
             + $"base {artifact.BaseModel ?? "none declared"}");
 
-        if (resolution.Onnx is { } variant)
+        if (resolution.Directory is { } directory)
         {
-            reporter.Detail(
-                $"onnx runtime genai · variant {variant.Leaf ?? "(repository root)"} · "
-                + $"{variant.Files.Count} files, all required");
+            var backend = resolution.Format == ModelArtifactFormat.OnnxGenAiDirectory
+                ? $"onnx runtime genai · variant {directory.Leaf ?? "(repository root)"}"
+                : $"audio.cpp · family {directory.RuntimeFamily}";
+            reporter.Detail($"{backend} · {directory.Files.Count} files, all required");
         }
         else if (resolution.IsSplit)
         {
@@ -120,11 +121,9 @@ internal static class ModelAcquisition
         }
 
         var layers = new List<(ModelLayerRole, ModelFile)>();
-        if (resolution.Onnx is { } onnxVariant)
+        if (resolution.Directory is { } directoryModel)
         {
-            // Every file beneath the variant root is part of the model, in a stable order. A .py is
-            // stored as inert content, never executed.
-            foreach (var file in onnxVariant.Files)
+            foreach (var file in directoryModel.Files)
             {
                 layers.Add((ModelLayerRole.Model, file));
             }
@@ -152,12 +151,13 @@ internal static class ModelAcquisition
                     resolution.Source,
                     artifact,
                     layers,
-                    reference.Tag ?? (resolution.Onnx is null
+                    reference.Tag ?? (resolution.Directory is null
                         ? GgufFileName.ReadQuantization(resolution.File.Path)
                         : null),
                     progress,
                     format: resolution.Format,
-                    onnxRoot: resolution.Onnx?.Root,
+                    directoryRoot: resolution.Directory?.Root,
+                    runtimeFamily: resolution.Directory?.RuntimeFamily,
                     cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -188,10 +188,10 @@ internal static class ModelAcquisition
         // exists is always one whose model can actually be opened.
         try
         {
-            if (manifest.IsOnnxDirectory)
+            if (manifest.IsDirectory)
             {
-                var presentation = OnnxDirectory.Materialize(context.Store.Layout, context.Store.Blobs, manifest);
-                if (presentation.Contains(OnnxDirectory.Presentation.Copied))
+                var presentation = ModelDirectory.Materialize(context.Store.Layout, context.Store.Blobs, manifest);
+                if (presentation.Contains(ModelDirectory.Presentation.Copied))
                 {
                     reporter.Warning(
                         "This filesystem has no hard links, so the model files were copied. They "
@@ -226,8 +226,8 @@ internal static class ModelAcquisition
 
     /// <summary>The path a loader should be given for a stored model, whichever backend it is for.</summary>
     private static string LoadPath(CommandContext context, ModelManifest manifest) =>
-        manifest.IsOnnxDirectory
-            ? OnnxDirectory.GetDirectory(context.Store.Layout, manifest)
+        manifest.IsDirectory
+            ? ModelDirectory.GetDirectory(context.Store.Layout, manifest)
             : SplitModel.GetLoadPath(context.Store.Layout, context.Store.Blobs, manifest);
 
     private static string? ProjectorPathOf(CommandContext context, ModelManifest manifest) =>
@@ -245,9 +245,18 @@ internal static class ModelAcquisition
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(manifest);
 
-        return manifest.IsOnnxDirectory
-            ? ModelArtifacts.OnnxGenAiDirectory(LoadPath(context, manifest))
-            : new ModelArtifacts(LoadPath(context, manifest), ProjectorPathOf(context, manifest));
+        return manifest.Format switch
+        {
+            ModelArtifactFormat.OnnxGenAiDirectory =>
+                ModelArtifacts.OnnxGenAiDirectory(LoadPath(context, manifest)),
+            ModelArtifactFormat.AudioCppDirectory =>
+                ModelArtifacts.AudioCppDirectory(
+                    LoadPath(context, manifest),
+                    manifest.RuntimeFamily
+                        ?? throw new InvalidOperationException(
+                            $"Manifest for '{manifest.Repository}' has no audio.cpp runtime family.")),
+            _ => new ModelArtifacts(LoadPath(context, manifest), ProjectorPathOf(context, manifest)),
+        };
     }
 
     /// <summary>Writes a stored model's provenance.</summary>
@@ -258,13 +267,17 @@ internal static class ModelAcquisition
         ArgumentNullException.ThrowIfNull(reporter);
         ArgumentNullException.ThrowIfNull(manifest);
 
-        if (manifest.IsOnnxDirectory)
+        if (manifest.IsDirectory)
         {
-            var variant = manifest.OnnxRoot is { Length: > 0 } root
+            var presentationRoot = manifest.IsOnnxDirectory ? manifest.OnnxRoot : manifest.DirectoryRoot;
+            var variant = presentationRoot is { Length: > 0 } root
                 ? root.Split('/', '\\')[^1]
                 : "(repository root)";
+            var backend = manifest.IsOnnxDirectory
+                ? $"onnx runtime genai · variant {variant}"
+                : $"audio.cpp · family {manifest.RuntimeFamily ?? "unknown"}";
             reporter.Detail($"{manifest.Repository} @ {Short(manifest.Revision)} · "
-                + $"onnx runtime genai · variant {variant} · {ConsoleReporter.Format(manifest.TotalSizeBytes)} · "
+                + $"{backend} · {ConsoleReporter.Format(manifest.TotalSizeBytes)} · "
                 + $"{manifest.License ?? "licence not declared"}");
             return;
         }
@@ -311,9 +324,9 @@ internal static class ModelAcquisition
         // its bytes are counted as required unless an LFS SHA-256 makes it cacheable.
         var required = 0L;
 
-        if (resolution.Onnx is { } variant)
+        if (resolution.Directory is { } directory)
         {
-            foreach (var file in variant.Files)
+            foreach (var file in directory.Files)
             {
                 if (file.Sha256 is not { Length: > 0 } sha || !context.Store.Blobs.Contains("sha256:" + sha))
                 {

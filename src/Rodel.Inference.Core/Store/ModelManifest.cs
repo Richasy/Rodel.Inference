@@ -81,18 +81,27 @@ public sealed record ModelManifest
     public ModelArtifactFormat Format { get; init; } = ModelArtifactFormat.Gguf;
 
     /// <summary>
-    /// For an ONNX Runtime GenAI model, the repository-relative directory that is the variant root —
-    /// the exact directory that holds <c>genai_config.json</c>. Null for a GGUF model.
+    /// For a directory-shaped model, the repository-relative directory presented as its root.
     /// </summary>
     /// <remarks>
     /// Every stored layer's <see cref="ModelLayer.Path"/> is a repository path, so a variant
-    /// published under <c>cuda/cuda-int4-rtn-block-32/</c> has that prefix on each of its files. This
-    /// records the prefix so the directory presentation can lay each file out under its path
-    /// <em>relative to the root</em>, putting <c>genai_config.json</c> at the presented directory's
-    /// top where the backend reads it.
+    /// published under <c>cuda/cuda-int4-rtn-block-32/</c> has that prefix on each of its files.
+    /// This records the prefix so the presentation can lay each file out relative to the root.
+    /// </remarks>
+    [JsonPropertyName("directoryRoot")]
+    public string? DirectoryRoot { get; init; }
+
+    /// <summary>Repository-relative variant root for an ONNX Runtime GenAI model.</summary>
+    /// <remarks>
+    /// Kept under its original serialized name so models pulled before directory presentation was
+    /// generalized remain loadable without migration.
     /// </remarks>
     [JsonPropertyName("onnxRoot")]
     public string? OnnxRoot { get; init; }
+
+    /// <summary>Backend-specific model family, when the runtime requires one explicitly.</summary>
+    [JsonPropertyName("runtimeFamily")]
+    public string? RuntimeFamily { get; init; }
 
     /// <summary>Which registry the model came from.</summary>
     [JsonPropertyName("source")]
@@ -154,6 +163,17 @@ public sealed record ModelManifest
     [JsonIgnore]
     public bool IsOnnxDirectory => Format == ModelArtifactFormat.OnnxGenAiDirectory;
 
+    /// <summary>Whether the stored files are laid out as an audio.cpp model directory.</summary>
+    [JsonIgnore]
+    public bool IsAudioCppDirectory => Format == ModelArtifactFormat.AudioCppDirectory;
+
+    /// <summary>Whether the backend consumes the model as a directory tree.</summary>
+    [JsonIgnore]
+    public bool IsDirectory => IsOnnxDirectory || IsAudioCppDirectory;
+
+    [JsonIgnore]
+    internal string? PresentationRoot => IsOnnxDirectory ? OnnxRoot : DirectoryRoot;
+
     /// <summary>
     /// The immutable identity of the complete model, as a SHA-256 digest.
     /// </summary>
@@ -164,8 +184,8 @@ public sealed record ModelManifest
     /// the digest of <c>added_tokens.json</c> as though it identified 2.1 GB of model weights.
     /// </remarks>
     [JsonIgnore]
-    public string ModelDigest => IsOnnxDirectory
-        ? "sha256:" + OnnxDirectory.ComputeIdentity(this)
+    public string ModelDigest => IsDirectory
+        ? "sha256:" + ModelDirectory.ComputeIdentity(this)
         : GetModelLayer().Digest;
 
     /// <summary>The weights layer.</summary>

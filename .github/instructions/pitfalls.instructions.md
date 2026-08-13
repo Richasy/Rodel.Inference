@@ -2566,3 +2566,49 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   overload non-optional and delegate the short one to the long one — `ModelScheduler(runtime)` calls
   `ModelScheduler(runtime, TimeProvider)`.
   (`src/Rodel.Inference.Core/Scheduling/ModelScheduler.cs`)
+
+## An audio.cpp speech worker
+
+- **DON'T** treat a GGUF extension as a backend decision. audio.cpp says explicitly that its GGUF
+  carries an audio.cpp package spec and “is not a universal adapter for arbitrary llama.cpp or
+  whisper.cpp GGUF files”; the same container can name different execution graphs. Record the
+  backend-specific artifact format and family in the manifest.
+  ([audio.cpp GGUF documentation](https://github.com/0xShug0/audio.cpp/blob/238ab6a9e321c17de8e120559f57efeedaeb1345/docs/gguf.md))
+- **DO** identify a directory model from its immutable structured config after its complete file
+  shape matches. Qwen3-TTS and another Qwen audio model can publish the same generic
+  `config.json`/Safetensors names; the `model_type` is the answer, while a repository name is
+  publisher-controlled prose. Bound that config read before allocating against it.
+  (`src/Rodel.Inference.Core/Sources/ModelResolver.cs`)
+- **DO** send ordinary audio.cpp JSON routes with a length-delimited `StringContent`, never
+  `JsonContent`. Measured against the real `release-0.5.1` worker: `JsonContent` used a chunked body,
+  audio.cpp collected no bytes for that route, and the first synthesis failed with
+  `failed to parse json at byte 0`; pre-serialization set `Content-Length` and the same request
+  generated a WAV. Pin the header in a test.
+  (`src/Rodel.Inference.Runtime.AudioCpp/AudioCppWorker.cs`,
+  [upstream HTTP reader](https://github.com/0xShug0/audio.cpp/blob/238ab6a9e321c17de8e120559f57efeedaeb1345/app/server/http.cpp))
+- **DON'T** abandon a cancelled audio.cpp request. Upstream cannot cancel a native inference call,
+  so closing the response leaves the GPU running; cancellation means killing the worker tree and
+  loading a fresh worker next time. This is the same process-exit conclusion reached for ONNX and
+  llama.cpp unload.
+- **DO** preserve an existing format's serialized root and presentation directory when extracting a
+  shared directory helper. Replacing `onnxRoot` with a generic field and moving `models/onnx/` made
+  every previously pulled ONNX model resolve to a directory that did not exist and left the old
+  presentation behind. Share the algorithm, not persisted names.
+- **DO** make the worker identity unguessable and verify it after readiness. audio.cpp has no bearer
+  token option in `release-0.5.1`; a random 256-bit model id checked through both `/health` and
+  `/v1/models` prevents a process that wins the reserve/start port race from impersonating the
+  worker. The unpublished loopback port is still not a separately authenticated trust boundary, and
+  must never be exposed beyond loopback.
+- **DON'T** claim Qwen3-TTS quality from an ASR transcript alone. audio.cpp records F16 and Q8 output
+  as “ASR match, drift”; a recognisable sentence says nothing about speaker similarity, emotion or
+  prosody. The first Rodel path consumes the official Safetensors weights unchanged, and each future
+  quantized package needs its own listening and similarity gate.
+  ([audio.cpp GGUF matrix](https://github.com/0xShug0/audio.cpp/blob/238ab6a9e321c17de8e120559f57efeedaeb1345/docs/gguf.md))
+- **DON'T** advertise `rin run` after pulling a speech model. The command is a chat loop and will
+  refuse it; a recommendation that fails is worse than no recommendation. The pull outcome remains
+  complete without inventing a second command before one exists.
+- **DO** keep text normalization in the model-family acceptance gate. audio.cpp's IndexTTS2 path
+  pronounced English numbers and Chinese percentages/fractions incorrectly until callers
+  preprocessed with WeText, and the maintainer explicitly called a complete port a separate project
+  ([audio.cpp #99](https://github.com/0xShug0/audio.cpp/issues/99)). A native graph producing audio
+  is not yet a language-correct TTS backend.

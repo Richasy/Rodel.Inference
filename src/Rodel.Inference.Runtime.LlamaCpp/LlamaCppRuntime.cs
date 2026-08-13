@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Net.Http.Headers;
-using System.Net.Sockets;
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -313,7 +312,7 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
                 string.Join(", ", detected));
         }
 
-        var port = ReservePort();
+        var port = LoopbackPort.Reserve();
 
         // A fresh token per launch, so a worker that outlives its supervisor cannot be driven by
         // anything that saw an older one.
@@ -770,15 +769,6 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
     }
 
     private static string Describe(Exception? failure) => failure?.Message ?? "no candidate was available";
-
-    private static int ReservePort()
-    {
-        using var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
-    }
 
     private async Task WaitForReadyAsync(HttpClient http, Process process, CancellationToken cancellationToken)
     {

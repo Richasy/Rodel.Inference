@@ -129,6 +129,14 @@ internal static class RunCommand
         var (manifest, _, _, _) = prepared;
         var artifacts = ModelAcquisition.Artifacts(context, manifest);
 
+        if (artifacts.Format == ModelArtifactFormat.AudioCppDirectory)
+        {
+            reporter.Failure(
+                "'rin run' serves chat models; this is a speech-synthesis model. "
+                + "Use the .NET ITextToSpeechClient or POST /v1/audio/speech.");
+            return 1;
+        }
+
         // The ordered list is command line, then profile, then the backend's default. A profile's
         // options do not force a private worker the way a pinned flag does, because the service
         // resolves the same profile and therefore built its worker the same way — the identity is

@@ -7,13 +7,14 @@
     <IsPackable>true</IsPackable>
     <PackageId>Rodel.Inference</PackageId>
     <RootNamespace>Rodel.Inference</RootNamespace>
-    <Description>Local model inference for .NET applications: one API that either attaches to a running Rodel.Inference service or hosts the engine in the calling process, exposed as Microsoft.Extensions.AI IChatClient and IEmbeddingGenerator.</Description>
-    <PackageTags>ai;llm;llama.cpp;local;inference;IChatClient;Microsoft.Extensions.AI</PackageTags>
+    <Description>Local model inference for .NET applications: one API that either attaches to a running Rodel.Inference service or hosts the engine in the calling process, exposed through Microsoft.Extensions.AI.</Description>
+    <PackageTags>ai;llm;audio;tts;llama.cpp;local;inference;IChatClient;ITextToSpeechClient;Microsoft.Extensions.AI</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Rodel.Inference.Abstractions\Rodel.Inference.Abstractions.csproj" />
     <ProjectReference Include="..\Rodel.Inference.Core\Rodel.Inference.Core.csproj" />
+    <ProjectReference Include="..\Rodel.Inference.Runtime.AudioCpp\Rodel.Inference.Runtime.AudioCpp.csproj" />
     <ProjectReference Include="..\Rodel.Inference.Runtime.LlamaCpp\Rodel.Inference.Runtime.LlamaCpp.csproj" />
     <!-- The second backend. Embedded mode constructs it, so the facade — the one library allowed to
          reference a concrete backend — references both. The standalone worker executable it drives

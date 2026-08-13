@@ -17,6 +17,22 @@ namespace Rodel.Inference.Server;
 /// </remarks>
 internal static class ServeCommand
 {
+    internal static readonly string[] EndpointDescriptions =
+    [
+        "POST /v1/chat/completions   OpenAI chat, streaming and complete",
+        "POST /v1/responses          OpenAI responses, streaming and complete",
+        "POST /v1/messages           Anthropic messages, streaming and complete",
+        "POST /v1/embeddings         OpenAI embeddings, float or base64",
+        "POST /v1/audio/speech       OpenAI text-to-speech, complete WAV",
+        "POST /v1/rerank             cross-encoder reranking, Jina or TEI",
+        "GET  /v1/models             models in the store",
+        "GET  /v1/models/{id}        one model",
+        "POST /models/load           load a model before it is asked for",
+        "POST /models/unload         give its memory back now",
+        "GET  /ps                    what is loaded right now",
+        "GET  /health                who is listening, and readiness",
+    ];
+
     public static async Task<int> ExecuteAsync(
         string? host,
         int port,
@@ -71,17 +87,10 @@ internal static class ServeCommand
 
         Console.WriteLine();
         reporter.Section("Endpoints");
-        reporter.Detail("POST /v1/chat/completions   OpenAI chat, streaming and complete");
-        reporter.Detail("POST /v1/responses          OpenAI responses, streaming and complete");
-        reporter.Detail("POST /v1/messages           Anthropic messages, streaming and complete");
-        reporter.Detail("POST /v1/embeddings         OpenAI embeddings, float or base64");
-        reporter.Detail("POST /v1/rerank             cross-encoder reranking, Jina or TEI");
-        reporter.Detail("GET  /v1/models             models in the store");
-        reporter.Detail("GET  /v1/models/{id}        one model");
-        reporter.Detail("POST /models/load           load a model before it is asked for");
-        reporter.Detail("POST /models/unload         give its memory back now");
-        reporter.Detail("GET  /ps                    what is loaded right now");
-        reporter.Detail("GET  /health                who is listening, and readiness");
+        foreach (var endpoint in EndpointDescriptions)
+        {
+            reporter.Detail(endpoint);
+        }
         Console.WriteLine();
 
         try

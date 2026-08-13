@@ -36,4 +36,7 @@ public enum ModelCapabilities
 
     /// <summary>A separate reasoning channel distinct from user-visible output.</summary>
     Reasoning = 1 << 8,
+
+    /// <summary>Text-to-speech audio generation.</summary>
+    SpeechSynthesis = 1 << 9,
 }

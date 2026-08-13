@@ -223,6 +223,23 @@ usage     in=10
 Asking one model for both chat and embeddings produces two residents. That is a property of the
 backend rather than a choice here — the flag that enables embeddings *restricts* the worker to them.
 
+## Speech synthesis
+
+```csharp
+#pragma warning disable MEAI001
+
+ITextToSpeechClient speech =
+    await engine.GetTextToSpeechClientAsync("hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice");
+
+var response = await speech.GetAudioAsync(
+    "Hello.",
+    new TextToSpeechOptions { VoiceId = "Vivian", Language = "English" });
+```
+
+It is the same Embedded/Client seam and a separate speech worker purpose. See
+[Speech synthesis](/docs/guide/speech) for Base voice cloning, VoiceDesign, the HTTP shape and the
+current offline-WAV boundary.
+
 ## Dependency injection
 
 Build both before the host, so nothing blocks on an async call:
@@ -261,7 +278,5 @@ disposing them does nothing; dispose the engine.
   those settings could only ever apply in Embedded mode — and a setting honoured in one mode and
   silently ignored in the other is worse than not having it. Use `rin serve` and `rin run`, or
   `RODEL_INFERENCE_MODELS` for the store.
-- **No images or audio.** The daemon's request reader accepts text, so anything else would be
-  accepted and silently not reach the model.
 - **No middleware baked in.** Function invocation, telemetry, caching and retries are yours to add
   through `AsBuilder()`.

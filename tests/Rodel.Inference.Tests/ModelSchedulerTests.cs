@@ -363,6 +363,27 @@ public sealed class ModelSchedulerTests
     }
 
     [TestMethod]
+    public async Task AcquireAsync_DoesNotShareLaunchBackoffAcrossWorkerPurposes()
+    {
+        var runtime = Runtime();
+        await using var scheduler = new ModelScheduler(runtime);
+        runtime.FailNextLaunch();
+
+        await Assert.ThrowsExactlyAsync<ModelLoadException>(() =>
+            scheduler.AcquireAsync(
+                SchedulerFixtures.Id("a"),
+                Small,
+                new ModelLoadOptions { Purpose = WorkerPurpose.Synthesize }));
+
+        using var generated = await scheduler.AcquireAsync(
+            SchedulerFixtures.Id("a"),
+            Small,
+            new ModelLoadOptions { Purpose = WorkerPurpose.Generate });
+
+        Assert.AreEqual(2, runtime.Attempts.Count);
+    }
+
+    [TestMethod]
     public async Task AcquireAsync_ForgetsTheFailureCountAfterASuccessfulStart()
     {
         var runtime = Runtime();

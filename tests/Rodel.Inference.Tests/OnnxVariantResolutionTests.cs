@@ -5,7 +5,7 @@ namespace Rodel.Inference.Tests;
 [TestClass]
 public sealed class OnnxVariantResolutionTests
 {
-    private sealed class FakeSource(ModelArtifact? artifact) : IModelSource
+    private sealed class FakeSource(ModelArtifact? artifact, string config = "{}") : IModelSource
     {
         public ModelSourceId Id => ModelSourceId.HuggingFace;
 
@@ -23,6 +23,13 @@ public sealed class OnnxVariantResolutionTests
 
         public Uri GetDownloadUri(string repository, string revision, string filePath) =>
             new($"https://example.test/{repository}/resolve/{revision}/{filePath}");
+
+        public ValueTask<string> ReadTextFileAsync(
+            string repository,
+            string revision,
+            string filePath,
+            CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(config);
 
         public ValueTask<TimeSpan?> ProbeAsync(CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
@@ -56,9 +63,9 @@ public sealed class OnnxVariantResolutionTests
 
         Assert.IsNotNull(resolution);
         Assert.AreEqual(ModelArtifactFormat.OnnxGenAiDirectory, resolution.Format);
-        Assert.IsNotNull(resolution.Onnx);
-        Assert.AreEqual("cuda/cuda-int4-rtn-block-32", resolution.Onnx.Root);
-        Assert.AreEqual("cuda-int4-rtn-block-32", resolution.Onnx.Leaf);
+        Assert.IsNotNull(resolution.Directory);
+        Assert.AreEqual("cuda/cuda-int4-rtn-block-32", resolution.Directory.Root);
+        Assert.AreEqual("cuda-int4-rtn-block-32", resolution.Directory.Leaf);
 
         // Every file beneath the selected root, and nothing outside it — the shared LICENSE and the
         // other variant's files are not part of this model.
@@ -70,7 +77,7 @@ public sealed class OnnxVariantResolutionTests
                 "cuda/cuda-int4-rtn-block-32/model.onnx.data",
                 "cuda/cuda-int4-rtn-block-32/tokenizer.json",
             },
-            resolution.Onnx.Files.Select(f => f.Path).ToArray());
+            resolution.Directory.Files.Select(f => f.Path).ToArray());
     }
 
     [TestMethod]
@@ -135,9 +142,9 @@ public sealed class OnnxVariantResolutionTests
 
         Assert.IsNotNull(resolution);
         Assert.AreEqual(ModelArtifactFormat.OnnxGenAiDirectory, resolution.Format);
-        Assert.AreEqual(string.Empty, resolution.Onnx!.Root);
-        Assert.IsNull(resolution.Onnx.Leaf);
-        Assert.AreEqual(3, resolution.Onnx.Files.Count);
+        Assert.AreEqual(string.Empty, resolution.Directory!.Root);
+        Assert.IsNull(resolution.Directory.Leaf);
+        Assert.AreEqual(3, resolution.Directory.Files.Count);
     }
 
     [TestMethod]
@@ -155,7 +162,7 @@ public sealed class OnnxVariantResolutionTests
 
         Assert.IsNotNull(resolution);
         Assert.AreEqual(ModelArtifactFormat.Gguf, resolution.Format);
-        Assert.IsNull(resolution.Onnx);
+        Assert.IsNull(resolution.Directory);
         Assert.AreEqual("Qwen3.6-27B-IQ4_NL.gguf", resolution.File.Path);
     }
 
@@ -196,12 +203,15 @@ public sealed class OnnxVariantResolutionTests
     [TestMethod]
     public void TotalSizeSumsTheVariantFiles()
     {
-        var variant = new OnnxVariantResolution(
+        var entry = File("cuda/x/genai_config.json", 10);
+        var variant = new DirectoryModelResolution(
             "cuda/x",
             "x",
-            [File("cuda/x/genai_config.json", 10), File("cuda/x/model.onnx", 100)]);
+            null,
+            [entry, File("cuda/x/model.onnx", 100)],
+            entry);
 
         Assert.AreEqual(110, variant.TotalSizeBytes);
-        Assert.AreEqual("cuda/x/genai_config.json", variant.ConfigFile.Path);
+        Assert.AreEqual("cuda/x/genai_config.json", variant.EntryFile.Path);
     }
 }

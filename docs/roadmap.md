@@ -5,8 +5,8 @@ What this project does, what using it feels like, and the order things get built
 ## Positioning
 
 Rodel.Inference is not an inference engine. It is the **operating layer for local models**: engines
-(llama.cpp today, ONNX Runtime later) are replaceable drivers, and the product is the scheduling,
-distribution, protocol and governance above them.
+(llama.cpp, ONNX Runtime GenAI and audio.cpp) are replaceable drivers, and the product is the
+scheduling, distribution, protocol and governance above them.
 
 ## Capability layers
 
@@ -134,7 +134,7 @@ offer client mode.
 | **M2 A service** | Scheduler (estimation, residency, keep-alive, eviction, OOM retry), OpenAI Chat Completions and Embeddings, `serve`/`ps`/`list`/`pull`/`rm` | Any OpenAI-compatible client can be pointed at it |
 | **M3 The NuGet package** | Embedded and Client modes, `IChatClient`/`IEmbeddingGenerator` adapters | A WinUI app holds a local conversation by adding one package |
 | **M4 Windows citizenship** | Service hosting, Job Objects, ETW, tray, signed backend packs, proxies and private CAs | Deployable in a managed environment |
-| **M5 Protocols and a second backend** | Anthropic Messages (done), OpenAI Responses, ONNX Runtime GenAI for NPUs | GGUF and ONNX scheduled through one abstraction |
+| **M5 Protocols and more backends** | Anthropic Messages, OpenAI Responses, ONNX Runtime GenAI, audio.cpp speech synthesis | Text, embeddings, reranking and speech share one scheduler and SDK |
 | **M6 Governance** | Provenance auditing, gated-model acceptance records, policy | Model usage is auditable |
 
 M1 to M3 make it usable. M4 to M6 are what the alternatives do not do.

@@ -56,13 +56,24 @@ public static class ModelLocator
             return null;
         }
 
-        if (manifest.IsOnnxDirectory)
+        if (manifest.IsDirectory)
         {
-            // An ONNX model is handed to its backend as a directory. The presented directory is the
-            // variant root, laid out at pull time; the load path is that directory, not a file.
+            var directory = ModelDirectory.GetDirectory(store.Layout, manifest);
+            var artifacts = manifest.Format switch
+            {
+                ModelArtifactFormat.OnnxGenAiDirectory => ModelArtifacts.OnnxGenAiDirectory(directory),
+                ModelArtifactFormat.AudioCppDirectory => ModelArtifacts.AudioCppDirectory(
+                    directory,
+                    manifest.RuntimeFamily
+                        ?? throw new InvalidOperationException(
+                            $"Manifest for '{manifest.Repository}' has no audio.cpp runtime family.")),
+                _ => throw new InvalidOperationException(
+                    $"Directory manifest for '{manifest.Repository}' has unsupported format '{manifest.Format}'."),
+            };
+
             return new LocatedModel(
                 new ModelId { Name = reference.ToString(), Digest = digest },
-                ModelArtifacts.OnnxGenAiDirectory(OnnxDirectory.GetDirectory(store.Layout, manifest)));
+                artifacts);
         }
 
         return new LocatedModel(

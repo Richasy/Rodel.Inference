@@ -3,8 +3,9 @@ title: The server
 description: Running rin as an OpenAI-compatible daemon, and what "compatible" is verified to mean here.
 ---
 
-`rin serve` runs a daemon that speaks the OpenAI Chat Completions API, the OpenAI Responses API and
-the Anthropic Messages API. Point a client of any of them at it and it works — no adapter, no shim.
+`rin serve` runs a daemon that speaks OpenAI Chat Completions, Responses, Embeddings and Audio
+Speech, plus Anthropic Messages. Point a client of any of them at it and it works — no adapter,
+no shim.
 
 ```
 > rin serve
@@ -19,6 +20,7 @@ the Anthropic Messages API. Point a client of any of them at it and it works —
     POST /v1/responses          OpenAI responses, streaming and complete
     POST /v1/messages           Anthropic messages, streaming and complete
     POST /v1/embeddings         OpenAI embeddings, float or base64
+    POST /v1/audio/speech       OpenAI text-to-speech, complete WAV
     POST /v1/rerank             cross-encoder reranking, Jina or TEI
     GET  /v1/models             models in the store
     GET  /v1/models/{id}        one model
@@ -28,9 +30,10 @@ the Anthropic Messages API. Point a client of any of them at it and it works —
     GET  /health                who is listening, and readiness
 ```
 
-The [Responses route](/docs/guide/responses) and the [Anthropic route](/docs/guide/anthropic) each
-have a page of their own: they are further renderings of the same internal event stream, not
-translations of the Chat Completions one.
+The [Responses route](/docs/guide/responses), [Anthropic route](/docs/guide/anthropic) and
+[speech route](/docs/guide/speech) each have a page of their own. Responses and Anthropic are
+further renderings of the canonical text event stream; speech uses a separate binary-audio
+contract rather than pretending a WAV is a chat event.
 
 `/health` names the service rather than answering with an empty `200`, and says which protocols this
 build serves:
@@ -49,7 +52,8 @@ build serves:
     "openai-embeddings",
     "anthropic-messages",
     "openai-responses",
-    "jina-rerank"
+    "jina-rerank",
+    "openai-audio-speech"
   ]
 }
 ```
@@ -257,6 +261,7 @@ breaks one of them fails a test rather than a client:
 | Errors mid-stream | delivered in the stream, and the stream is still terminated |
 | Text | non-ASCII is written verbatim, not as `\uXXXX` escapes |
 | Embeddings | batches, `float` and `base64`, little-endian float32 |
+| Speech | complete WAV, measured duration and RTF headers, cancellation reaches worker exit |
 
 That last row is not cosmetic. Escaping every non-ASCII character roughly triples a Chinese or
 Japanese token stream on the wire:
@@ -402,4 +407,3 @@ always speak OpenAI too — Ollama ships its own OpenAI-compatible layer for tha
 surface would cost a full adapter and a full conformance suite to reach clients that
 `/v1/chat/completions` already reaches.
 </Callout>
-

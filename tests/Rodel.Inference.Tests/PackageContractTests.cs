@@ -50,6 +50,7 @@ public sealed class PackageContractTests
             "Rodel.Inference.Abstractions",
             "Rodel.Inference.Core",
             "Rodel.Inference.Payloads",
+            "Rodel.Inference.Runtime.AudioCpp",
             "Rodel.Inference.Runtime.LlamaCpp",
             "Rodel.Inference.Runtime.OnnxRuntimeGenAI",
             "Rodel.Inference",

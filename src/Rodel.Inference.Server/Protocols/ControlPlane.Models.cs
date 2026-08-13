@@ -210,12 +210,14 @@ internal static partial class ControlPlane
             // The profile's options, not the defaults. Loading ahead of time and then serving the
             // first real request from a worker built differently would make this route actively
             // misleading — it exists to have the model ready, and ready means ready as configured.
+            var purpose = LoadPurpose(model.Artifacts);
             var lease = await scheduler
-                .AcquireAsync(model.Id, model.Artifacts, target.GetLoadOptions(), cancellationToken)
+                .AcquireAsync(model.Id, model.Artifacts, target.GetLoadOptions(purpose), cancellationToken)
                 .ConfigureAwait(false);
 
             lease.Dispose();
         }
+
         catch (ModelLoadException loadFailure)
         {
             await WriteErrorAsync(http, loadFailure.Error).ConfigureAwait(false);
@@ -226,6 +228,14 @@ internal static partial class ControlPlane
             http,
             new ModelOperationDto { Model = target.Name, Loaded = true },
             DaemonJson.ModelOperation).ConfigureAwait(false);
+    }
+
+    internal static WorkerPurpose LoadPurpose(ModelArtifacts artifacts)
+    {
+        ArgumentNullException.ThrowIfNull(artifacts);
+        return artifacts.Format == ModelArtifactFormat.AudioCppDirectory
+            ? WorkerPurpose.Synthesize
+            : WorkerPurpose.Generate;
     }
 
     /// <summary>

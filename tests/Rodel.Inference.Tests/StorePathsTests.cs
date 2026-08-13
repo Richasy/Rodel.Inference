@@ -147,6 +147,7 @@ public sealed class StorePathsTests
 
         Assert.AreEqual(Path.Combine(_root, "rt", "llama"), paths.LlamaCppPayloads);
         Assert.AreEqual(Path.Combine(_root, "rt", "onnx"), paths.OnnxPayloads);
+        Assert.AreEqual(Path.Combine(_root, "rt", "audio.cpp"), paths.AudioCppPayloads);
     }
 
     [TestMethod]

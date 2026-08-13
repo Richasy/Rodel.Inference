@@ -1,4 +1,5 @@
 using Rodel.Inference.Core;
+using Rodel.Inference.Runtime.AudioCpp;
 using Rodel.Inference.Runtime.LlamaCpp;
 using Rodel.Inference.Runtime.Onnx;
 
@@ -66,6 +67,19 @@ internal static class FitCommand
                     reporter,
                     reference,
                     manifest,
+                    artifacts,
+                    contextLength,
+                    parallelSequences,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        if (manifest.IsAudioCppDirectory)
+        {
+            return await FitAudioCppAsync(
+                    context,
+                    reporter,
+                    reference,
                     artifacts,
                     contextLength,
                     parallelSequences,
@@ -261,6 +275,58 @@ internal static class FitCommand
         return 0;
     }
 
+    private static async Task<int> FitAudioCppAsync(
+        CommandContext context,
+        ConsoleReporter reporter,
+        ModelReference reference,
+        ModelArtifacts artifacts,
+        int? contextLength,
+        int? parallelSequences,
+        CancellationToken cancellationToken)
+    {
+        if (contextLength is not null || parallelSequences is not null)
+        {
+            reporter.Failure("audio.cpp speech models do not accept --ctx or --parallel.");
+            return 1;
+        }
+
+        var runtime = context.CreateAudioCppRuntime();
+        ModelInfo model;
+        try
+        {
+            model = await runtime.InspectModelAsync(artifacts, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception failure) when (failure is IOException
+            or InvalidDataException
+            or FileNotFoundException
+            or DirectoryNotFoundException)
+        {
+            reporter.Failure(failure.Message);
+            return 1;
+        }
+
+        var options = new ModelLoadOptions { Purpose = WorkerPurpose.Synthesize };
+        var hardware = await runtime.ProbeHardwareAsync(cancellationToken).ConfigureAwait(false)
+            ?? new HardwareProfile([], 0, 0, "audio.cpp");
+        var estimate = runtime.EstimateMemory(model, options, hardware);
+        var glyphs = reporter.Glyphs;
+
+        reporter.Blank();
+        reporter.Section(reference.ToString(), ConsoleReporter.Format((long)model.FileSizeBytes));
+        reporter.Rich($"[grey]audio.cpp {glyphs.Separator} {Markup.Escape(model.Architecture)}[/]");
+        reporter.Rich($"[grey]{Markup.Escape(Describe(model.Capabilities, glyphs))}[/]");
+
+        reporter.Blank();
+        reporter.Section("Memory (lower bound)", "model files only");
+        MemoryView.Write(reporter, estimate, hardware.FreeSystemMemoryBytes, "host memory");
+
+        reporter.Blank();
+        reporter.Rich($"[grey]{glyphs.Warn} lower bound only: audio.cpp does not report its graph "
+            + "or device allocations, so this is not a fits / does-not-fit verdict.[/]");
+        reporter.Blank();
+        return 0;
+    }
+
     private static string Describe(KvCacheType type) => type switch
     {
         KvCacheType.Q8_0 => "q8_0",
@@ -302,6 +368,7 @@ internal static class FitCommand
         if (capabilities.HasFlag(ModelCapabilities.Audio)) { names.Add("audio"); }
         if (capabilities.HasFlag(ModelCapabilities.Embedding)) { names.Add("embedding"); }
         if (capabilities.HasFlag(ModelCapabilities.Reranking)) { names.Add("reranking"); }
+        if (capabilities.HasFlag(ModelCapabilities.SpeechSynthesis)) { names.Add("speech synthesis"); }
 
         return names.Count == 0
             ? capabilities.ToString().ToLowerInvariant()

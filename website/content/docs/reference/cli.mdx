@@ -14,7 +14,7 @@ rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local]
 
 | Option | Meaning |
 |---|---|
-| `<model>` | A profile name, or a model reference like `hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0`. A profile is looked for first. Short model names are not accepted — see [Model references](/docs/guide/model-references). |
+| `<model>` | A chat profile name, or a chat-model reference like `hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0`. Speech models are refused with the speech API to use instead. Short model names are not accepted — see [Model references](/docs/guide/model-references). |
 | `--ctx` | Context length in tokens for GGUF models. ONNX models use their exported context and currently reject an override. |
 | `--gpu-layers` | GGUF only: layers to offload. Omit to auto-detect; `0` forces CPU. |
 | `--prompt`, `-p` | Run one prompt and exit instead of starting a session. |
@@ -84,6 +84,10 @@ The provenance line — repository, immutable revision, size, licence and base m
 Pulling a model that is already stored transfers nothing and says so, which makes it safe in a
 script that runs on every start.
 
+Official Qwen3-TTS repositories are pulled as complete audio.cpp model directories. They are not
+converted to GGUF, and the command does not recommend `rin run` afterward because that command is
+for chat. See [Speech synthesis](/docs/guide/speech).
+
 **Interrupting is safe.** `Ctrl+C` keeps everything that was transferred, and running the same
 command again resumes from there.
 
@@ -131,8 +135,8 @@ rin fit <model> [--ctx <n>] [--parallel <n>] [--models-dir <path>]
 | `--models-dir` | Override the models directory for this command. |
 
 For a GGUF model, exits `0` when the load fits and `1` when it does not, so it can gate a script.
-For an ONNX model the estimate is an explicitly incomplete lower bound: a successful inspection
-exits `0`, but makes no fit claim and offers no remedies.
+For an ONNX or audio.cpp speech model the estimate is an explicitly incomplete lower bound: a
+successful inspection exits `0`, but makes no fit claim and offers no remedies.
 
 ## `rin show`
 
@@ -143,7 +147,8 @@ rin show <model> [--template [<name>]] [--models-dir <path>]
 ```
 
 `--template` lists or reads templates from a GGUF model. ONNX models use
-`tokenizer_config.json`; passing `--template` to one is refused rather than ignored.
+`tokenizer_config.json`, and speech models have no chat template surface; passing `--template` to
+either is refused rather than ignored.
 
 ```
   qwen2.5-0.5b-instruct                                    qwen2 · 630M · Q2_K

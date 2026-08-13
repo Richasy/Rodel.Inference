@@ -165,6 +165,17 @@ public sealed class HuggingFaceSource : IModelSource
     }
 
     /// <inheritdoc />
+    public ValueTask<string> ReadTextFileAsync(
+        string repository,
+        string revision,
+        string filePath,
+        CancellationToken cancellationToken = default) =>
+        ModelSourceFile.ReadTextAsync(
+            _http,
+            GetDownloadUri(repository, revision, filePath),
+            cancellationToken);
+
+    /// <inheritdoc />
     public ValueTask<TimeSpan?> ProbeAsync(CancellationToken cancellationToken = default) =>
         RegistryProbe.MeasureAsync(_http, new Uri(_endpoint, "api/models?limit=1"), cancellationToken);
 

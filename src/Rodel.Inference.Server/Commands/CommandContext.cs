@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 
 using Rodel.Inference.Core;
 using Rodel.Inference.Payloads;
+using Rodel.Inference.Runtime.AudioCpp;
 using Rodel.Inference.Runtime.LlamaCpp;
 using Rodel.Inference.Runtime.Onnx;
 
@@ -36,6 +37,7 @@ internal sealed class CommandContext : IDisposable
         Sources = [new HuggingFaceSource(_http, huggingFace.Endpoint), new ModelScopeSource(_http)];
         Downloader = new ModelDownloader(_http, Store.Blobs);
         Payloads = new LlamaCppPayloadStore(_http, paths.LlamaCppPayloads);
+        AudioCppPayloads = new AudioCppPayloadStore(_http, paths.AudioCppPayloads);
         OnnxPayloads = new OnnxPayloadStore(_http, paths.OnnxPayloads);
         OnnxGenAiPayloads = new OnnxGenAiPayloadStore(_http, paths.OnnxPayloads);
         Index = new ModelIndexCache(_http, modelIndex.Endpoint, paths.Runtimes.Path);
@@ -82,6 +84,8 @@ internal sealed class CommandContext : IDisposable
 
     public LlamaCppPayloadStore Payloads { get; }
 
+    public AudioCppPayloadStore AudioCppPayloads { get; }
+
     /// <summary>The backend settings every runtime in this process is built from.</summary>
     public LlamaCppRuntimeOptions Backend { get; }
 
@@ -114,6 +118,13 @@ internal sealed class CommandContext : IDisposable
             },
             loggerFactory?.CreateLogger("Rodel.Inference.OnnxBackend"));
 
+    /// <summary>Builds the audio.cpp speech-synthesis backend runtime.</summary>
+    public AudioCppRuntime CreateAudioCppRuntime(ILoggerFactory? loggerFactory = null) =>
+        new(
+            AudioCppPayloads,
+            new AudioCppRuntimeOptions { PayloadProgress = PayloadProgress },
+            loggerFactory?.CreateLogger("Rodel.Inference.AudioBackend"));
+
     /// <summary>
     /// Builds the backend runtime registry: one runtime per on-disk format, from one source of truth.
     /// </summary>
@@ -125,6 +136,7 @@ internal sealed class CommandContext : IDisposable
         {
             [ModelArtifactFormat.Gguf] = CreateLlamaRuntime(loggerFactory),
             [ModelArtifactFormat.OnnxGenAiDirectory] = CreateOnnxRuntime(loggerFactory),
+            [ModelArtifactFormat.AudioCppDirectory] = CreateAudioCppRuntime(loggerFactory),
         };
 
     /// <summary>

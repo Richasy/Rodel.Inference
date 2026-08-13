@@ -28,6 +28,8 @@ The gap this fills is a **reliable local-model operating layer for .NET**:
 - **Worker isolation and crash recovery** — a native fault kills one worker, not the service.
 - **A second backend for NPUs** via ONNX Runtime, where llama.cpp is largely absent on Windows,
   scheduled through the same abstraction as GGUF models.
+- **Native speech synthesis through audio.cpp** — official Qwen3-TTS directories run in isolated
+  CPU/CUDA workers and surface as OpenAI Audio Speech plus Microsoft.Extensions.AI.
 - **Defensible model provenance** — immutable digests, upstream commits, licence and acceptance
   records.
 - **Embedded *and* client modes from one API** — a desktop application can host the engine
@@ -40,7 +42,9 @@ The gap this fills is a **reliable local-model operating layer for .NET**:
 |---|---|
 | `src/Rodel.Inference.Abstractions` | The stable ABI floor: runtime, worker, model and canonical event-stream contracts. **No dependency outside the BCL.** |
 | `src/Rodel.Inference.Core` | Orchestration: content-addressed model store, memory-aware scheduler, worker supervision. |
+| `src/Rodel.Inference.Runtime.AudioCpp` | The speech backend: supervises verified `audiocpp_server` payloads and serves Qwen3-TTS. |
 | `src/Rodel.Inference.Runtime.LlamaCpp` | The llama.cpp backend: supervises upstream `llama-server`, resolves per-RID native payloads. |
+| `src/Rodel.Inference.Runtime.OnnxRuntimeGenAI` | The ONNX Runtime GenAI backend and its isolated generation worker. |
 | `src/Rodel.Inference.Server` | ASP.NET Core control plane and CLI in one NativeAOT executable (`rin`). |
 | `tests/Rodel.Inference.Tests` | Headless test suite. |
 | `website/` | The user-facing documentation site — fumadocs, English and Chinese. |
@@ -58,6 +62,7 @@ models\blobs\sha256-…      weights, content-addressed
 models\manifests\hf\…      names, pointing at digests
 models\partial\            unverified downloads, resumable
 runtimes\llama\b10107-…    the llama.cpp payload
+runtimes\audio.cpp\…       verified audio.cpp CPU/CUDA payloads
 ```
 
 Both locations are configurable and resolve independently, since models are cold data that belong on

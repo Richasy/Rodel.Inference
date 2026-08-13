@@ -179,12 +179,12 @@ public sealed class ModelStore
             SplitModel.Remove(_layout, manifest);
         }
 
-        // An ONNX model's presented directory is shared by identity — the set of files, not one
+        // A model directory is shared by identity — the set of files, not one
         // digest — so its removal is decided against every surviving manifest rather than a single
         // reachability check.
-        if (manifest.IsOnnxDirectory)
+        if (manifest.IsDirectory)
         {
-            OnnxDirectory.Remove(_layout, manifest, remaining);
+            ModelDirectory.Remove(_layout, manifest, remaining);
         }
 
         return removed;

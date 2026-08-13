@@ -8,7 +8,7 @@ namespace Rodel.Inference.Tests;
 /// of files rather than a flat set of shards.
 /// </summary>
 [TestClass]
-public sealed class OnnxDirectoryTests
+public sealed class ModelDirectoryTests
 {
     private static string Digest(char fill) => "sha256:" + new string(fill, 64);
 
@@ -32,7 +32,7 @@ public sealed class OnnxDirectoryTests
 
     private static string TempRoot()
     {
-        var path = Path.Combine(Path.GetTempPath(), "rin-onnx-" + Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(Path.GetTempPath(), "rin-directory-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(path);
         return path;
     }
@@ -60,9 +60,10 @@ public sealed class OnnxDirectoryTests
         var manifest = StandardManifest();
         WriteEveryBlob(store, manifest);
 
-        OnnxDirectory.Materialize(store.Layout, store.Blobs, manifest);
+        ModelDirectory.Materialize(store.Layout, store.Blobs, manifest);
 
-        var directory = OnnxDirectory.GetDirectory(store.Layout, manifest);
+        var directory = ModelDirectory.GetDirectory(store.Layout, manifest);
+        StringAssert.StartsWith(directory, store.Layout.OnnxPath, StringComparison.OrdinalIgnoreCase);
 
         // genai_config.json lands at the presented root, not under the repository prefix.
         Assert.IsTrue(File.Exists(Path.Combine(directory, "genai_config.json")));
@@ -84,8 +85,8 @@ public sealed class OnnxDirectoryTests
             new ModelLayer(ModelLayerRole.Model, "onnx/weights/model.onnx.data", Digest('b'), 20));
         WriteEveryBlob(store, manifest);
 
-        OnnxDirectory.Materialize(store.Layout, store.Blobs, manifest);
-        var directory = OnnxDirectory.GetDirectory(store.Layout, manifest);
+        ModelDirectory.Materialize(store.Layout, store.Blobs, manifest);
+        var directory = ModelDirectory.GetDirectory(store.Layout, manifest);
 
         Assert.IsTrue(File.Exists(Path.Combine(directory, "weights", "model.onnx.data")));
 
@@ -100,9 +101,9 @@ public sealed class OnnxDirectoryTests
         var manifest = StandardManifest();
         WriteEveryBlob(store, manifest);
 
-        var results = OnnxDirectory.Materialize(store.Layout, store.Blobs, manifest);
+        var results = ModelDirectory.Materialize(store.Layout, store.Blobs, manifest);
 
-        CollectionAssert.DoesNotContain(results.ToArray(), OnnxDirectory.Presentation.Copied);
+        CollectionAssert.DoesNotContain(results.ToArray(), ModelDirectory.Presentation.Copied);
 
         Directory.Delete(root, recursive: true);
     }
@@ -115,10 +116,10 @@ public sealed class OnnxDirectoryTests
         var manifest = StandardManifest();
         WriteEveryBlob(store, manifest);
 
-        OnnxDirectory.Materialize(store.Layout, store.Blobs, manifest);
-        var second = OnnxDirectory.Materialize(store.Layout, store.Blobs, manifest);
+        ModelDirectory.Materialize(store.Layout, store.Blobs, manifest);
+        var second = ModelDirectory.Materialize(store.Layout, store.Blobs, manifest);
 
-        Assert.IsTrue(second.All(r => r == OnnxDirectory.Presentation.AlreadyPresent));
+        Assert.IsTrue(second.All(r => r == ModelDirectory.Presentation.AlreadyPresent));
 
         Directory.Delete(root, recursive: true);
     }
@@ -136,7 +137,7 @@ public sealed class OnnxDirectoryTests
             new ModelLayer(ModelLayerRole.Model, "v/genai_config.json", Digest('a'), 10),
             new ModelLayer(ModelLayerRole.Model, "v/model.onnx", Digest('c'), 20));
 
-        Assert.AreNotEqual(OnnxDirectory.ComputeIdentity(a), OnnxDirectory.ComputeIdentity(b));
+        Assert.AreNotEqual(ModelDirectory.ComputeIdentity(a), ModelDirectory.ComputeIdentity(b));
     }
 
     [TestMethod]
@@ -151,7 +152,7 @@ public sealed class OnnxDirectoryTests
             new ModelLayer(ModelLayerRole.Model, "v/b", Digest('b'), 20),
             new ModelLayer(ModelLayerRole.Model, "v/a", Digest('a'), 10));
 
-        Assert.AreEqual(OnnxDirectory.ComputeIdentity(forward), OnnxDirectory.ComputeIdentity(reversed));
+        Assert.AreEqual(ModelDirectory.ComputeIdentity(forward), ModelDirectory.ComputeIdentity(reversed));
     }
 
     [TestMethod]
@@ -173,7 +174,7 @@ public sealed class OnnxDirectoryTests
             var manifest = Manifest(root, new ModelLayer(ModelLayerRole.Model, path, Digest('a'), 10));
 
             Assert.ThrowsExactly<ArgumentException>(
-                () => OnnxDirectory.Materialize(store.Layout, store.Blobs, manifest),
+                () => ModelDirectory.Materialize(store.Layout, store.Blobs, manifest),
                 $"path '{path}' under root '{root}' should be refused");
 
             Directory.Delete(root2, recursive: true);
@@ -191,8 +192,8 @@ public sealed class OnnxDirectoryTests
             new ModelLayer(ModelLayerRole.Model, "v/weights/model.onnx.data", Digest('b'), 20));
         WriteEveryBlob(store, manifest);
 
-        OnnxDirectory.Materialize(store.Layout, store.Blobs, manifest);
-        var directory = OnnxDirectory.GetDirectory(store.Layout, manifest);
+        ModelDirectory.Materialize(store.Layout, store.Blobs, manifest);
+        var directory = ModelDirectory.GetDirectory(store.Layout, manifest);
 
         Assert.IsTrue(File.Exists(Path.Combine(directory, "weights", "model.onnx.data")));
 
@@ -208,10 +209,10 @@ public sealed class OnnxDirectoryTests
         var reference = ModelReference.Parse("hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32");
         WriteEveryBlob(store, manifest);
 
-        OnnxDirectory.Materialize(store.Layout, store.Blobs, manifest);
+        ModelDirectory.Materialize(store.Layout, store.Blobs, manifest);
         await store.WriteAsync(reference, manifest);
 
-        var directory = OnnxDirectory.GetDirectory(store.Layout, manifest);
+        var directory = ModelDirectory.GetDirectory(store.Layout, manifest);
         Assert.IsTrue(Directory.Exists(directory));
 
         await store.RemoveAsync(reference);
@@ -229,13 +230,13 @@ public sealed class OnnxDirectoryTests
         var manifest = StandardManifest();
         WriteEveryBlob(store, manifest);
 
-        OnnxDirectory.Materialize(store.Layout, store.Blobs, manifest);
+        ModelDirectory.Materialize(store.Layout, store.Blobs, manifest);
         await store.WriteAsync(ModelReference.Parse("hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32"), manifest);
         await store.WriteAsync(ModelReference.Parse("hf:someone/mirror:cuda-int4-rtn-block-32"), manifest);
 
         await store.RemoveAsync(ModelReference.Parse("hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32"));
 
-        Assert.IsTrue(Directory.Exists(OnnxDirectory.GetDirectory(store.Layout, manifest)),
+        Assert.IsTrue(Directory.Exists(ModelDirectory.GetDirectory(store.Layout, manifest)),
             "the second name presents the same file set");
 
         Directory.Delete(root, recursive: true);
@@ -250,7 +251,7 @@ public sealed class OnnxDirectoryTests
         var reference = ModelReference.Parse("hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32");
         WriteEveryBlob(store, manifest);
 
-        OnnxDirectory.Materialize(store.Layout, store.Blobs, manifest);
+        ModelDirectory.Materialize(store.Layout, store.Blobs, manifest);
         await store.WriteAsync(reference, manifest);
 
         var located = await ModelLocator.LocateAsync(store, reference.ToString());
@@ -258,7 +259,7 @@ public sealed class OnnxDirectoryTests
         Assert.IsNotNull(located);
         Assert.AreEqual(ModelArtifactFormat.OnnxGenAiDirectory, located.Value.Artifacts.Format);
         Assert.IsTrue(located.Value.Artifacts.IsDirectory);
-        Assert.AreEqual(OnnxDirectory.GetDirectory(store.Layout, manifest), located.Value.Artifacts.ModelPath);
+        Assert.AreEqual(ModelDirectory.GetDirectory(store.Layout, manifest), located.Value.Artifacts.ModelPath);
 
         Directory.Delete(root, recursive: true);
     }
@@ -280,6 +281,45 @@ public sealed class OnnxDirectoryTests
         await store.WriteAsync(reference, manifest);
 
         Assert.IsNull(await ModelLocator.LocateAsync(store, reference.ToString()));
+
+        Directory.Delete(root, recursive: true);
+    }
+
+    [TestMethod]
+    public async Task LocateAsync_HandsBackAnAudioCppDirectoryAndFamily()
+    {
+        var root = TempRoot();
+        var store = new ModelStore(root);
+        var manifest = new ModelManifest
+        {
+            Source = ModelSourceId.HuggingFace,
+            Repository = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+            Revision = "abc123",
+            PulledAt = DateTimeOffset.UnixEpoch,
+            Format = ModelArtifactFormat.AudioCppDirectory,
+            RuntimeFamily = "qwen3_tts",
+            Layers =
+            [
+                new ModelLayer(ModelLayerRole.Model, "config.json", Digest('a'), 10),
+                new ModelLayer(ModelLayerRole.Model, "model.safetensors", Digest('b'), 20),
+            ],
+        };
+        var reference = ModelReference.Parse("hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice");
+        WriteEveryBlob(store, manifest);
+
+        ModelDirectory.Materialize(store.Layout, store.Blobs, manifest);
+        await store.WriteAsync(reference, manifest);
+
+        var located = await ModelLocator.LocateAsync(store, reference.ToString());
+
+        Assert.IsNotNull(located);
+        Assert.AreEqual(ModelArtifactFormat.AudioCppDirectory, located.Value.Artifacts.Format);
+        Assert.AreEqual("qwen3_tts", located.Value.Artifacts.RuntimeFamily);
+        Assert.AreEqual(ModelDirectory.GetDirectory(store.Layout, manifest), located.Value.Artifacts.ModelPath);
+        StringAssert.StartsWith(
+            located.Value.Artifacts.ModelPath,
+            store.Layout.DirectoryModelsPath,
+            StringComparison.OrdinalIgnoreCase);
 
         Directory.Delete(root, recursive: true);
     }

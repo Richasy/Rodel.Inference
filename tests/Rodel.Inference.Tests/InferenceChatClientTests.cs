@@ -22,6 +22,8 @@ internal sealed class ScriptedSession : IInferenceSession
     /// <summary>The requests it received, so translation can be asserted from the other side.</summary>
     public List<InferenceRequest> Received { get; } = [];
 
+    public List<SpeechSynthesisRequest> ReceivedSpeech { get; } = [];
+
     public bool Available { get; init; } = true;
 
     public ValueTask<IReadOnlyList<string>> ListModelsAsync(CancellationToken cancellationToken = default)
@@ -52,6 +54,20 @@ internal sealed class ScriptedSession : IInferenceSession
 
         ReadOnlyMemory<float>[] vectors = [.. request.Inputs.Select((_, index) => new ReadOnlyMemory<float>([index, 0.5f]))];
         return ValueTask.FromResult(new EmbeddingResult(vectors, new InferenceUsage(6, 0)));
+    }
+
+    public ValueTask<SpeechSynthesisResult> SynthesizeAsync(
+        string model,
+        SpeechSynthesisRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        Requested.Add(model);
+        ReceivedSpeech.Add(request);
+        return ValueTask.FromResult(new SpeechSynthesisResult(
+            "RIFF\0\0\0\0WAVE"u8.ToArray(),
+            "audio/wav",
+            TimeSpan.FromSeconds(2),
+            TimeSpan.FromSeconds(1)));
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;

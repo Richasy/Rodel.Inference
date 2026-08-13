@@ -18,6 +18,9 @@ public enum ModelArtifactFormat
 
     /// <summary>A directory laid out as an ONNX Runtime GenAI model, for the ONNX backend.</summary>
     OnnxGenAiDirectory,
+
+    /// <summary>A model directory loaded by the audio.cpp backend.</summary>
+    AudioCppDirectory,
 }
 
 /// <summary>
@@ -62,6 +65,14 @@ public sealed record ModelArtifacts(string ModelPath, string? ProjectorPath = nu
     /// </remarks>
     public ModelArtifactFormat Format { get; init; } = ModelArtifactFormat.Gguf;
 
+    /// <summary>Backend-specific model family, when the runtime requires one explicitly.</summary>
+    /// <remarks>
+    /// audio.cpp selects an execution graph from a family such as <c>qwen3_tts</c>. It cannot be
+    /// inferred from a directory extension, so acquisition records it with the artifacts instead
+    /// of making the runtime guess.
+    /// </remarks>
+    public string? RuntimeFamily { get; init; }
+
     /// <summary>
     /// Whether <see cref="ModelPath"/> names a directory rather than a single file.
     /// </summary>
@@ -70,7 +81,8 @@ public sealed record ModelArtifacts(string ModelPath, string? ProjectorPath = nu
     /// <c>genai_config.json</c> and the decoder from. Kept as a derived flag so it cannot disagree
     /// with <see cref="Format"/>.
     /// </remarks>
-    public bool IsDirectory => Format == ModelArtifactFormat.OnnxGenAiDirectory;
+    public bool IsDirectory => Format is
+        ModelArtifactFormat.OnnxGenAiDirectory or ModelArtifactFormat.AudioCppDirectory;
 
     /// <summary>
     /// Builds artifacts for an ONNX Runtime GenAI model directory.
@@ -87,5 +99,20 @@ public sealed record ModelArtifacts(string ModelPath, string? ProjectorPath = nu
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         return new ModelArtifacts(directory) { Format = ModelArtifactFormat.OnnxGenAiDirectory };
+    }
+
+    /// <summary>Builds artifacts for an audio.cpp model directory.</summary>
+    /// <param name="directory">Directory containing the model package.</param>
+    /// <param name="family">audio.cpp model family, for example <c>qwen3_tts</c>.</param>
+    /// <returns>Artifacts routed to the audio.cpp backend.</returns>
+    public static ModelArtifacts AudioCppDirectory(string directory, string family)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        ArgumentException.ThrowIfNullOrWhiteSpace(family);
+        return new ModelArtifacts(directory)
+        {
+            Format = ModelArtifactFormat.AudioCppDirectory,
+            RuntimeFamily = family,
+        };
     }
 }

@@ -190,6 +190,21 @@ public sealed class InferenceEngine : IAsyncDisposable
         return new InferenceEmbeddingGenerator(_session, model);
     }
 
+    /// <summary>Produces a text-to-speech client for one model.</summary>
+    /// <param name="model">The model reference, as it appears in the store.</param>
+    /// <param name="cancellationToken">Cancels the availability check.</param>
+    /// <returns>A leaf text-to-speech client.</returns>
+    /// <exception cref="ModelLoadException">The model is not available to this engine.</exception>
+#pragma warning disable MEAI001
+    public async Task<ITextToSpeechClient> GetTextToSpeechClientAsync(
+        string model,
+        CancellationToken cancellationToken = default)
+    {
+        await EnsureAvailableAsync(model, cancellationToken).ConfigureAwait(false);
+        return new InferenceTextToSpeechClient(_session, model);
+    }
+#pragma warning restore MEAI001
+
     /// <inheritdoc />
     /// <remarks>
     /// Tears down only what this engine created. In <see cref="InferenceMode.Client"/> the service

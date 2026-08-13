@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace Rodel.Inference.Core;
 
 /// <summary>
@@ -32,6 +34,21 @@ public sealed class ModelResolver
     [
         "Q4_K_M", "Q4_K_S", "IQ4_NL", "IQ4_XS", "Q5_K_M", "Q5_K_S",
         "Q6_K", "Q8_0", "Q3_K_M", "IQ3_M", "Q4_0",
+    ];
+
+    private static readonly string[] Qwen3TtsFiles =
+    [
+        "config.json",
+        "generation_config.json",
+        "merges.txt",
+        "model.safetensors",
+        "preprocessor_config.json",
+        "speech_tokenizer/config.json",
+        "speech_tokenizer/configuration.json",
+        "speech_tokenizer/model.safetensors",
+        "speech_tokenizer/preprocessor_config.json",
+        "tokenizer_config.json",
+        "vocab.json",
     ];
 
     private readonly IReadOnlyList<IModelSource> _sources;
@@ -77,6 +94,12 @@ public sealed class ModelResolver
             if (artifact is null)
             {
                 continue;
+            }
+
+            if (await TryResolveAudioCppAsync(source, artifact, reference.Tag, cancellationToken)
+                    .ConfigureAwait(false) is { } audioCpp)
+            {
+                return audioCpp;
             }
 
             // An ONNX Runtime GenAI repository declares itself by carrying one or more
@@ -357,7 +380,83 @@ public sealed class ModelResolver
             .OrderBy(f => f.Path.Replace('\\', '/'), StringComparer.Ordinal)
             .ToList();
 
-        return ModelResolution.ForOnnx(source, artifact, new OnnxVariantResolution(variant.Root, variant.Leaf, files));
+        var config = files.First(f =>
+            LastSegment(f.Path.Replace('\\', '/')).Equals(OnnxConfigFileName, StringComparison.OrdinalIgnoreCase));
+
+        return ModelResolution.ForDirectory(
+            source,
+            artifact,
+            ModelArtifactFormat.OnnxGenAiDirectory,
+            new DirectoryModelResolution(variant.Root, variant.Leaf, null, files, config));
+    }
+
+    private static async ValueTask<ModelResolution?> TryResolveAudioCppAsync(
+        IModelSource source,
+        ModelArtifact artifact,
+        string? tag,
+        CancellationToken cancellationToken)
+    {
+        if (tag is not null)
+        {
+            return null;
+        }
+
+        var files = artifact.Files
+            .ToDictionary(file => file.Path.Replace('\\', '/'), StringComparer.OrdinalIgnoreCase);
+
+        if (!Qwen3TtsFiles.All(files.ContainsKey))
+        {
+            return null;
+        }
+
+        string configText;
+        try
+        {
+            configText = await source
+                .ReadTextFileAsync(artifact.Repository, artifact.Revision, "config.json", cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception failure) when (failure is HttpRequestException or IOException)
+        {
+            throw new InvalidOperationException(
+                $"Could not inspect '{artifact.Repository}' as an audio.cpp model: {failure.Message}",
+                failure);
+        }
+
+        try
+        {
+            using var config = JsonDocument.Parse(configText);
+            var root = config.RootElement;
+            if (!root.TryGetProperty("model_type", out var modelType)
+                || !string.Equals(modelType.GetString(), "qwen3_tts", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            if (!root.TryGetProperty("tts_model_type", out var variant)
+                || variant.GetString() is not ("base" or "custom_voice" or "voice_design"))
+            {
+                throw new InvalidOperationException(
+                    $"'{artifact.Repository}' declares qwen3_tts but no supported tts_model_type.");
+            }
+        }
+        catch (JsonException failure)
+        {
+            throw new InvalidOperationException(
+                $"'{artifact.Repository}' has an invalid config.json: {failure.Message}",
+                failure);
+        }
+
+        var selected = Qwen3TtsFiles
+            .Select(path => files[path])
+            .OrderBy(file => file.Path.Replace('\\', '/'), StringComparer.Ordinal)
+            .ToList();
+
+        return ModelResolution.ForDirectory(
+            source,
+            artifact,
+            ModelArtifactFormat.AudioCppDirectory,
+            new DirectoryModelResolution(string.Empty, null, "qwen3_tts", selected, files["config.json"]));
     }
 
     private static bool IsUnderRoot(string path, string root) =>
@@ -387,8 +486,8 @@ public sealed class ModelResolver
 /// <param name="Artifact">The repository.</param>
 /// <param name="File">
 /// The weights file to fetch for a GGUF model, or the first shard of a split one. For an ONNX model
-/// this is the variant's <c>genai_config.json</c>, a representative file only; the real file set is
-/// <see cref="Onnx"/>.
+/// this is the package config, a representative file only; the real file set is
+/// <see cref="Directory"/>.
 /// </param>
 /// <param name="Shards">Every shard of a GGUF model, in order. Empty for an ONNX model.</param>
 /// <param name="Projector">The GGUF projector to fetch alongside, when the model is multimodal.</param>
@@ -403,8 +502,7 @@ public sealed record ModelResolution(
     public ModelArtifactFormat Format { get; init; } = ModelArtifactFormat.Gguf;
 
     /// <summary>
-    /// The resolved ONNX Runtime GenAI variant, when <see cref="Format"/> is
-    /// <see cref="ModelArtifactFormat.OnnxGenAiDirectory"/>; null for a GGUF model.
+    /// The resolved directory package, or null for a GGUF model.
     /// </summary>
     /// <remarks>
     /// A separate shape rather than an overload of <see cref="Shards"/> and <see cref="Projector"/>:
@@ -412,28 +510,38 @@ public sealed record ModelResolution(
     /// is neither. Keeping them empty and null for ONNX, and carrying the variant here, means no
     /// field silently means two different things.
     /// </remarks>
-    public OnnxVariantResolution? Onnx { get; init; }
+    public DirectoryModelResolution? Directory { get; init; }
 
     /// <summary>Total size of every file that has to be fetched.</summary>
-    public long TotalSizeBytes => Onnx is { } onnx
-        ? onnx.TotalSizeBytes
+    public long TotalSizeBytes => Directory is { } directory
+        ? directory.TotalSizeBytes
         : Shards.Sum(s => s.SizeBytes) + (Projector?.SizeBytes ?? 0);
 
     /// <summary>Whether the weights are published as several shards.</summary>
     public bool IsSplit => Shards.Count > 1;
 
-    /// <summary>Builds an ONNX Runtime GenAI resolution.</summary>
+    /// <summary>Builds a directory-shaped model resolution.</summary>
     /// <param name="source">The registry it was found in.</param>
     /// <param name="artifact">The repository.</param>
-    /// <param name="variant">The resolved variant.</param>
+    /// <param name="format">Backend-specific directory format.</param>
+    /// <param name="directory">The resolved directory.</param>
     /// <returns>The resolution.</returns>
-    public static ModelResolution ForOnnx(IModelSource source, ModelArtifact artifact, OnnxVariantResolution variant)
+    public static ModelResolution ForDirectory(
+        IModelSource source,
+        ModelArtifact artifact,
+        ModelArtifactFormat format,
+        DirectoryModelResolution directory)
     {
-        ArgumentNullException.ThrowIfNull(variant);
-        return new ModelResolution(source, artifact, variant.ConfigFile, [], null)
+        ArgumentNullException.ThrowIfNull(directory);
+        if (format is not (ModelArtifactFormat.OnnxGenAiDirectory or ModelArtifactFormat.AudioCppDirectory))
         {
-            Format = ModelArtifactFormat.OnnxGenAiDirectory,
-            Onnx = variant,
+            throw new ArgumentOutOfRangeException(nameof(format), format, "Format is not directory-shaped.");
+        }
+
+        return new ModelResolution(source, artifact, directory.EntryFile, [], null)
+        {
+            Format = format,
+            Directory = directory,
         };
     }
 }
@@ -446,21 +554,21 @@ public sealed record ModelResolution(
 /// <param name="Leaf">The last path segment of the root — the tag that selects it — or null for the repo root.</param>
 public sealed record OnnxVariantCandidate(string Root, string? Leaf);
 
-/// <summary>A resolved ONNX Runtime GenAI variant and every file it consists of.</summary>
-/// <param name="Root">The repository-relative variant root, empty for a config at the repository root.</param>
-/// <param name="Leaf">The tag that selects it, or null for the repo root.</param>
+/// <summary>A resolved directory-shaped model and every file it consists of.</summary>
+/// <param name="Root">Repository-relative root, empty for the repository root.</param>
+/// <param name="Leaf">The tag that selected it, or null when no tag was needed.</param>
+/// <param name="RuntimeFamily">Backend-specific family, when required.</param>
 /// <param name="Files">
-/// Every file beneath the root, in a stable order. All of them are part of the model, including
-/// inert <c>.py</c> content, which is stored but never executed.
+/// Every required file beneath the root, in a stable order.
 /// </param>
-public sealed record OnnxVariantResolution(string Root, string? Leaf, IReadOnlyList<ModelFile> Files)
+/// <param name="EntryFile">Representative config file.</param>
+public sealed record DirectoryModelResolution(
+    string Root,
+    string? Leaf,
+    string? RuntimeFamily,
+    IReadOnlyList<ModelFile> Files,
+    ModelFile EntryFile)
 {
     /// <summary>Total size of every file in the variant.</summary>
     public long TotalSizeBytes => Files.Sum(f => f.SizeBytes);
-
-    /// <summary>The variant's <c>genai_config.json</c>.</summary>
-    /// <exception cref="InvalidOperationException">The variant has no config file.</exception>
-    public ModelFile ConfigFile => Files.FirstOrDefault(f =>
-            System.IO.Path.GetFileName(f.Path).Equals(ModelResolver.OnnxConfigFileName, StringComparison.OrdinalIgnoreCase))
-        ?? throw new InvalidOperationException($"ONNX variant '{Root}' has no {ModelResolver.OnnxConfigFileName}.");
 }

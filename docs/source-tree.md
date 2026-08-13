@@ -17,7 +17,7 @@ The one exception to "contracts only" is `ProcessJob`, an **internal** Windows J
 ties a worker's process tree to the control plane's lifetime. It lives here — not in either backend —
 because both the llama.cpp and the ONNX Runtime backends launch worker processes and need identical
 supervision, and the ONNX backend must never depend on the llama.cpp backend. It is reached through
-`InternalsVisibleTo` for both runtimes and the tests, adds no public API, and keeps the zero-dependency
+`InternalsVisibleTo` for all runtimes and the tests, adds no public API, and keeps the zero-dependency
 rule (it uses only `kernel32` P/Invokes).
 
 **Does not contain** implementations, I/O, or anything that needs configuration.
@@ -52,9 +52,21 @@ only in the worker child, never in the control plane. It has the same shape as i
 same dependencies (Abstractions and `Rodel.Inference.Payloads`, **not** Core, and not the llama.cpp
 backend), so a type useful to both belongs in Core or Abstractions rather than in either of them.
 
+### `src/Rodel.Inference.Runtime.AudioCpp`
+
+The speech-synthesis backend. It acquires a digest-verified audio.cpp Windows payload, launches
+`audiocpp_server` as a one-model loopback worker, and adapts complete WAV responses to the canonical
+speech contract. It loads no native library into the control plane; cancellation terminates the
+worker tree because upstream cannot cancel a running native inference call.
+
+The backend is generic over audio.cpp model families. The first acquisition recipe admits official
+Qwen3-TTS Safetensors directories; another family still needs its own structural resolver, licence
+handling and parity tests. Like the other runtimes, it depends on Abstractions and
+`Rodel.Inference.Payloads`, never Core or a sibling backend.
+
 ### `src/Rodel.Inference.Payloads`
 
-What the two backends must agree about when they fetch a native payload: the release catalogue and
+What the backends must agree about when they fetch a native payload: the release catalogue and
 the digest verification. Extracted from `Runtime.LlamaCpp` when the ONNX backend arrived, because
 the alternative was either a second copy of the verification rules or a backend referencing a
 sibling backend.
@@ -72,8 +84,8 @@ The only **library** allowed to reference a concrete backend, because Embedded m
 one. Everything it publishes is an interface or a small record; the engine, the two sessions and the
 adapters are internal.
 
-Depends on Abstractions, Core, Runtime.LlamaCpp and `Microsoft.Extensions.AI.Abstractions` — which
-adds no NuGet dependency of its own on net10.
+Depends on Abstractions, Core, the concrete runtimes and `Microsoft.Extensions.AI.Abstractions` —
+which adds no NuGet dependency of its own on net10.
 
 ### `src/Rodel.Inference.Server`
 

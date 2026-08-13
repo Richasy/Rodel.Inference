@@ -45,4 +45,14 @@ internal interface IInferenceSession : IAsyncDisposable
         string model,
         EmbeddingRequest request,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Synthesizes speech with one model.</summary>
+    /// <param name="model">The model to serve it.</param>
+    /// <param name="request">Text, voice and sampling controls.</param>
+    /// <param name="cancellationToken">Cancels synthesis and stops worker computation.</param>
+    /// <returns>Encoded audio and measured durations.</returns>
+    ValueTask<SpeechSynthesisResult> SynthesizeAsync(
+        string model,
+        SpeechSynthesisRequest request,
+        CancellationToken cancellationToken = default);
 }

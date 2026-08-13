@@ -121,6 +121,22 @@ public interface IInferenceWorker : IAsyncDisposable
     ValueTask<RerankResult> RerankAsync(
         RerankRequest request,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Synthesizes speech from text.</summary>
+    /// <param name="request">Text, voice and sampling controls.</param>
+    /// <param name="cancellationToken">Cancels synthesis and stops the worker computation.</param>
+    /// <returns>Encoded audio and its measured durations.</returns>
+    /// <remarks>
+    /// Separate from <see cref="InferAsync"/> because speech is binary output, not a chat event
+    /// stream. A worker whose <see cref="ModelLoadOptions.Purpose"/> is not
+    /// <see cref="WorkerPurpose.Synthesize"/> is expected to throw rather than reinterpret the text
+    /// as a chat prompt.
+    /// </remarks>
+    ValueTask<SpeechSynthesisResult> SynthesizeAsync(
+        SpeechSynthesisRequest request,
+        CancellationToken cancellationToken = default) =>
+        ValueTask.FromException<SpeechSynthesisResult>(
+            new NotSupportedException("This worker does not support speech synthesis."));
 }
 
 /// <summary>Observed state of a running worker.</summary>
