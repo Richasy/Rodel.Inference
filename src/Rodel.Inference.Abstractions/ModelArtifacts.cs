@@ -59,9 +59,9 @@ public sealed record ModelArtifacts(string ModelPath, string? ProjectorPath = nu
     /// </summary>
     /// <remarks>
     /// Defaults to <see cref="ModelArtifactFormat.Gguf"/> so every existing call site — all of
-    /// which build GGUF artifacts positionally — keeps its meaning unchanged. An ONNX GenAI model is
-    /// built through <see cref="OnnxGenAiDirectory"/> instead, which is the only thing that sets this
-    /// to <see cref="ModelArtifactFormat.OnnxGenAiDirectory"/>.
+    /// which build GGUF artifacts positionally — keeps its meaning unchanged. Directory backends
+    /// are built through <see cref="OnnxGenAiDirectory"/> or <see cref="AudioCppDirectory(string, string)"/>
+    /// instead, so callers never infer a backend from a path extension.
     /// </remarks>
     public ModelArtifactFormat Format { get; init; } = ModelArtifactFormat.Gguf;
 
@@ -77,9 +77,8 @@ public sealed record ModelArtifacts(string ModelPath, string? ProjectorPath = nu
     /// Whether <see cref="ModelPath"/> names a directory rather than a single file.
     /// </summary>
     /// <remarks>
-    /// True only for an ONNX GenAI model, whose artifacts are a directory the backend reads
-    /// <c>genai_config.json</c> and the decoder from. Kept as a derived flag so it cannot disagree
-    /// with <see cref="Format"/>.
+    /// True for ONNX Runtime GenAI and audio.cpp packages, whose backends receive a presented
+    /// directory. Kept as a derived flag so it cannot disagree with <see cref="Format"/>.
     /// </remarks>
     public bool IsDirectory => Format is
         ModelArtifactFormat.OnnxGenAiDirectory or ModelArtifactFormat.AudioCppDirectory;

@@ -127,6 +127,14 @@ public sealed record ModelManifest
     [JsonPropertyName("license")]
     public string? License { get; init; }
 
+    /// <summary>Explicit acceptance recorded when a restricted model was acquired.</summary>
+    [JsonPropertyName("licenseAcceptance")]
+    public ModelLicenseAcceptance? LicenseAcceptance { get; init; }
+
+    /// <summary>Immutable source and converter revisions for a derivative model.</summary>
+    [JsonPropertyName("conversion")]
+    public ModelConversionProvenance? Conversion { get; init; }
+
     /// <summary>When this entry was written.</summary>
     [JsonPropertyName("pulledAt")]
     public required DateTimeOffset PulledAt { get; init; }
@@ -194,6 +202,34 @@ public sealed record ModelManifest
     public ModelLayer GetModelLayer() =>
         Layers.FirstOrDefault(l => l.Role is ModelLayerRole.Model)
         ?? throw new InvalidOperationException($"Manifest for '{Repository}' has no model layer.");
+}
+
+/// <summary>Proof that acquisition was explicitly authorized under a model's terms.</summary>
+/// <param name="License">Stable license identifier.</param>
+/// <param name="Terms">Immutable URL of the terms accepted.</param>
+/// <param name="AcceptedAt">When the caller accepted them.</param>
+public sealed record ModelLicenseAcceptance(
+    string License,
+    string Terms,
+    DateTimeOffset AcceptedAt);
+
+/// <summary>Backend, package and governance metadata written with a model manifest.</summary>
+public sealed record ModelPackageMetadata
+{
+    /// <summary>On-disk artifact shape.</summary>
+    public ModelArtifactFormat Format { get; init; } = ModelArtifactFormat.Gguf;
+
+    /// <summary>Repository-relative root for a directory package.</summary>
+    public string? DirectoryRoot { get; init; }
+
+    /// <summary>Backend-specific family.</summary>
+    public string? RuntimeFamily { get; init; }
+
+    /// <summary>Explicit license acceptance, when required.</summary>
+    public ModelLicenseAcceptance? LicenseAcceptance { get; init; }
+
+    /// <summary>Immutable conversion chain for a derivative model.</summary>
+    public ModelConversionProvenance? Conversion { get; init; }
 }
 
 [JsonSourceGenerationOptions(WriteIndented = true, UseStringEnumConverter = true)]

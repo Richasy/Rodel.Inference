@@ -102,7 +102,7 @@ public static partial class GgufFileName
     /// (<c>Q8_0</c>) and the unquantized float types published alongside them.
     /// </remarks>
     [GeneratedRegex(
-        @"^(i?q\d+(_[a-z0-9]+)*|f16|bf16|f32|fp16|fp32)$",
+        @"^(i?q\d+(_[a-z0-9]+)*|orig|f16|bf16|f32|fp16|fp32)$",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex QuantizationPattern();
 }

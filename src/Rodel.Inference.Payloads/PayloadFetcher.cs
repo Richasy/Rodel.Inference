@@ -123,12 +123,12 @@ public sealed class PayloadFetcher
     {
         if (archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
         {
-            ZipFile.ExtractToDirectory(archivePath, destination, overwriteFiles: true);
+            ZipFile.ExtractToDirectory(archivePath, destination, overwriteFiles: false);
             return;
         }
 
         using var file = File.OpenRead(archivePath);
         using var gzip = new GZipStream(file, CompressionMode.Decompress);
-        System.Formats.Tar.TarFile.ExtractToDirectory(gzip, destination, overwriteFiles: true);
+        System.Formats.Tar.TarFile.ExtractToDirectory(gzip, destination, overwriteFiles: false);
     }
 }

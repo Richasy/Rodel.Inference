@@ -128,14 +128,38 @@ public sealed class ModelDownloader
         var resumeFrom = File.Exists(staging) ? new FileInfo(staging).Length : 0L;
 
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-        if (resumeFrom > 0)
-        {
-            request.Headers.Range = new RangeHeaderValue(resumeFrom, null);
-        }
+        // Hugging Face's Xet bridge can wait indefinitely before delivering a multi-gigabyte body
+        // when no Range header is present, while the same object starts streaming immediately from
+        // bytes=0-. One transfer shape also means a first request and a resumed one exercise the
+        // same CDN path. A server that ignores the header and answers 200 is already handled below.
+        request.Headers.Range = new RangeHeaderValue(resumeFrom, null);
 
         using var response = await _http
             .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
             .ConfigureAwait(false);
+
+        if (response.StatusCode is HttpStatusCode.RequestedRangeNotSatisfiable)
+        {
+            if (resumeFrom > 0)
+            {
+                return true;
+            }
+
+            if (response.Content.Headers.ContentRange?.Length is 0)
+            {
+                await using var empty = new FileStream(
+                    staging,
+                    FileMode.Create,
+                    FileAccess.Write,
+                    FileShare.None);
+                progress?.Report(new DownloadProgress(displayPath, 0, 0));
+                return true;
+            }
+
+            throw new IOException(
+                $"The server rejected the initial range request for '{displayPath}' without "
+                + "reporting an empty resource.");
+        }
 
         // A server that ignores the range header answers 200 with the whole file. Appending that to
         // existing bytes would silently corrupt the result, so the staging file is restarted.
@@ -143,11 +167,6 @@ public sealed class ModelDownloader
         if (resumeFrom > 0 && !append)
         {
             resumeFrom = 0;
-        }
-
-        if (response.StatusCode is HttpStatusCode.RequestedRangeNotSatisfiable)
-        {
-            return true;
         }
 
         response.EnsureSuccessStatusCode();
@@ -201,9 +220,7 @@ public sealed class ModelDownloader
     /// <param name="layers">Which files to fetch, and what role each plays.</param>
     /// <param name="quantization">The quantization recorded in the manifest.</param>
     /// <param name="progress">Receives progress updates.</param>
-    /// <param name="format">The on-disk shape the stored files take.</param>
-    /// <param name="directoryRoot">Repository-relative root for a directory-shaped model.</param>
-    /// <param name="runtimeFamily">Backend-specific model family, when required.</param>
+    /// <param name="package">Backend, package and governance metadata.</param>
     /// <param name="cancellationToken">Cancels the transfer.</param>
     /// <returns>The manifest describing what was stored.</returns>
     public async ValueTask<ModelManifest> FetchModelAsync(
@@ -212,14 +229,14 @@ public sealed class ModelDownloader
         IReadOnlyList<(ModelLayerRole Role, ModelFile File)> layers,
         string? quantization,
         IProgress<DownloadProgress>? progress = null,
-        ModelArtifactFormat format = ModelArtifactFormat.Gguf,
-        string? directoryRoot = null,
-        string? runtimeFamily = null,
+        ModelPackageMetadata? package = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(artifact);
         ArgumentNullException.ThrowIfNull(layers);
+        package ??= new ModelPackageMetadata();
+        ValidatePackage(package);
 
         var stored = new List<ModelLayer>(layers.Count);
 
@@ -265,13 +282,40 @@ public sealed class ModelDownloader
             Revision = artifact.Revision,
             Quantization = quantization,
             BaseModel = artifact.BaseModel,
-            License = artifact.License,
+            License = package.LicenseAcceptance?.License ?? artifact.License,
+            LicenseAcceptance = package.LicenseAcceptance,
+            Conversion = package.Conversion,
             PulledAt = DateTimeOffset.UtcNow,
             Layers = stored,
-            Format = format,
-            DirectoryRoot = format == ModelArtifactFormat.AudioCppDirectory ? directoryRoot : null,
-            OnnxRoot = format == ModelArtifactFormat.OnnxGenAiDirectory ? directoryRoot : null,
-            RuntimeFamily = runtimeFamily,
+            Format = package.Format,
+            DirectoryRoot = package.Format == ModelArtifactFormat.AudioCppDirectory
+                ? package.DirectoryRoot
+                : null,
+            OnnxRoot = package.Format == ModelArtifactFormat.OnnxGenAiDirectory
+                ? package.DirectoryRoot
+                : null,
+            RuntimeFamily = package.RuntimeFamily,
         };
+    }
+
+    private static void ValidatePackage(ModelPackageMetadata package)
+    {
+        if (package.Format is ModelArtifactFormat.Gguf
+            && (package.DirectoryRoot is not null
+                || package.RuntimeFamily is not null))
+        {
+            throw new ArgumentException(
+                "A single GGUF cannot carry directory runtime metadata.",
+                nameof(package));
+        }
+
+        if (package.Format is ModelArtifactFormat.AudioCppDirectory
+            && string.IsNullOrWhiteSpace(package.RuntimeFamily))
+        {
+            throw new ArgumentException(
+                "An audio.cpp package must declare its runtime family.",
+                nameof(package));
+        }
+
     }
 }

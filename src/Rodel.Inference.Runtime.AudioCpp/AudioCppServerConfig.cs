@@ -84,6 +84,8 @@ internal sealed class AudioCppSpeechRequestDto
     public int? MaxTokens { get; set; }
 
     public float? RepetitionPenalty { get; set; }
+
+    public Dictionary<string, string>? Options { get; set; }
 }
 
 internal sealed class AudioCppErrorEnvelopeDto

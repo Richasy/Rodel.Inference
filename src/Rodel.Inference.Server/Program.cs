@@ -149,15 +149,22 @@ internal static class Program
             Description = "Where models are stored, overriding the environment and config file.",
         };
 
+        var acceptLicense = new Option<bool>("--accept-license")
+        {
+            Description = "Accept the model's declared license before downloading it.",
+        };
+
         var command = new Command("pull", "Download a model into the store without running it.")
         {
             model,
             modelsDirectory,
+            acceptLicense,
         };
 
         command.SetAction((result, _) => PullCommand.ExecuteAsync(
             result.GetValue(model)!,
             result.GetValue(modelsDirectory),
+            result.GetValue(acceptLicense),
             cancellationToken));
 
         return command;
@@ -319,6 +326,11 @@ internal static class Program
             Description = "Open the completed WAV in the default player.",
         };
 
+        var acceptLicense = new Option<bool>("--accept-license")
+        {
+            Description = "Accept the model's declared license before downloading it.",
+        };
+
         var seed = new Option<ulong?>("--seed") { Description = "Sampling seed." };
         var temperature = new Option<float?>("--temperature") { Description = "Sampling temperature." };
         var topP = new Option<float?>("--top-p") { Description = "Nucleus sampling threshold." };
@@ -341,6 +353,7 @@ internal static class Program
             output,
             local,
             play,
+            acceptLicense,
             seed,
             temperature,
             topP,
@@ -362,6 +375,7 @@ internal static class Program
                 Output = result.GetValue(output)!,
                 Local = result.GetValue(local),
                 Play = result.GetValue(play),
+                AcceptLicense = result.GetValue(acceptLicense),
                 Seed = result.GetValue(seed),
                 Temperature = result.GetValue(temperature),
                 TopP = result.GetValue(topP),

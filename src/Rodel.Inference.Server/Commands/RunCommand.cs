@@ -118,7 +118,13 @@ internal static class RunCommand
         Console.WriteLine();
 
         var prepared = await ModelAcquisition
-            .AcquireAsync(context, reporter, reference, "run", cancellationToken)
+            .AcquireAsync(
+                context,
+                reporter,
+                reference,
+                "run",
+                acceptLicense: false,
+                cancellationToken)
             .ConfigureAwait(false);
 
         if (prepared is null)

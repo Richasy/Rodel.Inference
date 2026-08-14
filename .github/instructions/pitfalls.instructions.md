@@ -1722,6 +1722,12 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 - **DON'T** append a resumed transfer without checking the status code. A server that ignores
   `Range` answers `200` with the whole body; appending that to the bytes already on disk silently
   produces a corrupt, double-length file. Only append on `206 PartialContent`.
+- **DO** take the ranged path from byte zero, not only after an interruption. Measured against a
+  7.89 GB Hugging Face Xet object on this network: an un-ranged request delivered no first byte for
+  more than twenty minutes, while `Range: bytes=0-` began streaming within seconds. A server that
+  ignores Range still answers 200 and takes the safe whole-file branch, so one path covers first
+  transfer and resume without weakening compatibility.
+  (`src/Rodel.Inference.Core/Store/ModelDownloader.cs`)
 - **DO** create the blob directory before `File.Move`. `GetBlobPath` composes a path but does not
   create it, so publishing the very first blob otherwise fails with `DirectoryNotFoundException`
   from inside `MoveFile`, which reads like a path-construction bug rather than a missing `mkdir`.
@@ -2661,3 +2667,52 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 - **DON'T** make a request-scoped reference WAV into a persisted named voice in the worker. It would
   add ownership, overwrite and multi-user rules that inference does not need; audio.cpp
   [#173](https://github.com/0xShug0/audio.cpp/issues/173) records those as frontend concerns.
+- **DON'T** treat one verified archive as a verified audio.cpp CUDA payload after release 0.6.
+  Upstream split it into a profile archive and `audiocpp-windows-cuda-runtime.zip`; the server can
+  be present while `cublas64_13.dll` is absent. Verify both assets independently, extract them
+  while allowing only the two archives' known root `README.md` collision; every executable or DLL
+  collision still rejects. Record both and publish once.
+  (`src/Rodel.Inference.Runtime.AudioCpp/AudioCppPayloadStore.cs`)
+- **DON'T** ship a derivative model as a lone GGUF. The Chinese-governing bilibili Model Use
+  License defines quantization as a derivative and requires every distributed copy to retain the
+  license and a no-endorsement/no-warranty disclaimer. Put LICENSE, NOTICE and immutable source and
+  converter commits in the package, require explicit acceptance before acquisition, and keep that
+  acceptance in the manifest. The governing commercial threshold is RMB 100 million annual
+  revenue, not the conflicting RMB 1 billion in the English translation.
+- **DO** distribute the governing language, not only its translation, and preserve embedded-weight
+  licenses too. The official HF `LICENSE` is English and says its absent Chinese version controls;
+  `LICENSE_ZH.txt` at the immutable source commit is the actual RMB 100 million agreement.
+  Standalone IndexTTS also embeds Wav2Vec2-BERT, CAMPPlus, BigVGAN, Qwen and Amphion/MaskGCT
+  components, so their MIT/Apache-2.0 materials are required package layers, not README links.
+- **DO** verify the exact IndexTTS config commit rather than repeating an issue report as a current
+  fact. [index-tts #739](https://github.com/index-tts/index-tts/issues/739) and
+  [#763](https://github.com/index-tts/index-tts/issues/763) report version/config disagreement, but
+  the immutable HF commit used here (`c39ce5b`) measures as `version: 2.5`. The converter still
+  normalizes its staged copy, and Rodel carries family, variant, model path, precision and digest in
+  a bounded package sidecar checked against the immutable Hub tree.
+- **DO** make language explicit for IndexTTS 2.5. audio.cpp's `auto` distinguishes Han from
+  non-Han only, so Japanese, Spanish and Arabic silently become English routing. Accept exactly
+  `zh`, `en`, `ja`, `es` or `ar` before loading the model.
+- **DO** refuse numeric notation on IndexTTS 2.5 until a portable normalizer exists. audio.cpp
+  [#99](https://github.com/0xShug0/audio.cpp/issues/99) measured percentages, fractions, dates and
+  English numbers producing wrong speech and found WeText preprocessing fixed every case. A clear
+  request error telling the caller to spell the number out is better than a valid WAV saying the
+  wrong thing.
+- **DON'T** apply one sampler range to every speech family. Qwen accepts top-k zero as “disabled”;
+  IndexTTS rejects zero for both top-k and top-p. The family policy has to run before scheduler
+  acquisition so a malformed request never pays an eight-gigabyte load.
+- **DON'T** send a field a family does not consume. Qwen Base uses a reference transcript while
+  IndexTTS 2.5 does not; accepting `--reference-text` for both makes a user believe it improved
+  cloning when it was ignored. Reject it for IndexTTS, and map `--instructions` explicitly to
+  `emotion_text` rather than audio.cpp's unrelated generic `instruction` option.
+- **DON'T** call a recognisable IndexTTS sentence a parity result. audio.cpp
+  [#99](https://github.com/0xShug0/audio.cpp/issues/99) has concrete Chinese and English
+  normalization failures, PR [#210](https://github.com/0xShug0/audio.cpp/pull/210) leaves Japanese
+  repetition-penalty ordering unresolved, and official
+  [#759](https://github.com/index-tts/index-tts/issues/759) reports weaker timbre, emotion and
+  prosody than 2.0. Gate with ASR, speaker similarity, emotion, long text and listening.
+- **DO** assert the serialized worker options, not only the canonical language. The first IndexTTS
+  implementation required `--language` locally but sent it only at the generic top level; audio.cpp
+  reads `options.language`, so ja/es/ar silently took auto routing. After carrying it explicitly,
+  independent large-v3-turbo ASR measured zh/en/es at 1.000, ar at 0.947 and ja at 0.909.
+  (`src/Rodel.Inference.Runtime.AudioCpp/AudioCppWorker.cs`)

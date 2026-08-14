@@ -1,5 +1,5 @@
 #nullable enable
-const Rodel.Inference.Runtime.AudioCpp.AudioCppPayloadStore.ReleaseTag = "release-0.5.1" -> string!
+const Rodel.Inference.Runtime.AudioCpp.AudioCppPayloadStore.ReleaseTag = "release-0.6" -> string!
 const Rodel.Inference.Runtime.AudioCpp.AudioCppPayloadStore.Repository = "0xShug0/audio.cpp" -> string!
 override Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.Equals(object? obj) -> bool
 override Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.GetHashCode() -> int

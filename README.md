@@ -28,8 +28,9 @@ The gap this fills is a **reliable local-model operating layer for .NET**:
 - **Worker isolation and crash recovery** — a native fault kills one worker, not the service.
 - **A second backend for NPUs** via ONNX Runtime, where llama.cpp is largely absent on Windows,
   scheduled through the same abstraction as GGUF models.
-- **Native speech synthesis through audio.cpp** — official Qwen3-TTS directories run in isolated
-  CPU/CUDA workers and surface as OpenAI Audio Speech plus Microsoft.Extensions.AI.
+- **Native speech synthesis through audio.cpp** — Qwen3-TTS and a provenance-pinned IndexTTS 2.5
+  GGUF run in isolated CPU/CUDA workers and surface as OpenAI Audio Speech plus
+  Microsoft.Extensions.AI.
 - **Defensible model provenance** — immutable digests, upstream commits, licence and acceptance
   records.
 - **Embedded *and* client modes from one API** — a desktop application can host the engine
@@ -41,6 +42,13 @@ Synthesize and play speech with one command; a private worker pulls the model on
 ```powershell
 rin speak hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice `
   "Hello from Rodel Inference." --voice Vivian --play
+```
+
+IndexTTS 2.5 uses a reference voice and records explicit acceptance of its model license:
+
+```powershell
+rin speak hf:Richasy/IndexTTS-2.5-GGUF "A calm and welcoming voice." `
+  --language en --voice-ref voice.wav --accept-license --play
 ```
 
 ## Layout

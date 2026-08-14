@@ -39,25 +39,27 @@ rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local]
 rin speak <model> <text> [--voice <id>] [--language <language>]
           [--instructions <text>] [--reference-audio <wav>]
           [--reference-text <text>] [--output <wav>] [--local] [--play]
+          [--accept-license]
 ```
 
 | 选项 | 含义 |
 |---|---|
-| `<model>` | 完整的 Qwen3-TTS 模型引用。 |
+| `<model>` | 完整的 Qwen3-TTS 或 IndexTTS 2.5 模型引用。 |
 | `<text>` | 要合成的文字；包含空格时需要引号。 |
 | `--voice`、`--speaker` | CustomVoice 的内置 speaker id，例如 `Vivian` 或 `Ryan`。 |
-| `--language` | 模型使用的语言提示。 |
-| `--instructions`、`--instruct` | VoiceDesign 声音描述或 CustomVoice 表达风格。 |
+| `--language` | 模型语言提示；IndexTTS 2.5 必须显式使用 `zh`、`en`、`ja`、`es` 或 `ar`。 |
+| `--instructions`、`--instruct` | Qwen 声音方向，或 IndexTTS emotion text。 |
 | `--reference-audio`、`--voice-ref` | Base 声音克隆模型使用的参考 WAV。 |
-| `--reference-text` | 参考 WAV 的转录；必须同时提供 `--reference-audio`。 |
+| `--reference-text` | Qwen Base 的参考转录；IndexTTS 2.5 不消费该字段，因此会拒绝。 |
 | `--output`、`-o` | 输出路径，默认 `speech.wav`；完整临时文件会原子替换它。 |
 | `--local` | 即使服务可用，也使用私有 worker。 |
 | `--play` | 完整 WAV 写入后用默认播放器打开。 |
+| `--accept-license` | 首次下载前接受受限模型条款；接受记录会写进 manifest。 |
 | `--seed` | 0 到 4,294,967,295 的采样种子。 |
 | `--temperature` | 有限正数采样温度。 |
-| `--top-p` | 0 到 1 的有限 nucleus threshold。 |
-| `--top-k` | 非负 top-k cutoff；0 表示禁用该 cutoff。 |
-| `--max-tokens` | 正数 speech token 上限，不能超过模型声明的 `max_new_tokens`（官方 Qwen3-TTS 模型为 8,192）。 |
+| `--top-p` | 0 到 1 的有限 nucleus threshold；IndexTTS 要求大于 0。 |
+| `--top-k` | 非负 top-k cutoff；Qwen 接受 0，IndexTTS 要求正数。 |
+| `--max-tokens` | 正数 speech token 上限，不能超过所选 package 的声明值。 |
 | `--repetition-penalty` | 有限正数重复惩罚。 |
 
 `--voice` 与 `--reference-audio` 属于不同模型模式，不能并用；输出路径也不能覆盖参考音频。命令会打印
@@ -92,7 +94,7 @@ rin profile new <name> --model <reference>
 把模型下载到本地仓库，但不运行它。
 
 ```powershell
-rin pull <model> [--models-dir <path>]
+rin pull <model> [--models-dir <path>] [--accept-license]
 ```
 
 ```
@@ -112,6 +114,9 @@ rin pull <model> [--models-dir <path>]
 
 溯源那一行 —— 仓库、不可变 revision、体积、许可证、base model —— 在**任何字节传输之前**就打印出来，
 这样你能先看清自己将要取的是什么。
+
+只有 package 声明了受限条款且模型尚未存储时，才需要 `--accept-license`。不可变条款 URL、接受时间、
+许可和衍生品声明会保留在 manifest 与呈现目录中。
 
 拉取一个已经在仓库里的模型不会传输任何数据，并且会明说，所以把它放进每次启动都会跑的脚本里是安全的。
 

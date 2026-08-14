@@ -66,6 +66,7 @@ public sealed class CommandSurfaceTests
             --api-key <api-key>
           pull <model>
             --models-dir <models-dir>
+            --accept-license
           rm <model>
           run <model>
             --ctx <ctx>
@@ -99,6 +100,7 @@ public sealed class CommandSurfaceTests
             --output, -o <output> = speech.wav
             --local
             --play
+            --accept-license
             --seed <seed>
             --temperature <temperature>
             --top-p <top-p>

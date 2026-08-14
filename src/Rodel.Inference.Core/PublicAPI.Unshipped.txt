@@ -900,6 +900,87 @@ static Rodel.Inference.Core.ModelManifest.operator !=(Rodel.Inference.Core.Model
 static Rodel.Inference.Core.ModelManifest.operator ==(Rodel.Inference.Core.ModelManifest? left, Rodel.Inference.Core.ModelManifest? right) -> bool
 static Rodel.Inference.Core.ModelResolution.operator !=(Rodel.Inference.Core.ModelResolution? left, Rodel.Inference.Core.ModelResolution? right) -> bool
 static Rodel.Inference.Core.ModelResolution.operator ==(Rodel.Inference.Core.ModelResolution? left, Rodel.Inference.Core.ModelResolution? right) -> bool
+override Rodel.Inference.Core.ModelLicenseAcceptance.Equals(object? obj) -> bool
+override Rodel.Inference.Core.ModelLicenseAcceptance.GetHashCode() -> int
+override Rodel.Inference.Core.ModelLicenseAcceptance.ToString() -> string!
+override Rodel.Inference.Core.ModelLicenseRequirement.Equals(object? obj) -> bool
+override Rodel.Inference.Core.ModelLicenseRequirement.GetHashCode() -> int
+override Rodel.Inference.Core.ModelLicenseRequirement.ToString() -> string!
+Rodel.Inference.Core.ModelLicenseAcceptance
+Rodel.Inference.Core.ModelLicenseAcceptance.<Clone>$() -> Rodel.Inference.Core.ModelLicenseAcceptance!
+Rodel.Inference.Core.ModelLicenseAcceptance.AcceptedAt.get -> System.DateTimeOffset
+Rodel.Inference.Core.ModelLicenseAcceptance.AcceptedAt.init -> void
+Rodel.Inference.Core.ModelLicenseAcceptance.Deconstruct(out string! License, out string! Terms, out System.DateTimeOffset AcceptedAt) -> void
+Rodel.Inference.Core.ModelLicenseAcceptance.Equals(Rodel.Inference.Core.ModelLicenseAcceptance? other) -> bool
+Rodel.Inference.Core.ModelLicenseAcceptance.License.get -> string!
+Rodel.Inference.Core.ModelLicenseAcceptance.License.init -> void
+Rodel.Inference.Core.ModelLicenseAcceptance.ModelLicenseAcceptance(string! License, string! Terms, System.DateTimeOffset AcceptedAt) -> void
+Rodel.Inference.Core.ModelLicenseAcceptance.Terms.get -> string!
+Rodel.Inference.Core.ModelLicenseAcceptance.Terms.init -> void
+Rodel.Inference.Core.ModelLicenseRequirement
+Rodel.Inference.Core.ModelLicenseRequirement.<Clone>$() -> Rodel.Inference.Core.ModelLicenseRequirement!
+Rodel.Inference.Core.ModelLicenseRequirement.Deconstruct(out string! Id, out string! Terms, out string! LicenseFile, out string! EnglishLicenseFile, out string! NoticeFile) -> void
+Rodel.Inference.Core.ModelLicenseRequirement.EnglishLicenseFile.get -> string!
+Rodel.Inference.Core.ModelLicenseRequirement.EnglishLicenseFile.init -> void
+Rodel.Inference.Core.ModelLicenseRequirement.Equals(Rodel.Inference.Core.ModelLicenseRequirement? other) -> bool
+Rodel.Inference.Core.ModelLicenseRequirement.Id.get -> string!
+Rodel.Inference.Core.ModelLicenseRequirement.Id.init -> void
+Rodel.Inference.Core.ModelLicenseRequirement.LicenseFile.get -> string!
+Rodel.Inference.Core.ModelLicenseRequirement.LicenseFile.init -> void
+Rodel.Inference.Core.ModelLicenseRequirement.ModelLicenseRequirement(string! Id, string! Terms, string! LicenseFile, string! EnglishLicenseFile, string! NoticeFile) -> void
+Rodel.Inference.Core.ModelLicenseRequirement.NoticeFile.get -> string!
+Rodel.Inference.Core.ModelLicenseRequirement.NoticeFile.init -> void
+Rodel.Inference.Core.ModelLicenseRequirement.Terms.get -> string!
+Rodel.Inference.Core.ModelLicenseRequirement.Terms.init -> void
+Rodel.Inference.Core.ModelManifest.LicenseAcceptance.get -> Rodel.Inference.Core.ModelLicenseAcceptance?
+Rodel.Inference.Core.ModelManifest.LicenseAcceptance.init -> void
+Rodel.Inference.Core.ModelResolution.LicenseRequirement.get -> Rodel.Inference.Core.ModelLicenseRequirement?
+Rodel.Inference.Core.ModelResolution.LicenseRequirement.init -> void
+static Rodel.Inference.Core.ModelLicenseAcceptance.operator !=(Rodel.Inference.Core.ModelLicenseAcceptance? left, Rodel.Inference.Core.ModelLicenseAcceptance? right) -> bool
+static Rodel.Inference.Core.ModelLicenseAcceptance.operator ==(Rodel.Inference.Core.ModelLicenseAcceptance? left, Rodel.Inference.Core.ModelLicenseAcceptance? right) -> bool
+static Rodel.Inference.Core.ModelLicenseRequirement.operator !=(Rodel.Inference.Core.ModelLicenseRequirement? left, Rodel.Inference.Core.ModelLicenseRequirement? right) -> bool
+static Rodel.Inference.Core.ModelLicenseRequirement.operator ==(Rodel.Inference.Core.ModelLicenseRequirement? left, Rodel.Inference.Core.ModelLicenseRequirement? right) -> bool
+override Rodel.Inference.Core.ModelConversionProvenance.Equals(object? obj) -> bool
+override Rodel.Inference.Core.ModelConversionProvenance.GetHashCode() -> int
+override Rodel.Inference.Core.ModelConversionProvenance.ToString() -> string!
+Rodel.Inference.Core.ModelConversionProvenance
+Rodel.Inference.Core.ModelConversionProvenance.<Clone>$() -> Rodel.Inference.Core.ModelConversionProvenance!
+Rodel.Inference.Core.ModelConversionProvenance.ConverterRepository.get -> string!
+Rodel.Inference.Core.ModelConversionProvenance.ConverterRepository.init -> void
+Rodel.Inference.Core.ModelConversionProvenance.ConverterRevision.get -> string!
+Rodel.Inference.Core.ModelConversionProvenance.ConverterRevision.init -> void
+Rodel.Inference.Core.ModelConversionProvenance.Deconstruct(out string! SourceRepository, out string! SourceRevision, out string! ConverterRepository, out string! ConverterRevision) -> void
+Rodel.Inference.Core.ModelConversionProvenance.Equals(Rodel.Inference.Core.ModelConversionProvenance? other) -> bool
+Rodel.Inference.Core.ModelConversionProvenance.ModelConversionProvenance(string! SourceRepository, string! SourceRevision, string! ConverterRepository, string! ConverterRevision) -> void
+Rodel.Inference.Core.ModelConversionProvenance.SourceRepository.get -> string!
+Rodel.Inference.Core.ModelConversionProvenance.SourceRepository.init -> void
+Rodel.Inference.Core.ModelConversionProvenance.SourceRevision.get -> string!
+Rodel.Inference.Core.ModelConversionProvenance.SourceRevision.init -> void
+Rodel.Inference.Core.ModelManifest.Conversion.get -> Rodel.Inference.Core.ModelConversionProvenance?
+Rodel.Inference.Core.ModelManifest.Conversion.init -> void
+Rodel.Inference.Core.ModelResolution.Conversion.get -> Rodel.Inference.Core.ModelConversionProvenance?
+Rodel.Inference.Core.ModelResolution.Conversion.init -> void
+static Rodel.Inference.Core.ModelConversionProvenance.operator !=(Rodel.Inference.Core.ModelConversionProvenance? left, Rodel.Inference.Core.ModelConversionProvenance? right) -> bool
+static Rodel.Inference.Core.ModelConversionProvenance.operator ==(Rodel.Inference.Core.ModelConversionProvenance? left, Rodel.Inference.Core.ModelConversionProvenance? right) -> bool
+override Rodel.Inference.Core.ModelPackageMetadata.Equals(object? obj) -> bool
+override Rodel.Inference.Core.ModelPackageMetadata.GetHashCode() -> int
+override Rodel.Inference.Core.ModelPackageMetadata.ToString() -> string!
+Rodel.Inference.Core.ModelPackageMetadata
+Rodel.Inference.Core.ModelPackageMetadata.<Clone>$() -> Rodel.Inference.Core.ModelPackageMetadata!
+Rodel.Inference.Core.ModelPackageMetadata.Conversion.get -> Rodel.Inference.Core.ModelConversionProvenance?
+Rodel.Inference.Core.ModelPackageMetadata.Conversion.init -> void
+Rodel.Inference.Core.ModelPackageMetadata.DirectoryRoot.get -> string?
+Rodel.Inference.Core.ModelPackageMetadata.DirectoryRoot.init -> void
+Rodel.Inference.Core.ModelPackageMetadata.Equals(Rodel.Inference.Core.ModelPackageMetadata? other) -> bool
+Rodel.Inference.Core.ModelPackageMetadata.Format.get -> Rodel.Inference.ModelArtifactFormat
+Rodel.Inference.Core.ModelPackageMetadata.Format.init -> void
+Rodel.Inference.Core.ModelPackageMetadata.LicenseAcceptance.get -> Rodel.Inference.Core.ModelLicenseAcceptance?
+Rodel.Inference.Core.ModelPackageMetadata.LicenseAcceptance.init -> void
+Rodel.Inference.Core.ModelPackageMetadata.ModelPackageMetadata() -> void
+Rodel.Inference.Core.ModelPackageMetadata.RuntimeFamily.get -> string?
+Rodel.Inference.Core.ModelPackageMetadata.RuntimeFamily.init -> void
+static Rodel.Inference.Core.ModelPackageMetadata.operator !=(Rodel.Inference.Core.ModelPackageMetadata? left, Rodel.Inference.Core.ModelPackageMetadata? right) -> bool
+static Rodel.Inference.Core.ModelPackageMetadata.operator ==(Rodel.Inference.Core.ModelPackageMetadata? left, Rodel.Inference.Core.ModelPackageMetadata? right) -> bool
 static Rodel.Inference.Core.ModelResolver.FindOnnxVariants(Rodel.Inference.Core.ModelArtifact! artifact) -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Core.OnnxVariantCandidate!>!
 static Rodel.Inference.Core.ModelResolver.ListQuantizations(Rodel.Inference.Core.ModelArtifact! artifact) -> System.Collections.Generic.IReadOnlyList<string!>!
 static Rodel.Inference.Core.ModelResolver.SelectFile(Rodel.Inference.Core.ModelArtifact! artifact, string? requested) -> Rodel.Inference.Core.ModelFile?
@@ -925,6 +1006,8 @@ Rodel.Inference.Core.DirectoryModelResolution.Leaf.get -> string?
 Rodel.Inference.Core.DirectoryModelResolution.Leaf.init -> void
 Rodel.Inference.Core.DirectoryModelResolution.Root.get -> string!
 Rodel.Inference.Core.DirectoryModelResolution.Root.init -> void
+Rodel.Inference.Core.DirectoryModelResolution.Precision.get -> string?
+Rodel.Inference.Core.DirectoryModelResolution.Precision.init -> void
 Rodel.Inference.Core.DirectoryModelResolution.RuntimeFamily.get -> string?
 Rodel.Inference.Core.DirectoryModelResolution.RuntimeFamily.init -> void
 Rodel.Inference.Core.DirectoryModelResolution.TotalSizeBytes.get -> long
@@ -935,7 +1018,7 @@ Rodel.Inference.Core.ModelDirectory.Presentation
 Rodel.Inference.Core.ModelDirectory.Presentation.AlreadyPresent = 0 -> Rodel.Inference.Core.ModelDirectory.Presentation
 Rodel.Inference.Core.ModelDirectory.Presentation.Copied = 2 -> Rodel.Inference.Core.ModelDirectory.Presentation
 Rodel.Inference.Core.ModelDirectory.Presentation.Linked = 1 -> Rodel.Inference.Core.ModelDirectory.Presentation
-Rodel.Inference.Core.ModelDownloader.FetchModelAsync(Rodel.Inference.Core.IModelSource! source, Rodel.Inference.Core.ModelArtifact! artifact, System.Collections.Generic.IReadOnlyList<(Rodel.Inference.Core.ModelLayerRole Role, Rodel.Inference.Core.ModelFile! File)>! layers, string? quantization, System.IProgress<Rodel.Inference.Core.DownloadProgress>? progress = null, Rodel.Inference.ModelArtifactFormat format = Rodel.Inference.ModelArtifactFormat.Gguf, string? directoryRoot = null, string? runtimeFamily = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Core.ModelManifest!>
+Rodel.Inference.Core.ModelDownloader.FetchModelAsync(Rodel.Inference.Core.IModelSource! source, Rodel.Inference.Core.ModelArtifact! artifact, System.Collections.Generic.IReadOnlyList<(Rodel.Inference.Core.ModelLayerRole Role, Rodel.Inference.Core.ModelFile! File)>! layers, string? quantization, System.IProgress<Rodel.Inference.Core.DownloadProgress>? progress = null, Rodel.Inference.Core.ModelPackageMetadata? package = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Core.ModelManifest!>
 Rodel.Inference.Core.ModelManifest.DirectoryRoot.get -> string?
 Rodel.Inference.Core.ModelManifest.DirectoryRoot.init -> void
 Rodel.Inference.Core.ModelManifest.IsAudioCppDirectory.get -> bool

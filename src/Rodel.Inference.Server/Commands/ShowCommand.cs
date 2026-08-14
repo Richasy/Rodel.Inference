@@ -205,7 +205,25 @@ internal static class ShowCommand
         reporter.Detail($"{manifest.Repository} @ {Short(manifest.Revision)}");
         reporter.Detail($"{manifest.Layers.Count} files {glyphs.Separator} "
             + $"{manifest.License ?? "licence not declared"} {glyphs.Separator} "
-            + $"family {manifest.RuntimeFamily ?? "unknown"}");
+            + $"family {manifest.RuntimeFamily ?? "unknown"}"
+            + (manifest.Quantization is { Length: > 0 } precision
+                ? $" {glyphs.Separator} {precision}"
+                : string.Empty));
+        if (manifest.LicenseAcceptance is { } acceptance)
+        {
+            reporter.Detail(
+                $"{acceptance.License} accepted {acceptance.AcceptedAt:O} {glyphs.Separator} "
+                + acceptance.Terms);
+        }
+
+        if (manifest.Conversion is { } conversion)
+        {
+            reporter.Detail(
+                $"source {conversion.SourceRepository} @ {Short(conversion.SourceRevision)}");
+            reporter.Detail(
+                $"converter {conversion.ConverterRepository} @ {Short(conversion.ConverterRevision)}");
+        }
+
         reporter.Blank();
         return 0;
     }

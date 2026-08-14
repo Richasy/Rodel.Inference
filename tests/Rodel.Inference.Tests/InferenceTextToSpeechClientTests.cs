@@ -80,6 +80,9 @@ public sealed class InferenceTextToSpeechClientTests
         var root = Path.Combine(Path.GetTempPath(), "rin-embedded-speech-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         File.WriteAllText(
+            Path.Combine(root, "config.json"),
+            """{"model_type":"qwen3_tts","tts_model_type":"custom_voice"}""");
+        File.WriteAllText(
             Path.Combine(root, "generation_config.json"),
             """{"max_new_tokens":8192}""");
         var request = new SpeechSynthesisRequest("Hello.")
@@ -101,6 +104,9 @@ public sealed class InferenceTextToSpeechClientTests
     {
         var root = Path.Combine(Path.GetTempPath(), "rin-embedded-speech-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
+        File.WriteAllText(
+            Path.Combine(root, "config.json"),
+            """{"model_type":"qwen3_tts","tts_model_type":"custom_voice"}""");
         File.WriteAllText(Path.Combine(root, "generation_config.json"), "{not json");
         var request = new SpeechSynthesisRequest("Hello.")
         {

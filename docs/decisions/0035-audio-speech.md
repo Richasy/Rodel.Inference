@@ -209,6 +209,87 @@ Closing gap analysis against audio.cpp's CLI and Qwen warm-bench tests:
   worker. Service reuse, private fallback and worker teardown remain control-plane concerns rather
   than replicas of audio.cpp CLI behavior.
 
+## Update — 2026-08-14 — IndexTTS 2.5 and audio.cpp 0.6
+
+audio.cpp [PR #210](https://github.com/0xShug0/audio.cpp/pull/210) is merged and
+`release-0.6` publishes the worker contract. D10's release gate is therefore satisfied, but the
+implementation changed two assumptions behind the deferred design.
+
+First, the official `IndexTeam/IndexTTS-2.5` snapshot is not directly loadable by audio.cpp. Its
+`.pth` files must be staged through PyTorch and converted by `audiocpp_gguf`; the release binaries
+do not include that converter. Conversion is therefore a release-engineering operation, not
+something every end-user machine repeats. Rodel builds the converter from the pinned audio.cpp
+source, converts the official immutable snapshot once to original-dtype GGUF, validates it against
+the official path, and publishes it under `Richasy/IndexTTS-2.5-GGUF`. Runtime machines download
+only the resulting standalone file.
+
+Second, a quantized or repackaged model is a derivative under the bilibili Model Use License. A
+model repository containing only a GGUF does not meet the obligation to retain the license and
+derivative disclaimer. The Rodel package therefore requires:
+
+- an immutable `rin-audio-model.json` whose declared SHA-256 and size match the Hub tree;
+- the governing Chinese license, English translation, derivative `NOTICE`, model card and every
+  embedded component's third-party license as required model layers;
+- `base_model: IndexTeam/IndexTTS-2.5` with a quantized relation;
+- explicit `--accept-license` before the first acquisition, recorded in the model manifest.
+
+The Chinese license text governs. It requires separate authorization above 100 million monthly
+active users or RMB 100 million annual revenue; the English text's RMB 1 billion figure does not
+win that conflict.
+
+No new canonical speech fields are added. IndexTTS uses the existing reference WAV, explicit
+language and sampling controls, and maps `Instructions` to upstream `emotion_text`. It rejects a
+packaged voice id and reference transcript rather than accepting fields it does not consume.
+Language is required as `zh`, `en`, `ja`, `es` or `ar`; upstream's `auto` only distinguishes Han
+from non-Han and would silently route Japanese, Spanish and Arabic as English.
+
+This is model-family policy, not one universal sampler rule. IndexTTS requires positive top-k and
+top-p while Qwen uses top-k zero as “disabled”; both are validated before scheduler acquisition.
+The package declares its own token ceiling instead of compiling one into Rodel.
+
+The payload is also a bundle in v0.6. CPU is one profile archive; CUDA is the profile plus
+`audiocpp-windows-cuda-runtime.zip`. Every asset is independently length- and digest-verified,
+extracted without overwriting another asset's files, recorded in `rin-payload.json`, and published
+as one directory only when the whole set is complete.
+
+This release does not claim parity merely because a WAV exists. audio.cpp
+[#99](https://github.com/0xShug0/audio.cpp/issues/99) records incomplete number, percentage,
+fraction and date normalization; PR #210 leaves a Japanese repetition-penalty question open; and
+official [#759](https://github.com/index-tts/index-tts/issues/759) reports regressions in timbre,
+emotion and prosody against 2.0. The acceptance gate includes multilingual ASR, speaker similarity,
+emotion, long text and listening checks against the official Python path. Until a portable
+normalizer exists, IndexTTS requests containing digits, percentages or fraction notation are
+refused with a request error telling the caller to spell them out; a valid WAV saying the wrong
+thing is not graceful degradation.
+
+### Measured update
+
+The release path was run end to end rather than inferred from upstream:
+
+- `Richasy/IndexTTS-2.5-GGUF@d7a0a5b4` is public, declares the quantized base relation, and
+  distributes the governing Chinese license, English translation and all embedded-weight licenses;
+- the 7,885,093,568-byte artifact has SHA-256
+  `07e9bfe77bd42b6e67b8e5a39b365635f7198951281990cb49f322ef546cb9b4`;
+- all 3,790 tensor names, types, shapes and raw bytes match audio.cpp's published original-dtype
+  artifact; only embedded model-spec JSON key order differs;
+- refusing the license wrote zero model files; accepting it stored twelve verified layers and the
+  acceptance, original source and converter revisions;
+- the fresh twelve-layer package generated 4.67 seconds of 22.05 kHz mono PCM16 audio on CUDA in
+  2.00 seconds (RTF 0.428), then left no worker process;
+- the CUDA payload record contains the profile and runtime assets, and the server has all three
+  required CUDA DLLs beside it;
+- CUDA generated 2.71 seconds of Chinese PCM16 mono audio at 22.05 kHz in 1.89 seconds (RTF 0.699);
+- a warm attached request reached RTF 0.452 while its local store path deliberately named a file;
+- 6,300 English characters generated 265.01 seconds in 52.60 seconds (RTF 0.198);
+- with language carried explicitly in `options`, Whisper large-v3-turbo matched zh/en/es exactly,
+  with ar at 0.947 and ja at 0.909 normalized character similarity;
+- private and daemon shutdown both left no `audiocpp_server.exe`.
+
+One live failure changed the downloader. An un-ranged Xet request waited more than twenty minutes
+without a first byte, while `Range: bytes=0-` began streaming within seconds. First transfer and
+resume now use the same range path; servers that ignore it and return 200 still take the existing
+safe restart branch.
+
 ## Consequences
 
 - Speech models share residency, crash recovery, provenance and Embedded/Client behaviour with the
