@@ -77,15 +77,26 @@ public sealed class OpenAiSpeechTests
         var root = Path.Combine(Path.GetTempPath(), "rin-speech-policy-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         File.WriteAllText(
+            Path.Combine(root, "config.json"),
+            """{"model_type":"qwen3_tts","tts_model_type":"custom_voice"}""");
+        File.WriteAllText(
             Path.Combine(root, "generation_config.json"),
             """{"max_new_tokens":8192}""");
         var artifacts = ModelArtifacts.AudioCppDirectory(root, "qwen3_tts");
 
         var accepted = AudioCppSpeechRequestPolicy.ValidateForModel(
-            new SpeechSynthesisOptions { MaxTokens = 8192 },
+            new SpeechSynthesisRequest("Hello.")
+            {
+                Voice = "Vivian",
+                Options = new SpeechSynthesisOptions { MaxTokens = 8192 },
+            },
             artifacts);
         var refused = AudioCppSpeechRequestPolicy.ValidateForModel(
-            new SpeechSynthesisOptions { MaxTokens = 8193 },
+            new SpeechSynthesisRequest("Hello.")
+            {
+                Voice = "Vivian",
+                Options = new SpeechSynthesisOptions { MaxTokens = 8193 },
+            },
             artifacts);
 
         Assert.IsNull(accepted);

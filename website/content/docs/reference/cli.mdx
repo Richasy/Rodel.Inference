@@ -40,25 +40,27 @@ Pull a speech model when needed and synthesize one complete WAV.
 rin speak <model> <text> [--voice <id>] [--language <language>]
           [--instructions <text>] [--reference-audio <wav>]
           [--reference-text <text>] [--output <wav>] [--local] [--play]
+          [--accept-license]
 ```
 
 | Option | Meaning |
 |---|---|
-| `<model>` | Qualified Qwen3-TTS model reference. |
+| `<model>` | Qualified Qwen3-TTS or IndexTTS 2.5 model reference. |
 | `<text>` | Text to synthesize. Quote text containing spaces. |
 | `--voice`, `--speaker` | Packaged speaker id for CustomVoice, such as `Vivian` or `Ryan`. |
-| `--language` | Model language hint. |
-| `--instructions`, `--instruct` | VoiceDesign description or CustomVoice delivery style. |
+| `--language` | Model language hint; required as `zh`, `en`, `ja`, `es` or `ar` for IndexTTS 2.5. |
+| `--instructions`, `--instruct` | Qwen voice direction, or IndexTTS emotion text. |
 | `--reference-audio`, `--voice-ref` | Reference WAV for a Base voice-cloning model. |
-| `--reference-text` | Transcript of the reference WAV; requires `--reference-audio`. |
+| `--reference-text` | Qwen Base transcript; IndexTTS 2.5 rejects it because it is not consumed. |
 | `--output`, `-o` | Output path, default `speech.wav`. A complete temporary file atomically replaces it. |
 | `--local` | Use a private worker even when a service is available. |
 | `--play` | Open the completed WAV in the default player. |
+| `--accept-license` | Accept restricted model terms before the first download. The acceptance is recorded in the manifest. |
 | `--seed` | Sampling seed from 0 to 4,294,967,295. |
 | `--temperature` | Finite, positive sampling temperature. |
-| `--top-p` | Finite nucleus threshold from 0 to 1. |
-| `--top-k` | Non-negative top-k cutoff; 0 disables the cutoff. |
-| `--max-tokens` | Positive speech-token limit, no greater than the model's declared `max_new_tokens` (8,192 for the official Qwen3-TTS models). |
+| `--top-p` | Finite nucleus threshold from 0 to 1; IndexTTS requires it to be greater than 0. |
+| `--top-k` | Non-negative top-k cutoff; Qwen accepts 0, while IndexTTS requires a positive value. |
+| `--max-tokens` | Positive speech-token limit, no greater than the selected package declares. |
 | `--repetition-penalty` | Finite, positive repetition penalty. |
 
 `--voice` and `--reference-audio` are different model modes and cannot be combined. The output path
@@ -95,7 +97,7 @@ shadow it. `ls` exits `1` when a document exists and could not be read, and name
 Download a model into the store without running it.
 
 ```powershell
-rin pull <model> [--models-dir <path>]
+rin pull <model> [--models-dir <path>] [--accept-license]
 ```
 
 ```
@@ -118,6 +120,10 @@ The provenance line — repository, immutable revision, size, licence and base m
 
 Pulling a model that is already stored transfers nothing and says so, which makes it safe in a
 script that runs on every start.
+
+`--accept-license` is required only when a model package declares restricted terms and has not been
+stored yet. The immutable terms URL, acceptance time, license and derivative notice remain in the
+manifest and presented directory.
 
 Official Qwen3-TTS repositories are pulled as complete audio.cpp model directories. They are not
 converted to GGUF, and the command does not recommend `rin run` afterward because that command is

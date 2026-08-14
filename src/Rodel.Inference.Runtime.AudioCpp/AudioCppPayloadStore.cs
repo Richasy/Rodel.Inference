@@ -39,9 +39,11 @@ public sealed class AudioCppPayloadStore
     /// code, not a catalogue fact; changing it requires the adapter and its byte snapshots to move
     /// together.
     /// </remarks>
-    public const string ReleaseTag = "release-0.5.1";
+    public const string ReleaseTag = "release-0.6";
 
     private const string ServerFileName = "audiocpp_server.exe";
+    private static readonly string[] CudaRuntimeFiles =
+        ["cublas64_13.dll", "cublasLt64_13.dll", "cufft64_12.dll"];
 
     private readonly ReleaseCatalog _releases;
     private readonly PayloadFetcher _fetcher;
@@ -79,7 +81,16 @@ public sealed class AudioCppPayloadStore
     {
         var directory = GetInstallDirectory(variant);
         var server = FindServer(directory);
-        return server is null ? null : new AudioCppPayload(variant, ReleaseTag, directory, server);
+        var serverDirectory = server is null ? null : Path.GetDirectoryName(server);
+        if (server is null
+            || variant is AudioCppVariant.Cuda
+                && CudaRuntimeFiles.Any(file =>
+                    serverDirectory is null || !File.Exists(Path.Combine(serverDirectory, file))))
+        {
+            return null;
+        }
+
+        return new AudioCppPayload(variant, ReleaseTag, directory, server);
     }
 
     /// <summary>Installs a payload unless it is already complete.</summary>
@@ -105,32 +116,49 @@ public sealed class AudioCppPayloadStore
             _ => throw new ArgumentOutOfRangeException(nameof(variant), variant, null),
         };
 
-        var matches = release.Assets
-            .Where(asset => asset.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
-                && asset.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-            .ToList();
-
-        var asset = matches.Count switch
+        var assets = new List<ReleaseAsset>
         {
-            1 => matches[0],
-            0 => throw new InvalidOperationException(
-                $"audio.cpp {ReleaseTag} publishes no '{prefix}*.zip' asset. "
-                + $"Available: {release.DescribeAssets()}"),
-            _ => throw new InvalidOperationException(
-                $"audio.cpp {ReleaseTag} publishes more than one '{prefix}*.zip' asset: "
-                + string.Join(", ", matches.Select(candidate => candidate.Name))),
+            SelectSingle(release, asset =>
+                asset.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                && asset.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase), $"{prefix}*.zip"),
         };
+        if (variant is AudioCppVariant.Cuda)
+        {
+            assets.Add(SelectSingle(
+                release,
+                asset => string.Equals(
+                    asset.Name,
+                    "audiocpp-windows-cuda-runtime.zip",
+                    StringComparison.OrdinalIgnoreCase),
+                "audiocpp-windows-cuda-runtime.zip"));
+        }
 
         var directory = GetInstallDirectory(variant);
         var staging = directory + ".partial";
         await PayloadStaging.PrepareAsync(staging, cancellationToken).ConfigureAwait(false);
 
-        PayloadAssetRecord installed;
+        var installed = new List<PayloadAssetRecord>(assets.Count);
         try
         {
-            installed = await _fetcher
-                .InstallAsync(asset, staging, progress, cancellationToken)
-                .ConfigureAwait(false);
+            installed.Add(await _fetcher
+                .InstallAsync(assets[0], staging, progress, cancellationToken)
+                .ConfigureAwait(false));
+
+            if (variant is AudioCppVariant.Cuda)
+            {
+                // Both upstream archives carry a root README.md with different prose. It is the one
+                // intentional collision; deleting the profile copy lets the runtime copy land
+                // while overwrite=false continues to reject a collision in any executable or DLL.
+                var readme = Path.Combine(staging, "README.md");
+                if (File.Exists(readme))
+                {
+                    File.Delete(readme);
+                }
+
+                installed.Add(await _fetcher
+                    .InstallAsync(assets[1], staging, progress, cancellationToken)
+                    .ConfigureAwait(false));
+            }
         }
         catch
         {
@@ -143,19 +171,29 @@ public sealed class AudioCppPayloadStore
         {
             PayloadStaging.Discard(staging);
             throw new InvalidOperationException(
-                $"Payload '{asset.Name}' verified and extracted, but contains no {ServerFileName}. "
+                $"Payload '{string.Join(" + ", assets.Select(asset => asset.Name))}' verified and "
+                + $"extracted, but contains no {ServerFileName}. "
                 + "Anti-virus software quarantining the unsigned executable is the usual cause; "
                 + "check its quarantine before re-downloading.");
         }
 
-        await PayloadRecord.WriteAsync(staging, [installed], cancellationToken).ConfigureAwait(false);
+        var stagedServerDirectory = Path.GetDirectoryName(stagedServer);
+        if (variant is AudioCppVariant.Cuda
+            && CudaRuntimeFiles.FirstOrDefault(file =>
+                stagedServerDirectory is null
+                || !File.Exists(Path.Combine(stagedServerDirectory, file))) is { } missing)
+        {
+            PayloadStaging.Discard(staging);
+            throw new InvalidOperationException(
+                $"The verified audio.cpp CUDA payload is incomplete: '{missing}' is missing.");
+        }
+
+        await PayloadRecord.WriteAsync(staging, installed, cancellationToken).ConfigureAwait(false);
         await PayloadStaging.PublishAsync(staging, directory, cancellationToken).ConfigureAwait(false);
 
-        var server = FindServer(directory)
+        return Find(variant)
             ?? throw new InvalidOperationException(
-                $"audio.cpp payload '{variant}' was published but no longer contains {ServerFileName}.");
-
-        return new AudioCppPayload(variant, ReleaseTag, directory, server);
+                $"audio.cpp payload '{variant}' was published but is no longer complete.");
     }
 
     /// <summary>Directory one payload flavour installs into.</summary>
@@ -163,6 +201,9 @@ public sealed class AudioCppPayloadStore
         Path.Combine(_rootPath, $"audio.cpp-{ReleaseTag}-{variant.ToString().ToLowerInvariant()}");
 
     private static string? FindServer(string directory)
+        => FindFile(directory, ServerFileName);
+
+    private static string? FindFile(string directory, string fileName)
     {
         if (!Directory.Exists(directory))
         {
@@ -170,7 +211,25 @@ public sealed class AudioCppPayloadStore
         }
 
         return Directory
-            .EnumerateFiles(directory, ServerFileName, SearchOption.AllDirectories)
+            .EnumerateFiles(directory, fileName, SearchOption.AllDirectories)
             .FirstOrDefault();
+    }
+
+    private static ReleaseAsset SelectSingle(
+        Release release,
+        Func<ReleaseAsset, bool> predicate,
+        string description)
+    {
+        var matches = release.Assets.Where(predicate).ToList();
+        return matches.Count switch
+        {
+            1 => matches[0],
+            0 => throw new InvalidOperationException(
+                $"audio.cpp {ReleaseTag} publishes no '{description}' asset. "
+                + $"Available: {release.DescribeAssets()}"),
+            _ => throw new InvalidOperationException(
+                $"audio.cpp {ReleaseTag} publishes more than one '{description}' asset: "
+                + string.Join(", ", matches.Select(candidate => candidate.Name))),
+        };
     }
 }

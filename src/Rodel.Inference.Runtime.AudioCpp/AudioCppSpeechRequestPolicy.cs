@@ -1,10 +1,10 @@
-using System.Text.Json;
+using System.Text;
 
 namespace Rodel.Inference.Runtime.AudioCpp;
 
 internal static class AudioCppSpeechRequestPolicy
 {
-    private const long MaximumGenerationConfigBytes = 1024 * 1024;
+    private static readonly string[] IndexTtsLanguages = ["zh", "en", "ja", "es", "ar"];
 
     public static string? ValidateCommon(SpeechSynthesisOptions? options)
     {
@@ -45,56 +45,100 @@ internal static class AudioCppSpeechRequestPolicy
                 : null;
     }
 
-    public static string? ValidateForModel(SpeechSynthesisOptions? options, ModelArtifacts artifacts)
+    public static string? ValidateForModel(SpeechSynthesisRequest request, ModelArtifacts artifacts)
     {
+        ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(artifacts);
-        if (ValidateCommon(options) is { } rejection)
+        if (ValidateCommon(request.Options) is { } rejection)
         {
             return rejection;
         }
 
-        if (options?.MaxTokens is not { } requested)
-        {
-            return null;
-        }
-
-        var limit = ReadMaxTokens(artifacts);
-        return requested > limit
-            ? $"max_tokens cannot exceed this model's limit of {limit}."
-            : null;
+        var descriptor = AudioCppModelInspector.Read(artifacts);
+        return ValidateForDescriptor(request, descriptor);
     }
 
-    private static int ReadMaxTokens(ModelArtifacts artifacts)
+    internal static string? ValidateForDescriptor(
+        SpeechSynthesisRequest request,
+        AudioCppModelDescriptor descriptor)
     {
-        if (artifacts.Format is not ModelArtifactFormat.AudioCppDirectory || !artifacts.IsDirectory)
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(descriptor);
+
+        if (request.Options?.MaxTokens is { } requested && requested > descriptor.MaxTokens)
         {
-            throw new InvalidDataException("Speech token limits require an audio.cpp model directory.");
+            return $"max_tokens cannot exceed this model's limit of {descriptor.MaxTokens}.";
         }
 
-        var path = Path.Combine(artifacts.ModelPath, "generation_config.json");
-        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (file.Length > MaximumGenerationConfigBytes)
+        if (request.VoiceReference is { } reference)
         {
-            throw new InvalidDataException(
-                $"Speech generation config '{path}' is larger than {MaximumGenerationConfigBytes} bytes.");
-        }
-
-        try
-        {
-            using var document = JsonDocument.Parse(file);
-            if (!document.RootElement.TryGetProperty("max_new_tokens", out var value)
-                || !value.TryGetInt32(out var limit)
-                || limit <= 0)
+            if (!IsWaveMediaType(reference.MediaType))
             {
-                throw new InvalidDataException(
-                    $"Speech generation config '{path}' has no positive integer max_new_tokens.");
+                return $"Speech voice references require audio/wav, not '{reference.MediaType}'.";
             }
 
-            return limit;
+            var data = reference.Audio.Span;
+            if (data.Length < 12
+                || !data[..4].SequenceEqual("RIFF"u8)
+                || !data.Slice(8, 4).SequenceEqual("WAVE"u8))
+            {
+                return "Speech voice reference data is not a valid WAV file.";
+            }
         }
-        catch (JsonException failure)
+
+        if (descriptor.Family is "index_tts2")
         {
-            throw new InvalidDataException($"Invalid speech generation config '{path}': {failure.Message}", failure);
+            if (!string.IsNullOrWhiteSpace(request.Voice))
+            {
+                return "IndexTTS 2.5 does not use a packaged voice id.";
+            }
+
+            if (request.VoiceReference is null)
+            {
+                return "IndexTTS 2.5 requires a voice reference.";
+            }
+
+            if (!string.IsNullOrWhiteSpace(request.VoiceReference.Transcript))
+            {
+                return "IndexTTS 2.5 does not consume a reference transcript.";
+            }
+
+            if (request.Language is not { Length: > 0 } language
+                || !IndexTtsLanguages.Contains(language, StringComparer.OrdinalIgnoreCase))
+            {
+                return "IndexTTS 2.5 requires --language zh, en, ja, es, or ar.";
+            }
+
+            if (request.Text.EnumerateRunes().Any(Rune.IsNumber))
+            {
+                return "IndexTTS 2.5 text contains numeric notation that audio.cpp cannot "
+                    + "normalize reliably; spell it out before synthesis.";
+            }
+
+            if (request.Options?.TopP is <= 0)
+            {
+                return "IndexTTS 2.5 top_p must be greater than 0.";
+            }
+
+            if (request.Options?.TopK is <= 0)
+            {
+                return "IndexTTS 2.5 top_k must be positive.";
+            }
         }
+
+        return descriptor.Variant switch
+        {
+            "base" when request.VoiceReference is null =>
+                "Qwen3-TTS Base requires a voice reference.",
+            "custom_voice" when string.IsNullOrWhiteSpace(request.Voice) =>
+                "Qwen3-TTS CustomVoice requires a voice id.",
+            "voice_design" when string.IsNullOrWhiteSpace(request.Instructions) =>
+                "Qwen3-TTS VoiceDesign requires instructions.",
+            _ => null,
+        };
     }
+
+    internal static bool IsWaveMediaType(string mediaType) =>
+        string.Equals(mediaType, "audio/wav", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(mediaType, "audio/x-wav", StringComparison.OrdinalIgnoreCase);
 }

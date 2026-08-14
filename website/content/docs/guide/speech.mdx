@@ -1,6 +1,6 @@
 ---
 title: Speech synthesis
-description: Running Qwen3-TTS through the native audio.cpp worker, from OpenAI HTTP or Microsoft.Extensions.AI.
+description: Running Qwen3-TTS and IndexTTS 2.5 through an isolated native audio.cpp worker.
 ---
 
 Speech synthesis is a separate model job, not a chat response encoded as audio. Rodel uses
@@ -85,6 +85,67 @@ Sampling is left to the model unless stated. For reproducibility or quality expe
 [issue #67](https://github.com/0xShug0/audio.cpp/issues/67) shows that a plausible-looking but wrong
 transcript can produce robotic or distorted cloning output.
 
+## IndexTTS 2.5
+
+Rodel consumes an original-dtype standalone GGUF converted from the official
+`IndexTeam/IndexTTS-2.5` snapshot. The repository records the immutable source and converter
+commits, includes the governing model license and derivative notice, and pins the GGUF by SHA-256.
+No Python or PyTorch is installed on the machine that runs inference.
+
+The first acquisition requires explicit acceptance:
+
+```powershell
+rin speak hf:Richasy/IndexTTS-2.5-GGUF `
+  "这是一段带有克制喜悦的语音。" `
+  --language zh `
+  --voice-ref voice.wav `
+  --instructions "克制而温暖的喜悦" `
+  --accept-license `
+  --play
+```
+
+The resulting run, using the original-dtype package and CUDA:
+
+```text
+  Speech
+  ✓ WAV saved
+    C:\...\cuda-zh.wav
+    audio 2.71s · generated in 1.89s · RTF 0.699
+```
+
+IndexTTS 2.5 has one voice-cloning shape:
+
+- `--voice-ref` is required;
+- `--language` is required and must be `zh`, `en`, `ja`, `es` or `ar`;
+- `--instructions` is optional emotion text;
+- `--voice` is not supported;
+- `--reference-text` is rejected because this family does not consume the transcript.
+
+The model is governed by the
+[governing Chinese bilibili Model Use License](https://github.com/index-tts/index-tts/blob/a371df7d0746a0ae7fdf075798b6b04e34a0132e/LICENSE_ZH.txt);
+the package also carries its English translation. Distribution must retain both, the derivative
+disclaimer, and the third-party licenses for embedded Wav2Vec2-BERT, CAMPPlus, BigVGAN, Qwen and
+Amphion components, and must bind downstream recipients. A separate license is required above
+100 million monthly active users or RMB 100 million annual revenue. `rin show` prints the immutable
+governing terms URL and when it was accepted.
+
+<Callout type="warn" title="Language support is not text-normalization parity">
+  audio.cpp implements the native model graph, but it does not fully port the official WeText and
+  Japanese normalization pipeline. [audio.cpp #99](https://github.com/0xShug0/audio.cpp/issues/99)
+  records incorrect readings for percentages, fractions, dates and English numbers without
+  preprocessing; PR #210 also records an unresolved Japanese sampling-parity question. Treat the
+  five language labels as model routing, not a promise that arbitrary unnormalized text is correct.
+  Rodel refuses digits, percentages and fraction notation on this family rather than producing a
+  known-wrong reading; spell them out before synthesis.
+</Callout>
+
+The integration was exercised as one resident CUDA worker, not only as a file parser. Independent
+Whisper large-v3-turbo transcription exactly matched the Chinese, English and Spanish samples;
+Arabic reached 0.947 and Japanese 0.909 normalized character similarity. These results validate
+language routing and intelligibility, not speaker identity, emotion or prosody. A 6,300-character
+English request produced 265.01 seconds of audio in 52.60 seconds (RTF 0.198), and daemon shutdown
+left no native worker.
+
 ## .NET
 
 ```csharp
@@ -119,6 +180,10 @@ DataContent audio = response.Contents.OfType<DataContent>().Single();
 await File.WriteAllBytesAsync("out.wav", audio.Data.ToArray());
 ```
 
+For IndexTTS 2.5, acquire the licensed package once with `rin pull ... --accept-license`, then use
+the same client with `Language = "zh"`, a `voice_reference`, and optional `instructions`. Do not add
+`reference_text`; the family rejects it rather than pretending it influenced cloning.
+
 The same client works in both engine modes. Embedded mode starts the native worker as a child;
 Client mode sends the request to the existing daemon so several applications share one loaded
 model.
@@ -146,6 +211,9 @@ Rodel adds one extension for cloning models:
 }
 ```
 
+The same shape serves IndexTTS 2.5 with its model id and no `transcript`. Its `instructions` field
+is translated to emotion text, and `language` is mandatory.
+
 The response is `audio/wav`. These headers report what the worker measured:
 
 | Header | Meaning |
@@ -160,16 +228,22 @@ The audio.cpp native library is never loaded into `rin` or into a .NET applicati
 `audiocpp_server` child owns one model; it is enrolled in a Windows Job Object and exits on unload,
 eviction or parent death.
 
-The adapter pins audio.cpp `release-0.5.1`. Its Windows archive is selected from the GitHub release
-API, SHA-256 verified before extraction, and recorded in `rin-payload.json`. CUDA is tried when an
-NVIDIA driver is present; a load failure moves to the CPU archive and keeps both reasons.
+The adapter pins audio.cpp `release-0.6`. Its Windows archives are selected from the GitHub release
+API, SHA-256 verified before extraction, and recorded in `rin-payload.json`. A CUDA install is one
+atomic payload composed from the selected profile archive and the shared CUDA runtime archive; both
+must verify and both are named in the record. CUDA is tried when an NVIDIA driver is present; a load
+failure moves to the CPU archive and keeps both reasons.
+
+Hugging Face Xet downloads use the same ranged request from byte zero that interrupted transfers
+use later. On the measured network an un-ranged 7.89 GB request delivered no first byte for more
+than twenty minutes, while `Range: bytes=0-` began streaming within seconds.
 
 Cancellation terminates the worker tree. Upstream cannot cancel a native generation already inside
 the GPU call, and merely abandoning the HTTP response would leave it consuming the device.
 
 ## Current boundaries
 
-- Qwen3-TTS is offline-only in the pinned release. `GetStreamingAudioAsync` produces the standard
+- Qwen3-TTS and IndexTTS 2.5 are offline-only in the pinned release. `GetStreamingAudioAsync` produces the standard
   M.E.AI update after the complete WAV exists; it does not claim incremental audio.
 - WAV is the only output format.
 - Base-model reference audio is currently WAV.
@@ -177,8 +251,6 @@ the GPU call, and merely abandoning the HTTP response would leave it consuming t
   explicit lower bound and makes no fit verdict.
 - Each additional audio.cpp family still needs a structural acquisition recipe, request mapping,
   licence review and parity test.
-
-IndexTTS 2.5 support is being developed in
-[audio.cpp PR #210](https://github.com/0xShug0/audio.cpp/pull/210). Rodel will add its verified
-pull-time conversion path after that implementation is merged and published in a release, rather
-than silently distributing an unmerged native build.
+- IndexTTS 2.5 speed control and emotion-audio/vector modes are not exposed. The first slice maps
+  emotion text only; adding mutually exclusive emotion modes needs a canonical contract rather than
+  a collection of nullable backend knobs.

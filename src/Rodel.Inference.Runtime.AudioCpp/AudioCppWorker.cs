@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
@@ -104,7 +105,15 @@ internal sealed class AudioCppWorker : IInferenceWorker
         }
 
         ArgumentException.ThrowIfNullOrWhiteSpace(request.Text);
-        ValidateVariantRequest(request);
+        if (AudioCppSpeechRequestPolicy.ValidateCommon(request.Options) is { } commonRejection)
+        {
+            throw new ArgumentException(commonRejection, nameof(request));
+        }
+
+        if (AudioCppSpeechRequestPolicy.ValidateForDescriptor(request, _descriptor) is { } rejection)
+        {
+            throw new ArgumentException(rejection, nameof(request));
+        }
 
         using var requestLease = await _requests.EnterAsync(cancellationToken).ConfigureAwait(false);
         if (!IsHealthy)
@@ -122,7 +131,7 @@ internal sealed class AudioCppWorker : IInferenceWorker
         try
         {
             referencePath = await WriteReferenceAsync(request.VoiceReference, cancellationToken).ConfigureAwait(false);
-            var dto = ToDto(request, referencePath);
+            var dto = ToDto(request, referencePath, _descriptor);
             dto.Model = _workerModelId;
 
             using var content = CreateSpeechContent(dto);
@@ -262,19 +271,6 @@ internal sealed class AudioCppWorker : IInferenceWorker
             Encoding.UTF8,
             "application/json");
 
-    private void ValidateVariantRequest(SpeechSynthesisRequest request)
-    {
-        switch (_descriptor.Variant)
-        {
-            case "base" when request.VoiceReference is null:
-                throw new ArgumentException("Qwen3-TTS Base requires a voice reference.", nameof(request));
-            case "custom_voice" when string.IsNullOrWhiteSpace(request.Voice):
-                throw new ArgumentException("Qwen3-TTS CustomVoice requires a voice id.", nameof(request));
-            case "voice_design" when string.IsNullOrWhiteSpace(request.Instructions):
-                throw new ArgumentException("Qwen3-TTS VoiceDesign requires instructions.", nameof(request));
-        }
-    }
-
     private async ValueTask<string?> WriteReferenceAsync(
         SpeechVoiceReference? reference,
         CancellationToken cancellationToken)
@@ -284,7 +280,7 @@ internal sealed class AudioCppWorker : IInferenceWorker
             return null;
         }
 
-        if (reference.MediaType is not ("audio/wav" or "audio/x-wav"))
+        if (!AudioCppSpeechRequestPolicy.IsWaveMediaType(reference.MediaType))
         {
             throw new NotSupportedException(
                 $"audio.cpp voice references currently require audio/wav, not '{reference.MediaType}'.");
@@ -295,23 +291,44 @@ internal sealed class AudioCppWorker : IInferenceWorker
         return path;
     }
 
-    private static AudioCppSpeechRequestDto ToDto(SpeechSynthesisRequest request, string? referencePath)
+    internal static AudioCppSpeechRequestDto ToDto(
+        SpeechSynthesisRequest request,
+        string? referencePath,
+        AudioCppModelDescriptor descriptor)
     {
         var options = request.Options;
+        Dictionary<string, string>? workerOptions = null;
+        if (descriptor.Family is "index_tts2")
+        {
+            workerOptions = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["language"] = request.Language!.ToLowerInvariant(),
+            };
+
+            if (request.Instructions is { Length: > 0 } emotion)
+            {
+                workerOptions["use_emotion_text"] = "true";
+                workerOptions["emotion_text"] = emotion;
+            }
+        }
+
         return new AudioCppSpeechRequestDto
         {
             Input = request.Text,
             Language = request.Language,
             Voice = request.Voice,
             VoiceRef = referencePath,
-            ReferenceText = request.VoiceReference?.Transcript,
-            Instructions = request.Instructions,
+            ReferenceText = descriptor.Family is "qwen3_tts"
+                ? request.VoiceReference?.Transcript
+                : null,
+            Instructions = descriptor.Family is "qwen3_tts" ? request.Instructions : null,
             Seed = options?.Seed?.ToString(CultureInfo.InvariantCulture),
             Temperature = options?.Temperature,
             TopP = options?.TopP,
             TopK = options?.TopK,
             MaxTokens = options?.MaxTokens,
             RepetitionPenalty = options?.RepetitionPenalty,
+            Options = workerOptions,
         };
     }
 
@@ -326,16 +343,20 @@ internal sealed class AudioCppWorker : IInferenceWorker
                 .ConfigureAwait(false);
             if (envelope?.Error?.Message is { Length: > 0 } message)
             {
-                return new InvalidOperationException(
-                    $"audio.cpp returned {(int)response.StatusCode}: {message}");
+                return response.StatusCode is HttpStatusCode.BadRequest
+                    ? new ArgumentException(message)
+                    : new InvalidOperationException(
+                        $"audio.cpp returned {(int)response.StatusCode}: {message}");
             }
         }
         catch (JsonException)
         {
         }
 
-        return new InvalidOperationException(
-            $"audio.cpp returned {(int)response.StatusCode} {response.ReasonPhrase}.");
+        var fallback = $"audio.cpp returned {(int)response.StatusCode} {response.ReasonPhrase}.";
+        return response.StatusCode is HttpStatusCode.BadRequest
+            ? new ArgumentException(fallback)
+            : new InvalidOperationException(fallback);
     }
 
     private IOException WorkerConnectionFailure(HttpRequestException failure)

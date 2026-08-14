@@ -102,6 +102,17 @@ public sealed class ModelResolver
                 return audioCpp;
             }
 
+            if (string.Equals(
+                artifact.BaseModel,
+                "IndexTeam/IndexTTS-2.5",
+                StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"'{artifact.Repository}' contains an IndexTTS 2.5 derivative but no valid "
+                    + $"{AudioCppPackageMetadata.FileName}; refusing to route an audio.cpp package "
+                    + "through another backend or bypass its license metadata.");
+            }
+
             // An ONNX Runtime GenAI repository declares itself by carrying one or more
             // genai_config.json files; a GGUF repository never does. So detecting them is what routes
             // between the two, and it leaves GGUF resolution below untouched for every GGUF repo.
@@ -396,18 +407,66 @@ public sealed class ModelResolver
         string? tag,
         CancellationToken cancellationToken)
     {
+        var packageFiles = artifact.Files
+            .Where(file => string.Equals(
+                file.Path.Replace('\\', '/'),
+                AudioCppPackageMetadata.FileName,
+                StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (packageFiles.Count > 1)
+        {
+            throw new InvalidOperationException(
+                $"'{artifact.Repository}' publishes more than one {AudioCppPackageMetadata.FileName}.");
+        }
+
+        if (packageFiles.Count == 1)
+        {
+            if (tag is not null)
+            {
+                throw new InvalidOperationException(
+                    $"'{artifact.Repository}' is an audio.cpp package selected as a whole and accepts no tag.");
+            }
+
+            return await ResolveAudioCppPackageAsync(
+                    source,
+                    artifact,
+                    packageFiles[0],
+                    artifact.Files.ToDictionary(
+                        file => file.Path.Replace('\\', '/'),
+                        StringComparer.OrdinalIgnoreCase),
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         if (tag is not null)
         {
             return null;
         }
 
-        var files = artifact.Files
-            .ToDictionary(file => file.Path.Replace('\\', '/'), StringComparer.OrdinalIgnoreCase);
-
-        if (!Qwen3TtsFiles.All(files.ContainsKey))
+        var qwenFiles = new Dictionary<string, ModelFile>(StringComparer.OrdinalIgnoreCase);
+        foreach (var required in Qwen3TtsFiles)
         {
-            return null;
+            var matches = artifact.Files
+                .Where(file => string.Equals(
+                    file.Path.Replace('\\', '/'),
+                    required,
+                    StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (matches.Count == 0)
+            {
+                return null;
+            }
+
+            if (matches.Count > 1)
+            {
+                throw new InvalidOperationException(
+                    $"'{artifact.Repository}' publishes more than one '{required}'.");
+            }
+
+            qwenFiles.Add(required, matches[0]);
         }
+
+        var files = qwenFiles;
 
         string configText;
         try
@@ -459,6 +518,93 @@ public sealed class ModelResolver
             new DirectoryModelResolution(string.Empty, null, "qwen3_tts", selected, files["config.json"]));
     }
 
+    private static async ValueTask<ModelResolution> ResolveAudioCppPackageAsync(
+        IModelSource source,
+        ModelArtifact artifact,
+        ModelFile packageFile,
+        Dictionary<string, ModelFile> files,
+        CancellationToken cancellationToken)
+    {
+        string text;
+        try
+        {
+            text = await source
+                .ReadTextFileAsync(
+                    artifact.Repository,
+                    artifact.Revision,
+                    packageFile.Path,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception failure) when (failure is HttpRequestException or IOException)
+        {
+            throw new InvalidOperationException(
+                $"Could not inspect '{artifact.Repository}' as an audio.cpp package: {failure.Message}",
+                failure);
+        }
+
+        var package = AudioCppPackageMetadata.Parse(text);
+        if (!string.Equals(artifact.BaseModel, "IndexTeam/IndexTTS-2.5", StringComparison.Ordinal)
+            || artifact.Relation is not ModelRelation.Quantized)
+        {
+            throw new InvalidOperationException(
+                $"'{artifact.Repository}' must declare a quantized base model of IndexTeam/IndexTTS-2.5.");
+        }
+
+        ModelFile Required(string path) =>
+            files.TryGetValue(path, out var file)
+                ? file
+                : throw new InvalidOperationException(
+                    $"'{artifact.Repository}' audio.cpp package is missing '{path}'.");
+
+        var model = Required(package.ModelFile);
+        if (!string.Equals(model.Sha256, package.ModelSha256, StringComparison.OrdinalIgnoreCase)
+            || model.SizeBytes != package.ModelSizeBytes)
+        {
+            throw new InvalidOperationException(
+                $"'{artifact.Repository}' audio.cpp package metadata does not match '{package.ModelFile}'.");
+        }
+
+        if (GgufFileName.ReadQuantization(model.Path) is { } namedPrecision
+            && !string.Equals(namedPrecision, package.Precision, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"'{artifact.Repository}' model filename declares '{namedPrecision}' while "
+                + $"{AudioCppPackageMetadata.FileName} declares '{package.Precision}'.");
+        }
+
+        var required = new[]
+        {
+            packageFile,
+            model,
+            Required(package.ReadmeFile),
+            Required(package.License.LicenseFile),
+            Required(package.License.EnglishLicenseFile),
+            Required(package.License.NoticeFile),
+        }
+        .Concat(package.ThirdPartyFiles.Select(Required))
+        .OrderBy(file => file.Path.Replace('\\', '/'), StringComparer.Ordinal)
+        .ToList();
+
+        var directory = new DirectoryModelResolution(
+            string.Empty,
+            null,
+            package.Family,
+            (IReadOnlyList<ModelFile>)required,
+            model);
+        directory = directory with { Precision = package.Precision };
+
+        return ModelResolution.ForDirectory(
+            source,
+            artifact,
+            ModelArtifactFormat.AudioCppDirectory,
+            directory) with
+        {
+            LicenseRequirement = package.License,
+            Conversion = package.Conversion,
+        };
+    }
+
     private static bool IsUnderRoot(string path, string root) =>
         root.Length == 0 || path.StartsWith(root + "/", StringComparison.Ordinal);
 
@@ -507,10 +653,16 @@ public sealed record ModelResolution(
     /// <remarks>
     /// A separate shape rather than an overload of <see cref="Shards"/> and <see cref="Projector"/>:
     /// those mean "the shards of one GGUF weights file" and "a GGUF projector", and an ONNX variant
-    /// is neither. Keeping them empty and null for ONNX, and carrying the variant here, means no
-    /// field silently means two different things.
+    /// or audio.cpp package is neither. Keeping them empty and null for directory packages, and
+    /// carrying the package here, means no field silently means two different things.
     /// </remarks>
     public DirectoryModelResolution? Directory { get; init; }
+
+    /// <summary>License the caller must explicitly accept before acquisition, when required.</summary>
+    public ModelLicenseRequirement? LicenseRequirement { get; init; }
+
+    /// <summary>Immutable source and converter revisions for a derivative model.</summary>
+    public ModelConversionProvenance? Conversion { get; init; }
 
     /// <summary>Total size of every file that has to be fetched.</summary>
     public long TotalSizeBytes => Directory is { } directory
@@ -554,7 +706,7 @@ public sealed record ModelResolution(
 /// <param name="Leaf">The last path segment of the root — the tag that selects it — or null for the repo root.</param>
 public sealed record OnnxVariantCandidate(string Root, string? Leaf);
 
-/// <summary>A resolved directory-shaped model and every file it consists of.</summary>
+/// <summary>A resolved ONNX or audio.cpp directory package and every file it consists of.</summary>
 /// <param name="Root">Repository-relative root, empty for the repository root.</param>
 /// <param name="Leaf">The tag that selected it, or null when no tag was needed.</param>
 /// <param name="RuntimeFamily">Backend-specific family, when required.</param>
@@ -569,6 +721,33 @@ public sealed record DirectoryModelResolution(
     IReadOnlyList<ModelFile> Files,
     ModelFile EntryFile)
 {
+    /// <summary>Published storage precision of the selected package.</summary>
+    public string? Precision { get; init; }
+
     /// <summary>Total size of every file in the variant.</summary>
     public long TotalSizeBytes => Files.Sum(f => f.SizeBytes);
 }
+
+/// <summary>A model license that must be accepted before its files are acquired.</summary>
+/// <param name="Id">Stable license identifier.</param>
+/// <param name="Terms">Immutable URL of the governing terms.</param>
+/// <param name="LicenseFile">Governing-language license file included in the model package.</param>
+/// <param name="EnglishLicenseFile">English translation included in the model package.</param>
+/// <param name="NoticeFile">Derivative-work notice included in the model package.</param>
+public sealed record ModelLicenseRequirement(
+    string Id,
+    string Terms,
+    string LicenseFile,
+    string EnglishLicenseFile,
+    string NoticeFile);
+
+/// <summary>Immutable conversion chain for a derivative model package.</summary>
+/// <param name="SourceRepository">Original model repository.</param>
+/// <param name="SourceRevision">Immutable original-model commit.</param>
+/// <param name="ConverterRepository">Converter source repository.</param>
+/// <param name="ConverterRevision">Immutable converter commit.</param>
+public sealed record ModelConversionProvenance(
+    string SourceRepository,
+    string SourceRevision,
+    string ConverterRepository,
+    string ConverterRevision);

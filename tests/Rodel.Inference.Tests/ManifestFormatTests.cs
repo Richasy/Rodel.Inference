@@ -101,4 +101,52 @@ public sealed class ManifestFormatTests
         Assert.AreEqual("sha1:bbbb", read.Layers[0].SourceDigest);
         Assert.IsNull(read.Layers[1].SourceDigest);
     }
+
+    [TestMethod]
+    public async Task RoundTripsAnAudioPackageAndItsLicenseAcceptance()
+    {
+        var store = new ModelStore(_root);
+        var reference = ModelReference.Parse("hf:Richasy/IndexTTS-2.5-GGUF");
+        var acceptedAt = DateTimeOffset.Parse(
+            "2026-08-14T00:00:00Z",
+            System.Globalization.CultureInfo.InvariantCulture);
+        var manifest = new ModelManifest
+        {
+            Source = ModelSourceId.HuggingFace,
+            Repository = "Richasy/IndexTTS-2.5-GGUF",
+            Revision = "abc123",
+            PulledAt = DateTimeOffset.UnixEpoch,
+            Format = ModelArtifactFormat.AudioCppDirectory,
+            RuntimeFamily = "index_tts2",
+            Quantization = "orig",
+            License = "bilibili-model-license",
+            LicenseAcceptance = new ModelLicenseAcceptance(
+                "bilibili-model-license",
+                "https://example.test/LICENSE",
+                acceptedAt),
+            Conversion = new ModelConversionProvenance(
+                "IndexTeam/IndexTTS-2.5",
+                new string('c', 40),
+                "0xShug0/audio.cpp",
+                new string('d', 40)),
+            Layers =
+            [
+                new ModelLayer(
+                    ModelLayerRole.Model,
+                    "IndexTTS2.5-GGUF/index-tts2_5-orig.gguf",
+                    "sha256:aaaa",
+                    100),
+            ],
+        };
+
+        await store.WriteAsync(reference, manifest);
+        var read = await store.ReadAsync(reference);
+
+        Assert.IsNotNull(read);
+        Assert.AreEqual("index_tts2", read.RuntimeFamily);
+        Assert.AreEqual("orig", read.Quantization);
+        Assert.AreEqual("bilibili-model-license", read.LicenseAcceptance!.License);
+        Assert.AreEqual(acceptedAt, read.LicenseAcceptance.AcceptedAt);
+        Assert.AreEqual(new string('c', 40), read.Conversion!.SourceRevision);
+    }
 }

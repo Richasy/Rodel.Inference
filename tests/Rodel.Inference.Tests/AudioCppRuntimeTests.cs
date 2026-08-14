@@ -49,6 +49,19 @@ public sealed class AudioCppRuntimeTests
     }
 
     [TestMethod]
+    public async Task InspectModelAsync_RecognizesAnIndexTts25GgufPackage()
+    {
+        var artifacts = IndexDirectory();
+        var runtime = Runtime(new RecordingLauncher());
+
+        var info = await runtime.InspectModelAsync(artifacts);
+
+        Assert.AreEqual("index_tts2/2.5", info.Architecture);
+        Assert.AreEqual(ModelCapabilities.SpeechSynthesis, info.Capabilities);
+        Assert.IsGreaterThan(0UL, info.FileSizeBytes);
+    }
+
+    [TestMethod]
     public async Task StartWorkerAsync_FallsBackFromCudaToCpu()
     {
         var launcher = new RecordingLauncher { FailFirst = true };
@@ -102,6 +115,106 @@ public sealed class AudioCppRuntimeTests
     }
 
     [TestMethod]
+    public async Task PayloadStore_VerifiesBothCudaArchivesAsOneAtomicPayload()
+    {
+        var profile = Zip(("audiocpp_server.exe", "server"), ("README.md", "profile"));
+        var runtime = Zip(
+            ("cublas64_13.dll", "cublas"),
+            ("cublasLt64_13.dll", "cublas-lt"),
+            ("cufft64_12.dll", "cufft"),
+            ("README.md", "runtime"));
+        const string profileUrl = "https://example.test/audiocpp-windows-cuda-balance-test.zip";
+        const string runtimeUrl = "https://example.test/audiocpp-windows-cuda-runtime.zip";
+        var release = $$"""
+            {
+              "tag_name":"{{AudioCppPayloadStore.ReleaseTag}}",
+              "assets":[
+                {
+                  "name":"audiocpp-windows-cuda-balance-test.zip",
+                  "browser_download_url":"{{profileUrl}}",
+                  "size":{{profile.Length}},
+                  "digest":"sha256:{{Convert.ToHexStringLower(SHA256.HashData(profile))}}"
+                },
+                {
+                  "name":"audiocpp-windows-cuda-runtime.zip",
+                  "browser_download_url":"{{runtimeUrl}}",
+                  "size":{{runtime.Length}},
+                  "digest":"sha256:{{Convert.ToHexStringLower(SHA256.HashData(runtime))}}"
+                }
+              ]
+            }
+            """;
+        using var http = new HttpClient(new BundlePayloadHandler(
+            release,
+            new Dictionary<string, byte[]>(StringComparer.Ordinal)
+            {
+                [profileUrl] = profile,
+                [runtimeUrl] = runtime,
+            }));
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("test");
+        var store = new AudioCppPayloadStore(http, _root);
+
+        var payload = await store.InstallAsync(AudioCppVariant.Cuda);
+
+        Assert.IsTrue(File.Exists(payload.ServerPath));
+        Assert.IsTrue(File.Exists(Path.Combine(payload.Directory, "cublas64_13.dll")));
+        Assert.AreEqual("runtime", File.ReadAllText(Path.Combine(payload.Directory, "README.md")));
+        Assert.HasCount(2, PayloadRecord.Read(payload.Directory)!.Assets);
+    }
+
+    [TestMethod]
+    public void PayloadStore_DoesNotTreatAServerWithoutCudaRuntimeAsInstalled()
+    {
+        var store = Store();
+        var directory = store.GetInstallDirectory(AudioCppVariant.Cuda);
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, "audiocpp_server.exe"), "server");
+
+        Assert.IsNull(store.Find(AudioCppVariant.Cuda));
+    }
+
+    [TestMethod]
+    public async Task PayloadStore_RejectsAssetsThatOverwriteEachOther()
+    {
+        var profile = Zip(("audiocpp_server.exe", "profile"));
+        var runtime = Zip(("audiocpp_server.exe", "replacement"));
+        const string profileUrl = "https://example.test/profile.zip";
+        const string runtimeUrl = "https://example.test/audiocpp-windows-cuda-runtime.zip";
+        var release = $$"""
+            {
+              "tag_name":"{{AudioCppPayloadStore.ReleaseTag}}",
+              "assets":[
+                {
+                  "name":"audiocpp-windows-cuda-balance-test.zip",
+                  "browser_download_url":"{{profileUrl}}",
+                  "size":{{profile.Length}},
+                  "digest":"sha256:{{Convert.ToHexStringLower(SHA256.HashData(profile))}}"
+                },
+                {
+                  "name":"audiocpp-windows-cuda-runtime.zip",
+                  "browser_download_url":"{{runtimeUrl}}",
+                  "size":{{runtime.Length}},
+                  "digest":"sha256:{{Convert.ToHexStringLower(SHA256.HashData(runtime))}}"
+                }
+              ]
+            }
+            """;
+        using var http = new HttpClient(new BundlePayloadHandler(
+            release,
+            new Dictionary<string, byte[]>(StringComparer.Ordinal)
+            {
+                [profileUrl] = profile,
+                [runtimeUrl] = runtime,
+            }));
+        var store = new AudioCppPayloadStore(http, _root);
+
+        await Assert.ThrowsAsync<IOException>(
+            () => store.InstallAsync(AudioCppVariant.Cuda).AsTask());
+
+        Assert.IsFalse(Directory.Exists(store.GetInstallDirectory(AudioCppVariant.Cuda)));
+    }
+
+    [TestMethod]
     public void DescribeUnsupportedLoadOptions_RejectsChatAndAcceptsSpeech()
     {
         Assert.IsNotNull(AudioCppRuntime.DescribeUnsupportedLoadOptions(new ModelLoadOptions()));
@@ -120,6 +233,99 @@ public sealed class AudioCppRuntimeTests
 
         Assert.IsNotNull(content.Headers.ContentLength);
         StringAssert.Contains(await content.ReadAsStringAsync(), "\"model\":\"nonce\"");
+    }
+
+    [TestMethod]
+    public void IndexTtsRequest_RequiresExplicitLanguageAndMapsInstructionsToEmotionText()
+    {
+        var artifacts = IndexDirectory();
+        var descriptor = AudioCppModelInspector.Read(artifacts);
+        var request = new SpeechSynthesisRequest("こんにちは")
+        {
+            Language = "ja",
+            Instructions = "Speak with restrained fear.",
+            VoiceReference = new SpeechVoiceReference("RIFF\0\0\0\0WAVE"u8.ToArray(), "audio/wav"),
+            Options = new SpeechSynthesisOptions
+            {
+                TopP = 0.8F,
+                TopK = 30,
+                MaxTokens = 1500,
+            },
+        };
+
+        Assert.IsNull(AudioCppSpeechRequestPolicy.ValidateForModel(request, artifacts));
+        var dto = AudioCppWorker.ToDto(request, "voice.wav", descriptor);
+        Assert.IsNull(dto.Instructions);
+        Assert.IsNull(dto.ReferenceText);
+        Assert.AreEqual("ja", dto.Options!["language"]);
+        Assert.AreEqual("true", dto.Options!["use_emotion_text"]);
+        Assert.AreEqual("Speak with restrained fear.", dto.Options["emotion_text"]);
+
+        StringAssert.Contains(
+            AudioCppSpeechRequestPolicy.ValidateForModel(request with { Language = null }, artifacts),
+            "--language");
+        StringAssert.Contains(
+            AudioCppSpeechRequestPolicy.ValidateForModel(
+                request with
+                {
+                    VoiceReference = request.VoiceReference! with { Transcript = "unused" },
+                },
+                artifacts),
+            "does not consume");
+        StringAssert.Contains(
+            AudioCppSpeechRequestPolicy.ValidateForModel(
+                request with
+                {
+                    Options = request.Options! with { TopP = 0 },
+                },
+                artifacts),
+            "greater than 0");
+        StringAssert.Contains(
+            AudioCppSpeechRequestPolicy.ValidateForModel(
+                request with { Text = "DS4 reaches 50%." },
+                artifacts),
+            "spell it out");
+        Assert.IsNull(
+            AudioCppSpeechRequestPolicy.ValidateForModel(
+                request with { Text = "Choose yes/no." },
+                artifacts));
+        StringAssert.Contains(
+            AudioCppSpeechRequestPolicy.ValidateForModel(
+                request with { Text = "Add ½ cup." },
+                artifacts),
+            "spell it out");
+        Assert.IsNull(
+            AudioCppSpeechRequestPolicy.ValidateForModel(
+                request with
+                {
+                    VoiceReference = request.VoiceReference! with { MediaType = "Audio/WAV" },
+                },
+                artifacts));
+        StringAssert.Contains(
+            AudioCppSpeechRequestPolicy.ValidateForModel(
+                request with
+                {
+                    VoiceReference = request.VoiceReference! with { MediaType = "audio/mpeg" },
+                },
+                artifacts),
+            "require audio/wav");
+        StringAssert.Contains(
+            AudioCppSpeechRequestPolicy.ValidateForModel(
+                request with
+                {
+                    VoiceReference = new SpeechVoiceReference("RIFF"u8.ToArray(), "audio/wav"),
+                },
+                artifacts),
+            "not a valid WAV");
+    }
+
+    [TestMethod]
+    public void IndexTtsInspectorClassifiesANonObjectSidecarAsInvalidData()
+    {
+        var artifacts = IndexDirectory();
+        File.WriteAllText(Path.Combine(artifacts.ModelPath, "rin-audio-model.json"), "[]");
+
+        Assert.ThrowsExactly<InvalidDataException>(() => AudioCppModelInspector.Read(artifacts));
     }
 
     [TestMethod]
@@ -164,6 +370,13 @@ public sealed class AudioCppRuntimeTests
         var directory = store.GetInstallDirectory(variant);
         Directory.CreateDirectory(directory);
         File.WriteAllText(Path.Combine(directory, "audiocpp_server.exe"), "marker");
+        if (variant is AudioCppVariant.Cuda)
+        {
+            foreach (var file in new[] { "cublas64_13.dll", "cublasLt64_13.dll", "cufft64_12.dll" })
+            {
+                File.WriteAllText(Path.Combine(directory, file), "marker");
+            }
+        }
     }
 
     private ModelArtifacts QwenDirectory(string variant)
@@ -173,8 +386,35 @@ public sealed class AudioCppRuntimeTests
         File.WriteAllText(
             Path.Combine(directory, "config.json"),
             $$"""{"model_type":"qwen3_tts","tts_model_type":"{{variant}}"}""");
+        File.WriteAllText(
+            Path.Combine(directory, "generation_config.json"),
+            """{"max_new_tokens":8192}""");
         File.WriteAllText(Path.Combine(directory, "model.safetensors"), "weights");
         return ModelArtifacts.AudioCppDirectory(directory, "qwen3_tts");
+    }
+
+    private ModelArtifacts IndexDirectory()
+    {
+        var directory = Path.Combine(_root, "index-" + Guid.NewGuid().ToString("N"));
+        var relative = Path.Combine("IndexTTS2.5-GGUF", "index-tts2_5-orig.gguf");
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(directory, relative))!);
+        File.WriteAllText(Path.Combine(directory, relative), "weights");
+        File.WriteAllText(Path.Combine(directory, "LICENSE"), "license");
+        File.WriteAllText(Path.Combine(directory, "NOTICE"), "notice");
+        File.WriteAllText(
+            Path.Combine(directory, "rin-audio-model.json"),
+            $$"""
+              {
+                "schemaVersion": 1,
+                "family": "index_tts2",
+                "variant": "2.5",
+                "precision": "orig",
+                "modelFile": "{{relative.Replace('\\', '/')}}",
+                "modelSizeBytes": 7,
+                "maxTokens": 1815
+              }
+              """);
+        return ModelArtifacts.AudioCppDirectory(directory, "index_tts2");
     }
 
     private static byte[] Zip(params (string Name, string Content)[] files)
@@ -258,6 +498,30 @@ public sealed class AudioCppRuntimeTests
             CancellationToken cancellationToken)
         {
             if (request.RequestUri?.ToString() == assetUrl)
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(archive),
+                });
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(release, Encoding.UTF8, "application/json"),
+            });
+        }
+
+    }
+
+    private sealed class BundlePayloadHandler(
+        string release,
+        IReadOnlyDictionary<string, byte[]> assets) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            if (request.RequestUri is { } uri && assets.TryGetValue(uri.ToString(), out var archive))
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {

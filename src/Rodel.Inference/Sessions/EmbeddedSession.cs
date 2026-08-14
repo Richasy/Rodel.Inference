@@ -184,7 +184,7 @@ internal sealed class EmbeddedSession : IInferenceSession
         string? rejection;
         try
         {
-            rejection = AudioCppSpeechRequestPolicy.ValidateForModel(request.Options, artifacts);
+            rejection = AudioCppSpeechRequestPolicy.ValidateForModel(request, artifacts);
         }
         catch (Exception failure) when (failure is InvalidDataException
             or IOException

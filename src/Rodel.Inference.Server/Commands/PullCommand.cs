@@ -15,6 +15,7 @@ internal static class PullCommand
     public static async Task<int> ExecuteAsync(
         string modelReference,
         string? modelsDirectory,
+        bool acceptLicense,
         CancellationToken cancellationToken)
     {
         if (!ModelReference.TryParse(modelReference, out var reference))
@@ -45,7 +46,13 @@ internal static class PullCommand
         try
         {
             acquired = await ModelAcquisition
-                .AcquireAsync(context, reporter, reference, "pull", cancellationToken)
+                .AcquireAsync(
+                    context,
+                    reporter,
+                    reference,
+                    "pull",
+                    acceptLicense,
+                    cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException)

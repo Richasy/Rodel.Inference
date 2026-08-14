@@ -30,6 +30,7 @@ internal static class ModelAcquisition
     /// <param name="reporter">Where progress and provenance are written.</param>
     /// <param name="reference">The model to acquire.</param>
     /// <param name="command">The command being run, named in the refusal a short name produces.</param>
+    /// <param name="acceptLicense">Whether the caller explicitly accepted restricted model terms.</param>
     /// <param name="cancellationToken">Cancels the acquisition; partial files are kept.</param>
     /// <returns>The stored model, or null when it could not be acquired.</returns>
     public static async Task<AcquiredModel?> AcquireAsync(
@@ -37,6 +38,7 @@ internal static class ModelAcquisition
         ConsoleReporter reporter,
         ModelReference reference,
         string command,
+        bool acceptLicense,
         CancellationToken cancellationToken)
     {
         // Refused before the store is consulted, so the answer does not depend on what happens to be
@@ -77,7 +79,8 @@ internal static class ModelAcquisition
         {
             resolution = await context.ResolveAsync(reference, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception failure) when (failure is InvalidOperationException or HttpRequestException)
+        catch (Exception failure) when (failure is
+            InvalidDataException or InvalidOperationException or HttpRequestException)
         {
             // HttpRequestException as well: resolution reaches a registry, and everything other
             // than a 404 arrives as one. Without it a 401, a 429 or a 500 leaves the command with
@@ -99,19 +102,52 @@ internal static class ModelAcquisition
         // quantized from, and the licence, so the user can see what is about to run.
         reporter.Detail($"{artifact.Repository} @ {Short(artifact.Revision)} · {resolution.File.Path}");
         reporter.Detail($"{ConsoleReporter.Format(resolution.TotalSizeBytes)} · "
-            + $"{artifact.License ?? "licence not declared"} · "
+            + $"{resolution.LicenseRequirement?.Id ?? artifact.License ?? "licence not declared"} · "
             + $"base {artifact.BaseModel ?? "none declared"}");
 
         if (resolution.Directory is { } directory)
         {
             var backend = resolution.Format == ModelArtifactFormat.OnnxGenAiDirectory
                 ? $"onnx runtime genai · variant {directory.Leaf ?? "(repository root)"}"
-                : $"audio.cpp · family {directory.RuntimeFamily}";
+                : $"audio.cpp · family {directory.RuntimeFamily}"
+                    + (resolution.LicenseRequirement is not null ? "/2.5 · orig" : string.Empty);
             reporter.Detail($"{backend} · {directory.Files.Count} files, all required");
         }
         else if (resolution.IsSplit)
         {
             reporter.Detail($"split model · {resolution.Shards.Count} shards, all required");
+        }
+
+        if (resolution.Conversion is { } conversion)
+        {
+            reporter.Detail(
+                $"source {conversion.SourceRepository} @ {Short(conversion.SourceRevision)} · "
+                + $"converter {conversion.ConverterRepository} @ {Short(conversion.ConverterRevision)}");
+        }
+
+        ModelLicenseAcceptance? licenseAcceptance = null;
+        if (resolution.LicenseRequirement is { } license)
+        {
+            if (!acceptLicense)
+            {
+                var acceptanceCommand = command is "run"
+                    ? $"pull it first with: rin pull {reference} --accept-license"
+                    : $"pass --accept-license to confirm those terms before {command} downloads the model";
+                reporter.Refusal(
+                [
+                    $"'{reference}' is governed by {license.Id}; review {license.Terms}",
+                    acceptanceCommand,
+                    "the Chinese terms govern and require a separate license above 100 million "
+                        + "monthly active users or RMB 100 million annual revenue",
+                ]);
+                return null;
+            }
+
+            licenseAcceptance = new ModelLicenseAcceptance(
+                license.Id,
+                license.Terms,
+                DateTimeOffset.UtcNow);
+            reporter.Detail($"accepted {license.Id} · terms and derivative notice are stored with the model");
         }
 
         if (CheckSpace(context, resolution) is { } shortfall)
@@ -151,13 +187,18 @@ internal static class ModelAcquisition
                     resolution.Source,
                     artifact,
                     layers,
-                    reference.Tag ?? (resolution.Directory is null
-                        ? GgufFileName.ReadQuantization(resolution.File.Path)
-                        : null),
+                    resolution.Directory?.Precision
+                        ?? reference.Tag
+                        ?? GgufFileName.ReadQuantization(resolution.File.Path),
                     progress,
-                    format: resolution.Format,
-                    directoryRoot: resolution.Directory?.Root,
-                    runtimeFamily: resolution.Directory?.RuntimeFamily,
+                    package: new ModelPackageMetadata
+                    {
+                        Format = resolution.Format,
+                        DirectoryRoot = resolution.Directory?.Root,
+                        RuntimeFamily = resolution.Directory?.RuntimeFamily,
+                        LicenseAcceptance = licenseAcceptance,
+                        Conversion = resolution.Conversion,
+                    },
                     cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -279,6 +320,12 @@ internal static class ModelAcquisition
             reporter.Detail($"{manifest.Repository} @ {Short(manifest.Revision)} · "
                 + $"{backend} · {ConsoleReporter.Format(manifest.TotalSizeBytes)} · "
                 + $"{manifest.License ?? "licence not declared"}");
+            if (manifest.LicenseAcceptance is { } acceptance)
+            {
+                reporter.Detail(
+                    $"{acceptance.License} accepted {acceptance.AcceptedAt:O} · {acceptance.Terms}");
+            }
+
             return;
         }
 

@@ -134,7 +134,7 @@ internal static partial class ControlPlane
         string? optionRejection;
         try
         {
-            optionRejection = AudioCppSpeechRequestPolicy.ValidateForModel(request.Options, model.Artifacts);
+            optionRejection = AudioCppSpeechRequestPolicy.ValidateForModel(request, model.Artifacts);
         }
         catch (Exception failure) when (failure is InvalidDataException
             or IOException

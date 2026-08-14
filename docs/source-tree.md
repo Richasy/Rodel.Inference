@@ -59,10 +59,11 @@ The speech-synthesis backend. It acquires a digest-verified audio.cpp Windows pa
 speech contract. It loads no native library into the control plane; cancellation terminates the
 worker tree because upstream cannot cancel a running native inference call.
 
-The backend is generic over audio.cpp model families. The first acquisition recipe admits official
-Qwen3-TTS Safetensors directories; another family still needs its own structural resolver, licence
-handling and parity tests. Like the other runtimes, it depends on Abstractions and
-`Rodel.Inference.Payloads`, never Core or a sibling backend.
+The backend is generic over audio.cpp model families. Acquisition admits official Qwen3-TTS
+Safetensors directories and a provenance-pinned IndexTTS 2.5 standalone package whose license,
+derivative notice and conversion chain are model layers. Another family still needs its own
+structural resolver, licence handling and parity tests. Like the other runtimes, it depends on
+Abstractions and `Rodel.Inference.Payloads`, never Core or a sibling backend.
 
 ### `src/Rodel.Inference.Payloads`
 

@@ -39,7 +39,7 @@ internal sealed class AudioCppProcessLauncher(
                 {
                     Id = workerModelId,
                     Family = descriptor.Family,
-                    Path = artifacts.ModelPath,
+                    Path = descriptor.LoadPath,
                     Task = descriptor.Task,
                 },
             ],

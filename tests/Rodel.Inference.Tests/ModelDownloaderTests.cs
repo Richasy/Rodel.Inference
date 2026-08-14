@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -33,7 +34,12 @@ internal sealed class RangeAwareHandler : HttpMessageHandler
         var offset = IgnoreRangeRequests ? 0 : (int)(from ?? 0);
         if (offset >= _payload.Length)
         {
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.RequestedRangeNotSatisfiable));
+            var response = new HttpResponseMessage(HttpStatusCode.RequestedRangeNotSatisfiable)
+            {
+                Content = new ByteArrayContent([]),
+            };
+            response.Content.Headers.ContentRange = new ContentRangeHeaderValue(_payload.Length);
+            return Task.FromResult(response);
         }
 
         var body = _payload[offset..];
@@ -94,6 +100,53 @@ public sealed class ModelDownloaderTests
 
         Assert.IsTrue(blobs.Contains(PayloadDigest));
         CollectionAssert.AreEqual(Payload, await File.ReadAllBytesAsync(path));
+    }
+
+    [TestMethod]
+    public async Task FetchAsync_UsesTheRangePathFromTheFirstByte()
+    {
+        var (downloader, _, handler) = Create();
+
+        await downloader.FetchAsync(
+            new Uri("https://example.test/m.gguf"),
+            PayloadDigest,
+            "m.gguf");
+
+        Assert.AreEqual(0L, handler.ObservedRangeStarts.Single());
+    }
+
+    [TestMethod]
+    public async Task FetchAsync_StoresAndVerifiesAnEmptyRangedResource()
+    {
+        var handler = new RangeAwareHandler([]);
+        var blobs = new BlobStore(new ModelStoreLayout(_root));
+        var downloader = new ModelDownloader(new HttpClient(handler), blobs);
+        var digest = "sha256:" + Convert.ToHexStringLower(SHA256.HashData([]));
+
+        var path = await downloader.FetchAsync(
+            new Uri("https://example.test/empty"),
+            digest,
+            "empty");
+
+        Assert.AreEqual(0, new FileInfo(path).Length);
+        Assert.AreEqual(0L, handler.ObservedRangeStarts.Single());
+    }
+
+    [TestMethod]
+    public async Task FetchAsync_PublishesACompleteStagingFileAfterRange416()
+    {
+        var (downloader, blobs, handler) = Create();
+        var staging = blobs.GetStagingPath(PayloadDigest);
+        Directory.CreateDirectory(Path.GetDirectoryName(staging)!);
+        await File.WriteAllBytesAsync(staging, Payload);
+
+        var path = await downloader.FetchAsync(
+            new Uri("https://example.test/m.gguf"),
+            PayloadDigest,
+            "m.gguf");
+
+        Assert.AreEqual(Payload.Length, new FileInfo(path).Length);
+        Assert.AreEqual((long)Payload.Length, handler.ObservedRangeStarts.Single());
     }
 
     [TestMethod]
@@ -345,8 +398,11 @@ public sealed class ModelDownloaderTests
             [(ModelLayerRole.Model, new ModelFile("cuda/cuda-int4/genai_config.json", Payload.Length, null) { Sha1 = sourceSha1 })],
             quantization: null,
             progress: null,
-            format: ModelArtifactFormat.OnnxGenAiDirectory,
-            directoryRoot: "cuda/cuda-int4");
+            package: new ModelPackageMetadata
+            {
+                Format = ModelArtifactFormat.OnnxGenAiDirectory,
+                DirectoryRoot = "cuda/cuda-int4",
+            });
 
         var layer = manifest.Layers.Single();
         Assert.AreEqual(PayloadDigest, layer.Digest);

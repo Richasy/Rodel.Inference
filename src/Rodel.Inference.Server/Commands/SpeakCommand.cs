@@ -35,6 +35,8 @@ internal sealed record SpeakCommandOptions
 
     public bool Play { get; init; }
 
+    public bool AcceptLicense { get; init; }
+
     public ulong? Seed { get; init; }
 
     public float? Temperature { get; init; }
@@ -148,7 +150,11 @@ internal static partial class SpeakCommand
 
             if (engine.Mode is InferenceMode.Embedded)
             {
-                var artifacts = await PrepareLocalModelAsync(reference, reporter, cancellationToken)
+                var artifacts = await PrepareLocalModelAsync(
+                        reference,
+                        options.AcceptLicense,
+                        reporter,
+                        cancellationToken)
                     .ConfigureAwait(false);
                 if (artifacts is null)
                 {
@@ -156,7 +162,7 @@ internal static partial class SpeakCommand
                 }
 
                 if (AudioCppSpeechRequestPolicy.ValidateForModel(
-                    ToCanonicalOptions(options),
+                    ToCanonicalRequest(options, referenceAudio),
                     artifacts) is { } rejection)
                 {
                     reporter.Failure(rejection);
@@ -179,7 +185,11 @@ internal static partial class SpeakCommand
                 reporter.Detail("the running service does not provide this model; using a private worker");
                 await engine.DisposeAsync().ConfigureAwait(false);
                 engine = null;
-                var artifacts = await PrepareLocalModelAsync(reference, reporter, cancellationToken)
+                var artifacts = await PrepareLocalModelAsync(
+                        reference,
+                        options.AcceptLicense,
+                        reporter,
+                        cancellationToken)
                     .ConfigureAwait(false);
                 if (artifacts is null)
                 {
@@ -187,7 +197,7 @@ internal static partial class SpeakCommand
                 }
 
                 if (AudioCppSpeechRequestPolicy.ValidateForModel(
-                    ToCanonicalOptions(options),
+                    ToCanonicalRequest(options, referenceAudio),
                     artifacts) is { } rejection)
                 {
                     reporter.Failure(rejection);
@@ -386,6 +396,20 @@ internal static partial class SpeakCommand
             RepetitionPenalty = options.RepetitionPenalty,
         };
 
+    private static SpeechSynthesisRequest ToCanonicalRequest(
+        SpeakCommandOptions options,
+        ReadOnlyMemory<byte> referenceAudio) =>
+        new(options.Text)
+        {
+            Voice = options.Voice,
+            Language = options.Language,
+            Instructions = options.Instructions,
+            VoiceReference = referenceAudio.IsEmpty
+                ? null
+                : new SpeechVoiceReference(referenceAudio, "audio/wav", options.ReferenceText),
+            Options = ToCanonicalOptions(options),
+        };
+
     private static void Add<T>(AdditionalPropertiesDictionary target, string key, T? value)
         where T : struct
     {
@@ -451,6 +475,7 @@ internal static partial class SpeakCommand
 
     private static async Task<ModelArtifacts?> PrepareLocalModelAsync(
         ModelReference reference,
+        bool acceptLicense,
         ConsoleReporter reporter,
         CancellationToken cancellationToken)
     {
@@ -474,7 +499,13 @@ internal static partial class SpeakCommand
 
         reporter.Blank();
         var acquired = await ModelAcquisition
-            .AcquireAsync(context, reporter, reference, "speak", cancellationToken)
+            .AcquireAsync(
+                context,
+                reporter,
+                reference,
+                "speak",
+                acceptLicense,
+                cancellationToken)
             .ConfigureAwait(false);
         if (acquired is null)
         {
