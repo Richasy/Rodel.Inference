@@ -448,7 +448,9 @@ public sealed class InferenceChatClientTests
     }
 
     [TestMethod]
-    public async Task Request_SendsToolDefinitionsWithTheirSchema()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Request_SendsToolDefinitionsWithTheirSchema(bool explicitAuto)
     {
         var session = new ScriptedSession(Started(), new InferenceEvent.Completed(InferenceFinishReason.Stop, null));
 
@@ -459,7 +461,7 @@ public sealed class InferenceChatClientTests
 
         await foreach (var _ in Client(session).GetStreamingResponseAsync(
             [new MeaiChatMessage(MeaiChatRole.User, "hi")],
-            new ChatOptions { Tools = [tool] }))
+            new ChatOptions { Tools = [tool], ToolMode = explicitAuto ? ChatToolMode.Auto : null }))
         {
         }
 
@@ -468,6 +470,50 @@ public sealed class InferenceChatClientTests
         Assert.AreEqual("get_weather", definition.Name);
         Assert.AreEqual("Looks up the weather.", definition.Description);
         StringAssert.Contains(definition.ParametersSchema, "city");
+    }
+
+    [TestMethod]
+    public async Task Request_ToolModeNoneWithholdsToolsButRetainsTheCompletedExchange()
+    {
+        var session = new ScriptedSession(Started(), new InferenceEvent.Completed(InferenceFinishReason.Stop, null));
+        var assistant = new MeaiChatMessage(MeaiChatRole.Assistant,
+            [new FunctionCallContent("call_1", "get_weather", new Dictionary<string, object?> { ["city"] = "Paris" })]);
+        var result = new MeaiChatMessage(MeaiChatRole.Tool, [new FunctionResultContent("call_1", "17C")]);
+
+        await Client(session).GetResponseAsync(
+            [new MeaiChatMessage(MeaiChatRole.User, "weather?"), assistant, result],
+            new ChatOptions
+            {
+                Tools = [AIFunctionFactory.Create((string city) => city, "get_weather")],
+                ToolMode = ChatToolMode.None,
+            });
+
+        var request = session.Received.Single();
+        Assert.IsNull(request.Tools);
+        Assert.AreEqual("get_weather", request.Messages[1].ToolCalls!.Single().ToolName);
+        Assert.AreEqual("call_1", request.Messages[2].ToolCallId);
+        Assert.AreEqual("17C", ((ContentPart.Text)request.Messages[2].Content[0]).Value);
+    }
+
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public async Task Request_RefusesRequiredToolModesBeforeSending(bool specific, bool offerTools)
+    {
+        var session = new ScriptedSession(Started(), new InferenceEvent.Completed(InferenceFinishReason.Stop, null));
+        var options = new ChatOptions
+        {
+            ToolMode = specific ? ChatToolMode.RequireSpecific("get_weather") : ChatToolMode.RequireAny,
+            Tools = offerTools ? [AIFunctionFactory.Create((string city) => city, "get_weather")] : null,
+        };
+
+        var error = await Assert.ThrowsExactlyAsync<NotSupportedException>(async () =>
+            await Client(session).GetResponseAsync([new MeaiChatMessage(MeaiChatRole.User, "hello")], options));
+
+        StringAssert.Contains(error.Message, "Auto and None");
+        Assert.IsEmpty(session.Received);
     }
 
     [TestMethod]

@@ -660,6 +660,71 @@ public sealed class OpenAiChatTranslatorTests
         StringAssert.Contains(rejection!, "yaml_object");
     }
 
+    [TestMethod]
+    [DataRow(null)]
+    [DataRow("null")]
+    [DataRow("\"auto\"")]
+    [DataRow("\"none\"")]
+    public void ToInferenceRequest_ReadsToolChoiceFromTheWireWithoutLosingHistory(string? choice)
+    {
+        var json = """
+            {
+              "model":"test",
+              "messages":[
+                {"role":"user","content":"weather?"},
+                {"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{}"}}]},
+                {"role":"tool","tool_call_id":"call_1","content":"17C"}
+              ],
+              "tools":[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object"}}}]
+            }
+            """;
+        if (choice is not null)
+        {
+            json = json.Insert(json.LastIndexOf('}'), ",\"tool_choice\":" + choice);
+        }
+
+        var dto = System.Text.Json.JsonSerializer.Deserialize(json, OpenAiJsonContext.Default.ChatCompletionRequestDto)!;
+        var (request, rejection) = OpenAiChatTranslator.ToInferenceRequest(dto);
+
+        Assert.IsNull(rejection);
+        Assert.IsNotNull(request);
+        Assert.AreEqual(choice == "\"none\"" ? 0 : 1, request.Tools?.Count ?? 0);
+        Assert.AreEqual("call_1", request.Messages[1].ToolCalls!.Single().Id);
+        Assert.AreEqual("get_weather", request.Messages[1].ToolCalls!.Single().ToolName);
+        Assert.AreEqual("call_1", request.Messages[2].ToolCallId);
+        Assert.AreEqual("17C", ((ContentPart.Text)request.Messages[2].Content[0]).Value);
+    }
+
+    [TestMethod]
+    [DataRow("\"required\"")]
+    [DataRow("{\"type\":\"function\",\"function\":{\"name\":\"get_weather\"}}")]
+    [DataRow("\"unknown\"")]
+    [DataRow("42")]
+    public void ToInferenceRequest_RefusesUnsupportedToolChoiceInsteadOfDowngrading(string choice)
+    {
+        var dto = Simple(body => body.ToolChoice = System.Text.Json.JsonDocument.Parse(choice).RootElement);
+        var (request, rejection) = OpenAiChatTranslator.ToInferenceRequest(dto);
+
+        Assert.IsNull(request);
+        StringAssert.Contains(rejection!, "only 'auto' and 'none'");
+    }
+
+    [TestMethod]
+    public void ToInferenceRequest_AllowsGrammarWhenToolChoiceNoneWithholdsTools()
+    {
+        var dto = Simple(body =>
+        {
+            body.ToolChoice = System.Text.Json.JsonDocument.Parse("\"none\"").RootElement;
+            body.Tools = [new RequestToolDto { Function = new RequestFunctionDto { Name = "get_weather" } }];
+            body.Grammar = "root ::= \"yes\"";
+        });
+        var (request, rejection) = OpenAiChatTranslator.ToInferenceRequest(dto);
+
+        Assert.IsNull(rejection);
+        Assert.IsNull(request!.Tools);
+        Assert.IsInstanceOfType<OutputConstraint.Grammar>(request.Constraint);
+    }
+
     // ---- Cancellation ------------------------------------------------------------------------
 
     [TestMethod]

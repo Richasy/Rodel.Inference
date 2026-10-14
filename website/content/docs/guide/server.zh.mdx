@@ -179,6 +179,19 @@ data: {...,"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
 一个。
 </Callout>
 
+### 工具选择
+
+Chat Completions 和 Responses 使用相同的规则：
+
+| `tool_choice` | 行为 |
+|---|---|
+| 省略、`null` 或 `"auto"` | 提供传入的工具；模型可以调用工具，也可以直接回答。 |
+| `"none"` | 本轮不提供新的工具定义，同时保留对话中此前的调用与结果。 |
+| `"required"`、指定函数或其他不支持的值 | 返回 400 `invalid_request_error`，并说明支持的选项。 |
+
+Rodel.Inference 目前无法保证强制调用工具，因此不会把显式选择静默改成 `auto`。这些选项只控制当前请求，
+不会执行工具，也不会替应用判断更大范围的任务是否已经完成。
+
 ## 受约束的输出
 
 有两种方式把答案的形状钉死。`response_format` 是 OpenAI 的写法，`grammar` 则是 llama.cpp 对同一条

@@ -298,6 +298,12 @@ internal static class OpenAiChatTranslator
             return (null, "'messages' is required and must not be empty.");
         }
 
+        var (toolsAllowed, toolChoiceRejection) = ToolChoicePolicy.Read(request.ToolChoice);
+        if (toolChoiceRejection is not null)
+        {
+            return (null, toolChoiceRejection);
+        }
+
         var messages = new List<ChatMessage>(request.Messages.Count);
         foreach (var message in request.Messages)
         {
@@ -370,6 +376,11 @@ internal static class OpenAiChatTranslator
             Seed = request.Seed,
             StopSequences = ReadStop(request.Stop),
         };
+
+        if (!toolsAllowed)
+        {
+            tools = null;
+        }
 
         var (constraint, refusal) = ReadConstraint(request, tools is { Count: > 0 });
         if (refusal is not null)

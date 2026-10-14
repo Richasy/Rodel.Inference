@@ -22,6 +22,12 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 - **DON'T** confuse additive `frequency_penalty` with multiplicative `repeat_penalty`. They are
   separate llama.cpp sampler parameters; forwarding one under the other's name silently changes
   generation. Preserve null/default values and assert both wire keys independently.
+- **DO** honor `tool_choice: "none"` / `ChatToolMode.None` by withholding new tool definitions,
+  while preserving completed call/result history. **DON'T** silently downgrade a required or named
+  choice to `auto`; refuse an unsupported constraint before inference. Ollama
+  [#17921](https://github.com/ollama/ollama/issues/17921) records both directions failing, and
+  llama.cpp [#27217](https://github.com/ggml-org/llama.cpp/issues/27217) shows why merely forwarding
+  `required` is not proof that a backend enforces it.
 
 - **DON'T** pass `--nologo` to `dotnet test`. On the .NET 10 SDK with Microsoft.Testing.Platform the
   flag is **forwarded to the test application**, which does not accept it; the run then reports
