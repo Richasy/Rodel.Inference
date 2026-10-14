@@ -45,7 +45,7 @@ public static class LlamaCppMemoryEstimator
     public const int DefaultPhysicalBatch = 512;
 
     /// <summary>
-    /// The sequence count <c>llama-server</c> chooses when it is not told one.
+    /// The sequence count <c>llama-server</c> chooses in its automatic mode.
     /// </summary>
     /// <remarks>
     /// Its own default is auto rather than one (<c>common/arg.cpp</c>:
@@ -224,12 +224,11 @@ public static class LlamaCppMemoryEstimator
     /// <returns>The cell counts.</returns>
     /// <remarks>
     /// <para>
-    /// Two arrangements, and the caller picks between them without knowing it. Leaving
-    /// <c>--parallel</c> unset means the worker omits the flag, <c>llama-server</c> takes its auto
-    /// branch, and the cache is <b>unified</b>: four sequences share one allocation of
-    /// <c>n_ctx</c> cells. Passing a count explicitly leaves <c>kv_unified</c> at its default of
+    /// The worker always passes the configured count, including the default of one. A positive
+    /// <c>--parallel</c> leaves <c>kv_unified</c> at its default of
     /// <c>false</c> (<c>common/common.h:574</c>), and then each of the N streams holds
-    /// <c>n_ctx / N</c> cells (<c>src/llama-context.cpp:287-290</c>).
+    /// <c>n_ctx / N</c> cells (<c>src/llama-context.cpp:287-290</c>). Only an explicit automatic
+    /// value (-1) takes the backend's unified-cache branch.
     /// </para>
     /// <para>
     /// The full-context total is <c>n_ctx</c> either way, which is what the measurement behind
@@ -245,7 +244,7 @@ public static class LlamaCppMemoryEstimator
 
         var total = (ulong)Math.Max(context, 0);
         var sequences = (ulong)ResolveSequenceCount(options);
-        var unified = options.ParallelSequences <= 1;
+        var unified = options.ParallelSequences < 0;
 
         var perStream = unified ? total : Pad(total / Math.Max(sequences, 1), CachePadding);
         var streams = unified ? 1UL : sequences;
@@ -321,14 +320,10 @@ public static class LlamaCppMemoryEstimator
     /// <returns>The sequence count.</returns>
     /// <remarks>
     /// <para>
-    /// Not simply <see cref="ModelLoadOptions.ParallelSequences"/>. The worker passes
-    /// <c>--parallel</c> only when the caller asked for more than one, and left to itself
-    /// <c>llama-server</c> does not use one: it defaults the setting to auto
-    /// (<c>common/arg.cpp</c>: <c>params.n_parallel = -1</c>) and auto resolves to
-    /// <see cref="DefaultParallelSequences"/> with a unified cache
-    /// (<c>tools/server/server.cpp</c>: <c>n_parallel is set to auto, using n_parallel = 4 and
-    /// kv_unified = true</c>). Predicting one sequence would under-size the recurrent state
-    /// fourfold, and this is the term that sequence count actually moves.
+    /// The worker passes every configured count, including one. Automatic (-1) still resolves to
+    /// <see cref="DefaultParallelSequences"/> with a unified cache in the upstream server. A
+    /// default single-sequence load must not be priced as four recurrent cells: that overestimate
+    /// can incorrectly spill a model that fits onto the CPU.
     /// </para>
     /// <para>
     /// Public for the same reason <see cref="ResolveContextLength"/> is: a command that prints the
@@ -340,7 +335,7 @@ public static class LlamaCppMemoryEstimator
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        return options.ParallelSequences > 1 ? options.ParallelSequences : DefaultParallelSequences;
+        return options.ParallelSequences > 0 ? options.ParallelSequences : DefaultParallelSequences;
     }
 
     /// <summary>

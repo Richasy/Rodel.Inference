@@ -54,6 +54,7 @@ internal static class ChatRequestTranslator
     private static void Append(List<ChatMessage> target, MeaiChatMessage message)
     {
         var text = new StringBuilder();
+        var reasoning = new StringBuilder();
         List<ContentPart>? parts = null;
         List<ToolCall>? calls = null;
         List<FunctionResultContent>? results = null;
@@ -74,6 +75,10 @@ internal static class ChatRequestTranslator
         {
             switch (content)
             {
+                case TextReasoningContent thought:
+                    reasoning.Append(thought.Text);
+                    break;
+
                 case TextContent piece:
                     text.Append(piece.Text);
                     break;
@@ -114,7 +119,7 @@ internal static class ChatRequestTranslator
             }
         }
 
-        if (text.Length == 0 && parts is null && calls is null)
+        if (text.Length == 0 && reasoning.Length == 0 && parts is null && calls is null)
         {
             return;
         }
@@ -124,13 +129,17 @@ internal static class ChatRequestTranslator
             target.Add(new ChatMessage(
                 ToRole(message.Role),
                 [new ContentPart.Text(text.ToString())],
-                ToolCalls: calls));
+                ToolCalls: calls)
+            { ReasoningContent = reasoning.Length > 0 ? reasoning.ToString() : null });
             return;
         }
 
         Flush();
 
-        target.Add(new ChatMessage(ToRole(message.Role), parts, ToolCalls: calls));
+        target.Add(new ChatMessage(ToRole(message.Role), parts, ToolCalls: calls)
+        {
+            ReasoningContent = reasoning.Length > 0 ? reasoning.ToString() : null,
+        });
     }
 
     private static ChatRole ToRole(MeaiChatRole role)
@@ -163,7 +172,7 @@ internal static class ChatRequestTranslator
             MaxTokens = options.MaxOutputTokens,
             Seed = options.Seed is { } seed ? unchecked((ulong)seed) : null,
             StopSequences = options.StopSequences is { Count: > 0 } stops ? [.. stops] : [],
-            RepeatPenalty = options.FrequencyPenalty,
+            FrequencyPenalty = options.FrequencyPenalty,
         };
     }
 

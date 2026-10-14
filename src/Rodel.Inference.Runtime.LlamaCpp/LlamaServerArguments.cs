@@ -72,11 +72,10 @@ public static class LlamaServerArguments
             arguments.Add(context.ToString(CultureInfo.InvariantCulture));
         }
 
-        if (options.ParallelSequences > 1)
-        {
-            arguments.Add("--parallel");
-            arguments.Add(options.ParallelSequences.ToString(CultureInfo.InvariantCulture));
-        }
+        // Rodel's default is one sequence. Recent llama-server releases default to automatic
+        // parallelism, so omitting one would change context allocation and the scheduler's promise.
+        arguments.Add("--parallel");
+        arguments.Add(options.ParallelSequences.ToString(CultureInfo.InvariantCulture));
 
         // Restricts the process to the embedding endpoints, which is why a purpose is part of what
         // a worker is rather than a per-request choice. Without it `/v1/embeddings` answers 400

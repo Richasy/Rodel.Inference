@@ -68,6 +68,9 @@ public sealed record ChatMessage(
     string? ToolCallId = null,
     IReadOnlyList<ToolCall>? ToolCalls = null)
 {
+    /// <summary>The assistant's prior reasoning, kept separate from visible text and tool calls.</summary>
+    public string? ReasoningContent { get; init; }
+
     /// <summary>Creates a text-only message.</summary>
     /// <param name="role">Who produced the message.</param>
     /// <param name="text">The message text.</param>
@@ -128,6 +131,9 @@ public sealed record SamplingOptions
 
     /// <summary>Penalty applied to already-present tokens.</summary>
     public float? RepeatPenalty { get; init; }
+
+    /// <summary>Additive penalty scaled by the number of times a token has appeared.</summary>
+    public float? FrequencyPenalty { get; init; }
 }
 
 /// <summary>One inference request, independent of the wire protocol it arrived on.</summary>

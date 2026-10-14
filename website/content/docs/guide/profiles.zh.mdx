@@ -72,7 +72,7 @@ Program.cs:1 - assignment in a condition; `=` should be `==`.
 | `ctx` | 上下文长度（token）。 | 加载 |
 | `gpuLayers` | 卸载到加速器的层数；`0` 强制 CPU。 | 加载 |
 | `kvCache` | `f16`、`q8_0` 或 `q4_0`。 | 加载 |
-| `parallel` | worker 并发解码的序列数。 | 加载 |
+| `parallel` | worker 并发解码的序列数。默认 1，并显式传给 llama.cpp，避免新后端的自动默认值意外拆分已配置的上下文。 | 加载 |
 | `keepAlive` | `30s`、`30m`、`2h`、`0` 表示立即卸载，`forever` 表示一直保留。 | 加载 |
 | `temperature`、`topP`、`topK`、`maxTokens`、`repeatPenalty`、`seed` | 采样默认值。 | 请求 |
 | `stop` | 停止序列，写作 `["a", "b"]`。 | 请求 |

@@ -331,6 +331,9 @@ internal sealed class ClientSession : IInferenceSession
         {
             wire.Temperature = sampling.Temperature;
             wire.TopP = sampling.TopP;
+            wire.TopK = sampling.TopK;
+            wire.RepeatPenalty = sampling.RepeatPenalty;
+            wire.FrequencyPenalty = sampling.FrequencyPenalty;
             wire.MaxCompletionTokens = sampling.MaxTokens;
             wire.Seed = sampling.Seed;
             wire.Stop = sampling.StopSequences.Count > 0 ? [.. sampling.StopSequences] : null;
@@ -436,6 +439,7 @@ internal sealed class ClientSession : IInferenceSession
             },
             Content = ToWireContent(message.Content),
             ToolCallId = message.ToolCallId,
+            ReasoningContent = message.ReasoningContent,
         };
 
         // Carried, not dropped. A conversation replays both halves of a tool exchange, and a

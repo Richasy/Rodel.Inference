@@ -21,6 +21,7 @@ public sealed class LlamaServerArgumentsTests
             "--api-key", "token",
             "--jinja",
             "--log-verbosity", "4",
+            "--parallel", "1",
         ];
 
         var arguments = LlamaServerArguments.Build("m.gguf", 51234, "token", new ModelLoadOptions());
@@ -132,6 +133,15 @@ public sealed class LlamaServerArgumentsTests
         var options = new ModelLoadOptions { GpuLayers = 0 };
 
         StringAssert.Contains(Join(LlamaServerArguments.Build("m.gguf", 1, "t", options)), "--n-gpu-layers 0");
+    }
+
+    [TestMethod]
+    public void PassesExplicitSingleSequenceInsteadOfBackendAutomaticParallelism()
+    {
+        var options = new ModelLoadOptions { ParallelSequences = 1 };
+        var arguments = LlamaServerArguments.Build("m.gguf", 1, "t", options).ToArray();
+        Assert.AreEqual("1", arguments[Array.IndexOf(arguments, "--parallel") + 1]);
+        Assert.AreEqual(1, arguments.Count(argument => argument is "--parallel"));
     }
 
     [TestMethod]

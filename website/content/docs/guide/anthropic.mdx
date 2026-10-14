@@ -146,7 +146,7 @@ away", and every available one asserts something that did not happen.
 | --- | --- |
 | `tool_choice` other than `auto` | Refused with `invalid_request_error`. It cannot be honoured, and accepting it while doing something else is worse than saying so. |
 | `image` and `document` blocks | Refused with `invalid_request_error`. Answering about a picture the model never saw is indistinguishable from ignoring it. |
-| `thinking` blocks sent back in history | Accepted and dropped. There is no slot for a previous turn's reasoning, and the OpenAI surface behaves the same way. |
+| `thinking` blocks sent back in history | The raw `thinking` text is preserved separately on the assistant turn, together with its visible text and tool calls. The model's template decides how to use it. Opaque `redacted_thinking` state cannot be decoded and remains ignored. |
 | `thinking` request config, `metadata` | Accepted and ignored. Neither changes what the model does here. |
 | `stop_reason: "stop_sequence"` | Never reported; see above. |
 | `pause_turn`, `refusal`, `stop_details` | Not reported. They describe server-side tools and safety fallback, which this daemon does not have. |

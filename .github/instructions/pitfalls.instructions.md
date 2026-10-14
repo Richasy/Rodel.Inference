@@ -11,6 +11,18 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 
 ## Build & tooling
 
+- **DO** replay the assistant's raw reasoning separately from its visible answer and tool calls.
+  Ollama [#18534](https://github.com/ollama/ollama/issues/18534) measured a compatibility endpoint
+  accepting and silently dropping `reasoning_content`; a successful HTTP response does not prove
+  the model received its history. Assert SDK-to-daemon-to-worker serialized messages, not only an
+  in-memory canonical request. Keep reasoning at the model/template boundary rather than inserting
+  synthetic thinking tags into visible text: llama.cpp
+  [#20260](https://github.com/ggml-org/llama.cpp/issues/20260) records thinking-plus-tool-call parser
+  failures when those boundaries are confused.
+- **DON'T** confuse additive `frequency_penalty` with multiplicative `repeat_penalty`. They are
+  separate llama.cpp sampler parameters; forwarding one under the other's name silently changes
+  generation. Preserve null/default values and assert both wire keys independently.
+
 - **DON'T** pass `--nologo` to `dotnet test`. On the .NET 10 SDK with Microsoft.Testing.Platform the
   flag is **forwarded to the test application**, which does not accept it; the run then reports
   "zero tests" with exit code 5 while the same assembly run directly discovers everything. The

@@ -30,6 +30,12 @@ internal sealed class ChatRequestDto
     [JsonPropertyName("top_k")]
     public int? TopK { get; set; }
 
+    [JsonPropertyName("repeat_penalty")]
+    public float? RepeatPenalty { get; set; }
+
+    [JsonPropertyName("frequency_penalty")]
+    public float? FrequencyPenalty { get; set; }
+
     [JsonPropertyName("max_tokens")]
     public int? MaxTokens { get; set; }
 
@@ -81,6 +87,9 @@ internal sealed class StreamOptionsDto
 
 internal sealed class ChatMessageDto
 {
+    [JsonPropertyName("reasoning_content")]
+    public string? ReasoningContent { get; set; }
+
     [JsonPropertyName("role")]
     public string Role { get; set; } = "user";
 
@@ -711,6 +720,7 @@ public sealed class LlamaServerWorker : IInferenceWorker
                 },
                 Content = BuildContent(message.Content),
                 ToolCallId = message.ToolCallId,
+                ReasoningContent = message.ReasoningContent,
             };
 
             if (message.ToolCalls is { Count: > 0 } calls)
@@ -738,6 +748,8 @@ public sealed class LlamaServerWorker : IInferenceWorker
             payload.Temperature = sampling.Temperature;
             payload.TopP = sampling.TopP;
             payload.TopK = sampling.TopK;
+            payload.RepeatPenalty = sampling.RepeatPenalty;
+            payload.FrequencyPenalty = sampling.FrequencyPenalty;
             payload.MaxTokens = sampling.MaxTokens;
             payload.Seed = sampling.Seed;
             payload.Stop = sampling.StopSequences.Count > 0 ? [.. sampling.StopSequences] : null;

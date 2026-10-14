@@ -266,12 +266,7 @@ internal static partial class ResponsesTranslator
                     break;
 
                 case "reasoning":
-                    // Accepted and dropped. A client that streamed a reasoning item back is
-                    // replaying the model's own thinking, and the canonical message has no slot for
-                    // it — adding one for this surface alone would put a field in the contract that
-                    // only one protocol can produce and only one can consume. Unlike
-                    // previous_response_id, nothing a local model needs is lost: the assistant's
-                    // visible turn and its tool calls are separate items and are carried.
+                    ReadReasoning(item, messages);
                     break;
 
                 default:
@@ -308,7 +303,17 @@ internal static partial class ResponsesTranslator
         {
             if (TryReadContent(content, out var parts, out var rejection))
             {
-                messages.Add(new ChatMessage(chatRole, parts));
+                // A reasoning item and the visible answer are separate wire items in one turn.
+                if (chatRole is ChatRole.Assistant && messages.Count > 0
+                    && messages[^1] is { Role: ChatRole.Assistant, Content.Count: 0, ToolCalls: null, ReasoningContent: not null } prior)
+                {
+                    messages[^1] = prior with { Content = parts };
+                }
+                else
+                {
+                    messages.Add(new ChatMessage(chatRole, parts));
+                }
+
                 return null;
             }
 
@@ -318,6 +323,42 @@ internal static partial class ResponsesTranslator
         messages.Add(new ChatMessage(chatRole, []));
 
         return null;
+    }
+
+    private static void ReadReasoning(JsonElement item, List<ChatMessage> messages)
+    {
+        // Replay only raw reasoning this server emits. Summaries and encrypted provider state are
+        // not interchangeable with it; an empty/opaque reasoning item still remains compatible.
+        if (!item.TryGetProperty("content", out var content) || content.ValueKind is not JsonValueKind.Array)
+        {
+            return;
+        }
+
+        var reasoning = new StringBuilder();
+        foreach (var part in content.EnumerateArray())
+        {
+            if (part.ValueKind is JsonValueKind.Object
+                && part.TryGetProperty("type", out var type) && type.ValueKind is JsonValueKind.String
+                && type.GetString() is "reasoning_text"
+                && part.TryGetProperty("text", out var text) && text.ValueKind is JsonValueKind.String)
+            {
+                reasoning.Append(text.GetString());
+            }
+        }
+
+        if (reasoning.Length == 0)
+        {
+            return;
+        }
+
+        if (messages.Count > 0 && messages[^1] is { Role: ChatRole.Assistant } previous)
+        {
+            messages[^1] = previous with { ReasoningContent = previous.ReasoningContent + reasoning };
+        }
+        else
+        {
+            messages.Add(new ChatMessage(ChatRole.Assistant, []) { ReasoningContent = reasoning.ToString() });
+        }
     }
 
     private static string? ReadFunctionCall(JsonElement item, List<ChatMessage> messages)
@@ -343,7 +384,7 @@ internal static partial class ResponsesTranslator
         // the assistant message already being built keeps them together, which is what the chat
         // template expects; a message per call would present one turn as several.
         if (messages.Count > 0
-            && messages[^1] is { Role: ChatRole.Assistant, Content.Count: 0 } previous)
+            && messages[^1] is { Role: ChatRole.Assistant } previous)
         {
             messages[^1] = previous with { ToolCalls = [.. previous.ToolCalls ?? [], call] };
             return null;

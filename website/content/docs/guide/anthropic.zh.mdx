@@ -138,7 +138,7 @@ messages = [
 | --- | --- |
 | `auto` 之外的 `tool_choice` | 以 `invalid_request_error` 拒绝。它无法被兑现，而接受了却做别的事比直接说不支持更糟。 |
 | `image` 与 `document` 块 | 以 `invalid_request_error` 拒绝。就一张模型根本没看到的图作答，和忽略它没有区别。 |
-| 历史里回传的 `thinking` 块 | 接受并丢弃。规范请求里没有承载上一轮推理的位置，OpenAI 协议面也是同样的行为。 |
+| 历史里回传的 `thinking` 块 | 原始 `thinking` 文本单独保留在 assistant 这一轮，与可见文本和工具调用一起回传，由模型模板决定如何使用。无法解码的 `redacted_thinking` 状态仍忽略。 |
 | 请求里的 `thinking` 配置、`metadata` | 接受并忽略。它们在这里都不改变模型的行为。 |
 | `stop_reason: "stop_sequence"` | 从不上报，原因见上。 |
 | `pause_turn`、`refusal`、`stop_details` | 不上报。它们描述的是服务端工具与安全回落，这个 daemon 没有。 |

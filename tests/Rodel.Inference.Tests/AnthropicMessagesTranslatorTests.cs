@@ -715,8 +715,7 @@ public sealed class AnthropicMessagesTranslatorTests
     [TestMethod]
     public void ToInferenceRequest_AcceptsAThinkingBlockInHistory()
     {
-        // Accepted and dropped: the canonical conversation has no slot for a previous turn's
-        // reasoning, and rejecting it would break every client that replays what it was sent.
+        // Replayed reasoning belongs to the assistant turn, separate from its visible answer.
         var (request, rejection) = AnthropicMessagesTranslator.ToInferenceRequest(Simple(body =>
             body.Messages =
             [
@@ -728,6 +727,7 @@ public sealed class AnthropicMessagesTranslatorTests
 
         Assert.IsNull(rejection);
         Assert.AreEqual("Yes.", Text(request!.Messages[0]));
+        Assert.AreEqual("hmm", request.Messages[0].ReasoningContent);
     }
 
     [TestMethod]

@@ -461,6 +461,7 @@ internal static class AnthropicMessagesTranslator
         }
 
         var parts = new List<ContentPart>();
+        var reasoning = new StringBuilder();
         List<ToolCall>? calls = null;
         List<ChatMessage>? results = null;
 
@@ -472,10 +473,15 @@ internal static class AnthropicMessagesTranslator
                     parts.Add(new ContentPart.Text(Text(block)));
                     break;
 
-                // Accepted and dropped. The canonical conversation has no slot for a previous
-                // turn's reasoning, and the same is true of the OpenAI surface, so carrying it here
-                // alone would make the two faces disagree about what a replayed turn means.
                 case "thinking":
+                    if (block.TryGetProperty("thinking", out var thought) && thought.ValueKind is JsonValueKind.String)
+                    {
+                        reasoning.Append(thought.GetString());
+                    }
+
+                    break;
+
+                // Encrypted provider state is not raw reasoning and cannot be interpreted here.
                 case "redacted_thinking":
                     break;
 
@@ -556,9 +562,12 @@ internal static class AnthropicMessagesTranslator
             into.AddRange(results);
         }
 
-        if (parts.Count > 0 || calls is not null)
+        if (parts.Count > 0 || reasoning.Length > 0 || calls is not null)
         {
-            into.Add(new ChatMessage(role, parts, null, calls));
+            into.Add(new ChatMessage(role, parts, null, calls)
+            {
+                ReasoningContent = reasoning.Length > 0 ? reasoning.ToString() : null,
+            });
         }
 
         return null;

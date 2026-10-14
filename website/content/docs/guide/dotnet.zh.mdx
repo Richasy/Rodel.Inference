@@ -27,6 +27,17 @@ await foreach (var update in chat.GetStreamingResponseAsync("Say hello."))
 [`IChatClient`](https://learn.microsoft.com/dotnet/ai/microsoft-extensions-ai)。没有需要学习的包装类型，
 也没有需要适配的东西：任何接受 `IChatClient` 的地方都接受它。
 
+## 回传思考模型的对话
+
+把 assistant 的完整消息保留在历史里，包括 `TextReasoningContent`、可见文本和函数调用，然后再添加工具结果。
+只用 `response.Text` 重建历史，会在 SDK 发出请求之前就丢掉思考和调用。Embedded 与 Client 两种模式都用
+`ChatMessage.ReasoningContent` 单独承载思考；llama.cpp 收到 `reasoning_content` 后，由模型自己的模板决定
+如何使用。它不会强迫模型思考或保留每一轮，也不启用某个 `reasoning_effort` 或模板选项。
+
+`ChatOptions.TopK` 在两种模式下都会到达 worker。`ChatOptions.FrequencyPenalty` 在 llama.cpp 上表示按出现
+次数累加的惩罚，不是乘法意义的 `SamplingOptions.RepeatPenalty`（也可在 profile 中设置 `repeatPenalty`）。
+未设置的值继续采用 profile 和后端默认值。ONNX GenAI 的模板消息 JSON 也会携带思考；它的采样器不实现频率惩罚。
+
 ## 两种模式
 
 | 情况 | 模式 | 实际行为 |

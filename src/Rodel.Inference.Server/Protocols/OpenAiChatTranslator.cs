@@ -333,7 +333,10 @@ internal static class OpenAiChatTranslator
                 return (null, rejection);
             }
 
-            messages.Add(new ChatMessage(parsed, parts, message.ToolCallId, calls));
+            messages.Add(new ChatMessage(parsed, parts, message.ToolCallId, calls)
+            {
+                ReasoningContent = message.ReasoningContent,
+            });
         }
 
         List<ToolDefinition>? tools = null;
@@ -358,6 +361,9 @@ internal static class OpenAiChatTranslator
         {
             Temperature = request.Temperature,
             TopP = request.TopP,
+            TopK = request.TopK,
+            RepeatPenalty = request.RepeatPenalty,
+            FrequencyPenalty = request.FrequencyPenalty,
 
             // A client may send either spelling; the newer one wins when both are present.
             MaxTokens = request.MaxCompletionTokens ?? request.MaxTokens,
