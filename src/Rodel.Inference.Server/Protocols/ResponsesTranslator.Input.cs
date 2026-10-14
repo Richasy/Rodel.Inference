@@ -45,7 +45,7 @@ internal static partial class ResponsesTranslator
             return (null, null, "'input' is required.");
         }
 
-        var (toolsAllowed, toolChoiceRejection) = ReadToolChoice(request.ToolChoice);
+        var (toolsAllowed, toolChoiceRejection) = ToolChoicePolicy.Read(request.ToolChoice);
         if (toolChoiceRejection is not null)
         {
             return (null, null, toolChoiceRejection);
@@ -111,30 +111,6 @@ internal static partial class ResponsesTranslator
         => element is { ValueKind: not JsonValueKind.Undefined and not JsonValueKind.Null } value
             ? new RawJson(value.GetRawText())
             : null;
-
-    /// <summary>
-    /// Reads <c>tool_choice</c>, refusing the modes this server cannot enforce.
-    /// </summary>
-    /// <remarks>
-    /// <c>auto</c> and <c>none</c> are both exactly expressible — the second by withholding the
-    /// tools. <c>required</c> and a named function are not, and accepting them would mean a caller
-    /// who demanded a tool call silently receives prose instead, with nothing pointing at the
-    /// cause. That is the shape of ggml-org/llama.cpp#26145, where <c>text.format</c> is accepted
-    /// and disregarded.
-    /// </remarks>
-    private static (bool ToolsAllowed, string? Rejection) ReadToolChoice(JsonElement? choice) => choice switch
-    {
-        null or { ValueKind: JsonValueKind.Undefined or JsonValueKind.Null } => (true, null),
-        { ValueKind: JsonValueKind.String } text => text.GetString() switch
-        {
-            "auto" => (true, null),
-            "none" => (false, null),
-            var other => (true, $"'tool_choice' does not support '{other}': only 'auto' and 'none' "
-                + "can be enforced by this server."),
-        },
-        _ => (true, "'tool_choice' does not support forcing a specific tool: only 'auto' and 'none' "
-            + "can be enforced by this server."),
-    };
 
     private static (OutputConstraint? Constraint, string? Rejection) ReadConstraint(JsonElement? text)
     {

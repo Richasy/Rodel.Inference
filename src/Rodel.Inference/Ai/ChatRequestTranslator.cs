@@ -178,6 +178,19 @@ internal static class ChatRequestTranslator
 
     private static List<ToolDefinition>? ToTools(ChatOptions? options)
     {
+        if (options?.ToolMode is not (null or AutoChatToolMode or NoneChatToolMode))
+        {
+            throw new NotSupportedException(
+                "ToolMode supports only Auto and None. Requiring any or a specific tool cannot "
+                + "be enforced by this client; use Auto or None instead.");
+        }
+
+        // Keep prior tool exchanges in the conversation, but offer no new calls this turn.
+        if (options?.ToolMode is NoneChatToolMode)
+        {
+            return null;
+        }
+
         if (options?.Tools is not { Count: > 0 } tools)
         {
             return null;

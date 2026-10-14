@@ -192,6 +192,20 @@ is complete. Each call also carries its own `index`, so parallel calls stay sepa
 collapsing into one.
 </Callout>
 
+### Tool choice
+
+Chat Completions and Responses share these rules:
+
+| `tool_choice` | Behavior |
+|---|---|
+| Omitted, `null`, or `"auto"` | Offer the supplied tools; the model may call one or answer normally. |
+| `"none"` | Withhold new tool definitions for this request, while retaining earlier calls and results in the conversation. |
+| `"required"`, a named function, or another unsupported value | Return 400 `invalid_request_error` with the supported choices. |
+
+Requiring a tool is not currently enforced by Rodel.Inference. An explicit choice is never silently
+changed to `auto`. These options govern the current request; they do not execute tools or decide
+when an application's broader task is complete.
+
 ## Constrained output
 
 Two ways to fix the shape of an answer. `response_format` is OpenAI's, and `grammar` is llama.cpp's

@@ -197,6 +197,49 @@ public sealed class ControlPlaneRouteTests
         return System.Text.Encoding.UTF8.GetString(body.ToArray());
     }
 
+    [TestMethod]
+    [DataRow(false, "\"required\"")]
+    [DataRow(true, "\"required\"")]
+    [DataRow(false, "{\"type\":\"function\",\"function\":{\"name\":\"get_weather\"}}")]
+    [DataRow(true, "{\"type\":\"function\",\"function\":{\"name\":\"get_weather\"}}")]
+    public async Task ChatRoute_RejectsUnsupportedToolChoiceBeforeModelResolution(bool stream, string choice)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "rodel-tool-choice-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            using var context = await CommandContext.CreateAsync(Path.Combine(root, "models"), Path.Combine(root, "runtimes"));
+            var runtime = new LlamaCppRuntime(context.Payloads,
+                new LlamaCppRuntimeOptions { PayloadRootPath = context.Paths.LlamaCppPayloads });
+            await using var scheduler = new ModelScheduler(runtime);
+            await using var app = WebApplication.CreateSlimBuilder().Build();
+            ControlPlane.MapRoutes(app, scheduler, runtime, context);
+            var route = ((IEndpointRouteBuilder)app).DataSources.SelectMany(source => source.Endpoints)
+                .OfType<RouteEndpoint>().Single(endpoint => endpoint.RoutePattern.RawText == "/v1/chat/completions");
+
+            var json = "{\"model\":\"hf:fixture/missing:latest\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}],"
+                + "\"stream\":" + (stream ? "true" : "false") + ",\"tool_choice\":" + choice + "}";
+            using var input = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(json));
+            using var output = new MemoryStream();
+            var http = new DefaultHttpContext { RequestServices = app.Services };
+            http.Request.Method = "POST";
+            http.Request.Path = "/v1/chat/completions";
+            http.Request.ContentType = "application/json";
+            http.Request.Body = input;
+            http.Response.Body = output;
+            await route.RequestDelegate!(http);
+
+            Assert.AreEqual(400, http.Response.StatusCode);
+            using var body = JsonDocument.Parse(output.ToArray());
+            Assert.AreEqual("invalid_request_error", body.RootElement.GetProperty("error").GetProperty("type").GetString());
+            StringAssert.Contains(body.RootElement.GetProperty("error").GetProperty("message").GetString()!, "only 'auto' and 'none'");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     /// <summary>
     /// Builds the endpoint table the daemon would serve, without listening on a port.
     /// </summary>

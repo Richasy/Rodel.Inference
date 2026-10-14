@@ -54,6 +54,9 @@ internal sealed class ChatCompletionRequestDto
     [JsonPropertyName("tools")]
     public List<RequestToolDto>? Tools { get; set; }
 
+    [JsonPropertyName("tool_choice")]
+    public JsonElement? ToolChoice { get; set; }
+
     [JsonPropertyName("response_format")]
     public RequestResponseFormatDto? ResponseFormat { get; set; }
 

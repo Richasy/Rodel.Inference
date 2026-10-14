@@ -201,6 +201,13 @@ var response = await chat.GetResponseAsync("What is the weather in Paris?", opti
 fragments are assembled here before they reach it. Parallel calls keep their own identities, and a
 turn that asked for a tool reports `tool_calls` as its finish reason whatever stopped generation.
 
+`ChatOptions.ToolMode` defaults to `Auto`: the model may use an offered tool or answer normally.
+Set `ChatToolMode.None` to withhold new tool definitions for one turn; earlier tool calls and their
+results remain in the conversation. This works in both Embedded and Client mode.
+`ChatToolMode.RequireAny` and `RequireSpecific(...)` throw `NotSupportedException` before sending a
+request, because this SDK cannot enforce either constraint. They are never silently treated as
+`Auto`.
+
 ## Which models are available
 
 ```csharp

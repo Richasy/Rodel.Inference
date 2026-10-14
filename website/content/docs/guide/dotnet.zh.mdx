@@ -185,6 +185,11 @@ var response = await chat.GetResponseAsync("What is the weather in Paris?", opti
 `UseFunctionInvocation` 需要参数已解析完整的调用，因此流式传输的参数片段会先在这里被拼装好再交给它。
 并行调用各自保持自己的身份，而只要这一轮请求过工具，无论生成因何停止，finish reason 都会报 `tool_calls`。
 
+`ChatOptions.ToolMode` 默认为 `Auto`：模型可以使用提供的工具，也可以直接回答。
+设置 `ChatToolMode.None` 可在本轮撤下新的工具定义；此前的工具调用与结果仍保留在对话里。
+Embedded 和 Client 模式均遵循这一规则。`ChatToolMode.RequireAny` 和 `RequireSpecific(...)`
+会在请求发出前抛出 `NotSupportedException`，因为 SDK 无法保证这两种约束，不会静默按 `Auto` 处理。
+
 ## 有哪些模型可用
 
 ```csharp
