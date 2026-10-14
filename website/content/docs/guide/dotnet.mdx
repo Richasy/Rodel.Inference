@@ -28,6 +28,21 @@ What you get back is a plain
 [`IChatClient`](https://learn.microsoft.com/dotnet/ai/microsoft-extensions-ai). There is no wrapper
 type to learn and nothing to adapt: anything that accepts an `IChatClient` accepts this one.
 
+## Replaying a thinking model's conversation
+
+Keep the assistant's complete message in history, including `TextReasoningContent`, visible text and
+function calls, before adding the tool results. Reconstructing history from `response.Text` alone
+throws away the reasoning and calls before the SDK can send them. Both Embedded and Client modes
+carry reasoning separately as `ChatMessage.ReasoningContent`; llama.cpp receives `reasoning_content`
+and the model's own template decides how to use it. This does not force a model to think or preserve
+every turn, and it does not enable a particular `reasoning_effort` or template option.
+
+`ChatOptions.TopK` reaches the worker in both modes. `ChatOptions.FrequencyPenalty` is an additive
+frequency penalty on llama.cpp, not the multiplicative `SamplingOptions.RepeatPenalty` (also
+available as a profile's `repeatPenalty`). Unset values leave the profile and backend defaults in
+charge. ONNX GenAI receives reasoning in its template-message JSON; its sampler does not implement
+frequency penalties.
+
 ## The two modes
 
 | Situation | Mode | What happens |

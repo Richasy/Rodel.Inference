@@ -90,6 +90,11 @@ its auto branch and share one allocation across four sequences; passing a count 
 full-context total is `n_ctx` either way — which is why the existing "concurrency is not a memory
 lever" measurement held — but the sliding total is not, because the window is then held per stream.
 
+**2026-10-14 correction:** the worker now sends `--parallel 1` for the default configuration, so
+the estimator uses one split stream and one sliding window plus the physical batch. Historical
+automatic-mode measurements remain pinned with an explicit `ParallelSequences = -1`; they no
+longer define the default. Worker-argument/estimator agreement is asserted for one, four and eight.
+
 **D10. The geometry line says how many blocks slide.** `48 layers, 40 sliding over 1024`. A block
 count beside a cache size is actively misleading otherwise: 48 layers and 5.4 GB at a 262144 context
 reads as an arithmetic error until the reader knows most of them hold a window.

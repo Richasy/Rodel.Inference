@@ -29,6 +29,15 @@ internal sealed class ChatCompletionRequestDto
     [JsonPropertyName("top_p")]
     public float? TopP { get; set; }
 
+    [JsonPropertyName("top_k")]
+    public int? TopK { get; set; }
+
+    [JsonPropertyName("repeat_penalty")]
+    public float? RepeatPenalty { get; set; }
+
+    [JsonPropertyName("frequency_penalty")]
+    public float? FrequencyPenalty { get; set; }
+
     [JsonPropertyName("max_tokens")]
     public int? MaxTokens { get; set; }
 
@@ -69,6 +78,9 @@ internal sealed class RequestStreamOptionsDto
 
 internal sealed class RequestMessageDto
 {
+    [JsonPropertyName("reasoning_content")]
+    public string? ReasoningContent { get; set; }
+
     [JsonPropertyName("role")]
     public string? Role { get; set; }
 

@@ -121,6 +121,7 @@ public static class ProfileApplication
             TopK = request.TopK ?? profile.TopK,
             MaxTokens = request.MaxTokens ?? profile.MaxTokens,
             RepeatPenalty = request.RepeatPenalty ?? profile.RepeatPenalty,
+            FrequencyPenalty = request.FrequencyPenalty ?? profile.FrequencyPenalty,
             Seed = request.Seed ?? profile.Seed,
             StopSequences = request.StopSequences is { Count: > 0 }
                 ? request.StopSequences

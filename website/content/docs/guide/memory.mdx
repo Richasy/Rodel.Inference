@@ -6,6 +6,12 @@ description: What loading a model costs, how that is predicted without loading i
 A model's file size is not what it occupies. Loading `Qwen3-0.6B-Q4_0` — 409 MB on disk — at its
 full trained context needs **4.8 GB**, because the attention cache dwarfs the weights.
 
+The console recordings below predate the single-sequence default fix and show the then-running
+four-slot configuration. Rodel now explicitly starts one sequence by default; `rin fit` uses the
+same count. Full-context attention still holds one total token budget, while recurrent state and
+sliding windows are sized for the configured sequence count. The recordings remain historical
+measurements, not fresh output from today's default.
+
 `rin fit` prices a load without performing it:
 
 ```
@@ -91,7 +97,8 @@ still open.
 The recurrent state is folded into the cache figure, because that is how the loader reports it back.
 It is the one term that grows with **concurrency** rather than with context: the cache is shared
 between slots, but each slot gets its own recurrent cell. For this model that is 50 MB per slot,
-201 MB across the four `llama-server` runs by default.
+201 MB across the four sequences in that historical automatic-mode run. Rodel now sends its
+default of `parallel 1` explicitly and estimates one recurrent state, not four.
 
 ## Fully recurrent models have no KV cache
 
@@ -114,7 +121,7 @@ recurrent state and no block carries an attention cache. Their GGUF files delibe
 ```
 
 The line still says `KV cache` because it is the common memory band reported by the worker, but for
-this model the 11 MB is four fixed recurrent states, one per default slot. Raising `--ctx` does not
+this model the 11 MB is four fixed recurrent states, one per slot in that recorded run. Raising `--ctx` does not
 grow it. Raising the number of parallel sequences does.
 
 <Callout title="A large context is not a large allocation here">

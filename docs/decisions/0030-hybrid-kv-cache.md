@@ -88,6 +88,11 @@ uses. **Deferred:** a caller still cannot ask for exactly one sequence, because 
 is an `int` whose default is 1 and the flag is omitted at that value. Making it nullable is the
 honest fix and belongs with the worker's argument construction, not here.
 
+**2026-10-14 correction:** the worker now always passes the existing `ParallelSequences` value,
+including its default of one. No nullable API is needed: Rodel already states one as its default.
+The estimator and `rin fit` use that same count, so one sequence costs one recurrent cell. The
+four-sequence measurements above remain historical evidence; tests now select four explicitly.
+
 **D10. Placement still shares the cache uniformly across blocks.** `PlaceLayers` divides both the
 weights and the cache by the block count when deciding how many layers a device can take, which for
 a hybrid concentrates in every fourth block is an approximation — a contiguous split at interval

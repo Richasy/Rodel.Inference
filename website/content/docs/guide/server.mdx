@@ -156,6 +156,13 @@ data: [DONE]
 A model's reasoning arrives on `reasoning_content`, separate from the answer on `content`. Merging
 them would make what the model was thinking indistinguishable from what it decided to say.
 
+When replaying a prior assistant turn, send that same `reasoning_content` field alongside its
+`content` and `tool_calls`. The server carries it to the model's template rather than discarding it
+or inserting thinking tags into the visible answer. The request also accepts `top_k`,
+`repeat_penalty` and `frequency_penalty`; llama.cpp receives each distinct parameter unchanged.
+Omitting them leaves profile/backend defaults intact. Reasoning controls such as
+`chat_template_kwargs` and `reasoning_effort` are not exposed by this translation layer.
+
 The `usage` frame appears only when the request asked for it with
 `stream_options: {"include_usage": true}`, and it carries an empty `choices` array, as the
 specification describes.

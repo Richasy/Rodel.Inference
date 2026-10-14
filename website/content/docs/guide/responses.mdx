@@ -207,7 +207,7 @@ retention are refused rather than accepted and quietly dropped.
 | `text.format` of any other type | Refused with 400. |
 | `input` items of any other type | Refused with 400, naming the type. |
 | `store` | Accepted and ignored. It is a request-only field with no place on the response, so there is nothing to report; the consequence surfaces where it matters, as the refusal of a later `previous_response_id`. |
-| `reasoning` items sent back in `input` | Accepted and dropped. There is no slot for a previous turn's raw thinking, and the Anthropic surface behaves the same way. The assistant's visible turn and its tool calls are separate items and are carried. |
+| `reasoning` items sent back in `input` | Raw `content` parts of type `reasoning_text` are preserved on the assistant turn alongside visible text and tool calls. Empty summaries and opaque/encrypted provider state are accepted but cannot reconstruct raw reasoning. The model's template decides how to use the preserved text. |
 | `GET`/`DELETE /v1/responses/{id}`, `/v1/responses/{id}/cancel` | Not routed. They all need the store. |
 | `/v1/responses/input_tokens` | Not routed. There is no tokenizer surface here. |
 | `logprobs`, `top_logprobs` | Always an empty array. |

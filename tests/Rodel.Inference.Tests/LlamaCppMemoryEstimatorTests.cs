@@ -155,7 +155,8 @@ public sealed class LlamaCppMemoryEstimatorTests
             slidingWindow: 1024,
             slidingLayerCount: 40);
 
-        var bytes = LlamaCppMemoryEstimator.KvCacheBytes(gemma, new ModelLoadOptions(), 32768);
+        // The historical measurement used the backend's automatic four-sequence mode.
+        var bytes = LlamaCppMemoryEstimator.KvCacheBytes(gemma, new ModelLoadOptions { ParallelSequences = -1 }, 32768);
 
         Assert.AreEqual((512UL + 1440) * 1024 * 1024, bytes);
     }
@@ -180,14 +181,14 @@ public sealed class LlamaCppMemoryEstimatorTests
 
         // The sliding half is identical at both context lengths; only the full-attention half grew,
         // and it grew by exactly the factor the context did.
-        var slidingHalf = 40UL * 8 * (256 + 256) * 4608 * 2;
+        var slidingHalf = 40UL * 8 * (256 + 256) * 1536 * 2;
         Assert.AreEqual((small - slidingHalf) * 8, large - slidingHalf);
     }
 
     [TestMethod]
     public void ResolveCells_SharesOneSlidingCacheWhenTheBackendUnifies()
     {
-        // Unset concurrency means the worker omits --parallel, llama-server takes its auto branch,
+        // Explicit automatic concurrency makes llama-server take its auto branch,
         // and four sequences share one allocation. size_swa is then
         // PAD(min(n_ctx, n_swa * n_seq_max + n_ubatch), 256) = PAD(1024*4 + 512, 256) = 4608,
         // which is the cell count the real load printed.
@@ -198,7 +199,7 @@ public sealed class LlamaCppMemoryEstimatorTests
             slidingWindow: 1024,
             slidingLayerCount: 40);
 
-        var cells = LlamaCppMemoryEstimator.ResolveCells(gemma, new ModelLoadOptions(), 32768);
+        var cells = LlamaCppMemoryEstimator.ResolveCells(gemma, new ModelLoadOptions { ParallelSequences = -1 }, 32768);
 
         Assert.AreEqual(32768UL, cells.Base);
         Assert.AreEqual(4608UL, cells.Sliding);
@@ -283,7 +284,7 @@ public sealed class LlamaCppMemoryEstimatorTests
             attentionLayerCount: 8,
             recurrentStateBytes: perSequence);
 
-        var bytes = LlamaCppMemoryEstimator.KvCacheBytes(hybrid, new ModelLoadOptions(), 262144);
+        var bytes = LlamaCppMemoryEstimator.KvCacheBytes(hybrid, new ModelLoadOptions { ParallelSequences = 4 }, 262144);
 
         Assert.AreEqual((8192UL * 1024 * 1024) + (201UL * 1024 * 1024), bytes);
     }
@@ -291,9 +292,9 @@ public sealed class LlamaCppMemoryEstimatorTests
     [TestMethod]
     public void RecurrentState_ScalesWithSequencesEvenThoughTheCacheDoesNot()
     {
-        // The one term concurrency really moves. The cache is unified and shared across slots, but
+        // The one term concurrency really moves. The base cache is divided across slots, but
         // the recurrent memory allocates a cell per sequence (llama-memory-recurrent.cpp), so the
-        // two halves of this number behave in opposite ways: the difference between these is four
+        // two halves of this number behave in opposite ways: the difference between these is seven
         // more sequences' worth of state and nothing else.
         const ulong perSequence = 1024;
         var hybrid = FitFixtures.Model(
@@ -302,29 +303,41 @@ public sealed class LlamaCppMemoryEstimatorTests
             attentionLayerCount: 8,
             recurrentStateBytes: perSequence);
 
-        var auto = LlamaCppMemoryEstimator.KvCacheBytes(hybrid, new ModelLoadOptions(), 4096);
+        var single = LlamaCppMemoryEstimator.KvCacheBytes(hybrid, new ModelLoadOptions(), 4096);
         var eight = LlamaCppMemoryEstimator.KvCacheBytes(
             hybrid,
             new ModelLoadOptions { ParallelSequences = 8 },
             4096);
 
-        Assert.AreEqual(perSequence * 4, eight - auto);
+        Assert.AreEqual(perSequence * 7, eight - single);
     }
 
     [TestMethod]
-    public void ResolveSequenceCount_UsesTheBackendsAutoDefaultWhenNothingWasAsked()
+    public void ResolveSequenceCount_MatchesTheWorkerArgumentIncludingOne()
     {
-        // llama-server defaults --parallel to auto (common/arg.cpp: params.n_parallel = -1) and
-        // auto is four slots with a unified cache (tools/server/server.cpp). The worker is started
-        // without the flag unless a caller asked for more than one, so one is what was requested
-        // and four is what runs.
-        Assert.AreEqual(
-            LlamaCppMemoryEstimator.DefaultParallelSequences,
-            LlamaCppMemoryEstimator.ResolveSequenceCount(new ModelLoadOptions()));
+        foreach (var count in new[] { 1, 4, 8 })
+        {
+            var options = new ModelLoadOptions { ParallelSequences = count };
+            var arguments = LlamaServerArguments.Build("m.gguf", 1, "t", options).ToArray();
+            var workerCount = int.Parse(arguments[Array.IndexOf(arguments, "--parallel") + 1], System.Globalization.CultureInfo.InvariantCulture);
+            Assert.AreEqual(workerCount, LlamaCppMemoryEstimator.ResolveSequenceCount(options));
+        }
 
-        Assert.AreEqual(
-            8,
-            LlamaCppMemoryEstimator.ResolveSequenceCount(new ModelLoadOptions { ParallelSequences = 8 }));
+        Assert.AreEqual(1, LlamaCppMemoryEstimator.ResolveSequenceCount(new ModelLoadOptions()));
+        Assert.AreEqual(LlamaCppMemoryEstimator.DefaultParallelSequences,
+            LlamaCppMemoryEstimator.ResolveSequenceCount(new ModelLoadOptions { ParallelSequences = -1 }));
+    }
+
+    [TestMethod]
+    public void DefaultSingleSequence_ChargesOneSlidingWindowAndOneRecurrentCell()
+    {
+        var model = FitFixtures.Model(swaKvElementsPerToken: 2048, slidingWindow: 1024,
+            slidingLayerCount: 4, recurrentStateBytes: 1024);
+        var options = new ModelLoadOptions();
+        var cells = LlamaCppMemoryEstimator.ResolveCells(model, options, 32768);
+        Assert.AreEqual(32768UL, cells.Base);
+        Assert.AreEqual(1536UL, cells.Sliding);
+        Assert.AreEqual(1024UL, LlamaCppMemoryEstimator.RecurrentStateBytes(model, options));
     }
 
     [TestMethod]

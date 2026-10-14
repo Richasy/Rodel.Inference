@@ -147,6 +147,11 @@ data: [DONE]
 模型的推理过程走 `reasoning_content`，和走 `content` 的答案分开。把两者合并会让「模型在想什么」和
 「模型决定说什么」变得无法区分。
 
+回传上一轮 assistant 消息时，把同一个 `reasoning_content` 字段与 `content`、`tool_calls` 一起发回。
+服务会把它传给模型模板，不再丢弃，也不会向可见答案中插入思考标签。请求还接受 `top_k`、`repeat_penalty`
+和 `frequency_penalty`；llama.cpp 会分别收到原值。省略它们时继续采用 profile／后端默认值。
+这一转换层尚未暴露 `chat_template_kwargs`、`reasoning_effort` 等思考控制参数。
+
 `usage` 帧只在请求用 `stream_options: {"include_usage": true}` 明确要了才会出现，并且它带一个空的
 `choices` 数组 —— 规范就是这么写的。
 

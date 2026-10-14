@@ -59,7 +59,12 @@ internal static class OnnxGenAiFrames
 /// <param name="Content">The message text. Only text survives to the worker; media is refused earlier.</param>
 internal sealed record OnnxGenAiChatMessageDto(
     [property: JsonPropertyName("role")] string Role,
-    [property: JsonPropertyName("content")] string Content);
+    [property: JsonPropertyName("content")] string Content)
+{
+    [JsonPropertyName("reasoning_content")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReasoningContent { get; init; }
+}
 
 /// <summary>The sampling parameters the worker maps onto GenAI search options.</summary>
 internal sealed record OnnxGenAiSamplingDto

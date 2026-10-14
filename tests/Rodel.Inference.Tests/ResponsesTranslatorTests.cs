@@ -745,12 +745,9 @@ public sealed class ResponsesTranslatorTests
     }
 
     [TestMethod]
-    public void ToInferenceRequest_DropsReasoningItemsAndKeepsTheTurnAroundThem()
+    public void ToInferenceRequest_AcceptsOpaqueReasoningItemsAndKeepsTheTurnAroundThem()
     {
-        // The canonical message has no slot for the model's own thinking, and adding one for this
-        // surface alone would put a field in the contract only one protocol can produce and only one
-        // can consume. Nothing a local model needs is lost: the visible turn and the tool calls are
-        // separate items and are carried.
+        // No raw reasoning was supplied. Do not fabricate it from an ID or an empty summary.
         var (request, _, rejection) = Read(Simple(body => body.Input = Json("""
             [
               {"role": "user", "content": "hello"},

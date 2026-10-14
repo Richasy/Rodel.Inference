@@ -198,7 +198,7 @@ short.output_text         # 'Rivers are among the most vital natural resources o
 | 其他类型的 `text.format` | 400 拒绝。 |
 | 其他类型的 `input` item | 400 拒绝，并指出类型名。 |
 | `store` | 收下并忽略。它是请求侧字段，响应对象上根本没有它的位置，所以没有诚实的地方去汇报；后果会在真正要紧的地方浮现——之后那次 `previous_response_id` 被拒。 |
-| `input` 里回传的 `reasoning` item | 收下并丢弃。没有槽位放上一回合的原始思考，Anthropic 协议面也是同样处理。assistant 可见的那一轮和它的工具调用是独立的 item，会被完整带上。 |
+| `input` 里回传的 `reasoning` item | `content` 中类型为 `reasoning_text` 的原文会保留在 assistant 这一轮，与可见文本及工具调用一起回传。空摘要、不透明或加密的提供方状态仍被接受，但无法还原原始思考。模型模板决定如何使用保留的文本。 |
 | `GET`/`DELETE /v1/responses/{id}`、`/v1/responses/{id}/cancel` | 不注册路由。它们都需要那个存储。 |
 | `/v1/responses/input_tokens` | 不注册路由。这里没有 tokenizer 面。 |
 | `logprobs`、`top_logprobs` | 恒为空数组。 |

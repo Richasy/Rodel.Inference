@@ -76,7 +76,7 @@ Every setting is optional except `model`. An unrecognised key is refused, naming
 | `ctx` | Context length in tokens. | load |
 | `gpuLayers` | Layers to offload; `0` forces CPU. | load |
 | `kvCache` | `f16`, `q8_0` or `q4_0`. | load |
-| `parallel` | Sequences the worker decodes concurrently. | load |
+| `parallel` | Sequences the worker decodes concurrently. Defaults to 1, passed explicitly to llama.cpp so a newer backend's automatic default cannot divide the configured context unexpectedly. | load |
 | `keepAlive` | `30s`, `30m`, `2h`, `0` to unload at once, or `forever`. | load |
 | `temperature`, `topP`, `topK`, `maxTokens`, `repeatPenalty`, `seed` | Sampling defaults. | request |
 | `stop` | Stop sequences, as `["a", "b"]`. | request |

@@ -156,6 +156,8 @@ Rodel.Inference.ChatMessage.Content.get -> System.Collections.Generic.IReadOnlyL
 Rodel.Inference.ChatMessage.Content.init -> void
 Rodel.Inference.ChatMessage.Deconstruct(out Rodel.Inference.ChatRole Role, out System.Collections.Generic.IReadOnlyList<Rodel.Inference.ContentPart!>! Content, out string? ToolCallId, out System.Collections.Generic.IReadOnlyList<Rodel.Inference.ToolCall!>? ToolCalls) -> void
 Rodel.Inference.ChatMessage.Equals(Rodel.Inference.ChatMessage? other) -> bool
+Rodel.Inference.ChatMessage.ReasoningContent.get -> string?
+Rodel.Inference.ChatMessage.ReasoningContent.init -> void
 Rodel.Inference.ChatMessage.Role.get -> Rodel.Inference.ChatRole
 Rodel.Inference.ChatMessage.Role.init -> void
 Rodel.Inference.ChatMessage.ToolCallId.get -> string?
@@ -556,6 +558,8 @@ Rodel.Inference.RerankResult.Usage.init -> void
 Rodel.Inference.SamplingOptions
 Rodel.Inference.SamplingOptions.<Clone>$() -> Rodel.Inference.SamplingOptions!
 Rodel.Inference.SamplingOptions.Equals(Rodel.Inference.SamplingOptions? other) -> bool
+Rodel.Inference.SamplingOptions.FrequencyPenalty.get -> float?
+Rodel.Inference.SamplingOptions.FrequencyPenalty.init -> void
 Rodel.Inference.SamplingOptions.MaxTokens.get -> int?
 Rodel.Inference.SamplingOptions.MaxTokens.init -> void
 Rodel.Inference.SamplingOptions.RepeatPenalty.get -> float?

@@ -336,7 +336,10 @@ public sealed class OnnxGenAiWorker : IInferenceWorker
         var messages = new List<OnnxGenAiChatMessageDto>(request.Messages.Count);
         foreach (var message in request.Messages)
         {
-            messages.Add(new OnnxGenAiChatMessageDto(RoleName(message.Role), TextOf(message)));
+            messages.Add(new OnnxGenAiChatMessageDto(RoleName(message.Role), TextOf(message))
+            {
+                ReasoningContent = message.ReasoningContent,
+            });
         }
 
         OnnxGenAiSamplingDto? sampling = null;
