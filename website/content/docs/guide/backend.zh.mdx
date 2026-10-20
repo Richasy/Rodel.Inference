@@ -27,6 +27,16 @@ description: llama.cpp 二进制从哪来、执行之前校验了什么、校验
   用——一个即将被执行、却未经校验的下载，比一次干脆的失败更糟。
 </Callout>
 
+## 当前 release 的打包方式
+
+版本 release 可能只发布 `nightly-tag.txt`，指向实际带二进制资产的构建。目录会读取这个有界构建标签，
+不会把只有标记文件的版本误判成空的二进制 release。显式命令如
+`rin backend use b11748 --variant cuda-13.4` 仍选择确切的已发布构建与变体，不静默替换成另一个。
+
+如果所选 release 另行发布 `cudart-` 配套包，它会按照自己的 release API digest 下载校验，
+并解压到 `llama-server` 旁边。两个校验记录都写入后才发布完整目录。配套下载缺失或损坏不会
+留下新的半成品后端，旧的已安装构建也不会删除；不以全局安装的 CUDA Toolkit 作为安装前提。
+
 ## 看清你在跑什么
 
 ```powershell
@@ -411,4 +421,3 @@ warn  Rodel.Inference.Backend[1107]  Using the installed backend b10145 because 
 拿不到的候选也不再中止整个搜索：会继续试下一个候选 —— 和「装好了却看不到任何设备」的候选早就享有的待遇一致。
 
 **钉住的构建不会回退。** 那是唯一一处「失败才是正确答案」的情况，因为有人明确说了他要哪一个构建，而替代品不是它。
-

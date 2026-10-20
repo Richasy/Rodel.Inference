@@ -24,13 +24,15 @@ internal sealed class InferenceChatClient : IChatClient
 {
     private readonly IInferenceSession _session;
     private readonly string _model;
+    private readonly string _displayModel;
     private readonly ChatClientMetadata _metadata;
 
-    public InferenceChatClient(IInferenceSession session, string model)
+    public InferenceChatClient(IInferenceSession session, string model, string? displayModel = null)
     {
         _session = session;
         _model = model;
-        _metadata = new ChatClientMetadata(DaemonEndpointName, session.Endpoint, model);
+        _displayModel = displayModel ?? model;
+        _metadata = new ChatClientMetadata(DaemonEndpointName, session.Endpoint, _displayModel);
     }
 
     private static string DaemonEndpointName => "rodel.inference";
@@ -55,12 +57,13 @@ internal sealed class InferenceChatClient : IChatClient
         ArgumentNullException.ThrowIfNull(messages);
 
         // The per-request override wins, which is the convention every client in the ecosystem
-        // follows and what makes one client usable for several models.
-        var model = options?.ModelId is { Length: > 0 } named ? named : _model;
+        // follows. Repeating a local client's display path must retain its bound artifact key.
+        var model = options?.ModelId is { Length: > 0 } named
+            && !string.Equals(named, _displayModel, StringComparison.Ordinal) ? named : _model;
 
         return ChatUpdateTranslator.ToUpdatesAsync(
             _session.InferAsync(model, ChatRequestTranslator.ToRequest(messages, options), cancellationToken),
-            model,
+            options?.ModelId is { Length: > 0 } selected ? selected : _displayModel,
             cancellationToken);
     }
 

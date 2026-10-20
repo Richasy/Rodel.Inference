@@ -28,6 +28,34 @@ What you get back is a plain
 [`IChatClient`](https://learn.microsoft.com/dotnet/ai/microsoft-extensions-ai). There is no wrapper
 type to learn and nothing to adapt: anything that accepts an `IChatClient` accepts this one.
 
+## Existing local GGUF files
+
+An explicitly Embedded engine also accepts an absolute weights path:
+
+```csharp
+await using var engine = await InferenceEngine.CreateAsync(new InferenceEngineOptions
+{
+    Mode = InferenceMode.Embedded,
+});
+using var chat = await engine.GetChatClientAsync(@"D:\Models\local-model.gguf");
+```
+
+For a separate projector, use `GetChatClientFromFilesAsync(new ModelArtifacts(weightsPath, projectorPath))`.
+The SDK records content identity and uses its existing scheduler and llama.cpp worker. It does not copy,
+register or download these files in the shared store; `GetModelsAsync` still lists stored models.
+Keep the source files unchanged while the client is in use. File compatibility and model loading are
+validated by the backend, not by the caller. Local file paths are rejected in Client mode rather than
+being sent to a daemon's filesystem.
+For split GGUF models, select the first shard and keep its siblings beside it; the SDK does not merge
+or rename them. Shard loading and compatibility remain the backend's responsibility.
+
+Use `GetChatClientWithOptionsAsync(model, new ModelLoadOptions { ContextLength = 16384 })`
+to supply an explicit context-memory budget for a reference or file. For weights with a projector,
+use `GetChatClientFromFilesWithOptionsAsync(artifacts, options)`. These settings reach the existing
+scheduler and worker; they are separate from `ChatOptions.MaxOutputTokens` and do not change the
+shared model store or global backend configuration. Omitting them retains the backend defaults:
+a model's trained context can be much larger than the current device can serve efficiently.
+
 ## Replaying a thinking model's conversation
 
 Keep the assistant's complete message in history, including `TextReasoningContent`, visible text and

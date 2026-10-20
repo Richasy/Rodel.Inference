@@ -1,4 +1,9 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 using Rodel.Inference.Core;
 using Rodel.Inference.Runtime.AudioCpp;
@@ -30,8 +35,9 @@ internal sealed class EmbeddedSession : IInferenceSession
     private readonly HttpClient _http;
     private readonly ModelStore _store;
     private readonly ModelScheduler _scheduler;
+    private readonly ConcurrentDictionary<string, (LocatedModel Model, ModelLoadOptions Options)> _localModels = new(StringComparer.Ordinal);
 
-    private EmbeddedSession(HttpClient http, ModelStore store, ModelScheduler scheduler)
+    internal EmbeddedSession(HttpClient http, ModelStore store, ModelScheduler scheduler)
     {
         _http = http;
         _store = store;
@@ -110,6 +116,38 @@ internal sealed class EmbeddedSession : IInferenceSession
         => ValueTask.FromResult<IReadOnlyList<string>>(
             [.. _store.List().Select(reference => reference.ToString())]);
 
+    /// <summary>Binds caller-owned files to this engine without changing its shared model store.</summary>
+    /// <param name="artifacts">Absolute local GGUF artifact paths.</param>
+    /// <param name="options">Explicit caller load settings, not sampling parameters.</param>
+    /// <param name="cancellationToken">Cancels file identity resolution.</param>
+    /// <returns>An engine-local key retaining the exact artifact identity for this client.</returns>
+    public async ValueTask<string> RegisterLocalModelAsync(
+        ModelArtifacts artifacts,
+        ModelLoadOptions options,
+        CancellationToken cancellationToken)
+    {
+        var model = await LocalModelFiles.ResolveAsync(artifacts, cancellationToken).ConfigureAwait(false);
+        return Register(model, options);
+    }
+
+    /// <summary>Binds stored weights with explicit per-client load options without changing shared configuration.</summary>
+    /// <param name="model">An available model reference.</param>
+    /// <param name="options">Caller-supplied worker load settings.</param>
+    /// <param name="cancellationToken">Cancels locating the stored model.</param>
+    /// <returns>The engine-local binding key.</returns>
+    public async ValueTask<string> RegisterModelAsync(string model, ModelLoadOptions options, CancellationToken cancellationToken)
+        => Register(await LocateAsync(model, cancellationToken).ConfigureAwait(false), options);
+
+    private string Register(LocatedModel model, ModelLoadOptions options)
+    {
+        var captured = options with { DeviceIds = options.DeviceIds.ToArray() };
+        var optionsHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            JsonSerializer.Serialize(captured, ModelLoadJsonContext.Default.ModelLoadOptions))));
+        var key = $"bound:{model.Id}@{optionsHash}:{model.Artifacts.ProjectorPath}";
+        _localModels[key] = (model, captured);
+        return key;
+    }
+
     /// <inheritdoc />
     public async IAsyncEnumerable<InferenceEvent> InferAsync(
         string model,
@@ -121,7 +159,8 @@ internal sealed class EmbeddedSession : IInferenceSession
         // Held for the whole response. Releasing it once generation started is what would let the
         // scheduler evict the worker out from under a stream that is still being read.
         using var lease = await _scheduler
-            .AcquireAsync(located.Id, located.Artifacts, new ModelLoadOptions(), cancellationToken)
+            .AcquireAsync(located.Id, located.Artifacts,
+                _localModels.TryGetValue(model, out var binding) ? binding.Options : new ModelLoadOptions(), cancellationToken)
             .ConfigureAwait(false);
 
         var events = lease.Worker.InferAsync(request, cancellationToken);
@@ -213,8 +252,12 @@ internal sealed class EmbeddedSession : IInferenceSession
     }
 
     private async ValueTask<LocatedModel> LocateAsync(string model, CancellationToken cancellationToken)
-        => await ModelLocator.LocateAsync(_store, model, cancellationToken).ConfigureAwait(false)
+        => _localModels.TryGetValue(model, out var local) ? local.Model
+            : await ModelLocator.LocateAsync(_store, model, cancellationToken).ConfigureAwait(false)
             ?? throw new ModelLoadException(new InferenceError(
                 InferenceErrorKind.ModelNotFound,
                 $"'{model}' is not in the store. {ModelLocator.DescribeHowToGet(model)}"));
 }
+
+[JsonSerializable(typeof(ModelLoadOptions))]
+internal sealed partial class ModelLoadJsonContext : JsonSerializerContext;

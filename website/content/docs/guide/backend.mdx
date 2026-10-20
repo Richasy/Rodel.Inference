@@ -83,6 +83,19 @@ Nothing survives a refusal. The archive and its staging directory are removed, a
 runs *before* extraction, a failed download can never disturb a backend that is already installed and
 working.
 
+## Current release packaging
+
+A version release may publish only `nightly-tag.txt`, pointing at the build that contains its binary
+assets. The catalog follows that bounded build tag rather than treating the marker-only release as
+an empty binary release. An explicit build such as `rin backend use b11748 --variant cuda-13.4`
+still selects that exact published build and variant; it does not silently substitute another one.
+
+When the selected release publishes a separate `cudart-` companion, it is downloaded and verified
+against its own release-API digest, then extracted beside `llama-server`. Both records are written
+before the complete directory is published. A missing or corrupt companion cannot leave a new
+half-installed backend, and older installed builds remain available. No globally installed CUDA
+toolkit is used as an installation prerequisite.
+
 ## Anti-virus
 
 The upstream binaries are unsigned, and Windows security products act on them regularly — Defender
@@ -448,4 +461,3 @@ exactly as one that installs and then turns out to see no devices already was.
 
 **A pinned build does not fall back.** It is the one case where failing is the right answer, because
 somebody stated which build they wanted and a substitute is not it.
-

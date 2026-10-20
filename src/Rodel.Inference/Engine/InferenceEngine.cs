@@ -158,7 +158,7 @@ public sealed class InferenceEngine : IAsyncDisposable
     /// <summary>
     /// Produces a chat client for one model.
     /// </summary>
-    /// <param name="model">The model reference, as it appears in the store.</param>
+    /// <param name="model">A stored model reference, or an absolute GGUF file path in Embedded mode.</param>
     /// <param name="cancellationToken">Cancels the availability check.</param>
     /// <returns>A leaf client, ready to be wrapped in a <c>Microsoft.Extensions.AI</c> pipeline.</returns>
     /// <exception cref="ModelLoadException">The model is not available to this engine.</exception>
@@ -171,8 +171,79 @@ public sealed class InferenceEngine : IAsyncDisposable
         string model,
         CancellationToken cancellationToken = default)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
+        if (Path.IsPathFullyQualified(model))
+        {
+            return await GetChatClientFromFilesAsync(new ModelArtifacts(model), cancellationToken).ConfigureAwait(false);
+        }
+
         await EnsureAvailableAsync(model, cancellationToken).ConfigureAwait(false);
         return new InferenceChatClient(_session, model);
+    }
+
+    /// <summary>Produces an Embedded chat client for caller-owned GGUF files, without importing them into the store.</summary>
+    /// <param name="artifacts">Absolute paths to existing weights and an optional projector.</param>
+    /// <param name="cancellationToken">Cancels resolving and hashing the files.</param>
+    /// <returns>A borrowed client using the same scheduler and worker ownership as stored models.</returns>
+    /// <remarks>
+    /// Files remain caller-owned and must not be changed while the client is in use. Each binding
+    /// records their content identity; obtaining another client after replacement resolves new bytes.
+    /// Paths are never forwarded to a daemon, which owns a different filesystem and model store.
+    /// </remarks>
+    public Task<IChatClient> GetChatClientFromFilesAsync(
+        ModelArtifacts artifacts,
+        CancellationToken cancellationToken = default)
+        => GetChatClientFromFilesWithOptionsAsync(artifacts, new ModelLoadOptions(), cancellationToken);
+
+    /// <summary>Produces an Embedded chat client for a stored model or absolute GGUF file with explicit worker load settings.</summary>
+    /// <param name="model">A stored reference or absolute weights path.</param>
+    /// <param name="options">Context size and other load settings; changing them may require a different worker.</param>
+    /// <param name="cancellationToken">Cancels availability and artifact resolution.</param>
+    /// <returns>A borrowed client; engine disposal still owns worker cleanup.</returns>
+    public async Task<IChatClient> GetChatClientWithOptionsAsync(string model, ModelLoadOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
+        ArgumentNullException.ThrowIfNull(options);
+        if (options.Purpose != WorkerPurpose.Generate)
+        {
+            throw new ArgumentException("Chat clients require generation load settings.", nameof(options));
+        }
+        if (Path.IsPathFullyQualified(model))
+        {
+            return await GetChatClientFromFilesWithOptionsAsync(new ModelArtifacts(model), options, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (_session is not EmbeddedSession embedded)
+        {
+            throw new InvalidOperationException("Explicit model load settings require an Embedded engine.");
+        }
+
+        await EnsureAvailableAsync(model, cancellationToken).ConfigureAwait(false);
+        var key = await embedded.RegisterModelAsync(model, options, cancellationToken).ConfigureAwait(false);
+        return new InferenceChatClient(_session, key, model);
+    }
+
+    /// <summary>Produces an Embedded local-artifact client with explicit worker load settings, without importing files.</summary>
+    /// <param name="artifacts">Absolute weights and optional projector paths.</param>
+    /// <param name="options">Worker load settings, including the caller's context-memory budget.</param>
+    /// <param name="cancellationToken">Cancels artifact resolution.</param>
+    /// <returns>A borrowed client using the shared engine scheduler.</returns>
+    public async Task<IChatClient> GetChatClientFromFilesWithOptionsAsync(
+        ModelArtifacts artifacts, ModelLoadOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(artifacts);
+        ArgumentNullException.ThrowIfNull(options);
+        if (options.Purpose != WorkerPurpose.Generate)
+        {
+            throw new ArgumentException("Chat clients require generation load settings.", nameof(options));
+        }
+        if (_session is not EmbeddedSession embedded)
+        {
+            throw new InvalidOperationException("Local model files require an explicitly Embedded engine.");
+        }
+
+        var model = await embedded.RegisterLocalModelAsync(artifacts, options, cancellationToken).ConfigureAwait(false);
+        return new InferenceChatClient(_session, model, Path.GetFullPath(artifacts.ModelPath));
     }
 
     /// <summary>
