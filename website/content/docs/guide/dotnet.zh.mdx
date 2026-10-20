@@ -27,6 +27,32 @@ await foreach (var update in chat.GetStreamingResponseAsync("Say hello."))
 [`IChatClient`](https://learn.microsoft.com/dotnet/ai/microsoft-extensions-ai)。没有需要学习的包装类型，
 也没有需要适配的东西：任何接受 `IChatClient` 的地方都接受它。
 
+## 已有本地 GGUF 文件
+
+显式 Embedded 引擎也接受权重的绝对路径：
+
+```csharp
+await using var engine = await InferenceEngine.CreateAsync(new InferenceEngineOptions
+{
+    Mode = InferenceMode.Embedded,
+});
+using var chat = await engine.GetChatClientAsync(@"D:\Models\local-model.gguf");
+```
+
+另有 projector 时，使用 `GetChatClientFromFilesAsync(new ModelArtifacts(weightsPath, projectorPath))`。
+SDK 记录内容标识，并复用既有调度器和 llama.cpp worker；不向共享模型库复制、登记或下载文件，
+`GetModelsAsync` 仍只列出模型库中的模型。使用 client 期间不要修改源文件。
+文件兼容性和模型加载由后端验证，不由调用方猜测。Client 模式会拒绝本地文件路径，
+不会把它发给可能使用另一文件系统的 daemon。
+分片 GGUF 选择第一片，并把其他分片保留在相邻位置；SDK 不合并或重命名它们。
+分片加载与兼容性仍由后端负责。
+
+使用 `GetChatClientWithOptionsAsync(model, new ModelLoadOptions { ContextLength = 16384 })`
+为模型引用或文件传入明确的上下文内存预算；带 projector 时使用
+`GetChatClientFromFilesWithOptionsAsync(artifacts, options)`。设置交给既有调度器和 worker，
+与 `ChatOptions.MaxOutputTokens` 不同，不修改共享模型库或全局后端配置。
+未指定时保留后端默认值；模型的训练上下文可能远大于当前设备适合实际运行的长度。
+
 ## 回传思考模型的对话
 
 把 assistant 的完整消息保留在历史里，包括 `TextReasoningContent`、可见文本和函数调用，然后再添加工具结果。

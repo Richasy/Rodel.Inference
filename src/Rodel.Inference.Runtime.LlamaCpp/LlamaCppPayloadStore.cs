@@ -25,6 +25,7 @@ public sealed class LlamaCppPayloadStore
     private const string Repository = "ggml-org/llama.cpp";
 
     private readonly ReleaseCatalog _releases;
+    private readonly HttpClient _http;
     private readonly PayloadFetcher _fetcher;
     private readonly string _rootPath;
 
@@ -36,6 +37,7 @@ public sealed class LlamaCppPayloadStore
         ArgumentNullException.ThrowIfNull(http);
         ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
         _releases = new ReleaseCatalog(http, Repository);
+        _http = http;
         _fetcher = new PayloadFetcher(http);
         _rootPath = Path.GetFullPath(rootPath);
     }
@@ -308,7 +310,7 @@ public sealed class LlamaCppPayloadStore
     /// <returns>The build tag, for example <c>b10107</c>.</returns>
     public async ValueTask<string> GetLatestBuildAsync(CancellationToken cancellationToken = default)
     {
-        var release = await _releases.GetLatestAsync(cancellationToken).ConfigureAwait(false);
+        var release = await GetLatestReleaseAsync(cancellationToken).ConfigureAwait(false);
         return release.Tag;
     }
 
@@ -322,8 +324,26 @@ public sealed class LlamaCppPayloadStore
     /// from the message raised when a wanted asset was absent, so the one list that answers "what
     /// may I ask for" could only be seen by asking for the wrong thing.
     /// </remarks>
-    public ValueTask<Release> GetLatestReleaseAsync(CancellationToken cancellationToken = default)
-        => _releases.GetLatestAsync(cancellationToken);
+    public async ValueTask<Release> GetLatestReleaseAsync(CancellationToken cancellationToken = default)
+    {
+        var release = await _releases.GetLatestAsync(cancellationToken).ConfigureAwait(false);
+        if (release.Find("nightly-tag.txt") is not { } marker)
+        {
+            return release;
+        }
+
+        using var response = await _http.GetAsync(marker.Url, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        await response.Content.LoadIntoBufferAsync(128, cancellationToken).ConfigureAwait(false);
+        var tag = (await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false)).Trim();
+        if (tag.Length is < 2 or > 20 || tag[0] != 'b' || tag.AsSpan(1).ContainsAnyExceptInRange('0', '9'))
+        {
+            throw new InvalidDataException("The upstream release's nightly-tag.txt does not name a valid llama.cpp build.");
+        }
+
+        return await _releases.GetByTagAsync(tag, cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Installs a payload, unless it is already present.
@@ -366,12 +386,22 @@ public sealed class LlamaCppPayloadStore
 
         await PayloadStaging.PrepareAsync(staging, cancellationToken).ConfigureAwait(false);
 
-        PayloadAssetRecord installed;
+        var installed = new List<PayloadAssetRecord>();
         try
         {
-            installed = await _fetcher
+            installed.Add(await _fetcher
                 .InstallAsync(asset, staging, progress, cancellationToken)
-                .ConfigureAwait(false);
+                .ConfigureAwait(false));
+            var stagedServer = FindServerExecutable(staging)
+                ?? throw new InvalidOperationException($"Payload '{assetName}' contains no {ServerFileName}.");
+            var companion = release.Find("cudart-" + assetName)
+                ?? release.Find("cudart-" + assetName.Replace("llama-" + build + "-", "llama-", StringComparison.Ordinal));
+            if (id.Backend.StartsWith("cuda-", StringComparison.Ordinal) && companion is not null)
+            {
+                installed.Add(await _fetcher.InstallAsync(companion, Path.GetDirectoryName(stagedServer)!, progress, cancellationToken)
+                    .ConfigureAwait(false));
+            }
+            await PayloadRecord.WriteAsync(staging, installed, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
@@ -390,8 +420,6 @@ public sealed class LlamaCppPayloadStore
                 $"Payload '{assetName}' verified and extracted, but contains no {ServerFileName}. "
                 + "Anti-virus software quarantining the extracted binary is the usual cause; "
                 + "check its quarantine before re-downloading.");
-
-        await PayloadRecord.WriteAsync(directory, [installed], cancellationToken).ConfigureAwait(false);
 
         if (!OperatingSystem.IsWindows())
         {
