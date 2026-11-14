@@ -9,7 +9,7 @@
 始终使用**中文**回复用户（技术术语保留英文）。
 
 **但所有会提交的产物一律英文**：代码注释、`docs/`、ADR、README、commit message、PR 标题/正文、
-配置文件注释。唯一例外是 `docs/investigation/` 下的中文调研记录（定点快照，允许中文）。
+配置文件注释。
 
 ## 原则
 
@@ -106,7 +106,7 @@ llama-b10107-bin-win-cpu-arm64.zip        11.5 MB
 
 ## 参考资料地图
 
-本机 `repos\` = `C:\Users\zrich\source\repos\`。
+参考仓库位置由本地环境决定，不在仓库记录个人目录。
 
 | 库 | 本地路径 | 远程 | 作用 / 为什么参考 |
 |---|---|---|---|
@@ -134,19 +134,6 @@ llama-b10107-bin-win-cpu-arm64.zip        11.5 MB
   `docs/` 是给贡献者的工程记录（ADR / 源码树 / 调研），只用英文；`website/` 是给使用者的，双语。
 - 按**子特征**分文件夹，不按 `Models/Services/Helpers` 这类技术性分类。
 - 子文件夹下**命名空间保持扁平**（`Rodel.Inference.Core` 而非 `Rodel.Inference.Core.Store`）。
-
-## 跨会话延续
-
-本仓库的任务会跨会话推进，所以「怎么开局」和「怎么收尾」被固化成一对技能：
-
-- **[`rodel-inference-startup`](.github/skills/rodel-inference-startup/SKILL.md)** —— 新会话开一块
-  功能时执行的清单：worktree、绿基线、**实现 + issue 两条线的调研**、四项提交门禁、双语文档、
-  合并后清理。**每次都跑完整流程，不要因为「这次很小」跳步** —— 最常被跳过的那几步（绿基线、
-  读上游 issue、质疑设计是否成立），恰恰是历史上真正抓到缺陷的那几步。
-- **[`rodel-inference-kickoff`](.github/skills/rodel-inference-kickoff/SKILL.md)** —— 本会话给
-  下一个会话写开场白时用：给地图、给分叉、给倾向，**但不给已经查好的结论**（下个会话要从零查）。
-
-两者是一对：kickoff 写简报，startup 是简报所指向的清单。
 
 ## 设计决策（ADR）
 
@@ -177,7 +164,7 @@ llama-b10107-bin-win-cpu-arm64.zip        11.5 MB
   token 数组输入拒绝而非近似；错误要带上 worker 自己的解释
 - [ADR 0007 — Three protocols, and Ollama is not one of them](docs/decisions/0007-protocol-scope.md)：
   协议面固定为 OpenAI Chat Completions + OpenAI Responses + Anthropic Messages，**Ollama 原生面不是推迟
-  而是彻底不做**；ADR 只加 Update 注记不改写历史、`docs/investigation/` 定点快照不动；规范事件流不因此
+  而是彻底不做**；ADR 记录当前架构决策及必要的变更理由；规范事件流不因此
   简化，但已记下 Anthropic 的 `stop_sequence` 是 `InferenceFinishReason` 待补的一项
 - [ADR 0008 — One API, two modes, and the mode is never a secret](docs/decisions/0008-dual-mode-sdk.md)：
   门面独立成包（`Core` 结构上装不下，因为 Embedded 必须构造具体后端），M.E.AI 适配并入同包（net10 上零

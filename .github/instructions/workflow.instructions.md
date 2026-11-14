@@ -19,7 +19,7 @@ the main checkout is always a clean, up-to-date `main` to compare against.
 
 | Thing | Pattern | Example |
 |---|---|---|
-| Worktree directory | `C:\Users\<user>\source\repos\Rodel.Inference-<slug>` | `…\Rodel.Inference-llama-worker` |
+| Worktree directory | `..\Rodel.Inference-<slug>` | `…\Rodel.Inference-llama-worker` |
 | Branch | `richasy/<slug>` | `richasy/llama-worker` |
 
 `<slug>` is short, lowercase and hyphenated, naming the feature rather than the change type.
@@ -45,10 +45,10 @@ the main checkout is always a clean, up-to-date `main` to compare against.
 ### 1. Start
 
 ```powershell
-cd C:\Users\zrich\source\repos\Rodel.Inference
+cd <checkout-directory>
 git fetch origin
-git worktree add C:\Users\zrich\source\repos\Rodel.Inference-<slug> -b richasy/<slug> origin/main
-cd C:\Users\zrich\source\repos\Rodel.Inference-<slug>
+git worktree add ..\Rodel.Inference-<slug> -b richasy/<slug> origin/main
+cd ..\Rodel.Inference-<slug>
 ```
 
 ### 2. Build
@@ -95,8 +95,8 @@ enabled, so this is belt and braces. Then remove the local worktree and the loca
 forward the main checkout:
 
 ```powershell
-cd C:\Users\zrich\source\repos\Rodel.Inference
-git worktree remove C:\Users\zrich\source\repos\Rodel.Inference-<slug>
+cd <checkout-directory>
+git worktree remove ..\Rodel.Inference-<slug>
 git branch -D richasy/<slug>
 git fetch origin --prune
 git merge --ff-only origin/main

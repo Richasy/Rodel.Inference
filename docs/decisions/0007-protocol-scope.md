@@ -39,7 +39,7 @@ going to write.
 
 **Decision.** Update the roadmap, the source-tree rule, the canonical stream's own documentation and
 the website. Delete the pitfalls entry about NDJSON framing. Do not touch ADR 0001 or ADR 0005
-beyond an update note, and do not touch `docs/investigation/`.
+without preserving the rationale for the current protocol scope.
 
 **Rationale.** The distinction is between records and live statements.
 

@@ -140,7 +140,6 @@ branch naming, PR conventions and post-merge cleanup — is in
   [ADR 0001](docs/decisions/0001-foundation.md) and
   [ADR 0002](docs/decisions/0002-model-knowledge.md).
 - [`docs/source-tree.md`](docs/source-tree.md) — where a new file belongs.
-- [`docs/investigation/`](docs/investigation/) — the research this design rests on.
 - [`AGENTS.md`](AGENTS.md) — session briefing for AI agents working in this repository.
 - [`.github/instructions/`](.github/instructions/) — workflow, verification gate, design discipline
   and pitfalls.

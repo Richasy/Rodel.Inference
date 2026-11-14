@@ -17,12 +17,12 @@ Start-Service RodelInference
     name      RodelInference
     account   NT AUTHORITY\LocalService
     endpoint  http://127.0.0.1:11922/
-    models    C:\Users\zrich\AppData\Local\Rodel.Inference\models
-    runtimes  C:\Users\zrich\AppData\Local\Rodel.Inference\runtimes
+    models    C:\Users\<user>\AppData\Local\Rodel.Inference\models
+    runtimes  C:\Users\<user>\AppData\Local\Rodel.Inference\runtimes
 
   Access
-    granted read on C:\Users\zrich\AppData\Local\Rodel.Inference\models
-    granted write on C:\Users\zrich\AppData\Local\Rodel.Inference\runtimes
+    granted read on C:\Users\<user>\AppData\Local\Rodel.Inference\models
+    granted write on C:\Users\<user>\AppData\Local\Rodel.Inference\runtimes
     granted write on C:\ProgramData\Rodel.Inference
 
   Installed
@@ -98,7 +98,7 @@ Foundry Local 则跑在用户上下文里，而不是通过服务控制管理器
 > rin service install
 
   x this executable is inside a user profile, where a service account cannot read it.
-    C:\Users\zrich\source\repos\...\publish\rin.exe
+    C:\Users\<user>\source\repos\...\publish\rin.exe
     copy it somewhere machine-wide, such as C:\Program Files\Rodel.Inference, and run this again
 ```
 

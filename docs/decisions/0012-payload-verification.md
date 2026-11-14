@@ -99,7 +99,7 @@ executable. The upstream binaries are unsigned, which is why this happens at all
 ```
   Backend
     llama.cpp b10107
-    installed at C:\Users\zrich\AppData\Local\Rodel.Inference\runtimes\llama\b10107-win-cuda-13.3-x64
+    installed at C:\Users\<user>\AppData\Local\Rodel.Inference\runtimes\llama\b10107-win-cuda-13.3-x64
     verified  sha256:ee48a48839f07b8ac3b5929783bf0320dc370e7ff6cfa567473c8ca11c9b2336
 ```
 

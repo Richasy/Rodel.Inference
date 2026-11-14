@@ -5,7 +5,7 @@
 - **Context:** Rodel.Inference is a local model inference stack for .NET, delivered as both a
   resident service with a CLI and a NuGet core package other applications embed. These are the
   foundational decisions taken after a source-level survey of Ollama and llama.cpp plus a review of
-  the .NET inference ecosystem. Long narrative: [`docs/investigation/`](../investigation/).
+  the .NET inference ecosystem.
 
 This is a consolidated foundation ADR. Each decision (D0–D7) is independently load-bearing.
 
