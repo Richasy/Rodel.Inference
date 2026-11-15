@@ -345,6 +345,10 @@ public sealed class LlamaCppPayloadStore
         return await _releases.GetByTagAsync(tag, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Reads the assets of an explicitly selected binary build.</summary>
+    internal ValueTask<Release> ReadReleaseAsync(string build, CancellationToken cancellationToken) =>
+        _releases.GetByTagAsync(build, cancellationToken);
+
     /// <summary>
     /// Installs a payload, unless it is already present.
     /// </summary>
