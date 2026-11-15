@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference.Markdown;
 
 /// <summary>
@@ -11,7 +14,6 @@ namespace Rodel.Inference.Markdown;
 public sealed class MarkdownBlock
 {
     private readonly List<MarkdownBlock> _children = [];
-    private IReadOnlyList<MarkdownInline> _inlines = [];
 
     internal MarkdownBlock(MarkdownBlockKind kind) => Kind = kind;
 
@@ -93,9 +95,9 @@ public sealed class MarkdownBlock
     public IReadOnlyList<MarkdownBlock> Children => _children;
 
     /// <summary>Gets the inline runs (for a heading or paragraph); empty for a container or code block.</summary>
-    public IReadOnlyList<MarkdownInline> Inlines => _inlines;
+    public IReadOnlyList<MarkdownInline> Inlines { get; private set; } = [];
 
     internal void Add(MarkdownBlock child) => _children.Add(child);
 
-    internal void SetInlines(IReadOnlyList<MarkdownInline> inlines) => _inlines = inlines;
+    internal void SetInlines(IReadOnlyList<MarkdownInline> inlines) => Inlines = inlines;
 }

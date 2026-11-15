@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Text.Json;
 
 namespace Rodel.Inference.Core;
@@ -12,14 +15,13 @@ namespace Rodel.Inference.Core;
 /// </remarks>
 public sealed class ModelStore
 {
-    private readonly ModelStoreLayout _layout;
 
     /// <summary>Creates a store.</summary>
     /// <param name="layout">Where the store lives.</param>
     public ModelStore(ModelStoreLayout layout)
     {
         ArgumentNullException.ThrowIfNull(layout);
-        _layout = layout;
+        Layout = layout;
         Blobs = new BlobStore(layout);
     }
 
@@ -34,7 +36,7 @@ public sealed class ModelStore
     public BlobStore Blobs { get; }
 
     /// <summary>The layout this store uses.</summary>
-    public ModelStoreLayout Layout => _layout;
+    public ModelStoreLayout Layout { get; }
 
     /// <summary>
     /// Reads the manifest a name resolves to.
@@ -54,15 +56,24 @@ public sealed class ModelStore
             return null;
         }
 
-        await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        return await JsonSerializer
-            .DeserializeAsync(file, ManifestJsonContext.Default.ModelManifest, cancellationToken)
-            .ConfigureAwait(false);
+        try
+        {
+            await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            return await JsonSerializer
+                .DeserializeAsync(file, ManifestJsonContext.Default.ModelManifest, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // Another process may remove a name between discovery and opening its immutable snapshot.
+            return null;
+        }
     }
 
     /// <summary>
     /// Writes the manifest a name resolves to.
     /// </summary>
+    /// <remarks>This metadata-only operation does not acquire model files. Use <see cref="CommitAsync"/> to publish verified model content.</remarks>
     /// <param name="reference">The model reference.</param>
     /// <param name="manifest">What the name resolves to.</param>
     /// <param name="cancellationToken">Cancels the write.</param>
@@ -74,6 +85,43 @@ public sealed class ModelStore
         ArgumentNullException.ThrowIfNull(reference);
         ArgumentNullException.ThrowIfNull(manifest);
 
+        await using var lease = await StoreMutationLease.AcquireAsync(Layout.RootPath, cancellationToken).ConfigureAwait(false);
+        await WriteManifestAsync(reference, manifest, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Publishes a verified model only while every blob, loader presentation and manifest are protected from concurrent garbage collection.</summary>
+    /// <param name="reference">The stored name to publish.</param>
+    /// <param name="manifest">Verified file identities and their provenance.</param>
+    /// <param name="cancellationToken">Cancels waiting for the store or publishing the manifest.</param>
+    /// <returns>Whether the loader presentation required file copies instead of hard links.</returns>
+    /// <exception cref="FileNotFoundException">A required blob disappeared before commit; retry acquisition.</exception>
+    public async ValueTask<bool> CommitAsync(ModelReference reference, ModelManifest manifest, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(reference);
+        ArgumentNullException.ThrowIfNull(manifest);
+        await using var lease = await StoreMutationLease.AcquireAsync(Layout.RootPath, cancellationToken).ConfigureAwait(false);
+        var existing = await ReadAsync(reference, cancellationToken).ConfigureAwait(false);
+        if (existing is not null && (existing.IsDraft || manifest.IsDraft)
+            && (existing.IsDraft != manifest.IsDraft
+                || !string.Equals(existing.GetModelLayer().Path, manifest.GetModelLayer().Path, StringComparison.Ordinal)))
+        {
+            throw new ArgumentException("An existing draft tag must keep its exact file and draft-only kind. Choose a separate tag.", nameof(reference));
+        }
+        foreach (var layer in manifest.Layers)
+        {
+            if (!Blobs.Contains(layer.Digest))
+                throw new FileNotFoundException($"Model content '{layer.Path}' was removed before publication. Retry the acquisition.");
+        }
+
+        var copied = manifest.IsDirectory
+            ? ModelDirectory.Materialize(Layout, Blobs, manifest).Contains(ModelDirectory.Presentation.Copied)
+            : SplitModel.Materialize(Layout, Blobs, manifest).Contains(SplitModel.Presentation.Copied);
+        await WriteManifestAsync(reference, manifest, cancellationToken).ConfigureAwait(false);
+        return copied;
+    }
+
+    private async ValueTask WriteManifestAsync(ModelReference reference, ModelManifest manifest, CancellationToken cancellationToken)
+    {
         var path = GetManifestPath(reference);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 
@@ -94,20 +142,20 @@ public sealed class ModelStore
     /// <returns>References for every stored manifest.</returns>
     public IReadOnlyList<ModelReference> List()
     {
-        if (!Directory.Exists(_layout.ManifestsPath))
+        if (!Directory.Exists(Layout.ManifestsPath))
         {
             return [];
         }
 
         var references = new List<ModelReference>();
-        foreach (var path in Directory.EnumerateFiles(_layout.ManifestsPath, "*", SearchOption.AllDirectories))
+        foreach (var path in Directory.EnumerateFiles(Layout.ManifestsPath, "*", SearchOption.AllDirectories))
         {
             if (path.EndsWith(".tmp", StringComparison.Ordinal))
             {
                 continue;
             }
 
-            var relative = Path.GetRelativePath(_layout.ManifestsPath, path)
+            var relative = Path.GetRelativePath(Layout.ManifestsPath, path)
                 .Replace(Path.DirectorySeparatorChar, '/');
 
             if (TryParseManifestPath(relative, out var reference))
@@ -135,6 +183,8 @@ public sealed class ModelStore
     {
         ArgumentNullException.ThrowIfNull(reference);
 
+        if (!Directory.Exists(Layout.RootPath)) return [];
+        await using var lease = await StoreMutationLease.AcquireAsync(Layout.RootPath, cancellationToken).ConfigureAwait(false);
         var manifest = await ReadAsync(reference, cancellationToken).ConfigureAwait(false);
         if (manifest is null)
         {
@@ -175,9 +225,9 @@ public sealed class ModelStore
         // Another name for the same shards shares it, so removing it eagerly would break a model
         // this command was not asked to touch.
         if (manifest.IsSplit && !remaining.Any(other => other.IsSplit
-            && string.Equals(SplitModel.GetDirectory(_layout, other), SplitModel.GetDirectory(_layout, manifest), StringComparison.OrdinalIgnoreCase)))
+            && string.Equals(SplitModel.GetDirectory(Layout, other), SplitModel.GetDirectory(Layout, manifest), StringComparison.OrdinalIgnoreCase)))
         {
-            SplitModel.Remove(_layout, manifest);
+            SplitModel.Remove(Layout, manifest);
         }
 
         // A model directory is shared by identity — the set of files, not one
@@ -185,7 +235,7 @@ public sealed class ModelStore
         // reachability check.
         if (manifest.IsDirectory)
         {
-            ModelDirectory.Remove(_layout, manifest, remaining);
+            ModelDirectory.Remove(Layout, manifest, remaining);
         }
 
         return removed;
@@ -216,7 +266,7 @@ public sealed class ModelStore
         var name = Sanitize(segments[^1]);
         var tag = Sanitize(reference.Tag ?? "latest");
 
-        return Path.Combine(_layout.ManifestsPath, source, owner, name, tag);
+        return Path.Combine(Layout.ManifestsPath, source, owner, name, tag);
     }
 
     private static bool TryParseManifestPath(string relative, out ModelReference reference)
@@ -269,8 +319,8 @@ public sealed class ModelStore
     private void PruneEmptyDirectories(string directory)
     {
         var current = directory;
-        while (current.StartsWith(_layout.ManifestsPath, StringComparison.OrdinalIgnoreCase)
-               && !string.Equals(current, _layout.ManifestsPath, StringComparison.OrdinalIgnoreCase)
+        while (current.StartsWith(Layout.ManifestsPath, StringComparison.OrdinalIgnoreCase)
+               && !string.Equals(current, Layout.ManifestsPath, StringComparison.OrdinalIgnoreCase)
                && Directory.Exists(current)
                && !Directory.EnumerateFileSystemEntries(current).Any())
         {

@@ -1,7 +1,9 @@
-using System.Security.Cryptography;
-using System.Text;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Core;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace Rodel.Inference.Tests;
 
@@ -50,7 +52,7 @@ public sealed class ModelStoreTests
         var store = new ModelStore(_root);
         var digest = DigestOf("weights");
 
-        var path = await store.Blobs.ImportAsync(new MemoryStream("weights"u8.ToArray()), digest);
+        var path = await store.Blobs.ImportAsync(new MemoryStream("weights"u8.ToArray()), digest, TestContext.CancellationToken);
 
         Assert.IsTrue(store.Blobs.Contains(digest));
         Assert.AreEqual(digest.Replace(':', '-'), Path.GetFileName(path));
@@ -63,7 +65,7 @@ public sealed class ModelStoreTests
         var wrong = DigestOf("something else");
 
         await Assert.ThrowsAsync<InvalidDataException>(async () =>
-            await store.Blobs.ImportAsync(new MemoryStream("weights"u8.ToArray()), wrong));
+            await store.Blobs.ImportAsync(new MemoryStream("weights"u8.ToArray()), wrong, TestContext.CancellationToken));
 
         // The bad bytes must not survive: a later resume would otherwise build on corrupt content.
         Assert.IsFalse(store.Blobs.Contains(wrong));
@@ -75,13 +77,13 @@ public sealed class ModelStoreTests
     {
         var store = new ModelStore(_root);
         var digest = DigestOf("weights");
-        await store.Blobs.ImportAsync(new MemoryStream("weights"u8.ToArray()), digest);
+        await store.Blobs.ImportAsync(new MemoryStream("weights"u8.ToArray()), digest, TestContext.CancellationToken);
 
         // Simulates a second download of the same content finishing after the first.
         var staging = store.Blobs.GetStagingPath(digest);
-        await File.WriteAllBytesAsync(staging, "weights"u8.ToArray());
+        await File.WriteAllBytesAsync(staging, "weights"u8.ToArray(), TestContext.CancellationToken);
 
-        var path = await store.Blobs.PublishAsync(staging, digest);
+        var path = await store.Blobs.PublishAsync(staging, digest, TestContext.CancellationToken);
 
         Assert.IsTrue(File.Exists(path));
         Assert.IsFalse(File.Exists(staging));
@@ -96,8 +98,8 @@ public sealed class ModelStoreTests
             "unsloth/Qwen3.6-27B-GGUF",
             new ModelLayer(ModelLayerRole.Model, "Qwen3.6-27B-IQ4_NL.gguf", DigestOf("w"), 16071772384));
 
-        await store.WriteAsync(reference, manifest);
-        var read = await store.ReadAsync(reference);
+        await store.WriteAsync(reference, manifest, TestContext.CancellationToken);
+        var read = await store.ReadAsync(reference, TestContext.CancellationToken);
 
         Assert.IsNotNull(read);
         Assert.AreEqual("unsloth/Qwen3.6-27B-GGUF", read.Repository);
@@ -112,7 +114,7 @@ public sealed class ModelStoreTests
     {
         var store = new ModelStore(_root);
 
-        Assert.IsNull(await store.ReadAsync(ModelReference.Parse("hf:nobody/nothing:Q4_K_M")));
+        Assert.IsNull(await store.ReadAsync(ModelReference.Parse("hf:nobody/nothing:Q4_K_M"), TestContext.CancellationToken));
     }
 
     [TestMethod]
@@ -121,12 +123,12 @@ public sealed class ModelStoreTests
         var store = new ModelStore(_root);
         var layer = new ModelLayer(ModelLayerRole.Model, "m.gguf", DigestOf("w"), 1);
 
-        await store.WriteAsync(ModelReference.Parse("hf:unsloth/Qwen3.6-27B-GGUF:IQ4_NL"), Manifest("a", layer));
-        await store.WriteAsync(ModelReference.Parse("ms:unsloth/Qwen3.6-27B-GGUF:Q4_K_M"), Manifest("b", layer));
+        await store.WriteAsync(ModelReference.Parse("hf:unsloth/Qwen3.6-27B-GGUF:IQ4_NL"), Manifest("a", layer), TestContext.CancellationToken);
+        await store.WriteAsync(ModelReference.Parse("ms:unsloth/Qwen3.6-27B-GGUF:Q4_K_M"), Manifest("b", layer), TestContext.CancellationToken);
 
         var names = store.List().Select(r => r.ToString()).OrderBy(s => s, StringComparer.Ordinal).ToArray();
 
-        CollectionAssert.AreEqual(ExpectedStoredNames, names);
+        Assert.AreSequenceEqual(ExpectedStoredNames, names);
     }
 
     [TestMethod]
@@ -136,24 +138,86 @@ public sealed class ModelStoreTests
         // file store it once, and deleting one must not delete bytes the other needs.
         var store = new ModelStore(_root);
         var shared = DigestOf("shared weights");
-        await store.Blobs.ImportAsync(new MemoryStream(Encoding.UTF8.GetBytes("shared weights")), shared);
+        await store.Blobs.ImportAsync(new MemoryStream(Encoding.UTF8.GetBytes("shared weights")), shared, TestContext.CancellationToken);
 
         var layer = new ModelLayer(ModelLayerRole.Model, "m.gguf", shared, 14);
         var first = ModelReference.Parse("hf:unsloth/Qwen3.6-27B-GGUF:IQ4_NL");
         var second = ModelReference.Parse("hf:unsloth/Qwen3.6-27B-GGUF:latest");
 
-        await store.WriteAsync(first, Manifest("unsloth/Qwen3.6-27B-GGUF", layer));
-        await store.WriteAsync(second, Manifest("unsloth/Qwen3.6-27B-GGUF", layer));
+        await store.WriteAsync(first, Manifest("unsloth/Qwen3.6-27B-GGUF", layer), TestContext.CancellationToken);
+        await store.WriteAsync(second, Manifest("unsloth/Qwen3.6-27B-GGUF", layer), TestContext.CancellationToken);
 
-        var removed = await store.RemoveAsync(first);
+        var removed = await store.RemoveAsync(first, TestContext.CancellationToken);
 
-        Assert.AreEqual(0, removed.Count);
+        Assert.IsEmpty(removed);
         Assert.IsTrue(store.Blobs.Contains(shared));
 
-        var removedSecond = await store.RemoveAsync(second);
+        var removedSecond = await store.RemoveAsync(second, TestContext.CancellationToken);
 
-        CollectionAssert.AreEqual(new[] { shared }, removedSecond.ToArray());
+        Assert.AreSequenceEqual(new[] { shared }, removedSecond.ToArray());
         Assert.IsFalse(store.Blobs.Contains(shared));
+    }
+
+    /// <summary>A collector and a verified publisher must both wait for the same cross-process filesystem lease.</summary>
+    [TestMethod]
+    public async Task CommitAndRemove_SerializeSharedBlobReachability()
+    {
+        var store = new ModelStore(_root);
+        var other = new ModelStore(_root);
+        var digest = DigestOf("shared");
+        await store.Blobs.ImportAsync(new MemoryStream("shared"u8.ToArray()), digest, TestContext.CancellationToken);
+        var manifest = Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "model.gguf", digest, 6));
+        var oldName = ModelReference.Parse("hf:owner/model:old");
+        var newName = ModelReference.Parse("hf:owner/model:new");
+        await store.WriteAsync(oldName, manifest, TestContext.CancellationToken);
+        Task<bool> commit;
+        Task<IReadOnlyList<string>> remove;
+        using (var externalLease = new FileStream(Path.Combine(_root, ".mutation.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            commit = other.CommitAsync(newName, manifest, TestContext.CancellationToken).AsTask();
+            remove = store.RemoveAsync(oldName, TestContext.CancellationToken).AsTask();
+            Assert.IsFalse(commit.IsCompleted, "Publication bypassed another process's lease.");
+            Assert.IsFalse(remove.IsCompleted, "Collection bypassed another process's lease.");
+        }
+
+        var published = false;
+        try { await commit; published = true; }
+        catch (FileNotFoundException) { /* Collection won; publication must refuse the missing content. */ }
+        await remove;
+        var stored = await other.ReadAsync(newName, TestContext.CancellationToken);
+        Assert.AreEqual(published, stored is not null);
+        if (published) Assert.IsTrue(store.Blobs.Contains(digest), "A successful publication lost its shared weights.");
+    }
+
+    /// <summary>Final publication rechecks draft tag identity under the lease, even if two acquisitions passed the earlier cache check.</summary>
+    [TestMethod]
+    public async Task CommitAsync_RejectsDraftKindAndExactFileCollisions()
+    {
+        var store = new ModelStore(_root);
+        var digest = DigestOf("head");
+        await store.Blobs.ImportAsync(new MemoryStream("head"u8.ToArray()), digest, TestContext.CancellationToken);
+        var reference = ModelReference.Parse("hf:owner/model:head");
+        var manifest = Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "head.gguf", digest, 4)) with { IsDraft = true };
+        await store.CommitAsync(reference, manifest, TestContext.CancellationToken);
+        await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await store.CommitAsync(reference, manifest with { IsDraft = false }, TestContext.CancellationToken));
+        var different = manifest with { Layers = [manifest.Layers[0] with { Path = "different.gguf" }] };
+        await Assert.ThrowsExactlyAsync<ArgumentException>(async () => await store.CommitAsync(reference, different, TestContext.CancellationToken));
+        Assert.AreEqual("head.gguf", (await store.ReadAsync(reference, TestContext.CancellationToken))!.GetModelLayer().Path);
+    }
+
+    /// <summary>Cancelled contention leaves the existing model intact and releases no other process's ownership.</summary>
+    [TestMethod]
+    public async Task RemoveAsync_CanCancelWaitingForMutationLease()
+    {
+        var store = new ModelStore(_root);
+        var reference = ModelReference.Parse("hf:owner/model:current");
+        await store.WriteAsync(reference, Manifest("owner/model"), TestContext.CancellationToken);
+        using var externalLease = new FileStream(Path.Combine(_root, ".mutation.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
+        var removal = store.RemoveAsync(reference, cancellation.Token).AsTask();
+        cancellation.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => removal);
+        Assert.IsNotNull(await store.ReadAsync(reference, TestContext.CancellationToken));
     }
 
     [TestMethod]
@@ -161,7 +225,7 @@ public sealed class ModelStoreTests
     {
         var store = new ModelStore(_root);
 
-        Assert.AreEqual(0, (await store.RemoveAsync(ModelReference.Parse("hf:nobody/nothing:x"))).Count);
+        Assert.IsEmpty(await store.RemoveAsync(ModelReference.Parse("hf:nobody/nothing:x"), TestContext.CancellationToken));
     }
 
     [TestMethod]
@@ -173,8 +237,8 @@ public sealed class ModelStoreTests
         var ms = store.GetManifestPath(ModelReference.Parse("ms:unsloth/Qwen3.6-27B-GGUF:IQ4_NL"));
 
         Assert.AreNotEqual(hf, ms);
-        StringAssert.Contains(hf, Path.Combine("hf", "unsloth", "Qwen3.6-27B-GGUF", "IQ4_NL"));
-        StringAssert.Contains(ms, Path.Combine("ms", "unsloth", "Qwen3.6-27B-GGUF", "IQ4_NL"));
+        Assert.Contains(Path.Combine("hf", "unsloth", "Qwen3.6-27B-GGUF", "IQ4_NL"), hf);
+        Assert.Contains(Path.Combine("ms", "unsloth", "Qwen3.6-27B-GGUF", "IQ4_NL"), ms);
     }
 
     [TestMethod]
@@ -182,9 +246,9 @@ public sealed class ModelStoreTests
     {
         var store = new ModelStore(_root);
 
-        StringAssert.Contains(
-            store.GetManifestPath(ModelReference.Parse("hf:unsloth/Qwen3.6-27B-GGUF")),
-            "latest");
+        Assert.Contains(
+            "latest",
+            store.GetManifestPath(ModelReference.Parse("hf:unsloth/Qwen3.6-27B-GGUF")));
     }
 
     [TestMethod]
@@ -192,9 +256,9 @@ public sealed class ModelStoreTests
     {
         var store = new ModelStore(_root);
         var digest = DigestOf("weights");
-        var path = await store.Blobs.ImportAsync(new MemoryStream("weights"u8.ToArray()), digest);
+        var path = await store.Blobs.ImportAsync(new MemoryStream("weights"u8.ToArray()), digest, TestContext.CancellationToken);
 
-        Assert.AreEqual(digest, await BlobStore.ComputeDigestAsync(path));
+        Assert.AreEqual(digest, await BlobStore.ComputeDigestAsync(path, TestContext.CancellationToken));
     }
 
     [TestMethod]
@@ -212,4 +276,6 @@ public sealed class ModelStoreTests
 
         Assert.Throws<ArgumentException>(() => store.Blobs.GetStagingPath("sha256:../escape"));
     }
+
+    public TestContext TestContext { get; set; } = null!;
 }

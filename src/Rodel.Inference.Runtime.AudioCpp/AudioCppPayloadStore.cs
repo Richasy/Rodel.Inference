@@ -1,6 +1,8 @@
-using System.Runtime.InteropServices;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Payloads;
+using System.Runtime.InteropServices;
 
 namespace Rodel.Inference.Runtime.AudioCpp;
 

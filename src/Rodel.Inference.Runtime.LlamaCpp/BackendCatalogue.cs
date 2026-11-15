@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference.Runtime.LlamaCpp;
 
 /// <summary>One variant a release offers this machine, and what is known about it.</summary>

@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference.Markdown;
 
 /// <summary>
@@ -12,7 +15,6 @@ internal sealed class FootnoteContext
     private readonly Dictionary<string, List<string>> _definitions = [];
     private readonly Dictionary<string, int> _numbers = [];
     private readonly List<string> _order = [];
-    private bool _hasSyntax;
 
     /// <summary>The referenced footnote labels, in first-reference order (the rendering order of the bottom section).</summary>
     public IReadOnlyList<string> Order => _order;
@@ -20,12 +22,12 @@ internal sealed class FootnoteContext
     /// <summary>Whether any footnote was both defined and referenced (so a bottom section should be rendered).</summary>
     public bool HasReferences => _order.Count > 0;
 
-    public bool HasSyntax => _hasSyntax;
+    public bool HasSyntax { get; private set; }
 
     /// <summary>Registers a footnote definition (first definition of a label wins). The content is the raw lines.</summary>
     public void Define(string normalizedLabel, List<string> contentLines)
     {
-        _hasSyntax = true;
+        HasSyntax = true;
         if (normalizedLabel.Length > 0)
         {
             _ = _definitions.TryAdd(normalizedLabel, contentLines);
@@ -41,13 +43,13 @@ internal sealed class FootnoteContext
     /// </summary>
     public int Reference(string normalizedLabel)
     {
-        _hasSyntax = true;
+        HasSyntax = true;
         if (!_definitions.ContainsKey(normalizedLabel))
         {
             return 0;
         }
 
-        if (!_numbers.TryGetValue(normalizedLabel, out int number))
+        if (!_numbers.TryGetValue(normalizedLabel, out var number))
         {
             number = _order.Count + 1;
             _numbers[normalizedLabel] = number;

@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Globalization;
 using System.Text.RegularExpressions;
 
@@ -32,8 +35,6 @@ public sealed partial class LlamaServerMemoryReport
     private string _owner = "target";
     private readonly TaskCompletionSource<bool> _moeAllocation = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal bool ExpectMoeCache { get; init; }
-    private int _offloadedLayers;
-    private int _totalLayers;
 
     /// <summary>Identifies one allocation, so a later report of it replaces the earlier one.</summary>
     /// <remarks>
@@ -75,9 +76,11 @@ public sealed partial class LlamaServerMemoryReport
         {
             lock (_gate)
             {
-                return _offloadedLayers;
+                return field;
             }
         }
+
+        private set;
     }
 
     /// <summary>How many layers the worker counted in total.</summary>
@@ -87,9 +90,11 @@ public sealed partial class LlamaServerMemoryReport
         {
             lock (_gate)
             {
-                return _totalLayers;
+                return field;
             }
         }
+
+        private set;
     }
 
     /// <summary>Whether anything has been observed yet.</summary>
@@ -125,8 +130,10 @@ public sealed partial class LlamaServerMemoryReport
             {
                 _buffers[new BufferKey("moe_cache", moe.Groups["backend"].Value, "MoE", string.Empty, _owner)] = bytes;
             }
+
             return;
         }
+
         if (ExpectMoeCache && (line.Contains("constructing llama_context", StringComparison.Ordinal)
             || line.Contains("MoE cache is disabled", StringComparison.Ordinal)))
         {
@@ -135,6 +142,7 @@ public sealed partial class LlamaServerMemoryReport
                 foreach (var key in _buffers.Keys.Where(key => key.Kind == "MoE" && key.Owner == _owner).ToArray()) _buffers.Remove(key);
             }
         }
+
         if (ExpectMoeCache && line.Contains("listening on http", StringComparison.Ordinal))
         {
             lock (_gate)
@@ -191,8 +199,8 @@ public sealed partial class LlamaServerMemoryReport
             {
                 if (_owner == "target")
                 {
-                    _offloadedLayers = int.Parse(offload.Groups["placed"].ValueSpan, CultureInfo.InvariantCulture);
-                    _totalLayers = int.Parse(offload.Groups["total"].ValueSpan, CultureInfo.InvariantCulture);
+                    OffloadedLayers = int.Parse(offload.Groups["placed"].ValueSpan, CultureInfo.InvariantCulture);
+                    TotalLayers = int.Parse(offload.Groups["total"].ValueSpan, CultureInfo.InvariantCulture);
                 }
             }
         }

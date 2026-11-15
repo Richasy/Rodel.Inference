@@ -1,10 +1,12 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
+using Microsoft.Extensions.Logging;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
-
-using Microsoft.Extensions.Logging;
 
 namespace Rodel.Inference.Runtime.AudioCpp;
 
@@ -67,7 +69,6 @@ internal sealed class AudioCppProcessLauncher(
         var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
         ProcessJob? job = null;
         HttpClient? http = null;
-        AudioCppLogTail? stdout = null;
         AudioCppLogTail? stderr = null;
         Task? stdoutDrain = null;
         Task? stderrDrain = null;
@@ -80,7 +81,7 @@ internal sealed class AudioCppProcessLauncher(
                 throw new InvalidOperationException("Could not start audiocpp_server.");
             }
 
-            stdout = new AudioCppLogTail();
+            var stdout = new AudioCppLogTail();
             stderr = new AudioCppLogTail();
             stdoutDrain = stdout.DrainAsync(process.StandardOutput);
             stderrDrain = stderr.DrainAsync(process.StandardError);

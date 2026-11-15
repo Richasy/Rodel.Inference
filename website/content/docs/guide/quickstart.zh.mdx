@@ -5,10 +5,11 @@ description: 一条命令，从零到对话。
 
 ## 安装
 
-Rodel.Inference 以单个自包含可执行文件 `rin` 分发，无运行时前置依赖：NativeAOT 编译，约 10 MB。
+Rodel.Inference 以单个自包含可执行文件 `rin` 分发，发布后的 NativeAOT 程序无须另装 .NET 运行时。
+文件大小取决于构建和打包组件。
 
 <Callout>
-  打包安装器在里程碑 4 提供。在此之前请从源码构建，见仓库 README。
+  当前为预览版。请使用 global.json 中指定的已修复 SDK 从源码构建，见仓库 README。
 </Callout>
 
 ## 开始对话
@@ -42,6 +43,8 @@ rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
 所有内容都会对照注册表公布的摘要校验，通过后才入库。
 
 ## 单次提问后退出
+
+重定向的 CLI 输出保持纯文本，在 CI 环境中也一样。进度与诊断不会往日志文件中加入终端控制码。
 
 ```powershell
 rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --prompt "Reply with exactly: PONG"

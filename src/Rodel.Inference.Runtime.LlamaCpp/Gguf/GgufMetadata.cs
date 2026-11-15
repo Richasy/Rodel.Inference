@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
@@ -376,6 +379,7 @@ public sealed class GgufMetadata
             {
                 hasRerankHead = true;
             }
+
             var dimensionCount = ReadUInt32(stream);
             if (dimensionCount > MaxTensorDimensions)
             {
@@ -454,10 +458,7 @@ public sealed class GgufMetadata
         for (var i = 0UL; i < length; i++)
         {
             var element = ReadValue(stream, elementType, version);
-            if (values is not null)
-            {
-                values[i] = AsInt64(element) ?? 0;
-            }
+            values?[i] = AsInt64(element) ?? 0;
         }
 
         return new GgufArray((long)length, values);

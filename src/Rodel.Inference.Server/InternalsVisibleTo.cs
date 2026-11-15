@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Runtime.CompilerServices;
 
 // The OpenAI adapters are internal to the executable on purpose: they implement a wire format

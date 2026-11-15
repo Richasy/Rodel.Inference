@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text;
@@ -223,9 +226,8 @@ public static class ProfileDocument
                 continue;
             }
 
-            var next = default(ChatRole);
             string? refusal = null;
-            if (level != 2 || !TryReadRole(heading, out next, out refusal))
+            if (level != 2 || !TryReadRole(heading, out var next, out refusal))
             {
                 if (refusal is not null)
                 {
@@ -478,7 +480,10 @@ public static class ProfileDocument
 
             if (!TryInt(settings, "draftGpuLayers", 0, out var draftLayers, out error)
                 || !TryFloat(settings, "draftMinProbability", out var minimumProbability, out error))
+            {
                 return false;
+            }
+
             ModelId? draft = null;
             if (settings.TryGetValue("draftModel", out var draftReference))
             {
@@ -487,6 +492,7 @@ public static class ProfileDocument
                     error = new ProfileParseError(draftReference.Line, "'draftModel' must be a qualified stored model reference.");
                     return false;
                 }
+
                 draft = new ModelId { Name = parsed.ToString() };
             }
 
@@ -513,7 +519,11 @@ public static class ProfileDocument
 
         MoeExpertCacheOptions? moe = null;
         if (!TryInt(settings, "moeCacheMiB", 1, out var cacheBudget, out error)
-            || !TryFloat(settings, "moeCpuShare", out var cpuShare, out error)) return false;
+            || !TryFloat(settings, "moeCpuShare", out var cpuShare, out error))
+        {
+            return false;
+        }
+
         if (cacheBudget is { } mib)
         {
             int? cpuLayers = null;
@@ -521,6 +531,7 @@ public static class ProfileDocument
             {
                 if (!TryInt(settings, "moeCpuLayers", 1, out cpuLayers, out error)) return false;
             }
+
             moe = new MoeExpertCacheOptions { CacheMiB = mib, CpuExpertLayers = cpuLayers, CpuShare = cpuShare ?? 0 };
             try { moe.Validate(); }
             catch (ArgumentException invalid)

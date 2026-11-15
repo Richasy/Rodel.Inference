@@ -1,14 +1,16 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
+using Rodel.Inference.Core;
+using Rodel.Inference.Runtime.AudioCpp;
+using Rodel.Inference.Runtime.LlamaCpp;
+using Rodel.Inference.Runtime.Onnx;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-
-using Rodel.Inference.Core;
-using Rodel.Inference.Runtime.AudioCpp;
-using Rodel.Inference.Runtime.LlamaCpp;
-using Rodel.Inference.Runtime.Onnx;
 
 namespace Rodel.Inference;
 
@@ -120,6 +122,7 @@ internal sealed class EmbeddedSession : IInferenceSession
             if (await _store.ReadAsync(reference, cancellationToken).ConfigureAwait(false) is { IsDraft: false })
                 models.Add(reference.ToString());
         }
+
         return models;
     }
 
@@ -134,8 +137,8 @@ internal sealed class EmbeddedSession : IInferenceSession
         CancellationToken cancellationToken)
     {
         var model = await LocalModelFiles.ResolveAsync(artifacts, cancellationToken).ConfigureAwait(false);
-        var binding = await DraftModelResolver.ResolveAsync(_store, model.Artifacts, options, cancellationToken).ConfigureAwait(false);
-        return Register(model with { Artifacts = binding.Artifacts }, binding.Options);
+        var (Artifacts, Options) = await DraftModelResolver.ResolveAsync(_store, model.Artifacts, options, cancellationToken).ConfigureAwait(false);
+        return Register(model with { Artifacts = Artifacts }, Options);
     }
 
     /// <summary>Binds stored weights with explicit per-client load options without changing shared configuration.</summary>
@@ -146,13 +149,13 @@ internal sealed class EmbeddedSession : IInferenceSession
     public async ValueTask<string> RegisterModelAsync(string model, ModelLoadOptions options, CancellationToken cancellationToken)
     {
         var located = await LocateAsync(model, cancellationToken).ConfigureAwait(false);
-        var binding = await DraftModelResolver.ResolveAsync(_store, located.Artifacts, options, cancellationToken).ConfigureAwait(false);
-        return Register(located with { Artifacts = binding.Artifacts }, binding.Options);
+        var (Artifacts, Options) = await DraftModelResolver.ResolveAsync(_store, located.Artifacts, options, cancellationToken).ConfigureAwait(false);
+        return Register(located with { Artifacts = Artifacts }, Options);
     }
 
     private string Register(LocatedModel model, ModelLoadOptions options)
     {
-        var captured = options with { DeviceIds = options.DeviceIds.ToArray() };
+        var captured = options with { DeviceIds = [.. options.DeviceIds] };
         var optionsHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             JsonSerializer.Serialize(captured, ModelLoadJsonContext.Default.ModelLoadOptions))));
         var key = $"bound:{model.Id}@{optionsHash}:{model.Artifacts.ProjectorPath}";

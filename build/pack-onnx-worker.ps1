@@ -37,6 +37,7 @@ if ($Rid -ne 'win-x64') {
 Step "Publishing rin-onnx-worker ($Rid, $Configuration, NativeAOT)"
 $workerProject = Join-Path $repo 'src/Rodel.Inference.Worker.Onnx/Rodel.Inference.Worker.Onnx.csproj'
 dotnet publish $workerProject -c $Configuration -r $Rid | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'ONNX worker publication failed.' }
 $workerPublishDir = Join-Path $repo "bin/Rodel.Inference.Worker.Onnx/$Configuration/net10.0/$Rid/publish"
 $workerBinary = Join-Path $workerPublishDir 'rin-onnx-worker.exe'
 if (-not (Test-Path $workerBinary)) {
@@ -49,6 +50,7 @@ Step "Worker published: $workerBinary ($workerSize MB)"
 Step "Publishing the Server with the worker injected"
 $serverProject = Join-Path $repo 'src/Rodel.Inference.Server/Rodel.Inference.Server.csproj'
 dotnet publish $serverProject -c $Configuration -r $Rid "-p:RinOnnxWorkerBinary=$workerBinary" | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'Server publication failed.' }
 $serverPublishDir = Join-Path $repo "bin/Rodel.Inference.Server/$Configuration/net10.0/$Rid/publish"
 $besideRin = Join-Path $serverPublishDir 'rin-onnx-worker.exe'
 if (-not (Test-Path (Join-Path $serverPublishDir 'rin.exe'))) {
@@ -69,6 +71,7 @@ $packProjects = @(
     'src/Rodel.Inference.Abstractions/Rodel.Inference.Abstractions.csproj',
     'src/Rodel.Inference.Core/Rodel.Inference.Core.csproj',
     'src/Rodel.Inference.Payloads/Rodel.Inference.Payloads.csproj',
+    'src/Rodel.Inference.Runtime.AudioCpp/Rodel.Inference.Runtime.AudioCpp.csproj',
     'src/Rodel.Inference.Runtime.LlamaCpp/Rodel.Inference.Runtime.LlamaCpp.csproj',
     'src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/Rodel.Inference.Runtime.OnnxRuntimeGenAI.csproj',
     'src/Rodel.Inference/Rodel.Inference.csproj'
@@ -76,15 +79,13 @@ $packProjects = @(
 foreach ($relativeProject in $packProjects) {
     $project = Join-Path $repo $relativeProject
     dotnet pack $project -c $Configuration "-p:RinOnnxWorkerBinary=$workerBinary" -o $packOutput | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Package creation failed: $relativeProject" }
 }
 
-$nupkg = Get-ChildItem $packOutput -Filter 'Rodel.Inference.*.nupkg' |
-    Where-Object { $_.Name -match '^Rodel\.Inference\.\d' -and $_.Name -notmatch '\.symbols\.' } |
-    Sort-Object LastWriteTime -Descending |
-    Select-Object -First 1
-if ($null -eq $nupkg) {
-    throw "No Rodel.Inference package was produced in '$packOutput'."
-}
+$facadeProject = Join-Path $repo 'src/Rodel.Inference/Rodel.Inference.csproj'
+$packageVersion = (& dotnet msbuild $facadeProject -getProperty:PackageVersion).Trim()
+if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the current package version.' }
+$nupkg = Get-Item -LiteralPath (Join-Path $packOutput "Rodel.Inference.$packageVersion.nupkg")
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $expectedEntry = 'runtimes/win-x64/native/rin-onnx-worker.exe'
@@ -100,5 +101,68 @@ finally {
     $archive.Dispose()
 }
 Step "Verified: $($nupkg.Name) contains $expectedEntry ($packedSize MB)"
+
+foreach ($relativeProject in $packProjects) {
+    $packageId = [IO.Path]::GetFileNameWithoutExtension($relativeProject)
+    $packagePath = Join-Path $packOutput "$packageId.$packageVersion.nupkg"
+    $archive = [IO.Compression.ZipFile]::OpenRead($packagePath)
+    try {
+        foreach ($required in @('README.md', 'README.zh-CN.md', 'LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES.txt')) {
+            if ($null -eq $archive.GetEntry($required)) { throw "$packageId is missing $required." }
+        }
+    }
+    finally { $archive.Dispose() }
+}
+foreach ($published in @($workerPublishDir, $serverPublishDir)) {
+    foreach ($required in @('LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES.txt')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $published $required))) { throw "Published output is missing $required." }
+    }
+}
+
+# Outside the repository so Directory.Build.props and central package versions cannot leak into
+# the consumer. A fresh cache and source mapping prevent an older public/local package masking gaps.
+$consumer = Join-Path ([IO.Path]::GetTempPath()) ('rin-package-consumer-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $consumer | Out-Null
+$feedXml = [Security.SecurityElement]::Escape($packOutput)
+[IO.File]::WriteAllText((Join-Path $consumer 'nuget.config'), @"
+<configuration>
+  <packageSources><clear /><add key="local" value="$feedXml" /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources>
+  <packageSourceMapping>
+    <packageSource key="local"><package pattern="Rodel.Inference*" /></packageSource>
+    <packageSource key="nuget.org"><package pattern="*" /></packageSource>
+  </packageSourceMapping>
+</configuration>
+"@)
+$consumerProject = Join-Path $consumer 'Consumer.csproj'
+[IO.File]::WriteAllText($consumerProject, @"
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+  <ItemGroup><PackageReference Include="Rodel.Inference" Version="$packageVersion" /></ItemGroup>
+</Project>
+"@)
+[IO.File]::WriteAllText((Join-Path $consumer 'Program.cs'), @'
+using Microsoft.Extensions.AI;
+using Rodel.Inference;
+using Rodel.Inference.Runtime.AudioCpp;
+Console.WriteLine(typeof(InferenceEngine).FullName);
+Console.WriteLine(typeof(IChatClient).FullName);
+Console.WriteLine(typeof(AudioCppRuntime).FullName);
+'@)
+dotnet restore $consumerProject --configfile (Join-Path $consumer 'nuget.config') --packages (Join-Path $consumer 'packages') -r $Rid | Out-Host
+if ($LASTEXITCODE -ne 0) { throw "The isolated consumer could not restore. Inspect '$consumer'." }
+dotnet build $consumerProject -c $Configuration -r $Rid --no-restore | Out-Host
+if ($LASTEXITCODE -ne 0) { throw "The isolated consumer could not build. Inspect '$consumer'." }
+$consumerOutput = Join-Path $consumer "bin/$Configuration/net10.0/$Rid"
+if (-not (Get-ChildItem -LiteralPath $consumerOutput -Recurse -Filter 'rin-onnx-worker.exe')) {
+    throw 'The worker was not copied into the external consumer output.'
+}
+Step 'Verified: isolated external consumer restored and built with the native worker.'
+# Keep failed consumers for diagnosis; remove only this exact, verified task-owned temp directory.
+$tempPrefix = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+$resolvedConsumer = [IO.Path]::GetFullPath($consumer)
+if (-not $resolvedConsumer.StartsWith($tempPrefix + 'rin-package-consumer-', [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Refusing to clean an unexpected consumer path.'
+}
+Remove-Item -LiteralPath $resolvedConsumer -Recurse -Force
 
 Step "Packaging verification succeeded."

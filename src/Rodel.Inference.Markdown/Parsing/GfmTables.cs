@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Text;
 
 namespace Rodel.Inference.Markdown;
@@ -24,15 +27,15 @@ internal static class GfmTables
             return false;
         }
 
-        List<string> cells = SplitCells(line);
+        var cells = SplitCells(line);
         if (cells.Count == 0)
         {
             return false;
         }
 
-        foreach (string cell in cells)
+        foreach (var cell in cells)
         {
-            if (!TryParseDelimiterCell(cell, out MarkdownTableAlignment align))
+            if (!TryParseDelimiterCell(cell, out var align))
             {
                 return false;
             }
@@ -46,10 +49,10 @@ internal static class GfmTables
     /// <summary>Splits a table row into trimmed cell texts on unescaped pipes, stripping one optional border pipe each side.</summary>
     internal static List<string> SplitCells(string line)
     {
-        string s = line.Trim();
+        var s = line.Trim();
 
         var from = 0;
-        int to = s.Length;
+        var to = s.Length;
         if (from < to && s[from] == '|')
         {
             from++;
@@ -62,12 +65,12 @@ internal static class GfmTables
 
         var cells = new List<string>();
         var sb = new StringBuilder();
-        for (int k = from; k < to; k++)
+        for (var k = from; k < to; k++)
         {
-            char c = s[k];
+            var c = s[k];
             if (c == '\\' && k + 1 < to)
             {
-                char next = s[k + 1];
+                var next = s[k + 1];
                 if (next == '|')
                 {
                     // GFM table layer: "\|" is a literal pipe in the cell BEFORE inline parsing, so it survives even
@@ -101,22 +104,22 @@ internal static class GfmTables
     private static bool TryParseDelimiterCell(string cell, out MarkdownTableAlignment align)
     {
         align = MarkdownTableAlignment.None;
-        string t = cell.Trim();
+        var t = cell.Trim();
         if (t.Length == 0)
         {
             return false;
         }
 
-        bool left = t[0] == ':';
-        bool right = t[^1] == ':';
-        int start = left ? 1 : 0;
-        int end = right ? t.Length - 1 : t.Length;
+        var left = t[0] == ':';
+        var right = t[^1] == ':';
+        var start = left ? 1 : 0;
+        var end = right ? t.Length - 1 : t.Length;
         if (end <= start)
         {
             return false;
         }
 
-        for (int k = start; k < end; k++)
+        for (var k = start; k < end; k++)
         {
             if (t[k] != '-')
             {
@@ -137,7 +140,7 @@ internal static class GfmTables
     private static bool IsEscaped(string s, int index)
     {
         var backslashes = 0;
-        int k = index - 1;
+        var k = index - 1;
         while (k >= 0 && s[k] == '\\')
         {
             backslashes++;

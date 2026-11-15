@@ -1,8 +1,10 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
+using Rodel.Inference.Core;
 using System.Net;
 using System.Text;
 using System.Text.Json;
-
-using Rodel.Inference.Core;
 
 namespace Rodel.Inference.Tests;
 

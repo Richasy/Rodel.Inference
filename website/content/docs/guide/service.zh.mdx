@@ -158,3 +158,13 @@ rin service uninstall
 你的进程里，而不是去启动任何东西。一个没人要求就自己冒出来的后台服务，是会被
 [强烈反感](https://github.com/ollama/ollama/issues/8783)的；这里的答案是：服务只在你敲了
 `rin service install` 之后才存在。
+
+## HTTP 信任边界
+
+默认只监听回环地址。请求的 Host 必须是 localhost 或回环 IP；外部主机名和跨源浏览器请求会在执行模型操作前
+收到 403。同源请求以及不带 Origin 的原生 SDK 客户端仍可使用。POST 要求 `application/json` 或
+`application/*+json` 类型，其他类型返回 415。
+
+服务不提供通用的浏览器 CORS API，Web 应用应通过可信的服务端代理接入。
+非回环监听仍须配置 API key，远程访问应配合 TLS 终止和适当的网络边界。
+注册 Windows 服务时会按 Windows argv 规则转义密钥中的引号和末尾反斜线，保留原始密钥。

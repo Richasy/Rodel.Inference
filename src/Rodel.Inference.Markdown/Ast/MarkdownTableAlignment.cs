@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference.Markdown;
 
 /// <summary>The column alignment of a GFM table cell, set by the delimiter row's colons (extension 4.10).</summary>

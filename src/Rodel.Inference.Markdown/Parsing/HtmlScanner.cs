@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Collections.Frozen;
 
 namespace Rodel.Inference.Markdown;
@@ -41,7 +44,7 @@ internal static class HtmlScanner
             return 0;
         }
 
-        if (TryMatchComment(text, start, out int len)
+        if (TryMatchComment(text, start, out var len)
             || TryMatchProcessingInstruction(text, start, out len)
             || TryMatchCData(text, start, out len)
             || TryMatchDeclaration(text, start, out len)
@@ -89,7 +92,7 @@ internal static class HtmlScanner
             return 0;
         }
 
-        ReadOnlySpan<char> s = line.AsSpan(i);
+        var s = line.AsSpan(i);
         if (s.Length < 1 || s[0] != '<')
         {
             return 0;
@@ -171,18 +174,18 @@ internal static class HtmlScanner
     private static bool IsFilteredTagAt(string html, int lt)
     {
         // A '<' or '</' immediately followed (case-insensitively) by a filtered tag name, then a tag-name boundary.
-        int p = lt + 1;
+        var p = lt + 1;
         if (p < html.Length && html[p] == '/')
         {
             p++;
         }
 
-        foreach (string tag in FilteredTags)
+        foreach (var tag in FilteredTags)
         {
             if (p + tag.Length <= html.Length
                 && html.AsSpan(p, tag.Length).Equals(tag, StringComparison.OrdinalIgnoreCase))
             {
-                int after = p + tag.Length;
+                var after = p + tag.Length;
                 if (after >= html.Length || !IsTagNameChar(html[after]))
                 {
                     return true;
@@ -203,7 +206,7 @@ internal static class HtmlScanner
             return false;
         }
 
-        int p = i + 4;
+        var p = i + 4;
 
         // The 0.31.2 short comment forms "<!-->" and "<!--->".
         if (p < s.Length && s[p] == '>')
@@ -218,7 +221,7 @@ internal static class HtmlScanner
             return true;
         }
 
-        int close = s.IndexOf("-->", p, StringComparison.Ordinal);
+        var close = s.IndexOf("-->", p, StringComparison.Ordinal);
         if (close < 0)
         {
             return false;
@@ -242,7 +245,7 @@ internal static class HtmlScanner
             return false;
         }
 
-        int close = s.IndexOf("?>", i + 2, StringComparison.Ordinal);
+        var close = s.IndexOf("?>", i + 2, StringComparison.Ordinal);
         if (close < 0)
         {
             return false;
@@ -261,7 +264,7 @@ internal static class HtmlScanner
             return false;
         }
 
-        int close = s.IndexOf("]]>", i + open.Length, StringComparison.Ordinal);
+        var close = s.IndexOf("]]>", i + open.Length, StringComparison.Ordinal);
         if (close < 0)
         {
             return false;
@@ -279,7 +282,7 @@ internal static class HtmlScanner
             return false;
         }
 
-        int close = s.IndexOf('>', i + 2);
+        var close = s.IndexOf('>', i + 2);
         if (close < 0)
         {
             return false;
@@ -297,7 +300,7 @@ internal static class HtmlScanner
             return false;
         }
 
-        int p = i + 1;
+        var p = i + 1;
         while (p < s.Length && IsTagNameChar(s[p]))
         {
             p++;
@@ -306,7 +309,7 @@ internal static class HtmlScanner
         // Attributes: each is preceded by required whitespace.
         while (true)
         {
-            int ws = SkipWhitespace(s, p);
+            var ws = SkipWhitespace(s, p);
             if (ws == p)
             {
                 break;
@@ -318,25 +321,25 @@ internal static class HtmlScanner
                 break;
             }
 
-            int a = ws + 1;
+            var a = ws + 1;
             while (a < s.Length && (char.IsAsciiLetterOrDigit(s[a]) || s[a] is '_' or '.' or ':' or '-'))
             {
                 a++;
             }
 
-            int eq = SkipWhitespace(s, a);
+            var eq = SkipWhitespace(s, a);
             if (eq < s.Length && s[eq] == '=')
             {
-                int valStart = SkipWhitespace(s, eq + 1);
+                var valStart = SkipWhitespace(s, eq + 1);
                 if (valStart >= s.Length)
                 {
                     return false;
                 }
 
-                char quote = s[valStart];
+                var quote = s[valStart];
                 if (quote is '"' or '\'')
                 {
-                    int vEnd = s.IndexOf(quote, valStart + 1);
+                    var vEnd = s.IndexOf(quote, valStart + 1);
                     if (vEnd < 0)
                     {
                         return false;
@@ -346,7 +349,7 @@ internal static class HtmlScanner
                 }
                 else
                 {
-                    int v = valStart;
+                    var v = valStart;
                     while (v < s.Length && !char.IsWhiteSpace(s[v]) && s[v] is not ('"' or '\'' or '=' or '<' or '>' or '`'))
                     {
                         v++;
@@ -366,7 +369,7 @@ internal static class HtmlScanner
             }
         }
 
-        int q = SkipWhitespace(s, p);
+        var q = SkipWhitespace(s, p);
         if (q < s.Length && s[q] == '/')
         {
             q++;
@@ -389,13 +392,13 @@ internal static class HtmlScanner
             return false;
         }
 
-        int p = i + 2;
+        var p = i + 2;
         while (p < s.Length && IsTagNameChar(s[p]))
         {
             p++;
         }
 
-        int q = SkipWhitespace(s, p);
+        var q = SkipWhitespace(s, p);
         if (q < s.Length && s[q] == '>')
         {
             len = q + 1 - i;
@@ -407,13 +410,13 @@ internal static class HtmlScanner
 
     private static bool MatchType6(ReadOnlySpan<char> s)
     {
-        int p = 1;
+        var p = 1;
         if (p < s.Length && s[p] == '/')
         {
             p++;
         }
 
-        int nameStart = p;
+        var nameStart = p;
         while (p < s.Length && IsTagNameChar(s[p]))
         {
             p++;
@@ -439,13 +442,13 @@ internal static class HtmlScanner
 
     private static bool MatchType7(ReadOnlySpan<char> s)
     {
-        string str = s.ToString();
-        if (!TryMatchOpenTag(str, 0, out int len) && !TryMatchCloseTag(str, 0, out len))
+        var str = s.ToString();
+        if (!TryMatchOpenTag(str, 0, out var len) && !TryMatchCloseTag(str, 0, out len))
         {
             return false;
         }
 
-        for (int k = len; k < str.Length; k++)
+        for (var k = len; k < str.Length; k++)
         {
             if (!char.IsWhiteSpace(str[k]))
             {
@@ -469,13 +472,13 @@ internal static class HtmlScanner
             return false;
         }
 
-        int after = 1 + name.Length;
+        var after = 1 + name.Length;
         return after >= s.Length || char.IsWhiteSpace(s[after]) || s[after] == '>';
     }
 
     private static bool ContainsAnyOrdinalCi(string line, params string[] needles)
     {
-        foreach (string needle in needles)
+        foreach (var needle in needles)
         {
             if (line.Contains(needle, StringComparison.OrdinalIgnoreCase))
             {

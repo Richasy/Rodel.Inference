@@ -1,7 +1,9 @@
-using System.Runtime.Versioning;
-using System.Text;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Microsoft.Win32.SafeHandles;
+using System.Runtime.Versioning;
+using System.Text;
 
 namespace Rodel.Inference.Tray;
 

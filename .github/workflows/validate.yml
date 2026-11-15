@@ -1,0 +1,67 @@
+name: validate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dotnet:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, Node 24
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5, Node 24
+        with:
+          global-json-file: global.json
+      - name: Restore
+        run: dotnet restore Rodel.Inference.slnx
+      - name: Check dependency advisories
+        shell: pwsh
+        run: ./build/check-dependencies.ps1
+      - name: Verify C# conventions
+        shell: pwsh
+        run: ./build/check-style.ps1
+      - name: Build
+        run: dotnet build Rodel.Inference.slnx -c Release --no-restore
+      - name: Test
+        run: dotnet test Rodel.Inference.slnx -c Release --no-build
+      - name: NativeAOT and isolated package consumer
+        shell: pwsh
+        run: ./build/pack-onnx-worker.ps1
+      - name: NativeAOT tray
+        run: dotnet publish src/Rodel.Inference.Tray/Rodel.Inference.Tray.csproj -c Release -r win-x64
+      - name: CLI smoke
+        shell: pwsh
+        run: |
+          & ./bin/Rodel.Inference.Server/Release/net10.0/win-x64/publish/rin.exe --help
+          if ($LASTEXITCODE -ne 0) { throw 'The published CLI did not start.' }
+
+  website:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, Node 24
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6, Node 24
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm audit --audit-level=low
+      - run: npm run lint
+      - run: npm run types:check
+      - run: npm run build

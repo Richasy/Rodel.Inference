@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using Rodel.Inference.Runtime.LlamaCpp;
 using Rodel.Inference.Server;
 
@@ -175,7 +178,7 @@ public sealed class BackendCatalogueTests
             "cudart-llama-bin-win-cuda-13.3-x64.zip",
             "llama-b10182.zip",
             "SHA256SUMS",
-            "",
+            string.Empty,
         })
         {
             Assert.IsFalse(LlamaCppPayloadId.TryParseAssetName(name, out _, out _), name);
@@ -235,7 +238,7 @@ public sealed class BackendCatalogueTests
             Assert.IsTrue(BackendCommand.IsVariantToken(token), token);
         }
 
-        foreach (var token in new[] { "", "  ", @"..\..\windows", "cuda/13.3", "a b" })
+        foreach (var token in new[] { string.Empty, "  ", @"..\..\windows", "cuda/13.3", "a b" })
         {
             Assert.IsFalse(BackendCommand.IsVariantToken(token), token);
         }

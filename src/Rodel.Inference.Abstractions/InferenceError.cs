@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference;
 
 /// <summary>Classification of an inference failure, chosen so every adapter can map it to a status code.</summary>

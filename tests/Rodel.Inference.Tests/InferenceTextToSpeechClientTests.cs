@@ -1,9 +1,10 @@
-using System.Net;
-using System.Text;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Microsoft.Extensions.AI;
-
 using Rodel.Inference.Core;
+using System.Net;
+using System.Text;
 
 namespace Rodel.Inference.Tests;
 

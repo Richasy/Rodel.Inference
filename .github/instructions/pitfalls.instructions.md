@@ -11,6 +11,15 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 
 ## Build & tooling
 
+- **DO** validate Host and browser Origin before parsing local HTTP requests. Loopback binding and
+  CORS response headers alone do not prevent simple cross-site POSTs or DNS rebinding
+  ([upstream failure and fix](https://github.com/ggml-org/llama.cpp/pull/32098)).
+- **DO** coordinate final model publication and reachability collection under the same cross-process
+  store lease. Recheck blobs and draft-tag identity inside it; a cache hit before the lease does not
+  reserve content. Related pruning/download lifecycle failures are recorded in
+  [ollama #19337](https://github.com/ollama/ollama/issues/19337); the local race is covered by
+  `ModelStoreTests.CommitAndRemove_SerializeSharedBlobReachability`.
+
 - **DON'T** reset target/draft buffer ownership on a generic `loading model` substring. Real
   `load_tensors: loading model tensors` lines appear after the draft boundary and otherwise replace
   the target's allocations. Keep target and draft buffers distinct, including SWA caches, and replay

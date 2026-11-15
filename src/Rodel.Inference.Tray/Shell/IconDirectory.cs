@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Buffers.Binary;
 
 namespace Rodel.Inference.Tray;
@@ -57,7 +60,7 @@ internal static class IconDirectory
             var entry = file.Slice(HeaderLength + (EntryLength * i), EntryLength);
 
             // A zero in the byte-wide width means 256; the field cannot express it directly.
-            int width = entry[0] == 0 ? 256 : entry[0];
+            var width = entry[0] == 0 ? 256 : entry[0];
             var entryLength = BinaryPrimitives.ReadInt32LittleEndian(entry[8..]);
             var entryOffset = BinaryPrimitives.ReadInt32LittleEndian(entry[12..]);
 

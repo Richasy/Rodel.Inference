@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference.Markdown;
 
 /// <summary>
@@ -38,7 +41,7 @@ internal static class InlineParser
 
     private static List<MarkdownInline> ParseRaw(string text, ParseContext context)
     {
-        (Seg? head, Seg? firstDelim) = Tokenize(text, context);
+        (var head, var firstDelim) = Tokenize(text, context);
         ProcessEmphasis(firstDelim);
         return Fold(head, null);
     }
@@ -88,11 +91,11 @@ internal static class InlineParser
 
         while (i < text.Length)
         {
-            char c = text[i];
+            var c = text[i];
 
             if (c == '\\' && i + 1 < text.Length)
             {
-                char n = text[i + 1];
+                var n = text[i + 1];
                 if (n == '\n')
                 {
                     FlushText();
@@ -113,7 +116,7 @@ internal static class InlineParser
                 continue;
             }
 
-            if (c == '&' && TryReadEntity(text, i, out string entityValue, out int afterEntity))
+            if (c == '&' && TryReadEntity(text, i, out var entityValue, out var afterEntity))
             {
                 pending.Append(entityValue);
                 i = afterEntity;
@@ -122,7 +125,7 @@ internal static class InlineParser
 
             if (c == '`')
             {
-                if (TryReadCodeSpan(text, i, out string code, out int next))
+                if (TryReadCodeSpan(text, i, out var code, out var next))
                 {
                     AppendInline(MarkdownInline.Code(code));
                     i = next;
@@ -135,14 +138,14 @@ internal static class InlineParser
             // whitespace nor followed by a digit, and a '$$' is display math (the block parser's). A '\$' was already
             // turned into a literal '$' by the backslash-punctuation branch above, so an escaped dollar never reaches
             // here. With no inline-math extension registered the renderer degrades the node to its literal source.
-            if (c == '$' && context.Math && TryReadInlineMath(text, i, out string latex, out int afterMath))
+            if (c == '$' && context.Math && TryReadInlineMath(text, i, out var latex, out var afterMath))
             {
                 AppendInline(MarkdownInline.InlineMath(latex));
                 i = afterMath;
                 continue;
             }
 
-            if (c == '<' && TryReadAutolink(text, i, out MarkdownInline? autolink, out int afterAuto))
+            if (c == '<' && TryReadAutolink(text, i, out var autolink, out var afterAuto))
             {
                 AppendInline(autolink);
                 i = afterAuto;
@@ -151,7 +154,7 @@ internal static class InlineParser
 
             if (c == '<')
             {
-                int htmlLength = HtmlScanner.MatchInlineHtml(text, i);
+                var htmlLength = HtmlScanner.MatchInlineHtml(text, i);
                 if (htmlLength > 0)
                 {
                     AppendInline(MarkdownInline.RawHtml(text.Substring(i, htmlLength)));
@@ -164,26 +167,26 @@ internal static class InlineParser
             if (context.Gfm
                 && (c is 'w' or 'W' or 'h' or 'H' or 'f' or 'F')
                 && GfmAutolink.IsBoundary(i == 0 ? '\0' : text[i - 1])
-                && GfmAutolink.TryMatchUrl(text, i, out int urlLength, out string urlHref))
+                && GfmAutolink.TryMatchUrl(text, i, out var urlLength, out var urlHref))
             {
-                string display = text.Substring(i, urlLength);
+                var display = text.Substring(i, urlLength);
                 AppendInline(MarkdownInline.LinkTo(urlHref, null, [MarkdownInline.TextRun(display)]));
                 i += urlLength;
                 continue;
             }
 
             // GFM extended email autolink (local@domain) written without <>; the local part is already in `pending`.
-            if (context.Gfm && c == '@' && GfmAutolink.TryMatchEmail(text, i, out int emailFrom, out int emailTo)
+            if (context.Gfm && c == '@' && GfmAutolink.TryMatchEmail(text, i, out var emailFrom, out var emailTo)
                 && TryRetractPending(pending, text, emailFrom, i))
             {
-                string display = text.Substring(emailFrom, emailTo - emailFrom);
+                var display = text[emailFrom..emailTo];
                 AppendInline(MarkdownInline.LinkTo("mailto:" + display, null, [MarkdownInline.TextRun(display)]));
                 i = emailTo;
                 continue;
             }
 
             if (c == '!' && i + 1 < text.Length && text[i + 1] == '['
-                && TryReadLink(text, i + 1, isImage: true, context, out MarkdownInline? image, out int afterImage))
+                && TryReadLink(text, i + 1, isImage: true, context, out var image, out var afterImage))
             {
                 AppendInline(image);
                 i = afterImage;
@@ -191,14 +194,14 @@ internal static class InlineParser
             }
 
             if (c == '[' && i + 1 < text.Length && text[i + 1] == '^'
-                && TryReadFootnoteReference(text, i, context, out MarkdownInline? footnote, out int afterFootnote))
+                && TryReadFootnoteReference(text, i, context, out var footnote, out var afterFootnote))
             {
                 AppendInline(footnote);
                 i = afterFootnote;
                 continue;
             }
 
-            if (c == '[' && TryReadLink(text, i, isImage: false, context, out MarkdownInline? link, out int afterLink))
+            if (c == '[' && TryReadLink(text, i, isImage: false, context, out var link, out var afterLink))
             {
                 AppendInline(link);
                 i = afterLink;
@@ -229,7 +232,7 @@ internal static class InlineParser
             // markup, no unescaped whitespace, escaped spaces allowed. A single '~' is subscript; a '~~' run falls
             // through to the strikethrough delimiter below, so the two never collide. Opt-in via ExtendedInline.
             if (context.ExtendedInline && (c == '~' || c == '^') && (c != '~' || i + 1 >= text.Length || text[i + 1] != '~')
-                && TryReadSubSup(text, i, c, out string subContent, out int afterSub))
+                && TryReadSubSup(text, i, c, out var subContent, out var afterSub))
             {
                 AppendInline(MarkdownInline.Group(
                     c == '~' ? MarkdownInlineKind.Subscript : MarkdownInlineKind.Superscript,
@@ -241,16 +244,16 @@ internal static class InlineParser
             if (c is '*' or '_' || (c == '~' && context.Gfm) || ((c == '+' || c == '=') && context.ExtendedInline))
             {
                 FlushText();
-                int runStart = i;
+                var runStart = i;
                 while (i < text.Length && text[i] == c)
                 {
                     i++;
                 }
 
-                int count = i - runStart;
-                char before = runStart > 0 ? text[runStart - 1] : ' ';
-                char after = i < text.Length ? text[i] : ' ';
-                (bool canOpen, bool canClose) = Flanking(c, before, after);
+                var count = i - runStart;
+                var before = runStart > 0 ? text[runStart - 1] : ' ';
+                var after = i < text.Length ? text[i] : ' ';
+                (var canOpen, var canClose) = Flanking(c, before, after);
                 var delim = new Seg
                 {
                     IsDelim = true,
@@ -303,7 +306,7 @@ internal static class InlineParser
 
     private static void ProcessEmphasis(Seg? firstDelim)
     {
-        Seg? closer = firstDelim;
+        var closer = firstDelim;
         while (closer is not null)
         {
             if (!closer.CanClose || closer.DelimCount == 0)
@@ -312,7 +315,7 @@ internal static class InlineParser
                 continue;
             }
 
-            Seg? opener = FindOpener(closer);
+            var opener = FindOpener(closer);
             if (opener is null)
             {
                 closer = closer.NextDelim;
@@ -320,9 +323,9 @@ internal static class InlineParser
             }
 
             // Strong / ins / mark / strike consume two delimiters; emphasis consumes one.
-            bool pairMark = closer.DelimChar is '~' or '+' or '=';
-            int use = pairMark ? 2 : (opener.DelimCount >= 2 && closer.DelimCount >= 2 ? 2 : 1);
-            MarkdownInlineKind kind = closer.DelimChar switch
+            var pairMark = closer.DelimChar is '~' or '+' or '=';
+            var use = pairMark ? 2 : (opener.DelimCount >= 2 && closer.DelimCount >= 2 ? 2 : 1);
+            var kind = closer.DelimChar switch
             {
                 '~' => MarkdownInlineKind.Strikethrough,
                 '+' => MarkdownInlineKind.Insertion,
@@ -330,7 +333,7 @@ internal static class InlineParser
                 _ => use == 2 ? MarkdownInlineKind.Strong : MarkdownInlineKind.Emphasis,
             };
 
-            List<MarkdownInline> inner = Fold(opener.Next, closer);
+            var inner = Fold(opener.Next, closer);
             var wrapped = new Seg { Inline = MarkdownInline.Group(kind, inner) };
 
             // Splice the wrapped inline in place of everything strictly between the opener and closer.
@@ -355,7 +358,7 @@ internal static class InlineParser
 
             if (closer.DelimCount == 0)
             {
-                Seg? next = closer.NextDelim;
+                var next = closer.NextDelim;
                 RemoveSeg(closer);
                 RemoveDelim(closer);
                 closer = next;
@@ -365,7 +368,7 @@ internal static class InlineParser
 
     private static Seg? FindOpener(Seg closer)
     {
-        Seg? opener = closer.PrevDelim;
+        var opener = closer.PrevDelim;
         while (opener is not null)
         {
             if (opener.CanOpen && opener.DelimChar == closer.DelimChar && opener.DelimCount > 0
@@ -382,10 +385,10 @@ internal static class InlineParser
 
     private static void UnlinkDelimitersBetween(Seg opener, Seg closer)
     {
-        Seg? d = opener.NextDelim;
+        var d = opener.NextDelim;
         while (d is not null && d != closer)
         {
-            Seg? next = d.NextDelim;
+            var next = d.NextDelim;
             RemoveDelim(d);
             d = next;
         }
@@ -393,28 +396,16 @@ internal static class InlineParser
 
     private static void RemoveSeg(Seg seg)
     {
-        if (seg.Prev is not null)
-        {
-            seg.Prev.Next = seg.Next;
-        }
+        seg.Prev?.Next = seg.Next;
 
-        if (seg.Next is not null)
-        {
-            seg.Next.Prev = seg.Prev;
-        }
+        seg.Next?.Prev = seg.Prev;
     }
 
     private static void RemoveDelim(Seg delim)
     {
-        if (delim.PrevDelim is not null)
-        {
-            delim.PrevDelim.NextDelim = delim.NextDelim;
-        }
+        delim.PrevDelim?.NextDelim = delim.NextDelim;
 
-        if (delim.NextDelim is not null)
-        {
-            delim.NextDelim.PrevDelim = delim.PrevDelim;
-        }
+        delim.NextDelim?.PrevDelim = delim.PrevDelim;
 
         delim.PrevDelim = null;
         delim.NextDelim = null;
@@ -438,7 +429,7 @@ internal static class InlineParser
             }
         }
 
-        for (Seg? seg = first; seg is not null && seg != stop; seg = seg.Next)
+        for (var seg = first; seg is not null && seg != stop; seg = seg.Next)
         {
             if (seg.Inline is { } inline)
             {
@@ -462,19 +453,19 @@ internal static class InlineParser
         code = string.Empty;
         next = start;
         var fence = 0;
-        int i = start;
+        var i = start;
         while (i < text.Length && text[i] == '`')
         {
             fence++;
             i++;
         }
 
-        int contentStart = i;
+        var contentStart = i;
         while (i < text.Length)
         {
             if (text[i] == '`')
             {
-                int runStart = i;
+                var runStart = i;
                 while (i < text.Length && text[i] == '`')
                 {
                     i++;
@@ -482,7 +473,7 @@ internal static class InlineParser
 
                 if (i - runStart == fence)
                 {
-                    string content = text[contentStart..runStart].Replace('\n', ' ');
+                    var content = text[contentStart..runStart].Replace('\n', ' ');
 
                     // CommonMark: if the content has a non-space and both ends are a space, strip one space each side.
                     if (content.Length >= 2 && content[0] == ' ' && content[^1] == ' '
@@ -522,15 +513,15 @@ internal static class InlineParser
         }
 
         // Open delimiter: the char after '$' must not be whitespace.
-        char afterOpen = text[start + 1];
+        var afterOpen = text[start + 1];
         if (afterOpen is ' ' or '\t' or '\n' or '\r')
         {
             return false;
         }
 
-        for (int j = start + 1; j < text.Length; j++)
+        for (var j = start + 1; j < text.Length; j++)
         {
-            char c = text[j];
+            var c = text[j];
             if (c == '\\')
             {
                 // Skip an escaped char inside the math (e.g. \$ or \alpha\, ) so it cannot close the span.
@@ -556,7 +547,7 @@ internal static class InlineParser
             }
 
             // Close delimiter: not preceded by whitespace, not followed by an ASCII digit (guards "$5").
-            char beforeClose = text[j - 1];
+            var beforeClose = text[j - 1];
             if (beforeClose is ' ' or '\t')
             {
                 return false;
@@ -567,7 +558,7 @@ internal static class InlineParser
                 return false;
             }
 
-            string content = text[(start + 1)..j];
+            var content = text[(start + 1)..j];
             if (content.Length == 0)
             {
                 return false;
@@ -589,11 +580,11 @@ internal static class InlineParser
         content = string.Empty;
         next = start;
         var sb = new System.Text.StringBuilder();
-        int i = start + 1;
-        bool closed = false;
+        var i = start + 1;
+        var closed = false;
         while (i < text.Length)
         {
-            char c = text[i];
+            var c = text[i];
             if (c == '\\' && i + 1 < text.Length)
             {
                 sb.Append(text[i + 1]);
@@ -631,7 +622,7 @@ internal static class InlineParser
     // construct (an entity, a code span) intervened, so the '@' is not a bare email after all.
     private static bool TryRetractPending(System.Text.StringBuilder pending, string text, int from, int at)
     {
-        int length = at - from;
+        var length = at - from;
         if (length <= 0 || pending.Length < length)
         {
             return false;
@@ -659,8 +650,8 @@ internal static class InlineParser
             return false;
         }
 
-        int labelStart = start + 2; // skip "[^"
-        int j = labelStart;
+        var labelStart = start + 2; // skip "[^"
+        var j = labelStart;
         while (j < text.Length && text[j] != ']' && !char.IsWhiteSpace(text[j]))
         {
             j++;
@@ -671,8 +662,8 @@ internal static class InlineParser
             return false;
         }
 
-        string label = text[labelStart..j];
-        int number = context.Footnotes.Reference(LinkReferenceDefinitions.NormalizeLabel(label));
+        var label = text[labelStart..j];
+        var number = context.Footnotes.Reference(LinkReferenceDefinitions.NormalizeLabel(label));
         if (number == 0)
         {
             return false; // no matching definition: leave "[^label]" as literal text.
@@ -687,26 +678,26 @@ internal static class InlineParser
     {
         autolink = null!;
         next = start;
-        int close = text.IndexOf('>', start + 1);
+        var close = text.IndexOf('>', start + 1);
         if (close < 0)
         {
             return false;
         }
 
-        string inner = text[(start + 1)..close];
+        var inner = text[(start + 1)..close];
         if (inner.Length == 0 || inner.Contains(' ', StringComparison.Ordinal) || inner.Contains('<', StringComparison.Ordinal))
         {
             return false;
         }
 
-        bool isUri = IsAbsoluteUri(inner);
-        bool isEmail = !isUri && IsEmail(inner);
+        var isUri = IsAbsoluteUri(inner);
+        var isEmail = !isUri && IsEmail(inner);
         if (!isUri && !isEmail)
         {
             return false;
         }
 
-        string destination = isEmail ? "mailto:" + inner : inner;
+        var destination = isEmail ? "mailto:" + inner : inner;
         autolink = MarkdownInline.LinkTo(destination, null, [MarkdownInline.TextRun(inner)]);
         next = close + 1;
         return true;
@@ -719,19 +710,19 @@ internal static class InlineParser
 
         // start points at '['. The link text may contain balanced brackets (e.g. an image inside a link), so the close
         // is found by bracket depth, skipping code spans and escapes.
-        int textEnd = FindClosingBracket(text, start + 1);
+        var textEnd = FindClosingBracket(text, start + 1);
         if (textEnd < 0)
         {
             return false;
         }
 
-        string label = text[(start + 1)..textEnd];
-        int after = textEnd + 1;
+        var label = text[(start + 1)..textEnd];
+        var after = textEnd + 1;
 
         // Inline link: [text](dest "title")
         if (after < text.Length && text[after] == '(')
         {
-            int j = after + 1;
+            var j = after + 1;
             MarkdownLinkSyntax.Spnl(text, ref j);
             var destination = string.Empty;
             if (j < text.Length && text[j] != ')' && !MarkdownLinkSyntax.TryParseDestination(text, ref j, out destination))
@@ -756,7 +747,7 @@ internal static class InlineParser
             string? title = null;
             if (j < text.Length && text[j] is '"' or '\'' or '(')
             {
-                if (!MarkdownLinkSyntax.TryParseTitle(text, ref j, out string parsedTitle))
+                if (!MarkdownLinkSyntax.TryParseTitle(text, ref j, out var parsedTitle))
                 {
                     return false;
                 }
@@ -786,7 +777,7 @@ internal static class InlineParser
                 refLabel = label; // collapsed [text][]
                 refEnd = after + 2;
             }
-            else if (MarkdownLinkSyntax.TryParseLabel(text, after, out string inner, out int afterRef))
+            else if (MarkdownLinkSyntax.TryParseLabel(text, after, out var inner, out var afterRef))
             {
                 refLabel = inner; // full [text][ref]
                 refEnd = afterRef;
@@ -802,7 +793,7 @@ internal static class InlineParser
             refEnd = after;
         }
 
-        if (context.Definitions.TryGetValue(LinkReferenceDefinitions.NormalizeLabel(refLabel), out LinkDefinition def))
+        if (context.Definitions.TryGetValue(LinkReferenceDefinitions.NormalizeLabel(refLabel), out var def))
         {
             link = MakeLink(isImage, def.Destination, def.Title, label, context);
             next = refEnd;
@@ -833,15 +824,15 @@ internal static class InlineParser
             return false;
         }
 
-        int k = j + 1;
-        int? w = ReadDimension(text, ref k);
+        var k = j + 1;
+        var w = ReadDimension(text, ref k);
         if (k >= text.Length || (text[k] != 'x' && text[k] != 'X'))
         {
             return false;
         }
 
         k++;
-        int? h = ReadDimension(text, ref k);
+        var h = ReadDimension(text, ref k);
         if (w is null && h is null)
         {
             return false;
@@ -863,13 +854,13 @@ internal static class InlineParser
     // overflows an int (an absurd value is simply ignored for that axis).
     private static int? ReadDimension(string text, ref int k)
     {
-        int start = k;
+        var start = k;
         while (k < text.Length && text[k] is >= '0' and <= '9')
         {
             k++;
         }
 
-        return k > start && int.TryParse(text.AsSpan(start, k - start), out int value) ? value : null;
+        return k > start && int.TryParse(text.AsSpan(start, k - start), out var value) ? value : null;
     }
 
     // Finds the bracket closing a link text run: balanced (a nested '[' raises the depth), skipping escapes and code
@@ -877,17 +868,17 @@ internal static class InlineParser
     private static int FindClosingBracket(string text, int start)
     {
         var depth = 0;
-        int i = start;
+        var i = start;
         while (i < text.Length)
         {
-            char c = text[i];
+            var c = text[i];
             if (c == '\\')
             {
                 i += 2;
                 continue;
             }
 
-            if (c == '`' && TryReadCodeSpan(text, i, out _, out int afterCode))
+            if (c == '`' && TryReadCodeSpan(text, i, out _, out var afterCode))
             {
                 i = afterCode;
                 continue;
@@ -923,7 +914,7 @@ internal static class InlineParser
 
     private static void AppendPlain(IReadOnlyList<MarkdownInline> inlines, System.Text.StringBuilder sb)
     {
-        foreach (MarkdownInline inline in inlines)
+        foreach (var inline in inlines)
         {
             switch (inline.Kind)
             {
@@ -948,13 +939,13 @@ internal static class InlineParser
 
     private static (bool CanOpen, bool CanClose) Flanking(char delimChar, char before, char after)
     {
-        bool afterWhitespace = char.IsWhiteSpace(after);
-        bool afterPunctuation = IsAsciiPunctuation(after);
-        bool beforeWhitespace = char.IsWhiteSpace(before);
-        bool beforePunctuation = IsAsciiPunctuation(before);
+        var afterWhitespace = char.IsWhiteSpace(after);
+        var afterPunctuation = IsAsciiPunctuation(after);
+        var beforeWhitespace = char.IsWhiteSpace(before);
+        var beforePunctuation = IsAsciiPunctuation(before);
 
-        bool leftFlanking = !afterWhitespace && (!afterPunctuation || beforeWhitespace || beforePunctuation);
-        bool rightFlanking = !beforeWhitespace && (!beforePunctuation || afterWhitespace || afterPunctuation);
+        var leftFlanking = !afterWhitespace && (!afterPunctuation || beforeWhitespace || beforePunctuation);
+        var rightFlanking = !beforeWhitespace && (!beforePunctuation || afterWhitespace || afterPunctuation);
 
         if (delimChar == '_')
         {
@@ -973,13 +964,13 @@ internal static class InlineParser
     {
         value = string.Empty;
         next = start;
-        int semicolon = text.IndexOf(';', start + 1);
+        var semicolon = text.IndexOf(';', start + 1);
         if (semicolon < 0 || semicolon - start > 32)
         {
             return false;
         }
 
-        string body = text[(start + 1)..semicolon];
+        var body = text[(start + 1)..semicolon];
         if (body.Length == 0)
         {
             return false;
@@ -987,14 +978,14 @@ internal static class InlineParser
 
         if (body[0] == '#')
         {
-            bool hex = body.Length > 1 && (body[1] == 'x' || body[1] == 'X');
-            string digits = hex ? body[2..] : body[1..];
+            var hex = body.Length > 1 && (body[1] == 'x' || body[1] == 'X');
+            var digits = hex ? body[2..] : body[1..];
             if (digits.Length is 0 or > 7)
             {
                 return false;
             }
 
-            if (!uint.TryParse(digits, hex ? System.Globalization.NumberStyles.HexNumber : System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out uint code))
+            if (!uint.TryParse(digits, hex ? System.Globalization.NumberStyles.HexNumber : System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var code))
             {
                 return false;
             }
@@ -1004,7 +995,7 @@ internal static class InlineParser
             return true;
         }
 
-        if (!HtmlEntities.TryGet(body, out string named))
+        if (!HtmlEntities.TryGet(body, out var named))
         {
             return false;
         }
@@ -1019,7 +1010,7 @@ internal static class InlineParser
 
     private static bool IsAbsoluteUri(string s)
     {
-        int colon = s.IndexOf(':', StringComparison.Ordinal);
+        var colon = s.IndexOf(':', StringComparison.Ordinal);
         if (colon < 2)
         {
             return false;
@@ -1043,7 +1034,7 @@ internal static class InlineParser
 
     private static bool IsEmail(string s)
     {
-        int at = s.IndexOf('@', StringComparison.Ordinal);
+        var at = s.IndexOf('@', StringComparison.Ordinal);
         return at > 0 && at < s.Length - 1 && s.IndexOf('@', at + 1) < 0 && s.Contains('.', StringComparison.Ordinal);
     }
 }

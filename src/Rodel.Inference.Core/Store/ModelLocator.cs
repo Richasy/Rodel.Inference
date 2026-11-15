@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference.Core;
 
 /// <summary>A model in the store, ready to be handed to the scheduler.</summary>
@@ -54,6 +57,7 @@ public static class ModelLocator
         {
             return null;
         }
+
         if (allowDraft && manifest.IsSplit && !manifest.IsDraft)
             throw new ModelLoadException("Acquire a split draft under its own draft-only tag using --draft-file so its complete shard identity and presentation stay immutable.");
 

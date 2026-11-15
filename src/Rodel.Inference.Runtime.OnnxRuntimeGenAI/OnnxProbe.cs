@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Text.Json.Serialization;
 
 namespace Rodel.Inference.Runtime.Onnx;
@@ -51,11 +54,6 @@ public enum OnnxProbeStatus
 /// </remarks>
 public sealed record OnnxProbe
 {
-    private readonly IReadOnlyList<NpuDevice> _neuralProcessors = [];
-    private readonly IReadOnlyList<OnnxProbeProviderPackage> _executionProviderPackages = [];
-    private readonly IReadOnlyList<string> _availableProviders = [];
-    private readonly IReadOnlyList<OnnxEpDevice> _devices = [];
-    private readonly IReadOnlyList<string> _problems = [];
 
     /// <summary>Schema version, so an old capture is recognised rather than misread.</summary>
     [JsonPropertyName("schema_version")]
@@ -87,9 +85,9 @@ public sealed record OnnxProbe
     [JsonPropertyName("neural_processors")]
     public IReadOnlyList<NpuDevice> NeuralProcessors
     {
-        get => _neuralProcessors;
-        init => _neuralProcessors = value ?? [];
-    }
+        get;
+        init => field = value ?? [];
+    } = [];
 
     /// <summary>
     /// The payload that answered, or null when none could be installed.
@@ -124,9 +122,9 @@ public sealed record OnnxProbe
     [JsonPropertyName("execution_provider_packages")]
     public IReadOnlyList<OnnxProbeProviderPackage> ExecutionProviderPackages
     {
-        get => _executionProviderPackages;
-        init => _executionProviderPackages = value ?? [];
-    }
+        get;
+        init => field = value ?? [];
+    } = [];
 
     /// <summary>
     /// The execution providers the installed runtime offers, verbatim.
@@ -138,9 +136,9 @@ public sealed record OnnxProbe
     [JsonPropertyName("available_providers")]
     public IReadOnlyList<string> AvailableProviders
     {
-        get => _availableProviders;
-        init => _availableProviders = value ?? [];
-    }
+        get;
+        init => field = value ?? [];
+    } = [];
 
     /// <summary>
     /// Every execution-provider-and-device pairing the runtime enumerated.
@@ -154,9 +152,9 @@ public sealed record OnnxProbe
     [JsonPropertyName("devices")]
     public IReadOnlyList<OnnxEpDevice> Devices
     {
-        get => _devices;
-        init => _devices = value ?? [];
-    }
+        get;
+        init => field = value ?? [];
+    } = [];
 
     /// <summary>
     /// Why the probe could not answer part of the question, when it could not.
@@ -168,9 +166,9 @@ public sealed record OnnxProbe
     [JsonPropertyName("problems")]
     public IReadOnlyList<string> Problems
     {
-        get => _problems;
-        init => _problems = value ?? [];
-    }
+        get;
+        init => field = value ?? [];
+    } = [];
 }
 
 /// <summary>What machine a probe was taken on.</summary>

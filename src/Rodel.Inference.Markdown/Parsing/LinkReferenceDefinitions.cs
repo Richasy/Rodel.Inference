@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Text;
 
 namespace Rodel.Inference.Markdown;
@@ -20,9 +23,9 @@ internal static class LinkReferenceDefinitions
     public static string Extract(string paragraphText, Dictionary<string, LinkDefinition> definitions)
     {
         var pos = 0;
-        while (pos < paragraphText.Length && TryParse(paragraphText, pos, out string label, out LinkDefinition def, out int next))
+        while (pos < paragraphText.Length && TryParse(paragraphText, pos, out var label, out var def, out var next))
         {
-            string key = NormalizeLabel(label);
+            var key = NormalizeLabel(label);
             if (key.Length > 0 && !definitions.ContainsKey(key))
             {
                 definitions[key] = def;
@@ -39,7 +42,7 @@ internal static class LinkReferenceDefinitions
     {
         var sb = new StringBuilder(label.Length);
         var prevSpace = false;
-        foreach (char c in label.Trim())
+        foreach (var c in label.Trim())
         {
             if (char.IsWhiteSpace(c))
             {
@@ -68,13 +71,13 @@ internal static class LinkReferenceDefinitions
         definition = default;
         next = pos;
 
-        int i = pos;
+        var i = pos;
         while (i < text.Length && (text[i] == ' ' || text[i] == '\t'))
         {
             i++;
         }
 
-        if (i >= text.Length || text[i] != '[' || !MarkdownLinkSyntax.TryParseLabel(text, i, out string rawLabel, out int afterLabel))
+        if (i >= text.Length || text[i] != '[' || !MarkdownLinkSyntax.TryParseLabel(text, i, out var rawLabel, out var afterLabel))
         {
             return false;
         }
@@ -87,15 +90,15 @@ internal static class LinkReferenceDefinitions
 
         i++;
         MarkdownLinkSyntax.Spnl(text, ref i);
-        if (!MarkdownLinkSyntax.TryParseDestination(text, ref i, out string destination) || destination.Length == 0)
+        if (!MarkdownLinkSyntax.TryParseDestination(text, ref i, out var destination) || destination.Length == 0)
         {
             return false;
         }
 
-        int beforeTitle = i;
+        var beforeTitle = i;
         MarkdownLinkSyntax.Spnl(text, ref i);
         string? title = null;
-        if (i != beforeTitle && MarkdownLinkSyntax.TryParseTitle(text, ref i, out string parsedTitle))
+        if (i != beforeTitle && MarkdownLinkSyntax.TryParseTitle(text, ref i, out var parsedTitle))
         {
             title = parsedTitle;
         }
@@ -129,7 +132,7 @@ internal static class LinkReferenceDefinitions
     // Consumes only-spaces-then-(newline | end-of-text); advances past the newline. Returns false on any other char.
     private static bool AtLineEnd(string text, ref int i)
     {
-        int j = i;
+        var j = i;
         while (j < text.Length && (text[j] == ' ' || text[j] == '\t'))
         {
             j++;

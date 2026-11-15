@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using Rodel.Inference.Core;
 
 namespace Rodel.Inference.Tests;
@@ -164,8 +167,8 @@ public sealed class ModelDirectoryTests
         {
             ("v", "v/../escape/x.onnx"),
             ("v", "v/sub/../../escape/x.onnx"),
-            ("", "C:/windows/system32/x.onnx"),
-            ("", "/etc/passwd"),
+            (string.Empty, "C:/windows/system32/x.onnx"),
+            (string.Empty, "/etc/passwd"),
             ("v", "v/a//b.onnx"),
         })
         {

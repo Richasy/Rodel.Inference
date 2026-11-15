@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference.Markdown;
 
 /// <summary>The kind of an inline-level Markdown AST node — the runs that make up a leaf block's text.</summary>

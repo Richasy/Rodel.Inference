@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference;
 
 /// <summary>A worker's speculative decoding algorithm.</summary>
@@ -35,9 +38,9 @@ public sealed record SpeculationOptions
         _ => throw new ArgumentOutOfRangeException(nameof(Mode)),
     };
 
-    /// <summary>Maximum candidate tokens per draft. For ngram-simple this is its size-m parameter.</summary>
     private int? _maximum;
 
+    /// <summary>Maximum candidate tokens per draft; ngram-simple uses size-m and defaults to 48, other modes default to 3.</summary>
     public int MaxDraftTokens { get => _maximum ?? (Mode == SpeculativeMode.NgramSimple ? 48 : 3); init => _maximum = value; }
 
     /// <summary>A stored model reference, resolved to immutable content before scheduling.</summary>
@@ -75,6 +78,7 @@ public sealed record SpeculationOptions
         {
             throw new ArgumentException("This speculative algorithm requires a draft model.");
         }
+
         if (Mode == SpeculativeMode.DraftMtp && DraftModel is null && DraftGpuLayers is not null)
             throw new ArgumentException("Built-in MTP shares target weights; draft GPU layers require a separate sidecar.");
     }

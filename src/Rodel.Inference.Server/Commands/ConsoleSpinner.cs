@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference.Server;
 
 /// <summary>
@@ -28,7 +31,12 @@ namespace Rodel.Inference.Server;
 /// frames and a console-mode error land in the user's output file.
 /// </para>
 /// </remarks>
-internal sealed class ConsoleSpinner : IDisposable
+/// <remarks>Creates a spinner.</remarks>
+/// <param name="writer">Where frames go, or null to draw nothing at all.</param>
+/// <param name="label">The word beside the frame, describing what is being waited for.</param>
+/// <param name="unicode">Whether the terminal can draw the braille frames.</param>
+/// <param name="ansi">Whether the terminal understands an erase-to-end-of-line sequence.</param>
+internal sealed class ConsoleSpinner(TextWriter? writer, string label, bool unicode, bool ansi = false) : IDisposable
 {
     /// <summary>How often a frame is drawn, matching ollama's ticker.</summary>
     public const int TickMilliseconds = 100;
@@ -41,31 +49,17 @@ internal sealed class ConsoleSpinner : IDisposable
     private static readonly string[] AsciiFrames = ["|", "/", "-", "\\"];
 
     private readonly Lock _gate = new();
-    private readonly TextWriter? _writer;
-    private readonly string[] _frames;
-    private readonly string _label;
-    private readonly bool _ansi;
+    private readonly TextWriter? _writer = writer;
+    private readonly string[] _frames = unicode ? UnicodeFrames : AsciiFrames;
+    private readonly bool _ansi = ansi;
     private Timer? _timer;
     private int _frame;
     private int _drawnWidth;
     private bool _started;
     private bool _stopped;
 
-    /// <summary>Creates a spinner.</summary>
-    /// <param name="writer">Where frames go, or null to draw nothing at all.</param>
-    /// <param name="label">The word beside the frame, describing what is being waited for.</param>
-    /// <param name="unicode">Whether the terminal can draw the braille frames.</param>
-    /// <param name="ansi">Whether the terminal understands an erase-to-end-of-line sequence.</param>
-    public ConsoleSpinner(TextWriter? writer, string label, bool unicode, bool ansi = false)
-    {
-        _writer = writer;
-        _label = label;
-        _ansi = ansi;
-        _frames = unicode ? UnicodeFrames : AsciiFrames;
-    }
-
     /// <summary>The word this spinner is showing, for tests and for callers that report it.</summary>
-    public string Label => _label;
+    public string Label { get; } = label;
 
     /// <summary>Begins ticking, or does nothing when there is nowhere to draw.</summary>
     public void Start()
@@ -169,7 +163,7 @@ internal sealed class ConsoleSpinner : IDisposable
             return;
         }
 
-        var text = $"{_frames[_frame]} {_label}";
+        var text = $"{_frames[_frame]} {Label}";
 
         _writer.Write('\r');
         _writer.Write(text);

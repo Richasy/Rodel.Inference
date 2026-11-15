@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;

@@ -1,11 +1,13 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
+using Rodel.Inference.Payloads;
+using Rodel.Inference.Runtime.LlamaCpp;
 using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-
-using Rodel.Inference.Payloads;
-using Rodel.Inference.Runtime.LlamaCpp;
 
 namespace Rodel.Inference.Tests;
 

@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Runtime.CompilerServices;
 
 // The engine, the sessions and the Microsoft.Extensions.AI adapters are internal because a consumer

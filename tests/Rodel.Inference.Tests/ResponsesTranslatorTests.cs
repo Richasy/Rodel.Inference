@@ -1,6 +1,8 @@
-using System.Text.Json;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Server;
+using System.Text.Json;
 
 namespace Rodel.Inference.Tests;
 

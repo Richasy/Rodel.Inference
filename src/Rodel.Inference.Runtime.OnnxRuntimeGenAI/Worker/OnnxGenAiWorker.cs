@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
@@ -411,18 +414,11 @@ public sealed class OnnxGenAiWorker : IInferenceWorker
 }
 
 /// <summary>An <see cref="IOnnxGenAiWorkerChannel"/> over a real worker process.</summary>
-internal sealed class OnnxGenAiProcessChannel : IOnnxGenAiWorkerChannel
+internal sealed class OnnxGenAiProcessChannel(Process process, ProcessJob? job, OnnxGenAiStderrTail stderr) : IOnnxGenAiWorkerChannel
 {
-    private readonly Process _process;
-    private readonly ProcessJob? _job;
-    private readonly OnnxGenAiStderrTail _stderr;
-
-    public OnnxGenAiProcessChannel(Process process, ProcessJob? job, OnnxGenAiStderrTail stderr)
-    {
-        _process = process;
-        _job = job;
-        _stderr = stderr;
-    }
+    private readonly Process _process = process;
+    private readonly ProcessJob? _job = job;
+    private readonly OnnxGenAiStderrTail _stderr = stderr;
 
     public bool HasExited
     {

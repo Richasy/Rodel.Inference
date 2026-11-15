@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Globalization;
 
 namespace Rodel.Inference.Runtime.LlamaCpp;
@@ -180,6 +183,7 @@ public static class LlamaServerArguments
                 throw new ArgumentException("Speculative decoding requires a generation worker.", nameof(options));
             }
         }
+
         if (options.MoeExpertCache is { } cache)
         {
             cache.Validate();

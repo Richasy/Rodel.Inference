@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -155,11 +158,10 @@ public sealed record ModelIndex(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
 
-        return Models
+        return [.. Models
             .Where(m => m.Alias.Contains(query, StringComparison.OrdinalIgnoreCase)
                 || m.BaseModel.Contains(query, StringComparison.OrdinalIgnoreCase))
-            .OrderBy(m => m.Alias, StringComparer.Ordinal)
-            .ToList();
+            .OrderBy(m => m.Alias, StringComparer.Ordinal)];
     }
 }
 

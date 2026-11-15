@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -13,7 +16,7 @@ namespace Rodel.Inference.Markdown;
 /// shell snippet, or a LaTeX formula is left byte-for-byte intact. Producing one transformed inline tree keeps the
 /// single-<c>TextWidget</c>-per-leaf-block invariant (so cross-block selection still works).
 /// </summary>
-internal static class Typographer
+internal static partial class Typographer
 {
     /// <summary>The default curly-quote set — left/right double + left/right single (the markdown-it default).</summary>
     public const string DefaultQuotes = "\u201C\u201D\u2018\u2019"; // “ ” ‘ ’
@@ -22,9 +25,10 @@ internal static class Typographer
     private const char Apostrophe = '\u2019';
 
     // (c)/(C) -> ©, (r)/(R) -> ®, (tm)/(TM) -> ™ — the scoped abbreviations.
-    private static readonly Regex ScopedAbbrRe = new(@"\((c|tm|r)\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex ScopedAbbrRe = MyRegex();
 
-    // The "rare" replacement chain, ported verbatim from markdown-it lib/rules_core/replacements.mjs.
+    // The "rare" replacement chain is derived from markdown-it lib/rules_core/replacements.mjs.
+    // Copyright (c) 2014 Vitaly Puzrin, Alex Kocharin. MIT; full terms in THIRD-PARTY-NOTICES.txt.
     private static readonly Regex PlusMinusRe = new(@"\+-", RegexOptions.CultureInvariant);
     private static readonly Regex EllipsisRe = new(@"\.{2,}", RegexOptions.CultureInvariant);
     private static readonly Regex EllipsisAfterPunctRe = new(@"([?!])\u2026", RegexOptions.CultureInvariant);
@@ -41,7 +45,7 @@ internal static class Typographer
     public static IReadOnlyList<MarkdownInline> Apply(IReadOnlyList<MarkdownInline> inlines, string? quotes)
     {
         IReadOnlyList<MarkdownInline> replaced = ApplyReplacements(inlines);
-        string q = NormalizeQuotes(quotes);
+        var q = NormalizeQuotes(quotes);
         var edits = new Dictionary<MarkdownInline, List<(int Pos, char Char)>>();
         CollectQuoteReplacements(replaced, q, edits);
         return edits.Count == 0 ? replaced : ApplyQuoteEdits(replaced, edits);
@@ -55,7 +59,7 @@ internal static class Typographer
     private static List<MarkdownInline> ApplyReplacements(IReadOnlyList<MarkdownInline> inlines)
     {
         var result = new List<MarkdownInline>(inlines.Count);
-        foreach (MarkdownInline inline in inlines)
+        foreach (var inline in inlines)
         {
             switch (inline.Kind)
             {
@@ -88,7 +92,7 @@ internal static class Typographer
             return text;
         }
 
-        string s = ScopedAbbrRe.Replace(text, ScopedAbbrEval);
+        var s = ScopedAbbrRe.Replace(text, ScopedAbbrEval);
         s = PlusMinusRe.Replace(s, "\u00B1");
         s = EllipsisRe.Replace(s, "\u2026");
         s = EllipsisAfterPunctRe.Replace(s, "$1..");
@@ -130,8 +134,8 @@ internal static class Typographer
         Flatten(inlines, 0, tokens);
 
         // Cheap guard: nothing to do if no straight quote appears in any text token.
-        bool hasQuote = false;
-        foreach (QToken t in tokens)
+        var hasQuote = false;
+        foreach (var t in tokens)
         {
             if (t.Kind == QKind.Text && (t.Content.Contains('"') || t.Content.Contains('\'')))
             {
@@ -147,9 +151,9 @@ internal static class Typographer
 
         var stack = new List<QStackItem>();
 
-        for (int i = 0; i < tokens.Count; i++)
+        for (var i = 0; i < tokens.Count; i++)
         {
-            QToken token = tokens[i];
+            var token = tokens[i];
 
             // Drop any unmatched openers nested DEEPER than this token before scanning it (markdown-it smartquotes runs
             // this stack cleanup for EVERY token — text and non-text alike — so a `"` opened inside one emphasis can
@@ -165,28 +169,28 @@ internal static class Typographer
                 continue;
             }
 
-            string content = token.Content;
-            int thisLevel = token.Level;
+            var content = token.Content;
+            var thisLevel = token.Level;
 
-            for (int pos = 0; pos < content.Length; pos++)
+            for (var pos = 0; pos < content.Length; pos++)
             {
-                char ch = content[pos];
-                bool isSingle = ch == '\'';
+                var ch = content[pos];
+                var isSingle = ch == '\'';
                 if (!isSingle && ch != '"')
                 {
                     continue;
                 }
 
-                char lastChar = LastCharBefore(tokens, i, content, pos);
-                char nextChar = NextCharAfter(tokens, i, content, pos);
+                var lastChar = LastCharBefore(tokens, i, content, pos);
+                var nextChar = NextCharAfter(tokens, i, content, pos);
 
-                bool isLastPunct = IsPunct(lastChar);
-                bool isNextPunct = IsPunct(nextChar);
-                bool isLastSpace = char.IsWhiteSpace(lastChar);
-                bool isNextSpace = char.IsWhiteSpace(nextChar);
+                var isLastPunct = IsPunct(lastChar);
+                var isNextPunct = IsPunct(nextChar);
+                var isLastSpace = char.IsWhiteSpace(lastChar);
+                var isNextSpace = char.IsWhiteSpace(nextChar);
 
-                bool canOpen = true;
-                bool canClose = true;
+                var canOpen = true;
+                var canClose = true;
 
                 if (isNextSpace)
                 {
@@ -229,10 +233,10 @@ internal static class Typographer
                     continue;
                 }
 
-                bool matched = false;
+                var matched = false;
                 if (canClose)
                 {
-                    for (int j = stack.Count - 1; j >= 0; j--)
+                    for (var j = stack.Count - 1; j >= 0; j--)
                     {
                         if (stack[j].Level < thisLevel)
                         {
@@ -241,8 +245,8 @@ internal static class Typographer
 
                         if (stack[j].Single == isSingle && stack[j].Level == thisLevel)
                         {
-                            char openQuote = isSingle ? quotes[2] : quotes[0];
-                            char closeQuote = isSingle ? quotes[3] : quotes[1];
+                            var openQuote = isSingle ? quotes[2] : quotes[0];
+                            var closeQuote = isSingle ? quotes[3] : quotes[1];
                             Record(edits, token.Node!, pos, closeQuote);
                             Record(edits, stack[j].Node, stack[j].Pos, openQuote);
                             stack.RemoveRange(j, stack.Count - j);
@@ -271,7 +275,7 @@ internal static class Typographer
 
     private static void Flatten(IReadOnlyList<MarkdownInline> inlines, int level, List<QToken> tokens)
     {
-        foreach (MarkdownInline inline in inlines)
+        foreach (var inline in inlines)
         {
             switch (inline.Kind)
             {
@@ -313,9 +317,9 @@ internal static class Typographer
             return content[pos - 1];
         }
 
-        for (int j = tokenIndex - 1; j >= 0; j--)
+        for (var j = tokenIndex - 1; j >= 0; j--)
         {
-            QToken t = tokens[j];
+            var t = tokens[j];
             if (t.Kind == QKind.Space)
             {
                 return ' ';
@@ -345,9 +349,9 @@ internal static class Typographer
             return content[pos + 1];
         }
 
-        for (int j = tokenIndex + 1; j < tokens.Count; j++)
+        for (var j = tokenIndex + 1; j < tokens.Count; j++)
         {
-            QToken t = tokens[j];
+            var t = tokens[j];
             if (t.Kind == QKind.Space)
             {
                 return ' ';
@@ -377,7 +381,7 @@ internal static class Typographer
         int pos,
         char ch)
     {
-        if (!edits.TryGetValue(node, out List<(int Pos, char Char)>? list))
+        if (!edits.TryGetValue(node, out var list))
         {
             list = [];
             edits[node] = list;
@@ -391,13 +395,13 @@ internal static class Typographer
         Dictionary<MarkdownInline, List<(int Pos, char Char)>> edits)
     {
         var result = new List<MarkdownInline>(inlines.Count);
-        foreach (MarkdownInline inline in inlines)
+        foreach (var inline in inlines)
         {
             switch (inline.Kind)
             {
-                case MarkdownInlineKind.Text when edits.TryGetValue(inline, out List<(int Pos, char Char)>? list):
+                case MarkdownInlineKind.Text when edits.TryGetValue(inline, out var list):
                     var sb = new StringBuilder(inline.Text ?? string.Empty);
-                    foreach ((int charPos, char ch) in list)
+                    foreach ((var charPos, var ch) in list)
                     {
                         sb[charPos] = ch;
                     }
@@ -419,4 +423,7 @@ internal static class Typographer
 
         return result;
     }
+
+    [GeneratedRegex(@"\((c|tm|r)\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex MyRegex();
 }

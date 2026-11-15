@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference.Markdown;
 
 /// <summary>
@@ -20,7 +23,7 @@ internal static class AbbreviationPass
     private static List<MarkdownInline> Walk(IReadOnlyList<MarkdownInline> inlines, IReadOnlyDictionary<string, string> defs, List<string> labels)
     {
         List<MarkdownInline> result = [];
-        foreach (MarkdownInline inline in inlines)
+        foreach (var inline in inlines)
         {
             switch (inline.Kind)
             {
@@ -46,12 +49,12 @@ internal static class AbbreviationPass
 
     private static void SplitText(string text, IReadOnlyDictionary<string, string> defs, List<string> labels, List<MarkdownInline> result)
     {
-        int i = 0;
+        var i = 0;
         var pending = new System.Text.StringBuilder();
         while (i < text.Length)
         {
             string? hit = null;
-            foreach (string label in labels)
+            foreach (var label in labels)
             {
                 if (i + label.Length <= text.Length
                     && string.CompareOrdinal(text, i, label, 0, label.Length) == 0

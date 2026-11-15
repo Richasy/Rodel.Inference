@@ -11,11 +11,14 @@ to a self-drawn widget tree. Referencing it would pull an entire GUI framework i
 application and into the shipped NuGet packages. Only the parser and the AST are wanted here, and
 those depend on nothing but the BCL.
 
-## Why not Markdig
+## Parser boundary
 
-`Sprout.Markdown`'s own project file records the reason: reflection-based, and this executable
-publishes with NativeAOT. A second Markdown parser in the same author's ecosystem would also be two
-places for one bug to be fixed.
+The existing BCL-only parser gives the console a shared AST and fixes without a GUI dependency.
+Parser alternatives should be evaluated against the actual CommonMark/GFM fixtures and NativeAOT
+publish, rather than assumed compatible or incompatible from their implementation strategy.
+
+The typographer adapts markdown-it replacement algorithms. Its original copyright and complete
+MIT terms are retained in [THIRD-PARTY-NOTICES.txt](../../THIRD-PARTY-NOTICES.txt).
 
 ## What was changed on the way in
 

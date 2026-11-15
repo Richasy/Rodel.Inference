@@ -6,10 +6,10 @@ description: From nothing to a conversation, in one command.
 ## Install
 
 Rodel.Inference ships as a single self-contained executable named `rin`. It has no runtime
-prerequisite: the binary is NativeAOT-compiled and around 10 MB.
+prerequisite: the published binary is NativeAOT-compiled. Its size depends on the build and bundled components.
 
 <Callout>
-  Packaged installers arrive with milestone 4. Until then, build from source — see the repository
+  This is preview software. Build from source using the patched SDK in global.json — see the repository
   README.
 </Callout>
 
@@ -45,6 +45,9 @@ tell you what is about to run.
 Everything is verified against the digest the registry published, and only then stored.
 
 ## Run one prompt and exit
+
+Redirected CLI output remains plain text, including in CI environments. Progress and diagnostics
+do not add terminal escape sequences to a log file.
 
 ```powershell
 rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --prompt "Reply with exactly: PONG"

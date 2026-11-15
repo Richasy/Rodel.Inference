@@ -1,10 +1,11 @@
-using System.Diagnostics;
-using System.Net.Http.Headers;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-
 using Rodel.Inference.Payloads;
+using System.Diagnostics;
+using System.Net.Http.Headers;
 
 namespace Rodel.Inference.Runtime.LlamaCpp;
 
@@ -278,7 +279,9 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
             throw new ArgumentException("The selected draft must be resolved to artifacts before starting a worker.", nameof(artifacts));
         if (options.MoeExpertCache is not null
             && GgufModelInspector.Inspect(artifacts).ExpertCount == 0)
+        {
             throw new ArgumentException("MoE expert caching requires an MoE model.", nameof(options));
+        }
 
         var candidates = _options.ResolveCandidates(_accelerators());
 
@@ -829,6 +832,7 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
             {
                 await LlamaServerCapabilities.VerifySpeculationAsync(http, startup.Token).ConfigureAwait(false);
             }
+
             if (options.MoeExpertCache is not null)
                 await memory.VerifyMoeCacheAsync(startup.Token).ConfigureAwait(false);
         }

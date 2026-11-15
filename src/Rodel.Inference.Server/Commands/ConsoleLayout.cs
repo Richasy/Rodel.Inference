@@ -1,7 +1,9 @@
-using System.Text;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Spectre.Console;
 using Spectre.Console.Rendering;
+using System.Text;
 
 namespace Rodel.Inference.Server;
 

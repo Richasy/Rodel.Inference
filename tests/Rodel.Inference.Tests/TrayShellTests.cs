@@ -1,6 +1,8 @@
-using System.Runtime.Versioning;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Tray;
+using System.Runtime.Versioning;
 
 namespace Rodel.Inference.Tests;
 

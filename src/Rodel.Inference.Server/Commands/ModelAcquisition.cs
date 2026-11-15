@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using Rodel.Inference.Core;
 
 namespace Rodel.Inference.Server;
@@ -74,11 +77,13 @@ internal static class ModelAcquisition
             reporter.Failure("This draft tag already names a different file. Choose a separate tag for the requested exact file.");
             return null;
         }
+
         if (stored is not null && stored.IsDraft != (draftFile is not null))
         {
             reporter.Failure("A normal model and a draft-only head cannot share a stored tag. Choose a separate explicit tag.");
             return null;
         }
+
         if (stored is not null && HasEveryLayer(context, stored))
         {
             reporter.Section("Model");
@@ -248,29 +253,13 @@ internal static class ModelAcquisition
         reporter.EndProgress();
         reporter.Detail(manifest.Layers.Any(l => l.SourceDigest is not null) ? "digests verified" : "sha256 verified");
 
-        // Presented under the loader's names before the manifest is written, so a manifest that
-        // exists is always one whose model can actually be opened.
+        // Recheck blobs, materialize and publish under one cross-process mutation lease, so a
+        // concurrent removal cannot collect cache-hit bytes after a new reference is committed.
         try
         {
-            if (manifest.IsDirectory)
+            if (await context.Store.CommitAsync(reference, manifest, cancellationToken).ConfigureAwait(false))
             {
-                var presentation = ModelDirectory.Materialize(context.Store.Layout, context.Store.Blobs, manifest);
-                if (presentation.Contains(ModelDirectory.Presentation.Copied))
-                {
-                    reporter.Warning(
-                        "This filesystem has no hard links, so the model files were copied. They "
-                        + "occupy the store twice; a store on NTFS does not.");
-                }
-            }
-            else
-            {
-                var presentation = SplitModel.Materialize(context.Store.Layout, context.Store.Blobs, manifest);
-                if (presentation.Contains(SplitModel.Presentation.Copied))
-                {
-                    reporter.Warning(
-                        "This filesystem has no hard links, so the shards were copied. They occupy the "
-                        + "store twice; a store on NTFS does not.");
-                }
+                reporter.Warning("This filesystem has no hard links, so model files were copied. They occupy the store twice; a store on NTFS does not.");
             }
         }
         catch (Exception failure) when (failure is IOException or ArgumentException)
@@ -278,8 +267,6 @@ internal static class ModelAcquisition
             reporter.Failure(failure.Message);
             return null;
         }
-
-        await context.Store.WriteAsync(reference, manifest, cancellationToken).ConfigureAwait(false);
 
         return new AcquiredModel(
             manifest,

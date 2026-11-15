@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Globalization;
 using System.Text;
 
@@ -20,10 +23,10 @@ internal static class HeadingSlug
         }
 
         // Lowercase first (GitHub slugs are lower), then keep only slug-allowed runes; a literal space becomes a hyphen.
-        string lowered = text.ToLowerInvariant();
+        var lowered = text.ToLowerInvariant();
         var builder = new StringBuilder(lowered.Length);
         Span<char> chars = stackalloc char[2];
-        foreach (Rune rune in lowered.EnumerateRunes())
+        foreach (var rune in lowered.EnumerateRunes())
         {
             if (rune.Value == ' ')
             {
@@ -31,7 +34,7 @@ internal static class HeadingSlug
             }
             else if (rune.Value == '-' || IsKept(rune))
             {
-                int n = rune.EncodeToUtf16(chars);
+                var n = rune.EncodeToUtf16(chars);
                 builder.Append(chars[..n]);
             }
         }
@@ -64,8 +67,8 @@ internal sealed class SlugAllocator
     /// <summary>Slugifies and deduplicates one heading's text against the slugs already allocated in this document.</summary>
     public string Allocate(string text)
     {
-        string baseSlug = HeadingSlug.Slug(text);
-        if (!_occurrences.TryGetValue(baseSlug, out int count))
+        var baseSlug = HeadingSlug.Slug(text);
+        if (!_occurrences.TryGetValue(baseSlug, out var count))
         {
             _occurrences[baseSlug] = 0;
             return baseSlug;

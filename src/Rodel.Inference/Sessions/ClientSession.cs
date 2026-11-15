@@ -1,11 +1,13 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
+using Rodel.Inference.Core;
 using System.Globalization;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-
-using Rodel.Inference.Core;
 
 namespace Rodel.Inference;
 
@@ -36,17 +38,16 @@ internal sealed class ClientSession : IInferenceSession
 
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
-    private readonly Uri _endpoint;
 
     private ClientSession(HttpClient http, bool ownsHttp, Uri endpoint)
     {
         _http = http;
         _ownsHttp = ownsHttp;
-        _endpoint = endpoint;
+        Endpoint = endpoint;
     }
 
     /// <inheritdoc />
-    public Uri? Endpoint => _endpoint;
+    public Uri Endpoint { get; }
 
     /// <summary>Attaches to a service.</summary>
     /// <param name="endpoint">Where it is listening.</param>
@@ -71,7 +72,7 @@ internal sealed class ClientSession : IInferenceSession
     public async ValueTask<IReadOnlyList<string>> ListModelsAsync(CancellationToken cancellationToken = default)
     {
         using var response = await _http
-            .GetAsync(new Uri(_endpoint, "v1/models"), cancellationToken)
+            .GetAsync(new Uri(Endpoint, "v1/models"), cancellationToken)
             .ConfigureAwait(false);
 
         await ThrowIfFailedAsync(
@@ -134,7 +135,7 @@ internal sealed class ClientSession : IInferenceSession
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var body = ToWire(model, request);
-        using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(_endpoint, "v1/chat/completions"))
+        using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(Endpoint, "v1/chat/completions"))
         {
             Content = JsonContent(body, ClientWireContext.Default.WireChatRequest),
         };
@@ -188,7 +189,7 @@ internal sealed class ClientSession : IInferenceSession
         ArgumentNullException.ThrowIfNull(request);
 
         var body = new WireEmbeddingsRequest { Model = model, Input = [.. request.Inputs] };
-        using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(_endpoint, "v1/embeddings"))
+        using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(Endpoint, "v1/embeddings"))
         {
             Content = JsonContent(body, ClientWireContext.Default.WireEmbeddingsRequest),
         };
@@ -252,7 +253,7 @@ internal sealed class ClientSession : IInferenceSession
                 : null,
         };
 
-        using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(_endpoint, "v1/audio/speech"))
+        using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(Endpoint, "v1/audio/speech"))
         {
             Content = JsonContent(body, ClientWireContext.Default.WireSpeechRequest),
         };

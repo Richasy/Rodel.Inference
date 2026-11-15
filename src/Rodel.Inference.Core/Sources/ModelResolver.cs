@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Text.Json;
 
 namespace Rodel.Inference.Core;
@@ -69,7 +72,10 @@ public sealed class ModelResolver
         ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
         if (Path.IsPathRooted(fileName) || fileName.Split('/', '\\').Any(part => part is ".." or ".")
             || !fileName.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase))
+        {
             throw new ArgumentException("A draft filename must be an exact repository-relative GGUF path.", nameof(fileName));
+        }
+
         if (!reference.IsQualified || reference.Tag is null)
             throw new ArgumentException("A draft acquisition requires a qualified repository and a separate explicit tag.", nameof(reference));
         foreach (var source in SelectSources(reference.Source))
@@ -80,7 +86,10 @@ public sealed class ModelResolver
             if (file is null || !file.IsGguf || file.IsProjector
                 || Path.GetFileName(file.Path).Contains("imatrix", StringComparison.OrdinalIgnoreCase)
                 || GgufFileName.IsTrailingShard(file.Path))
+            {
                 throw new InvalidOperationException($"'{fileName}' is not an exact standalone GGUF draft or first shard in '{reference.Name}'.");
+            }
+
             IReadOnlyList<ModelFile> shards = [file];
             if (GgufFileName.ReadShard(file.Path) is { } split)
             {
@@ -91,8 +100,10 @@ public sealed class ModelResolver
                 if (!shards.Select(candidate => GgufFileName.ReadShard(candidate.Path)!.Value.Index).SequenceEqual(Enumerable.Range(1, split.Count)))
                     throw new InvalidOperationException("The draft repository does not contain every declared shard.");
             }
+
             return new ModelResolution(source, artifact, file, shards, null);
         }
+
         return null;
     }
 
@@ -320,12 +331,11 @@ public sealed class ModelResolver
     {
         ArgumentNullException.ThrowIfNull(artifact);
 
-        return artifact.ModelFiles
+        return [.. artifact.ModelFiles
             .Where(f => !GgufFileName.IsTrailingShard(f.Path))
             .Select(f => GgufFileName.ReadQuantization(f.Path))
             .OfType<string>()
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+            .Distinct(StringComparer.OrdinalIgnoreCase)];
     }
 
     /// <summary>The config file every ONNX Runtime GenAI model directory carries at its root.</summary>

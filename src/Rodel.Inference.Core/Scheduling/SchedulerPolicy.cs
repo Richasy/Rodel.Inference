@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Globalization;
 
 namespace Rodel.Inference.Core;
@@ -133,6 +136,7 @@ public static class SchedulerPolicy
             reason = Differs("speculative decoding", resident.Speculation, requested.Speculation);
             return false;
         }
+
         if (resident.MoeExpertCache != requested.MoeExpertCache)
         {
             reason = Differs("MoE expert cache", resident.MoeExpertCache, requested.MoeExpertCache);

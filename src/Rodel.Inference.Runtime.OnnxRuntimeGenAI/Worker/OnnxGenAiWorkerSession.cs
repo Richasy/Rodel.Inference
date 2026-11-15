@@ -1,6 +1,8 @@
-using System.Diagnostics;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Microsoft.ML.OnnxRuntimeGenAI;
+using System.Diagnostics;
 
 namespace Rodel.Inference.Runtime.Onnx;
 
@@ -22,7 +24,7 @@ namespace Rodel.Inference.Runtime.Onnx;
 /// </remarks>
 internal sealed class OnnxGenAiWorkerSession(Model model, Tokenizer tokenizer)
 {
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly Model _model = model;
     private readonly Tokenizer _tokenizer = tokenizer;
     private Generator? _active;

@@ -1,6 +1,8 @@
-using System.CommandLine;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Core;
+using System.CommandLine;
 
 namespace Rodel.Inference.Server;
 

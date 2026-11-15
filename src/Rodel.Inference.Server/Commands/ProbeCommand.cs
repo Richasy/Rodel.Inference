@@ -1,10 +1,12 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
+using Rodel.Inference.Runtime.Onnx;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
-
-using Rodel.Inference.Runtime.Onnx;
 
 namespace Rodel.Inference.Server;
 

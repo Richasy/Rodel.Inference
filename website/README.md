@@ -1,45 +1,43 @@
-# website
+# Rodel.Inference documentation
 
-This is a Next.js application generated with
-[Create Fumadocs](https://github.com/fuma-nama/fumadocs).
+The English-first user guide with matching Simplified Chinese pages, built with Next.js and Fumadocs.
 
-Run development server:
+## Development
 
-```bash
+Use Node.js 24 and npm from this directory:
+
+```sh
+npm ci
 npm run dev
-# or
-pnpm dev
-# or
-yarn dev
 ```
 
-Open http://localhost:3000 with your browser to see the result.
+The development server prints its local URL. Content lives in `content/docs`; `name.mdx` is English
+and `name.zh.mdx` is its Chinese counterpart. Keep both in the same change.
 
-## Explore
+## Validation
 
-In the project, you can see:
+```sh
+npm audit --audit-level=low
+npm run lint
+npm run types:check
+npm run build
+```
 
-- `lib/source.ts`: Code for content source adapter, [`loader()`](https://fumadocs.dev/docs/headless/source-api) provides the interface to access your content.
-- `lib/layout.shared.tsx`: Shared options for layouts, optional but preferred to keep.
+`npm ci` uses the committed lockfile. Dependency updates must retain a clean advisory report and
+pass type checking and production generation.
 
-| Route                     | Description                                            |
-| ------------------------- | ------------------------------------------------------ |
-| `app/(home)`              | The route group for your landing page and other pages. |
-| `app/docs`                | The documentation layout and pages.                    |
-| `app/api/search/route.ts` | The Route Handler for search.                          |
+## Ownership
 
-### Fumadocs MDX
+- `src/lib/source.ts` loads the MDX content.
+- `src/lib/i18n.ts` defines supported languages.
+- `src/lib/layout.shared.tsx` configures shared navigation.
+- `src/app/[lang]/docs` serves the documentation; `src/app/api/search` serves search.
+- `src/app/[lang]/og/docs` generates documentation images.
+- `src/app/llms.txt`, `src/app/llms-full.txt` and the localized MDX route expose the guide as text.
 
-A `source.config.ts` config file has been included, you can customise different options like frontmatter schema.
+User-facing changes must update both languages. Show only implemented behavior, copy console output
+from real runs, and distinguish native validation from contract tests. Maintainer build instructions
+belong in [docs/development.md](../docs/development.md), rather than being duplicated in user pages.
 
-Read the [Introduction](https://fumadocs.dev/docs/mdx) for further details.
-
-## Learn More
-
-To learn more about Next.js and Fumadocs, take a look at the following
-resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js
-  features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-- [Fumadocs](https://fumadocs.dev) - learn about Fumadocs
+The project is MIT licensed; npm dependencies retain their own licenses. Preserve their notices
+when distributing a built site. This repository does not automatically deploy the documentation.
