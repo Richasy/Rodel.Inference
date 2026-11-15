@@ -48,6 +48,7 @@ internal static partial class ControlPlane
         foreach (var reference in context.Store.List())
         {
             var manifest = await context.Store.ReadAsync(reference, cancellationToken).ConfigureAwait(false);
+            if (manifest is { IsDraft: true }) continue;
             list.Data.Add(new ModelDto
             {
                 Id = reference.ToString(),

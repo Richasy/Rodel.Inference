@@ -32,4 +32,8 @@
     <PackageReference Include="Spectre.Console.Testing" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Update="Fixtures\LlamaV1\*.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

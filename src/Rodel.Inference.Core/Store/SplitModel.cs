@@ -77,7 +77,7 @@ public static partial class SplitModel
             throw new ArgumentException("The manifest's model layer has no well-formed digest.", nameof(manifest));
         }
 
-        return Path.Combine(layout.SplitPath, normalized);
+        return Path.Combine(layout.SplitPath, manifest.IsDraft ? ModelDirectory.ComputeIdentity(manifest) : normalized);
     }
 
     /// <summary>How a shard came to be present under its expected name.</summary>

@@ -274,6 +274,12 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         ArgumentNullException.ThrowIfNull(options);
         LlamaServerArguments.ValidateOptions(options);
 
+        if (options.Speculation?.DraftModel is not null && artifacts.Draft is null)
+            throw new ArgumentException("The selected draft must be resolved to artifacts before starting a worker.", nameof(artifacts));
+        if (options.MoeExpertCache is not null
+            && GgufModelInspector.Inspect(artifacts).ExpertCount == 0)
+            throw new ArgumentException("MoE expert caching requires an MoE model.", nameof(options));
+
         var candidates = _options.ResolveCandidates(_accelerators());
 
         BackendSelection selection;
@@ -291,6 +297,8 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         }
 
         var payload = selection.Payload;
+        if (options.MoeExpertCache is not null && (await ListDevicesAsync(payload, cancellationToken).ConfigureAwait(false)).Count == 0)
+            throw new ArgumentException("The selected backend reports no usable GPU for MoE expert caching.", nameof(options));
 
         // Detected an accelerator and about to run without one. ollama reports this nowhere at all,
         // which is #14258 (three silent code paths) and #15918 (a whole model on the CPU at 766%
@@ -318,12 +326,13 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         // A fresh token per launch, so a worker that outlives its supervisor cannot be driven by
         // anything that saw an older one.
         var apiKey = Guid.NewGuid().ToString("N");
-        var arguments = LlamaServerArguments.Build(
+        var arguments = LlamaServerArguments.BuildCore(
             artifacts.ModelPath,
             port,
             apiKey,
             options,
-            artifacts.ProjectorPath);
+            artifacts.ProjectorPath,
+            artifacts.Draft?.ModelPath);
 
         var startInfo = new ProcessStartInfo
         {
@@ -375,7 +384,7 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         // Both pipes are drained: llama-server writes progress and diagnostics to stderr, and a
         // full pipe buffer would block the worker rather than merely losing the output. The lines
         // are parsed on the way past, which is what turns the pre-load estimate into a measurement.
-        var memory = new LlamaServerMemoryReport();
+        var memory = new LlamaServerMemoryReport { ExpectMoeCache = options.MoeExpertCache is not null };
         _ = DrainAsync(process.StandardError, memory);
         _ = DrainAsync(process.StandardOutput, memory);
 
@@ -388,7 +397,7 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
 
         try
         {
-            await WaitForInitializedAsync(http, process, options, cancellationToken).ConfigureAwait(false);
+            await WaitForInitializedAsync(http, process, options, memory, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception failure)
         {
@@ -809,7 +818,7 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
             ? candidates
             : LlamaCppPayloadResolver.RefreshCandidates(candidates, _payloads.ListInstalled().Select(entry => entry.Payload.Id));
 
-    private async Task WaitForInitializedAsync(HttpClient http, Process process, ModelLoadOptions options, CancellationToken cancellationToken)
+    private async Task WaitForInitializedAsync(HttpClient http, Process process, ModelLoadOptions options, LlamaServerMemoryReport memory, CancellationToken cancellationToken)
     {
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         startup.CancelAfter(_options.ReadyTimeout);
@@ -820,6 +829,8 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
             {
                 await LlamaServerCapabilities.VerifySpeculationAsync(http, startup.Token).ConfigureAwait(false);
             }
+            if (options.MoeExpertCache is not null)
+                await memory.VerifyMoeCacheAsync(startup.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

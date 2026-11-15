@@ -63,6 +63,10 @@ public sealed record ModelLayer(ModelLayerRole Role, string Path, string Digest,
 /// </remarks>
 public sealed record ModelManifest
 {
+    /// <summary>Whether this entry is an explicitly acquired draft-only model or head.</summary>
+    [JsonPropertyName("draftOnly")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsDraft { get; init; }
     /// <summary>Schema version, so the layout can change without silently misreading old entries.</summary>
     [JsonPropertyName("schemaVersion")]
     public int SchemaVersion { get; init; } = 1;
@@ -192,7 +196,7 @@ public sealed record ModelManifest
     /// the digest of <c>added_tokens.json</c> as though it identified 2.1 GB of model weights.
     /// </remarks>
     [JsonIgnore]
-    public string ModelDigest => IsDirectory
+    public string ModelDigest => IsDirectory || IsDraft && IsSplit
         ? "sha256:" + ModelDirectory.ComputeIdentity(this)
         : GetModelLayer().Digest;
 
@@ -216,6 +220,8 @@ public sealed record ModelLicenseAcceptance(
 /// <summary>Backend, package and governance metadata written with a model manifest.</summary>
 public sealed record ModelPackageMetadata
 {
+    /// <summary>Keep this acquisition out of the normal inference model namespace.</summary>
+    public bool IsDraft { get; init; }
     /// <summary>On-disk artifact shape.</summary>
     public ModelArtifactFormat Format { get; init; } = ModelArtifactFormat.Gguf;
 

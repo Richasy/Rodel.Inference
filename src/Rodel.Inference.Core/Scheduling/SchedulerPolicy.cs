@@ -133,6 +133,11 @@ public static class SchedulerPolicy
             reason = Differs("speculative decoding", resident.Speculation, requested.Speculation);
             return false;
         }
+        if (resident.MoeExpertCache != requested.MoeExpertCache)
+        {
+            reason = Differs("MoE expert cache", resident.MoeExpertCache, requested.MoeExpertCache);
+            return false;
+        }
 
         if (!resident.DeviceIds.SequenceEqual(requested.DeviceIds, StringComparer.Ordinal))
         {
@@ -179,14 +184,19 @@ public static class SchedulerPolicy
                 $"'{model.Name}' is already loaded with these options.");
         }
 
-        var estimate = runtime.EstimateMemory(info, options, snapshot.Hardware);
+        MemoryEstimate estimate;
+        try { estimate = runtime.EstimateMemory(info, options, snapshot.Hardware); }
+        catch (ArgumentException invalid)
+        {
+            throw new ModelLoadException(new InferenceError(InferenceErrorKind.InvalidRequest, invalid.Message), invalid);
+        }
 
         // An incomplete estimate is a floor, not a footprint: a term the backend could not price is
         // reported as zero (the ONNX Runtime GenAI compute allocation, unknown until measured). Its
         // total is known to be too low, so it must not decide a fit or justify an eviction. This is
         // the same honest attempt the null-hardware path makes — the worker is the authority on what
         // it can place — rather than acting on a number that cannot be trusted.
-        if (!estimate.IsComplete)
+        if (!estimate.IsComplete || !estimate.IsPlacementKnown)
         {
             return new AdmissionPlan(
                 AdmissionOutcome.Load,

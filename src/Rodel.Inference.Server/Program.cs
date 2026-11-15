@@ -139,6 +139,10 @@ internal static class Program
 
     private static Command BuildPullCommand(CancellationToken cancellationToken)
     {
+        var draftFile = new Option<string?>("--draft-file")
+        {
+            Description = "Exact GGUF draft file to acquire under a separate explicit stored tag.",
+        };
         var model = new Argument<string>("model")
         {
             Description = "Model reference, for example qwen3.6-27b or hf:owner/repository:Q4_K_M.",
@@ -156,6 +160,7 @@ internal static class Program
 
         var command = new Command("pull", "Download a model into the store without running it.")
         {
+            draftFile,
             model,
             modelsDirectory,
             acceptLicense,
@@ -165,7 +170,8 @@ internal static class Program
             result.GetValue(model)!,
             result.GetValue(modelsDirectory),
             result.GetValue(acceptLicense),
-            cancellationToken));
+            cancellationToken,
+            result.GetValue(draftFile)));
 
         return command;
     }

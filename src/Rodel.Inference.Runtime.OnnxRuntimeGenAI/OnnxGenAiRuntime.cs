@@ -315,6 +315,8 @@ public sealed class OnnxGenAiRuntime : IInferenceRuntime
         {
             return "Speculative decoding load settings require the llama.cpp backend.";
         }
+        if (options.MoeExpertCache is not null)
+            return "MoE expert caching requires the llama.cpp backend.";
 
         if (options.ContextLength is not null)
         {

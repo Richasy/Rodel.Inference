@@ -61,6 +61,41 @@ public sealed class ModelResolver
         _sources = sources;
     }
 
+    /// <summary>Resolves an exact GGUF draft file under an explicit, separate stored tag.</summary>
+    public async ValueTask<ModelResolution?> ResolveDraftAsync(
+        ModelReference reference, string fileName, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(reference);
+        ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+        if (Path.IsPathRooted(fileName) || fileName.Split('/', '\\').Any(part => part is ".." or ".")
+            || !fileName.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("A draft filename must be an exact repository-relative GGUF path.", nameof(fileName));
+        if (!reference.IsQualified || reference.Tag is null)
+            throw new ArgumentException("A draft acquisition requires a qualified repository and a separate explicit tag.", nameof(reference));
+        foreach (var source in SelectSources(reference.Source))
+        {
+            var artifact = await source.GetArtifactAsync(reference.Name, cancellationToken).ConfigureAwait(false);
+            if (artifact is null) continue;
+            var file = artifact.Files.SingleOrDefault(candidate => string.Equals(candidate.Path, fileName, StringComparison.Ordinal));
+            if (file is null || !file.IsGguf || file.IsProjector
+                || Path.GetFileName(file.Path).Contains("imatrix", StringComparison.OrdinalIgnoreCase)
+                || GgufFileName.IsTrailingShard(file.Path))
+                throw new InvalidOperationException($"'{fileName}' is not an exact standalone GGUF draft or first shard in '{reference.Name}'.");
+            IReadOnlyList<ModelFile> shards = [file];
+            if (GgufFileName.ReadShard(file.Path) is { } split)
+            {
+                shards = [.. artifact.Files.Where(candidate => candidate.IsGguf
+                    && Path.GetDirectoryName(candidate.Path) == Path.GetDirectoryName(file.Path)
+                    && GgufFileName.ReadShard(candidate.Path) is { } part && part.Group == split.Group && part.Count == split.Count)
+                    .OrderBy(candidate => GgufFileName.ReadShard(candidate.Path)!.Value.Index)];
+                if (!shards.Select(candidate => GgufFileName.ReadShard(candidate.Path)!.Value.Index).SequenceEqual(Enumerable.Range(1, split.Count)))
+                    throw new InvalidOperationException("The draft repository does not contain every declared shard.");
+            }
+            return new ModelResolution(source, artifact, file, shards, null);
+        }
+        return null;
+    }
+
     /// <summary>
     /// Resolves a reference to a repository and the file to fetch.
     /// </summary>

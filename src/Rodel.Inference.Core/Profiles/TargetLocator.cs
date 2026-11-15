@@ -116,6 +116,15 @@ public static class TargetLocator
             return null;
         }
 
-        return new InferenceTarget(target, profile);
+        try
+        {
+            var binding = await DraftModelResolver.ResolveAsync(store, target.Artifacts, profile.Load, cancellationToken).ConfigureAwait(false);
+            return new InferenceTarget(target with { Artifacts = binding.Artifacts }, profile with { Load = binding.Options });
+        }
+        catch (Exception error) when (error is ArgumentException or ModelLoadException)
+        {
+            failure?.Invoke(new TargetFailure($"Profile '{name}': {error.Message}", Invalid: true));
+            return null;
+        }
     }
 }

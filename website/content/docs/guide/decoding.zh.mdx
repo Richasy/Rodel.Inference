@@ -1,6 +1,6 @@
 ---
 title: 缓存精度与投机解码
-description: 通过 llama.cpp 生成配置启用 FP8 注意力缓存或 n-gram 草稿。
+description: 为 llama.cpp 生成配置 FP8 缓存、独立草稿、MTP 和 MoE 专家缓存。
 ---
 
 llama.cpp 生成 worker 可以使用 OCP FP8 E4M3 注意力缓存，或从重复文本中起草 token。
@@ -51,3 +51,104 @@ var chat = await engine.GetChatClientWithOptionsAsync(model, new ModelLoadOption
 
 投机解码仅限 llama.cpp 的生成 worker。ONNX Runtime GenAI 和 audio.cpp 在下载或启动之前拒绝这些设置。
 其他协议不会增加自创的加载参数字段；Profile 仍然是共享绑定。
+
+## 独立草稿模型与 MTP
+
+llama.cpp v1.0 支持以下显式算法。原生 worker 会验证兼容性，Rodel 还会检查上述 slot 能力；
+选择两个文件不代表它们兼容。
+
+| `speculation` | 草稿输入 |
+| --- | --- |
+| `draft-simple` | 兼容的较小独立 GGUF 模型。 |
+| `draft-eagle3` | 为目标模型训练的 EAGLE3 head。 |
+| `draft-dflash` | 为目标模型训练的 DFlash head。 |
+| `draft-dspark` | 为目标模型训练的 DSpark head。 |
+| `draft-mtp` | 目标自带的 MTP head，或显式指定的兼容 sidecar。 |
+
+b12359 CUDA 原生验证覆盖了 simple 草稿和内置 MTP。EAGLE3、DFlash、DSpark、独立 MTP 完成了参数和契约测试，
+尚未实测具体训练配对，也没有证明提速。启用选项不代表任意目标与 head 都兼容或能够加速。
+
+这些算法默认最多起草 3 个 token，`speculationMaxTokens` 必须为正数。
+`draftGpuLayers` 控制独立草稿的放置；没有独立草稿的内置 MTP 不接受该设置。
+`draftMinProbability` 接受 0–1，零表示关闭置信度截断。
+
+已存储的单文件独立聊天模型可以直接作为 `draftModel`。普通分片模型必须先通过 `--draft-file` 获取到独立草稿标签，
+使全部分片共同决定呈现目录身份。专用 head 则使用精确的仓库相对文件名和独立显式标签：
+
+```powershell
+rin pull hf:owner/draft-repository:eagle3-Q8_0 --draft-file eagle3-head-Q8_0.gguf
+```
+
+仓库和文件名需要替换为发布者实际提供的文件。标签标识这个独立草稿，与目标模型分开，不参与量化搜索。
+全部 GGUF 分片都会下载并校验。draft-only 条目仍可列出、删除，但不进入聊天模型发现，也不能作为普通聊天模型运行。
+已有标签不能改指另一个精确文件，也不能在普通模型与 draft-only 两种用途之间复用。
+
+在生成 Profile 中绑定 head：
+
+```markdown
+---
+model: hf:owner/target-repository:Q4_K_M
+speculation: draft-eagle3
+draftModel: hf:owner/draft-repository:eagle3-Q8_0
+speculationMaxTokens: 3
+draftGpuLayers: 99
+draftMinProbability: 0
+---
+```
+
+推理前必须显式拉取存储草稿。Rodel 在判断 worker 复用之前解析内容身份和文件，草稿身份也参与失败退避。
+SDK 调用者指定 digest pin 后，如果存储标签已经移动，会收到错误。
+草稿是独立产物，不是目标模型的 layer，也不会通过原生 `-hf` 下载绕过已校验的仓库。
+
+内置 MTP 需要目标文件包含对应 head，设置 `speculation: draft-mtp`，省略 `draftModel`、`draftGpuLayers`。
+多模态、并行 slot 等支持仍受具体模型限制。普通模型发现不会自动选择辅助 MTP 文件。
+
+Embedded 应用可以绑定调用方管理的文件，无须导入仓库：
+
+```csharp
+var chat = await engine.GetChatClientFromFilesWithOptionsAsync(
+    new ModelArtifacts(@"C:\models\target.gguf")
+    {
+        Draft = new ModelArtifacts(@"C:\models\compatible-draft.gguf"),
+    },
+    new ModelLoadOptions
+    {
+        ContextLength = 8192,
+        Speculation = new SpeculationOptions
+        {
+            Mode = SpeculativeMode.DraftSimple,
+            MaxDraftTokens = 3,
+            DraftGpuLayers = 99,
+        },
+    });
+```
+
+本地文件要求绝对路径；分片必须指定第一片，全部分片内容共同决定草稿身份。
+使用仓库条目时则将 `SpeculationOptions.DraftModel` 设为带完整引用的 `ModelId`。
+同一次绑定在存储引用和显式草稿产物中二选一。
+
+独立草稿与内置 MTP 的内存计划不完整。已知草稿权重计入总量；simple 草稿的 KV 使用目标上下文长度和 F16，
+不跟随目标 FP8。内置 MTP 不会重复计算目标权重。设备与主机放置未知，因此计划不声称放置比例或能否放下，
+也不触发自动驱逐。运行时实测分别累加 target 和 draft 的分配，包括各自的 KV 缓存。
+
+## MoE 专家缓存
+
+兼容 GPU 后端上的混合专家模型，可以将专家权重留在 CPU，同时在 GPU 缓存专家。这是独立的显式加载设置：
+
+```markdown
+---
+model: hf:owner/moe-repository:Q4_K_M
+moeCacheMiB: 1024
+moeCpuLayers: all
+moeCpuShare: 0.5
+---
+```
+
+`moeCacheMiB` 必须为正数。`moeCpuLayers` 默认为 `all`，也可以指定前多少层的专家保留在 CPU，数量必须为正数。
+`moeCpuShare` 接受 0–1，默认零。稠密模型和显式纯 CPU 卸载会被拒绝。
+选中的 payload 必须实际报告 GPU，且启动日志必须报告非零的目标 MoE cache 分配；健康但关闭缓存的 worker 会被拒绝。
+
+MiB 数值是容量上限，不是已分配内存。它与已知内存下界分开展示，下界不给出能否放下的结论或数字补救方案。
+实际占用和性能取决于专家复用、放置与后端支持。Embedded 调用使用
+`ModelLoadOptions.MoeExpertCache = new MoeExpertCacheOptions { CacheMiB = 1024, CpuShare = 0.5f }`。
+ONNX Runtime GenAI 和 audio.cpp 在下载后端或启动 worker 前拒绝该设置。

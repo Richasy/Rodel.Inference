@@ -1,12 +1,10 @@
 using System.Security.Cryptography;
 using System.Text;
 
-using Rodel.Inference.Core;
-
-namespace Rodel.Inference;
+namespace Rodel.Inference.Core;
 
 /// <summary>Resolves caller-owned GGUF artifacts without acquisition, store writes or backend inspection.</summary>
-internal static class LocalModelFiles
+public static class LocalModelFiles
 {
     /// <summary>Records the bytes behind an explicit local binding; llama.cpp still validates and loads the model.</summary>
     /// <param name="artifacts">Absolute GGUF weights and optional projector paths.</param>
@@ -32,7 +30,23 @@ internal static class LocalModelFiles
 
         try
         {
-            var digest = await HashAsync(normalized.ModelPath, cancellationToken).ConfigureAwait(false);
+            var shard = GgufFileName.ReadShard(normalized.ModelPath);
+            if (shard is { Index: not 1 } or { Count: <= 0 })
+            {
+                throw new ArgumentException("A local split model must name its first shard.", nameof(artifacts));
+            }
+
+            var digests = new List<string>();
+            for (var index = 1; index <= (shard?.Count ?? 1); index++)
+            {
+                var shardPath = shard is { } split
+                    ? Path.Combine(Path.GetDirectoryName(normalized.ModelPath)!, $"{split.Group}-{index:D5}-of-{split.Count:D5}.gguf")
+                    : normalized.ModelPath;
+                digests.Add(await HashAsync(shardPath, cancellationToken).ConfigureAwait(false));
+            }
+
+            var digest = digests.Count == 1 ? digests[0]
+                : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join(':', digests))));
             if (normalized.ProjectorPath is { } projectorPath)
             {
                 var projectorDigest = await HashAsync(projectorPath, cancellationToken).ConfigureAwait(false);

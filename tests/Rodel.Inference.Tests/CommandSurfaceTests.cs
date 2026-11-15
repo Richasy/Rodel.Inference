@@ -65,6 +65,7 @@ public sealed class CommandSurfaceTests
             --port <port> = 11922
             --api-key <api-key>
           pull <model>
+            --draft-file <draft-file>
             --models-dir <models-dir>
             --accept-license
           rm <model>

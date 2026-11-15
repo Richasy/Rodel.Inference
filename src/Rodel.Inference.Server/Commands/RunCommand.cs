@@ -151,6 +151,15 @@ internal static class RunCommand
             profile?.Load ?? new ModelLoadOptions(),
             contextLength,
             gpuLayers);
+        try
+        {
+            (artifacts, options) = await DraftModelResolver.ResolveAsync(context.Store, artifacts, options, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is ArgumentException or ModelLoadException)
+        {
+            reporter.Failure(error.Message);
+            return 1;
+        }
 
         if (artifacts.Format == ModelArtifactFormat.OnnxGenAiDirectory
             && OnnxGenAiRuntime.DescribeUnsupportedLoadOptions(options) is { } unsupported)
@@ -167,7 +176,10 @@ internal static class RunCommand
 
         var runtimes = context.CreateRuntimes();
 
-        var plan = artifacts.Format == ModelArtifactFormat.OnnxGenAiDirectory
+        RunPlan plan;
+        try
+        {
+            plan = artifacts.Format == ModelArtifactFormat.OnnxGenAiDirectory
             ? await ShowOnnxPlanAsync(runtimes[artifacts.Format], reporter, artifacts, options, cancellationToken)
                 .ConfigureAwait(false)
             : await ShowPlanAsync(
@@ -178,6 +190,12 @@ internal static class RunCommand
                     options,
                     cancellationToken)
                 .ConfigureAwait(false);
+        }
+        catch (ArgumentException invalid)
+        {
+            reporter.Failure(invalid.Message);
+            return 1;
+        }
 
         if (profile is { } selected)
         {
@@ -411,7 +429,7 @@ internal static class RunCommand
                 ConsoleCell.Left("[grey]held[/]")));
         }
 
-        if (predicted is { DeviceBytes: > 0, IsComplete: true } estimate)
+        if (predicted is { DeviceBytes: > 0, IsComplete: true, IsPlacementKnown: true } estimate)
         {
             // Stated as a signed difference rather than as two numbers to subtract. An estimator
             // that is quietly wrong is what spilled a tenth of a model to the CPU in ollama #17099,
@@ -440,7 +458,7 @@ internal static class RunCommand
     /// <returns>The heading's metadata, or null when there is nothing to report.</returns>
     private static string? Predictions(MemoryEstimate? predicted) => predicted switch
     {
-        null or { DeviceBytes: 0 } => null,
+        null or { DeviceBytes: 0 } or { IsPlacementKnown: false } => null,
         { IsComplete: false } floor => $"lower bound {ConsoleReporter.Format((long)floor.TotalBytes)}",
         { FitsFullyOnDevices: true } fits => $"predicted {ConsoleReporter.Format((long)fits.TotalBytes)}",
         var spills => $"predicted {ConsoleReporter.Format((long)spills.TotalBytes)} total, "
@@ -550,11 +568,13 @@ internal static class RunCommand
         var plan = ModelFitPlanner.Plan(runtime, info, options, hardware);
         var device = hardware.Devices.Count > 0 ? hardware.Devices[0] : null;
         var capacity = device?.FreeMemoryBytes ?? hardware.FreeSystemMemoryBytes;
-        if (!plan.Estimate.IsComplete)
+        if (!plan.Estimate.IsComplete || !plan.Estimate.IsPlacementKnown)
         {
             reporter.Blank();
             reporter.Section("Memory lower bound", Markup.Escape(info.Architecture));
             reporter.Note("The backend cannot predict the full footprint of these options. No fit verdict or eviction is based on this estimate.");
+            if (options.MoeExpertCache is { } cache)
+                reporter.Note($"MoE GPU cache budget: {cache.CacheMiB} MiB. The worker reports its actual allocation after loading.");
             MemoryView.Write(reporter, plan.Estimate, capacity, "known allocations only");
             return new RunPlan(plan.Estimate, info.Capabilities);
         }

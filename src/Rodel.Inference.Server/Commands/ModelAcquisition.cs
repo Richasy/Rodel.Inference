@@ -32,6 +32,7 @@ internal static class ModelAcquisition
     /// <param name="command">The command being run, named in the refusal a short name produces.</param>
     /// <param name="acceptLicense">Whether the caller explicitly accepted restricted model terms.</param>
     /// <param name="cancellationToken">Cancels the acquisition; partial files are kept.</param>
+    /// <param name="draftFile">Exact repository-relative draft filename, or null for a normal model.</param>
     /// <returns>The stored model, or null when it could not be acquired.</returns>
     public static async Task<AcquiredModel?> AcquireAsync(
         CommandContext context,
@@ -39,8 +40,16 @@ internal static class ModelAcquisition
         ModelReference reference,
         string command,
         bool acceptLicense,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? draftFile = null)
     {
+        if (draftFile is not null && (!reference.IsQualified || reference.Tag is null
+            || !draftFile.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)
+            || Path.IsPathFullyQualified(draftFile) || draftFile.Split('/', '\\').Any(part => part == "..")))
+        {
+            reporter.Failure("--draft-file requires an exact repository-relative GGUF filename and a separate qualified stored tag, such as hf:owner/repo:mtp-Q8_0.");
+            return null;
+        }
         // Refused before the store is consulted, so the answer does not depend on what happens to be
         // on this machine. Nothing can be stored under a short name either, because nothing can be
         // fetched by one.
@@ -59,6 +68,17 @@ internal static class ModelAcquisition
         // instant even offline — and what makes a repeated pull a stated no-op rather than a
         // re-download.
         var stored = await context.Store.ReadAsync(reference, cancellationToken).ConfigureAwait(false);
+        if (stored is { IsDraft: true } && draftFile is not null
+            && !string.Equals(stored.GetModelLayer().Path, draftFile, StringComparison.Ordinal))
+        {
+            reporter.Failure("This draft tag already names a different file. Choose a separate tag for the requested exact file.");
+            return null;
+        }
+        if (stored is not null && stored.IsDraft != (draftFile is not null))
+        {
+            reporter.Failure("A normal model and a draft-only head cannot share a stored tag. Choose a separate explicit tag.");
+            return null;
+        }
         if (stored is not null && HasEveryLayer(context, stored))
         {
             reporter.Section("Model");
@@ -77,10 +97,12 @@ internal static class ModelAcquisition
         ModelResolution? resolution;
         try
         {
-            resolution = await context.ResolveAsync(reference, cancellationToken).ConfigureAwait(false);
+            resolution = draftFile is null
+                ? await context.ResolveAsync(reference, cancellationToken).ConfigureAwait(false)
+                : await new ModelResolver(context.Sources).ResolveDraftAsync(reference, draftFile, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception failure) when (failure is
-            InvalidDataException or InvalidOperationException or HttpRequestException)
+            InvalidDataException or InvalidOperationException or HttpRequestException or ArgumentException)
         {
             // HttpRequestException as well: resolution reaches a registry, and everything other
             // than a 404 arrives as one. Without it a 401, a 429 or a 500 leaves the command with
@@ -198,6 +220,7 @@ internal static class ModelAcquisition
                         RuntimeFamily = resolution.Directory?.RuntimeFamily,
                         LicenseAcceptance = licenseAcceptance,
                         Conversion = resolution.Conversion,
+                        IsDraft = draftFile is not null,
                     },
                     cancellationToken: cancellationToken)
                 .ConfigureAwait(false);

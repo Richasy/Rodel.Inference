@@ -30,12 +30,15 @@ public static class ProfileDocument
     public const string FileSuffix = ".profile.md";
 
     private const string FrontMatterFence = "---";
+    private static readonly string[] SpeculationKeys = ["speculationMaxTokens", "draftModel", "draftGpuLayers", "draftMinProbability"];
+    private static readonly string[] MoeKeys = ["moeCpuLayers", "moeCpuShare"];
 
     private static readonly string[] KnownKeys =
     [
         "model", "description", "ctx", "gpuLayers", "kvCache", "parallel", "keepAlive",
         "temperature", "topP", "topK", "maxTokens", "repeatPenalty", "seed", "stop",
         "speculation", "speculationMaxTokens",
+        "draftModel", "draftGpuLayers", "draftMinProbability", "moeCacheMiB", "moeCpuLayers", "moeCpuShare",
     ];
 
     /// <summary>
@@ -460,9 +463,11 @@ public static class ProfileDocument
         SpeculationOptions? speculation = null;
         if (settings.TryGetValue("speculation", out var spec))
         {
-            if (!string.Equals(spec.Value, "ngram-simple", StringComparison.OrdinalIgnoreCase))
+            var mode = Enum.GetValues<SpeculativeMode>().Cast<SpeculativeMode?>().FirstOrDefault(candidate =>
+                string.Equals(new SpeculationOptions { Mode = candidate!.Value }.Algorithm, spec.Value, StringComparison.OrdinalIgnoreCase));
+            if (mode is null)
             {
-                error = new ProfileParseError(spec.Line, "'speculation' must be ngram-simple.");
+                error = new ProfileParseError(spec.Line, "Unknown speculative algorithm. Use ngram-simple, draft-simple, draft-eagle3, draft-dflash, draft-dspark or draft-mtp.");
                 return false;
             }
 
@@ -471,17 +476,62 @@ public static class ProfileDocument
                 return false;
             }
 
-            if (maximum is > 1024)
-            {
-                error = new ProfileParseError(settings["speculationMaxTokens"].Line, "'speculationMaxTokens' must be between 1 and 1024.");
+            if (!TryInt(settings, "draftGpuLayers", 0, out var draftLayers, out error)
+                || !TryFloat(settings, "draftMinProbability", out var minimumProbability, out error))
                 return false;
+            ModelId? draft = null;
+            if (settings.TryGetValue("draftModel", out var draftReference))
+            {
+                if (!ModelReference.TryParse(draftReference.Value, out var parsed) || !parsed.IsQualified)
+                {
+                    error = new ProfileParseError(draftReference.Line, "'draftModel' must be a qualified stored model reference.");
+                    return false;
+                }
+                draft = new ModelId { Name = parsed.ToString() };
             }
 
-            speculation = new SpeculationOptions { MaxDraftTokens = maximum ?? 48 };
+            speculation = new SpeculationOptions
+            {
+                Mode = mode.Value,
+                MaxDraftTokens = maximum ?? (mode == SpeculativeMode.NgramSimple ? 48 : 3),
+                DraftModel = draft,
+                DraftGpuLayers = draftLayers,
+                DraftMinProbability = minimumProbability ?? 0,
+            };
+            try { speculation.Validate(); }
+            catch (ArgumentException invalid)
+            {
+                error = new ProfileParseError(spec.Line, invalid.Message);
+                return false;
+            }
         }
-        else if (settings.TryGetValue("speculationMaxTokens", out var orphan))
+        else if (SpeculationKeys.FirstOrDefault(settings.ContainsKey) is { } orphanKey)
         {
-            error = new ProfileParseError(orphan.Line, "'speculationMaxTokens' requires 'speculation'.");
+            error = new ProfileParseError(settings[orphanKey].Line, $"'{orphanKey}' requires 'speculation'.");
+            return false;
+        }
+
+        MoeExpertCacheOptions? moe = null;
+        if (!TryInt(settings, "moeCacheMiB", 1, out var cacheBudget, out error)
+            || !TryFloat(settings, "moeCpuShare", out var cpuShare, out error)) return false;
+        if (cacheBudget is { } mib)
+        {
+            int? cpuLayers = null;
+            if (settings.TryGetValue("moeCpuLayers", out var layers) && !string.Equals(layers.Value, "all", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!TryInt(settings, "moeCpuLayers", 1, out cpuLayers, out error)) return false;
+            }
+            moe = new MoeExpertCacheOptions { CacheMiB = mib, CpuExpertLayers = cpuLayers, CpuShare = cpuShare ?? 0 };
+            try { moe.Validate(); }
+            catch (ArgumentException invalid)
+            {
+                error = new ProfileParseError(settings["moeCacheMiB"].Line, invalid.Message);
+                return false;
+            }
+        }
+        else if (MoeKeys.FirstOrDefault(settings.ContainsKey) is { } moeOrphan)
+        {
+            error = new ProfileParseError(settings[moeOrphan].Line, $"'{moeOrphan}' requires 'moeCacheMiB'.");
             return false;
         }
 
@@ -499,6 +549,7 @@ public static class ProfileDocument
             ParallelSequences = parallel ?? 1,
             KvCacheType = cache,
             Speculation = speculation,
+            MoeExpertCache = moe,
             KeepAlive = keepAlive,
         };
 

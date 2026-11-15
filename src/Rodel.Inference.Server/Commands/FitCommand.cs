@@ -150,7 +150,7 @@ internal static class FitCommand
             reporter.Section("CPU", "no accelerator visible");
         }
 
-        if (!plan.Estimate.IsComplete)
+        if (!plan.Estimate.IsComplete || !plan.Estimate.IsPlacementKnown)
         {
             reporter.Note("Memory lower bound only; the backend cannot predict the full footprint. Fit is unknown.");
             return 0;

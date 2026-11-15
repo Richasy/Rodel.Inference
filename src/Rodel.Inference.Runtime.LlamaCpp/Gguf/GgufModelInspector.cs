@@ -55,7 +55,20 @@ public static partial class GgufModelInspector
             size += (ulong)new FileInfo(projectorPath).Length;
         }
 
-        return Describe(metadata, size, projector);
+        var info = Describe(metadata, size, projector);
+        if (artifacts.Draft is { } draft)
+        {
+            if (draft.Format != ModelArtifactFormat.Gguf || draft.HasProjector || draft.Draft is not null)
+                throw new ArgumentException("Draft artifacts must be standalone GGUF weights or heads.", nameof(artifacts));
+            using var draftStream = File.OpenRead(draft.ModelPath);
+            var draftMetadata = GgufMetadata.Read(draftStream);
+            var draftSize = MeasureShards(draft.ModelPath, draftMetadata);
+            ModelInfo? draftInfo = null;
+            try { draftInfo = Describe(draftMetadata, draftSize); }
+            catch (GgufFormatException) { /* Specialized heads need not declare full target geometry. */ }
+            info = info with { DraftWeightsBytes = draftSize, DraftInfo = draftInfo };
+        }
+        return info;
     }
 
     /// <summary>
@@ -134,7 +147,10 @@ public static partial class GgufModelInspector
             cache.HeadCountKv,
             attentionLayers,
             cache.SlidingLayerCount,
-            recurrentState);
+            recurrentState)
+        {
+            ExpertCount = (int)Math.Clamp(metadata.GetInt64("expert_count") ?? 0, 0, int.MaxValue),
+        };
     }
 
     /// <summary>

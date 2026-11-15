@@ -34,12 +34,18 @@ public static class LlamaServerArguments
         string apiKey,
         ModelLoadOptions options,
         string? projectorPath = null)
+        => BuildCore(modelPath, port, apiKey, options, projectorPath, null);
+
+    internal static IReadOnlyList<string> BuildCore(
+        string modelPath, int port, string apiKey, ModelLoadOptions options, string? projectorPath, string? draftPath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(modelPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(port);
         ArgumentNullException.ThrowIfNull(options);
         ValidateOptions(options);
+        if (options.Speculation?.DraftModel is not null && draftPath is null)
+            throw new ArgumentException("Resolve the draft artifact path before constructing worker arguments.", nameof(draftPath));
 
         var arguments = new List<string>
         {
@@ -135,8 +141,25 @@ public static class LlamaServerArguments
 
         if (options.Speculation is { } speculation)
         {
-            arguments.AddRange(["--spec-type", "ngram-simple", "--spec-ngram-simple-size-m",
+            arguments.AddRange(["--spec-type", speculation.Algorithm,
+                speculation.Mode == SpeculativeMode.NgramSimple ? "--spec-ngram-simple-size-m" : "--spec-draft-n-max",
                 speculation.MaxDraftTokens.ToString(CultureInfo.InvariantCulture), "--slots"]);
+            if (draftPath is not null)
+                arguments.AddRange(["--spec-draft-model", draftPath]);
+            if (speculation.DraftGpuLayers is { } draftLayers)
+                arguments.AddRange(["--spec-draft-ngl", draftLayers.ToString(CultureInfo.InvariantCulture)]);
+            if (speculation.Mode != SpeculativeMode.NgramSimple)
+                arguments.AddRange(["--spec-draft-p-min", speculation.DraftMinProbability.ToString(CultureInfo.InvariantCulture)]);
+        }
+
+        if (options.MoeExpertCache is { } cache)
+        {
+            if (cache.CpuExpertLayers is { } expertLayers)
+                arguments.AddRange(["--n-cpu-moe", expertLayers.ToString(CultureInfo.InvariantCulture)]);
+            else
+                arguments.Add("--cpu-moe");
+            arguments.AddRange(["--moe-cache-mib", cache.CacheMiB.ToString(CultureInfo.InvariantCulture),
+                "--moe-cache-cpu-share", cache.CpuShare.ToString(CultureInfo.InvariantCulture)]);
         }
 
         return arguments;
@@ -156,6 +179,12 @@ public static class LlamaServerArguments
             {
                 throw new ArgumentException("Speculative decoding requires a generation worker.", nameof(options));
             }
+        }
+        if (options.MoeExpertCache is { } cache)
+        {
+            cache.Validate();
+            if (options.Purpose != WorkerPurpose.Generate || options.GpuLayers == 0)
+                throw new ArgumentException("MoE expert caching requires a generation worker with GPU-owned layers.", nameof(options));
         }
     }
 

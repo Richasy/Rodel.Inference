@@ -120,6 +120,8 @@ internal static class ProfileCommands
         Add(load, "gpu layers", profile.Load.GpuLayers?.ToString(System.Globalization.CultureInfo.InvariantCulture));
         Add(load, "kv cache", profile.Load.KvCacheType is KvCacheType.F16 ? null : profile.Load.KvCacheType.ToString());
         Add(load, "speculation", profile.Load.Speculation is { } spec ? $"{spec.Mode}, up to {spec.MaxDraftTokens} tokens" : null);
+        Add(load, "draft model", profile.Load.Speculation?.DraftModel?.Name);
+        Add(load, "MoE cache budget", profile.Load.MoeExpertCache is { } moe ? $"{moe.CacheMiB} MiB; CPU experts {(moe.CpuExpertLayers?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "all")}; CPU miss share {moe.CpuShare.ToString(System.Globalization.CultureInfo.InvariantCulture)}" : null);
         Add(load, "parallel", profile.Load.ParallelSequences is 1 ? null : profile.Load.ParallelSequences.ToString(System.Globalization.CultureInfo.InvariantCulture));
         Add(load, "keep alive", DescribeKeepAlive(profile.Load.KeepAlive));
 

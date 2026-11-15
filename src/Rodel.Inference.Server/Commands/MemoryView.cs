@@ -69,6 +69,19 @@ internal static class MemoryView
         ArgumentNullException.ThrowIfNull(reporter);
         ArgumentNullException.ThrowIfNull(estimate);
 
+        if (!estimate.IsPlacementKnown)
+        {
+            reporter.Columns(
+            [
+                ConsoleRow.Of(ConsoleCell.Left("weights"), ConsoleCell.Right(ConsoleReporter.Format((long)estimate.WeightsBytes))),
+                ConsoleRow.Of(ConsoleCell.Left("KV cache"), ConsoleCell.Right(ConsoleReporter.Format((long)estimate.KvCacheBytes))),
+                ConsoleRow.Of(ConsoleCell.Left("compute"), ConsoleCell.Right(ConsoleReporter.Format((long)estimate.ComputeBufferBytes))),
+                ConsoleRow.Of(ConsoleCell.Left("[bold]total lower bound[/]"), ConsoleCell.Right(ConsoleReporter.Format((long)estimate.TotalBytes))),
+            ]);
+            reporter.Note("CPU/GPU distribution is unknown.");
+            return;
+        }
+
         var glyphs = reporter.Glyphs;
         var rows = new List<ConsoleRow>
         {

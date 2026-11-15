@@ -33,6 +33,14 @@ public static class ModelLocator
         ModelStore store,
         string name,
         CancellationToken cancellationToken = default)
+        => await LocateCoreAsync(store, name, false, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>Resolves a GGUF draft, including explicitly acquired draft-only heads.</summary>
+    public static ValueTask<LocatedModel?> LocateDraftAsync(ModelStore store, string name, CancellationToken cancellationToken = default) =>
+        LocateCoreAsync(store, name, true, cancellationToken);
+
+    private static async ValueTask<LocatedModel?> LocateCoreAsync(
+        ModelStore store, string name, bool allowDraft, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(store);
 
@@ -42,10 +50,12 @@ public static class ModelLocator
         }
 
         var manifest = await store.ReadAsync(reference, cancellationToken).ConfigureAwait(false);
-        if (manifest is null)
+        if (manifest is null || manifest.IsDraft && !allowDraft)
         {
             return null;
         }
+        if (allowDraft && manifest.IsSplit && !manifest.IsDraft)
+            throw new ModelLoadException("Acquire a split draft under its own draft-only tag using --draft-file so its complete shard identity and presentation stay immutable.");
 
         var digest = manifest.ModelDigest;
         if (!manifest.Layers.All(layer => store.Blobs.Contains(layer.Digest)))

@@ -3,8 +3,9 @@
 > **2026-11-15 update:** the removal of unimplemented model capability/layer claims remains valid.
 > The universal two-model characterization below is superseded for draftless n-gram algorithms
 > and built-in MTP heads. Speculation is a worker load configuration, not a single-model capability.
-> The first supported algorithm is explicitly selected `ngram-simple`; independent draft models
-> remain a separate relation rather than model layers. Its history-dependent lookup allocation is
+> Supported modes are explicitly selected `ngram-simple`, `draft-simple`, `draft-eagle3`,
+> `draft-dflash`, `draft-dspark` and `draft-mtp`; independent draft models remain a separate relation
+> rather than model layers. The ngram history-dependent lookup allocation is
 > unknown before execution, so the memory plan is a known lower bound (`IsComplete=false`), never
 > a fit verdict or an eviction budget. A successful `/health` does not prove speculation enabled:
 > every `/slots` entry must report `speculative=true` within the same startup deadline, or the
@@ -19,6 +20,29 @@
 > response timed out at five seconds and left no new worker process. The fixture-based wire
 > test covers the same raw counters through worker parsing, daemon rendering, Client parsing,
 > and Microsoft.Extensions.AI usage conversion.
+>
+> The independent-draft implementation binds a qualified stored reference or caller-owned absolute
+> files before scheduler reuse. All local shards contribute to identity; supplied digest pins cannot
+> silently follow moving tags. Exact `--draft-file` acquisition uses a separate draft-only tag while
+> retaining source digest verification, provenance and complete shards. Such entries remain in store
+> inventory and GC but are excluded from chat discovery. Their complete split identity also owns
+> presentation directories, so shared first shards do not leak removed presentations.
+>
+> Advanced draft/MTP plans are incomplete and have unknown placement. Known separate weights and
+> simple-draft F16 KV at target context are counted; shared built-in MTP weights are not counted
+> twice. No guessed device split spends the same free VRAM twice. MoE cache capacity is an upper
+> bound, not a lower-bound allocation; expert placement is explicit and a nonzero final target cache
+> must be observed after startup. Unknown placement renders numbers without a GPU-capacity chart.
+>
+> Additional b12359 CUDA validation used verified Qwen3.5-0.8B-MTP Q4_K_M at context 2048: built-in
+> MTP generated 128 tokens with 126 drafted / 84 accepted. A deliberately identical Qwen3-0.6B
+> target/draft pair verified two allocations (1,199,508,026 device bytes) and counter propagation;
+> it is not a performance recommendation. The verified tiny-random-granite-moe Q4_K_M allocation
+> fixture requested 1 MiB cache and reported 0.08 MiB, with 26,707,230 total device bytes. Random
+> model output establishes neither quality nor throughput. Every owned worker exited without a
+> leaked process. EAGLE3, DFlash, DSpark and separate MTP are argument/contract tested; trained
+> target/head combinations have not been benchmarked here. Other ngram algorithms remain deferred
+> pending their distinct memory and tuning contracts; native TTS remains a separate speech feature.
 
 - **Status:** Accepted
 - **Date:** 2026-07-30

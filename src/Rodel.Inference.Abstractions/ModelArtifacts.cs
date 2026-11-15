@@ -51,6 +51,9 @@ public enum ModelArtifactFormat
 /// </param>
 public sealed record ModelArtifacts(string ModelPath, string? ProjectorPath = null)
 {
+    /// <summary>Explicitly bound draft artifacts. A draft is a model relation, not a target layer.</summary>
+    public ModelArtifacts? Draft { get; init; }
+
     /// <summary>Whether a projector was pulled alongside the weights.</summary>
     public bool HasProjector => ProjectorPath is { Length: > 0 };
 

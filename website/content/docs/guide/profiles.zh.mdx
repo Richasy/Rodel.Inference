@@ -71,7 +71,12 @@ Program.cs:1 - assignment in a condition; `=` should be `==`.
 | `description` | `rin profile ls` 里显示。**不会**发给模型。 | — |
 | `ctx` | 上下文长度（token）。 | 加载 |
 | `gpuLayers` | 卸载到加速器的层数；`0` 强制 CPU。 | 加载 |
-| `kvCache` | `f16`、`q8_0` 或 `q4_0`。 | 加载 |
+| `kvCache` | `f16`、`q8_0`、`q4_0` 或 `f8_e4m3`。 | 加载 |
+| `speculation` | `ngram-simple`、`draft-simple`、`draft-eagle3`、`draft-dflash`、`draft-dspark` 或 `draft-mtp`，参见[解码配置](/docs/guide/decoding)。 | 加载 |
+| `speculationMaxTokens` | 正数草稿长度；ngram-simple 接受 1–1024，默认 48；draft 系列默认 3。 | 加载 |
+| `draftModel` | 已存储的完整草稿引用；内置 MTP 省略。 | 加载 |
+| `draftGpuLayers`、`draftMinProbability` | 独立草稿的卸载层数与置信度截断（0–1）。 | 加载 |
+| `moeCacheMiB`、`moeCpuLayers`、`moeCpuShare` | 正数缓存容量、CPU 专家放置（`all` 或前多少层的正数）、CPU 占比（0–1）。 | 加载 |
 | `parallel` | worker 并发解码的序列数。默认 1，并显式传给 llama.cpp，避免新后端的自动默认值意外拆分已配置的上下文。 | 加载 |
 | `keepAlive` | `30s`、`30m`、`2h`、`0` 表示立即卸载，`forever` 表示一直保留。 | 加载 |
 | `temperature`、`topP`、`topK`、`maxTokens`、`repeatPenalty`、`seed` | 采样默认值。 | 请求 |

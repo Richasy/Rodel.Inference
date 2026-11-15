@@ -11,6 +11,19 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 
 ## Build & tooling
 
+- **DON'T** reset target/draft buffer ownership on a generic `loading model` substring. Real
+  `load_tensors: loading model tensors` lines appear after the draft boundary and otherwise replace
+  the target's allocations. Keep target and draft buffers distinct, including SWA caches, and replay
+  complete native logs ([ollama draft VRAM fix](https://github.com/ollama/ollama/pull/8134)).
+- **DON'T** treat `--moe-cache-mib` as allocated bytes or compare unknown CPU/GPU placement against
+  one device's capacity. Verify the final nonzero target cache after startup, ignoring fitting
+  previews; requested capacity is only an upper bound
+  ([upstream cache implementation](https://github.com/ggml-org/llama.cpp/pull/30966),
+  [backend failure example](https://github.com/ggml-org/llama.cpp/issues/30697)).
+- **DO** bind a draft's immutable identity and every shard before scheduler reuse. Dedicated draft
+  tags stay separate from chat discovery, and split cleanup uses the complete presentation identity,
+  not only the first shard ([ollama split import failure](https://github.com/ollama/ollama/issues/5245)).
+
 - **DO** verify speculative initialization through `/slots` under the startup deadline. A worker
   can answer healthy after disabling an unsupported configuration; readiness alone does not prove
   the requested mode ran ([llama.cpp #20039](https://github.com/ggml-org/llama.cpp/issues/20039)).

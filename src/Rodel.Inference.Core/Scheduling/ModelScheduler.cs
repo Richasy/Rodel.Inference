@@ -215,6 +215,10 @@ public sealed class ModelScheduler : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         ObjectDisposedException.ThrowIf(_disposed, this);
 
+        if (artifacts.Draft is not null && options.Speculation?.DraftModel?.Digest is null
+            || options.Speculation?.DraftModel is not null && artifacts.Draft is null)
+            throw new ArgumentException("Resolve the draft identity and artifacts together with DraftModelResolver before scheduling.", nameof(options));
+
         var runtime = Runtime(artifacts.Format);
 
         // A request for something already loaded never queues behind a load. Making it wait would
@@ -567,6 +571,10 @@ public sealed class ModelScheduler : IAsyncDisposable
             worker = await runtime.StartWorkerAsync(model, artifacts, options, cancellationToken)
                 .ConfigureAwait(false);
         }
+        catch (ArgumentException invalid)
+        {
+            throw new ModelLoadException(new InferenceError(InferenceErrorKind.InvalidRequest, invalid.Message), invalid);
+        }
         catch (Exception failure) when (failure is not OperationCanceledException)
         {
             var remedy = hardware is not null && CanDegrade(options)
@@ -641,7 +649,7 @@ public sealed class ModelScheduler : IAsyncDisposable
     private static string FailureKey(string runtimeId, ModelId model, ModelLoadOptions options)
         => string.Create(
             CultureInfo.InvariantCulture,
-            $"{runtimeId}|{model}|{options.Purpose}|{options.ContextLength}|{options.ParallelSequences}|{options.GpuLayers}|{options.BatchSize}|{options.KvCacheType}|{options.Speculation}|{string.Join(',', options.DeviceIds)}");
+            $"{runtimeId}|{model}|{options.Purpose}|{options.ContextLength}|{options.ParallelSequences}|{options.GpuLayers}|{options.BatchSize}|{options.KvCacheType}|{options.Speculation}|{options.MoeExpertCache}|{string.Join(',', options.DeviceIds)}");
 
     private void ThrowIfBackingOff(string key, ModelId model)
     {
