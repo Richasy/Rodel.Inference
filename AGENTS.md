@@ -35,6 +35,12 @@ issue 列表**——实现告诉你他们怎么做，issue 告诉你他们哪里
 **提交门槛（硬规则）**：commit 前必须 `dotnet format --verify-no-changes` + 构建 + 测试全过，达到
 **0 警告 0 错误**，否则不许提交（详见 [`.github/instructions/verification.instructions.md`](.github/instructions/verification.instructions.md)）。
 
+C# authoring conventions are defined in [`.editorconfig`](.editorconfig), adapted from
+Rodel.MinecraftLauncher. Contributor requirements and the shared formatter entry point are in
+[`CONTRIBUTING.md`](CONTRIBUTING.md) and [`docs/development.md`](docs/development.md). Preserve public
+API declarations, meaningful XML documentation, NativeAOT compatibility and third-party attribution.
+The launcher's broad analyzer suppressions and application-specific rules are not inherited.
+
 **Worktree + PR 纪律（硬规则，绝不能破）**：地基之后，每块新功能**必须**在它**自己的独立 git worktree**
 里开（`C:\…\Rodel.Inference-<slug>`，分支 `richasy/<slug>`，基于最新 `origin/main`），完成后提 PR 进
 `main`、**squash merge**，合并后清理本地 worktree + 本地分支 + 远端分支。

@@ -1,7 +1,9 @@
-using System.Globalization;
-using System.Text;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Microsoft.Extensions.Logging;
+using System.Globalization;
+using System.Text;
 
 namespace Rodel.Inference.Core;
 

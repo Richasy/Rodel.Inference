@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using Rodel.Inference.Core;
 using Rodel.Inference.Runtime.AudioCpp;
 using Rodel.Inference.Runtime.LlamaCpp;
@@ -367,14 +370,23 @@ internal static class FitCommand
 
         var names = new List<string>();
         if (capabilities.HasFlag(ModelCapabilities.Chat)) { names.Add("chat"); }
+
         if (capabilities.HasFlag(ModelCapabilities.Completion)) { names.Add("completion"); }
+
         if (capabilities.HasFlag(ModelCapabilities.Tools)) { names.Add("tools"); }
+
         if (capabilities.HasFlag(ModelCapabilities.StructuredOutput)) { names.Add("structured output"); }
+
         if (capabilities.HasFlag(ModelCapabilities.Reasoning)) { names.Add("reasoning"); }
+
         if (capabilities.HasFlag(ModelCapabilities.Vision)) { names.Add("vision"); }
+
         if (capabilities.HasFlag(ModelCapabilities.Audio)) { names.Add("audio"); }
+
         if (capabilities.HasFlag(ModelCapabilities.Embedding)) { names.Add("embedding"); }
+
         if (capabilities.HasFlag(ModelCapabilities.Reranking)) { names.Add("reranking"); }
+
         if (capabilities.HasFlag(ModelCapabilities.SpeechSynthesis)) { names.Add("speech synthesis"); }
 
         return names.Count == 0

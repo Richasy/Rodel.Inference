@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.IO;
 
 namespace Rodel.Inference.Runtime.Onnx;
@@ -31,7 +34,7 @@ internal sealed class OnnxGenAiStderrTail : IAsyncDisposable
 
     private readonly TextReader _reader;
     private readonly Task _drain;
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly Queue<string> _lines = new();
 
     /// <summary>Starts draining a reader in the background.</summary>

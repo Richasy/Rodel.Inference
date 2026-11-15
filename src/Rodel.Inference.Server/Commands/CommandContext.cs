@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using Microsoft.Extensions.Logging;
 
 using Rodel.Inference.Core;
@@ -11,8 +14,6 @@ namespace Rodel.Inference.Server;
 /// <summary>Shared services and paths the commands operate on.</summary>
 internal sealed class CommandContext : IDisposable
 {
-    private readonly HttpClient _http;
-
     private CommandContext(
         StorePaths paths,
         ResolvedRegistry huggingFace,
@@ -28,19 +29,19 @@ internal sealed class CommandContext : IDisposable
         // Plain, on purpose. A plain client already follows the Windows system proxy, HTTPS_PROXY
         // and NO_PROXY; configuring one here would duplicate the framework and give one question
         // two answers.
-        _http = new HttpClient();
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd("Rodel.Inference");
-        _http.Timeout = TimeSpan.FromMinutes(30);
+        Http = new HttpClient();
+        Http.DefaultRequestHeaders.UserAgent.ParseAdd("Rodel.Inference");
+        Http.Timeout = TimeSpan.FromMinutes(30);
 
         Store = new ModelStore(paths.Models.Path);
         Profiles = new ProfileStore(paths.Models.Path);
-        Sources = [new HuggingFaceSource(_http, huggingFace.Endpoint), new ModelScopeSource(_http)];
-        Downloader = new ModelDownloader(_http, Store.Blobs);
-        Payloads = new LlamaCppPayloadStore(_http, paths.LlamaCppPayloads);
-        AudioCppPayloads = new AudioCppPayloadStore(_http, paths.AudioCppPayloads);
-        OnnxPayloads = new OnnxPayloadStore(_http, paths.OnnxPayloads);
-        OnnxGenAiPayloads = new OnnxGenAiPayloadStore(_http, paths.OnnxPayloads);
-        Index = new ModelIndexCache(_http, modelIndex.Endpoint, paths.Runtimes.Path);
+        Sources = [new HuggingFaceSource(Http, huggingFace.Endpoint), new ModelScopeSource(Http)];
+        Downloader = new ModelDownloader(Http, Store.Blobs);
+        Payloads = new LlamaCppPayloadStore(Http, paths.LlamaCppPayloads);
+        AudioCppPayloads = new AudioCppPayloadStore(Http, paths.AudioCppPayloads);
+        OnnxPayloads = new OnnxPayloadStore(Http, paths.OnnxPayloads);
+        OnnxGenAiPayloads = new OnnxGenAiPayloadStore(Http, paths.OnnxPayloads);
+        Index = new ModelIndexCache(Http, modelIndex.Endpoint, paths.Runtimes.Path);
 
         // Built once and handed to every runtime this process creates. The alternative is each
         // command constructing its own options, which is how the settings came to be honoured
@@ -153,7 +154,6 @@ internal sealed class CommandContext : IDisposable
         return runtimes[format];
     }
 
-
     /// <summary>Where ONNX Runtime payloads are installed.</summary>
     /// <remarks>
     /// The same directory as the llama.cpp payloads. Two backends' native payloads are the same
@@ -180,7 +180,7 @@ internal sealed class CommandContext : IDisposable
     /// Plain, like every other client that leaves this machine: it already follows the Windows
     /// system proxy, <c>HTTPS_PROXY</c> and <c>NO_PROXY</c>.
     /// </remarks>
-    public HttpClient Http => _http;
+    public HttpClient Http { get; }
 
     /// <summary>
     /// Resolves a qualified reference against the registries.
@@ -232,5 +232,5 @@ internal sealed class CommandContext : IDisposable
             payloadProgress);
     }
 
-    public void Dispose() => _http.Dispose();
+    public void Dispose() => Http.Dispose();
 }

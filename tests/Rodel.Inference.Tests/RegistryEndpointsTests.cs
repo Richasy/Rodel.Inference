@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using Rodel.Inference.Core;
 
 namespace Rodel.Inference.Tests;
@@ -137,7 +140,7 @@ public sealed class RegistryEndpointsTests
     [TestMethod]
     public void TryParse_AcceptsOnlyHttpAndHttps()
     {
-        foreach (var rejected in new[] { null, "", "   ", "not a url", "ftp://mirror.example", "file:///c:/hf", "mirror.example" })
+        foreach (var rejected in new[] { null, string.Empty, "   ", "not a url", "ftp://mirror.example", "file:///c:/hf", "mirror.example" })
         {
             Assert.IsFalse(RegistryEndpoints.TryParse(rejected, out _), rejected ?? "(null)");
         }

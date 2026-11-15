@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Runtime.CompilerServices;
 
 // The worker protocol frames, the model inspector, the memory estimator and the NVML reader are

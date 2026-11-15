@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Buffers.Binary;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -130,7 +133,7 @@ internal static class OpenAiEmbeddingsTranslator
 
         var inputs = request.Input switch
         {
-            { ValueKind: JsonValueKind.String } single => new List<string> { single.GetString() ?? string.Empty },
+            { ValueKind: JsonValueKind.String } single => [single.GetString() ?? string.Empty],
             { ValueKind: JsonValueKind.Array } many => ReadArray(many),
             _ => null,
         };

@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Text;
 
 namespace Rodel.Inference.Markdown;
@@ -18,10 +21,10 @@ internal static class MarkdownLinkSyntax
     {
         label = string.Empty;
         next = start;
-        int i = start + 1;
+        var i = start + 1;
         while (i < text.Length && i - start - 1 <= MaxLabelLength)
         {
-            char c = text[i];
+            var c = text[i];
             if (c == '\\' && i + 1 < text.Length)
             {
                 i += 2;
@@ -76,10 +79,10 @@ internal static class MarkdownLinkSyntax
         if (text[i] == '<')
         {
             var sb = new StringBuilder();
-            int j = i + 1;
+            var j = i + 1;
             while (j < text.Length)
             {
-                char c = text[j];
+                var c = text[j];
                 if (c is '\n' or '<')
                 {
                     return false;
@@ -108,10 +111,10 @@ internal static class MarkdownLinkSyntax
 
         var bare = new StringBuilder();
         var depth = 0;
-        int k = i;
+        var k = i;
         while (k < text.Length)
         {
-            char c = text[k];
+            var c = text[k];
             if (c == '\\' && k + 1 < text.Length)
             {
                 bare.Append(c).Append(text[k + 1]);
@@ -161,18 +164,18 @@ internal static class MarkdownLinkSyntax
             return false;
         }
 
-        char open = text[i];
+        var open = text[i];
         if (open != '"' && open != '\'' && open != '(')
         {
             return false;
         }
 
-        char close = open == '(' ? ')' : open;
+        var close = open == '(' ? ')' : open;
         var sb = new StringBuilder();
-        int j = i + 1;
+        var j = i + 1;
         while (j < text.Length)
         {
-            char c = text[j];
+            var c = text[j];
             if (c == '\\' && j + 1 < text.Length)
             {
                 sb.Append(c).Append(text[j + 1]);
@@ -215,7 +218,7 @@ internal static class MarkdownLinkSyntax
         var sb = new StringBuilder(text.Length);
         for (var i = 0; i < text.Length; i++)
         {
-            char c = text[i];
+            var c = text[i];
             if (c == '\\' && i + 1 < text.Length && InlineParser.IsAsciiPunctuation(text[i + 1]))
             {
                 sb.Append(text[i + 1]);
@@ -223,7 +226,7 @@ internal static class MarkdownLinkSyntax
                 continue;
             }
 
-            if (c == '&' && InlineParser.TryReadEntity(text, i, out string value, out int after))
+            if (c == '&' && InlineParser.TryReadEntity(text, i, out var value, out var after))
             {
                 sb.Append(value);
                 i = after - 1;

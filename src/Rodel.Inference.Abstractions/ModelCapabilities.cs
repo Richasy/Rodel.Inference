@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference;
 
 /// <summary>
@@ -8,6 +11,7 @@ namespace Rodel.Inference;
 [Flags]
 public enum ModelCapabilities
 {
+    /// <summary>No optional model capabilities have been established.</summary>
     None = 0,
 
     /// <summary>Multi-turn chat with a template applied by the worker.</summary>

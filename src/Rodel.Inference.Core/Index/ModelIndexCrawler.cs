@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference.Core;
 
 /// <summary>What one crawl looked at, and what it decided.</summary>
@@ -194,7 +197,7 @@ public sealed class ModelIndexCrawler
         CancellationToken cancellationToken)
     {
         var chain = new List<string>();
-        string? current = baseModel;
+        var current = baseModel;
 
         while (!string.IsNullOrWhiteSpace(current) && chain.Count < MaxChainDepth)
         {

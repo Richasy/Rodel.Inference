@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Text.RegularExpressions;
 
 namespace Rodel.Inference.Core;
@@ -24,7 +27,13 @@ namespace Rodel.Inference.Core;
 /// admission can be tested exhaustively without a network.
 /// </para>
 /// </remarks>
-public sealed partial class ModelAdmissionFilter
+/// <remarks>Creates a filter.</remarks>
+/// <param name="excludedRepositories">
+/// The exception table: repositories that fail the rules for a reason a human has reviewed.
+/// It handles edge cases rather than being the primary mechanism, so it does not grow with the
+/// ecosystem.
+/// </param>
+public sealed partial class ModelAdmissionFilter(IEnumerable<string>? excludedRepositories = null)
 {
     /// <summary>
     /// Name fragments a quantizer may add beyond the base model's name.
@@ -44,16 +53,7 @@ public sealed partial class ModelAdmissionFilter
         "qat",
     };
 
-    private readonly HashSet<string> _excluded;
-
-    /// <summary>Creates a filter.</summary>
-    /// <param name="excludedRepositories">
-    /// The exception table: repositories that fail the rules for a reason a human has reviewed.
-    /// It handles edge cases rather than being the primary mechanism, so it does not grow with the
-    /// ecosystem.
-    /// </param>
-    public ModelAdmissionFilter(IEnumerable<string>? excludedRepositories = null) =>
-        _excluded = new HashSet<string>(excludedRepositories ?? [], StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _excluded = new(excludedRepositories ?? [], StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Tests a repository for admission.

@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using Rodel.Inference.Payloads;
 
 namespace Rodel.Inference.Tests;
@@ -32,7 +35,7 @@ public sealed class PayloadVerificationTests
     {
         // The model store already refuses a blob a registry will not describe. A backend payload is
         // the stronger case: it is executed rather than read.
-        foreach (var missing in new string?[] { null, "", "   " })
+        foreach (var missing in new string?[] { null, string.Empty, "   " })
         {
             var check = PayloadVerification.Check(missing, 1000, Good, 1000);
 

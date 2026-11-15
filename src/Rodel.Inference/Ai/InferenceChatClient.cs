@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using Microsoft.Extensions.AI;
 
 using MeaiChatMessage = Microsoft.Extensions.AI.ChatMessage;
@@ -102,18 +105,11 @@ internal sealed class InferenceChatClient : IChatClient
 /// embeddings produces two residents. That is a property of the backend rather than a choice here:
 /// the flag that enables embeddings <em>restricts</em> the process to them. See ADR 0006.
 /// </remarks>
-internal sealed class InferenceEmbeddingGenerator : IEmbeddingGenerator<string, Embedding<float>>
+internal sealed class InferenceEmbeddingGenerator(IInferenceSession session, string model) : IEmbeddingGenerator<string, Embedding<float>>
 {
-    private readonly IInferenceSession _session;
-    private readonly string _model;
-    private readonly EmbeddingGeneratorMetadata _metadata;
-
-    public InferenceEmbeddingGenerator(IInferenceSession session, string model)
-    {
-        _session = session;
-        _model = model;
-        _metadata = new EmbeddingGeneratorMetadata("rodel.inference", session.Endpoint, model);
-    }
+    private readonly IInferenceSession _session = session;
+    private readonly string _model = model;
+    private readonly EmbeddingGeneratorMetadata _metadata = new("rodel.inference", session.Endpoint, model);
 
     /// <inheritdoc />
     public async Task<GeneratedEmbeddings<Embedding<float>>> GenerateAsync(

@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
@@ -220,8 +223,6 @@ public sealed class LlamaServerWorker : IInferenceWorker
     private readonly Process _process;
     private readonly HttpClient _http;
     private readonly ProcessJob? _job;
-    private readonly Uri _baseAddress;
-    private readonly LlamaServerMemoryReport _memory;
     private int _activeRequests;
     private DateTimeOffset? _idleSince = DateTimeOffset.UtcNow;
     private bool _disposed;
@@ -239,9 +240,9 @@ public sealed class LlamaServerWorker : IInferenceWorker
         LoadOptions = loadOptions;
         _process = process;
         _http = http;
-        _baseAddress = baseAddress;
+        BaseAddress = baseAddress;
         _job = job;
-        _memory = memory;
+        Memory = memory;
     }
 
     /// <inheritdoc />
@@ -257,13 +258,13 @@ public sealed class LlamaServerWorker : IInferenceWorker
     public int ProcessId => _process.Id;
 
     /// <summary>The loopback address the worker listens on.</summary>
-    public Uri BaseAddress => _baseAddress;
+    public Uri BaseAddress { get; }
 
     /// <summary>What the worker reported allocating, as it loaded.</summary>
     /// <remarks>
     /// This is the measurement the pre-load estimate is reconciled against. See ADR 0003 D3.
     /// </remarks>
-    public LlamaServerMemoryReport Memory => _memory;
+    public LlamaServerMemoryReport Memory { get; }
 
     /// <inheritdoc />
     public async IAsyncEnumerable<InferenceEvent> InferAsync(
@@ -319,7 +320,7 @@ public sealed class LlamaServerWorker : IInferenceWorker
 
         return ValueTask.FromResult(new WorkerMetrics(
             resident,
-            _memory.DeviceMemoryBytes(),
+            Memory.DeviceMemoryBytes(),
             Volatile.Read(ref _activeRequests),
             _idleSince));
     }
@@ -348,7 +349,7 @@ public sealed class LlamaServerWorker : IInferenceWorker
         {
             var payload = new EmbeddingRequestDto { Input = [.. request.Inputs] };
 
-            using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(_baseAddress, "v1/embeddings"))
+            using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(BaseAddress, "v1/embeddings"))
             {
                 Content = JsonContent.Create(payload, LlamaServerRequestContext.Default.EmbeddingRequestDto),
             };
@@ -432,7 +433,7 @@ public sealed class LlamaServerWorker : IInferenceWorker
                 Documents = [.. request.Documents],
             };
 
-            using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(_baseAddress, "v1/rerank"))
+            using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(BaseAddress, "v1/rerank"))
             {
                 Content = JsonContent.Create(payload, LlamaServerRequestContext.Default.RerankTaskDto),
             };
@@ -523,7 +524,7 @@ public sealed class LlamaServerWorker : IInferenceWorker
     {
         var payload = BuildRequest(request);
 
-        using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(_baseAddress, "v1/chat/completions"))
+        using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(BaseAddress, "v1/chat/completions"))
         {
             Content = JsonContent.Create(payload, LlamaServerRequestContext.Default.ChatRequestDto),
         };

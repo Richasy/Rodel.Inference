@@ -1,9 +1,10 @@
-using System.Globalization;
-using System.Net;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Core;
-
 using Spectre.Console;
+using System.Globalization;
+using System.Net;
 
 namespace Rodel.Inference.Server;
 
@@ -91,6 +92,7 @@ internal static class ServeCommand
         {
             reporter.Detail(endpoint);
         }
+
         Console.WriteLine();
 
         try

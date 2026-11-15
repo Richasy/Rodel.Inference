@@ -1,8 +1,10 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
+using Rodel.Inference.Core;
 using System.ComponentModel;
 using System.Runtime.Versioning;
 using System.Text.Json;
-
-using Rodel.Inference.Core;
 
 namespace Rodel.Inference.Tray;
 
@@ -26,26 +28,17 @@ namespace Rodel.Inference.Tray;
 /// continuously would wake the daemon several times a minute for nobody.
 /// </para>
 /// </remarks>
+/// <remarks>Creates an observer.</remarks>
+/// <param name="serviceStatus">
+/// Reports a service's status text, or null when it is not registered. Injected so the whole
+/// observation can be exercised without a Service Control Manager.
+/// </param>
 [SupportedOSPlatform("windows")]
-internal sealed class DaemonObserver : IDisposable
+internal sealed class DaemonObserver(Func<string, string?>? serviceStatus = null) : IDisposable
 {
-    private readonly HttpClient _client;
-    private readonly Func<string, string?> _serviceStatus;
+    private readonly HttpClient _client = LoopbackHttp.Create(TimeSpan.FromSeconds(2));
+    private readonly Func<string, string?> _serviceStatus = serviceStatus ?? ServiceStatus;
     private bool _disposed;
-
-    /// <summary>Creates an observer.</summary>
-    /// <param name="serviceStatus">
-    /// Reports a service's status text, or null when it is not registered. Injected so the whole
-    /// observation can be exercised without a Service Control Manager.
-    /// </param>
-    public DaemonObserver(Func<string, string?>? serviceStatus = null)
-    {
-        // Short, because it runs on a timer against loopback. A daemon that has not answered in two
-        // seconds is not one the user is about to send a prompt to. No proxy, because a daemon on
-        // this machine must never be reached through one.
-        _client = LoopbackHttp.Create(TimeSpan.FromSeconds(2));
-        _serviceStatus = serviceStatus ?? ServiceStatus;
-    }
 
     /// <summary>
     /// Maps the Service Control Manager's status text onto what the tray needs to know.
@@ -84,7 +77,7 @@ internal sealed class DaemonObserver : IDisposable
 
         var daemon = await ProbeAsync(endpoint, cancellationToken).ConfigureAwait(false);
 
-        IReadOnlyList<ResidentModelReport> residents = daemon is DaemonPresence.Ours && includeResidents
+        var residents = daemon is DaemonPresence.Ours && includeResidents
             ? await ReadResidencyAsync(endpoint, cancellationToken).ConfigureAwait(false)
             : [];
 

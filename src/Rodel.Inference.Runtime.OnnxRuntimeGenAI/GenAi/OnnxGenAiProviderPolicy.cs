@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Runtime.InteropServices;
 
 namespace Rodel.Inference.Runtime.Onnx;
@@ -97,7 +100,7 @@ public static class OnnxGenAiProviderPolicy
             // CPU build would run a GPU model in system memory with nothing said (ADR 0022, ollama
             // #14258). A CPU model uses the CPU tuple only.
             OnnxProviderFamily.Cuda => all.Where(t => t.IsAccelerated).ToList(),
-            _ => all.Where(t => !t.IsAccelerated).ToList(),
+            _ => [.. all.Where(t => !t.IsAccelerated)],
         };
 
         return (candidates, null);

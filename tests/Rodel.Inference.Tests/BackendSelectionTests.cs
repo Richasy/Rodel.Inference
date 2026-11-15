@@ -1,7 +1,9 @@
-using System.Net;
-using System.Text;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Runtime.LlamaCpp;
+using System.Net;
+using System.Text;
 
 namespace Rodel.Inference.Tests;
 
@@ -358,7 +360,7 @@ public sealed class BackendSelectionTests
     public void ParseBuild_RejectsOutputThatIsNotLlamaCpps()
     {
         Assert.IsNull(LocalBackendBuild.ParseBuild(null));
-        Assert.IsNull(LocalBackendBuild.ParseBuild(""));
+        Assert.IsNull(LocalBackendBuild.ParseBuild(string.Empty));
         Assert.IsNull(LocalBackendBuild.ParseBuild("'--version' is not recognized"));
         Assert.IsNull(LocalBackendBuild.ParseBuild("version: unknown"));
     }
@@ -381,7 +383,7 @@ public sealed class BackendSelectionTests
         // This value reaches a directory name and a release URL, so it is refused rather than
         // sanitized.
         Assert.IsNull(Server.BackendCommand.Normalize(null));
-        Assert.IsNull(Server.BackendCommand.Normalize(""));
+        Assert.IsNull(Server.BackendCommand.Normalize(string.Empty));
         Assert.IsNull(Server.BackendCommand.Normalize("latest"));
         Assert.IsNull(Server.BackendCommand.Normalize("b10176-win-cpu-x64"));
         Assert.IsNull(Server.BackendCommand.Normalize("../../etc"));

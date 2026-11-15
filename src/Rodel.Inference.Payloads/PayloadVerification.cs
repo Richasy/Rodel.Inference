@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference.Payloads;
 
 /// <summary>What was found when a downloaded payload archive was checked.</summary>

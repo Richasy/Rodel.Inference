@@ -1,8 +1,10 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
+using Microsoft.ML.OnnxRuntimeGenAI;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
-
-using Microsoft.ML.OnnxRuntimeGenAI;
 
 namespace Rodel.Inference.Runtime.Onnx;
 

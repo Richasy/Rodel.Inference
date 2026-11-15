@@ -1,8 +1,9 @@
-using System.Text.Json;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Microsoft.Extensions.AI;
-
 using Rodel.Inference.Core;
+using System.Text.Json;
 
 namespace Rodel.Inference;
 
@@ -208,6 +209,7 @@ public sealed class InferenceEngine : IAsyncDisposable
         {
             throw new ArgumentException("Chat clients require generation load settings.", nameof(options));
         }
+
         if (Path.IsPathFullyQualified(model))
         {
             return await GetChatClientFromFilesWithOptionsAsync(new ModelArtifacts(model), options, cancellationToken).ConfigureAwait(false);
@@ -237,6 +239,7 @@ public sealed class InferenceEngine : IAsyncDisposable
         {
             throw new ArgumentException("Chat clients require generation load settings.", nameof(options));
         }
+
         if (_session is not EmbeddedSession embedded)
         {
             throw new InvalidOperationException("Local model files require an explicitly Embedded engine.");

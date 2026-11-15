@@ -10,7 +10,7 @@
     <TargetFramework>net10.0</TargetFramework>
 
     <!-- Language and nullability -->
-    <LangVersion>preview</LangVersion>
+    <LangVersion>14</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
 
@@ -20,14 +20,14 @@
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
+    <NuGetAuditMode>all</NuGetAuditMode>
 
     <!-- Every library must stay trim/AOT clean: the Server publishes with NativeAOT, so a
          reflection-dependent dependency has to be caught in the library that introduced it. -->
     <IsAotCompatible>true</IsAotCompatible>
 
-    <!-- IDE0005 (remove unnecessary usings) needs the documentation file at build time; also waive CS1591 -->
+    <!-- Published API documentation is part of the contract; missing XML documentation fails builds. -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <NoWarn>$(NoWarn);CS1591</NoWarn>
 
     <!-- Not packable by default; packable projects opt in via IsPackable -->
     <IsPackable>false</IsPackable>
@@ -39,9 +39,13 @@
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/Richasy/Rodel.Inference</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
+    <PackageProjectUrl>https://github.com/Richasy/Rodel.Inference</PackageProjectUrl>
 
     <!-- Single source of truth for the package version. Bump here; CI can override VersionSuffix. -->
     <VersionPrefix>0.1.0</VersionPrefix>
     <VersionSuffix>preview.1</VersionSuffix>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Roslynator.Analyzers" PrivateAssets="all" />
+  </ItemGroup>
 </Project>

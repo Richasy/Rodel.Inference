@@ -1,6 +1,8 @@
-using System.Globalization;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Runtime.Onnx;
+using System.Globalization;
 
 namespace Rodel.Inference.Server;
 

@@ -3,11 +3,18 @@ title: The .NET package
 description: One package, one API — attach to the running service if there is one, host the engine in your process if there is not.
 ---
 
-Add one package and a .NET application can hold a local conversation. The same API attaches to a
+The facade package lets a .NET application hold a local conversation. The same API attaches to a
 running service when one is there, and hosts the engine inside the calling process when it is not.
 
+This is a preview source distribution. Use a project reference as shown in the repository README,
+or build the complete local package feed with the
+[packaging script](https://github.com/Richasy/Rodel.Inference/blob/main/docs/development.md#package-and-publish-validation).
+Configure that feed alongside NuGet.org before adding its generated preview package. This example
+does not assume a public NuGet release exists. Pull a qualified model with `rin pull` before using
+it through the SDK, or bind caller-owned files as described below.
+
 ```powershell
-dotnet add package Rodel.Inference
+dotnet add package Rodel.Inference --prerelease
 ```
 
 ```csharp

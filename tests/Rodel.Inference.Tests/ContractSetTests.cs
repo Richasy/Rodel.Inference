@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using Rodel.Inference.Core;
 using Rodel.Inference.Server;
 
@@ -24,7 +27,7 @@ public sealed class ContractSetTests
         // Counted rather than matched against expected wording: the phrases are prose and may be
         // improved, but one phrase per declared flag is a fact. A flag nobody named contributes
         // nothing to the list, so the count is short and this fails.
-        ModelCapabilities all = ModelCapabilities.None;
+        var all = ModelCapabilities.None;
         var declared = 0;
 
         foreach (var capability in Enum.GetValues<ModelCapabilities>())
@@ -50,7 +53,7 @@ public sealed class ContractSetTests
         // `GgufModelInspector` is the sole producer, so a flag it never sets is unreachable. The
         // list is written out rather than derived: adding a capability should require stating
         // here what raises it, which is the step that was missed.
-        ModelCapabilities producible =
+        var producible =
             ModelCapabilities.Chat
             | ModelCapabilities.Completion
             | ModelCapabilities.Embedding
@@ -62,7 +65,7 @@ public sealed class ContractSetTests
             | ModelCapabilities.Reasoning
             | ModelCapabilities.SpeechSynthesis;
 
-        ModelCapabilities declared = ModelCapabilities.None;
+        var declared = ModelCapabilities.None;
         foreach (var capability in Enum.GetValues<ModelCapabilities>())
         {
             declared |= capability;

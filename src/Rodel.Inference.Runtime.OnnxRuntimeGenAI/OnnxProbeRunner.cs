@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Runtime.InteropServices;
 
 namespace Rodel.Inference.Runtime.Onnx;
@@ -99,7 +102,7 @@ public static class OnnxProbeRunner
         // then terminated the process with STATUS_STACK_BUFFER_OVERRUN on the way out, while the
         // Windows ML runtime loaded all three and exited cleanly.
         var source = delivered.Runtime is { } shared
-            ? (Directory: shared.Directory, Source: OnnxRuntimeSource.WindowsMl, Package: (string?)shared.Package)
+            ? (shared.Directory, Source: OnnxRuntimeSource.WindowsMl, Package: (string?)shared.Package)
             : payload is null
                 ? default((string Directory, OnnxRuntimeSource Source, string? Package)?)
                 : (payload.NativeDirectory, OnnxRuntimeSource.Payload, null);

@@ -174,3 +174,15 @@ rather than owning it, so leaving the tray never stops anything.
 rather than starting anything. A background service that appears without being asked for is a thing
 people [object to loudly](https://github.com/ollama/ollama/issues/8783), and the answer here is that
 the service exists only if you typed `rin service install`.
+
+## HTTP trust boundary
+
+The default listener is loopback. Requests to it must use a localhost or loopback-IP Host header;
+foreign hosts and cross-origin browser requests receive 403 before any model work. Same-origin
+requests and native SDK clients without an Origin header remain supported. POST requests require
+`application/json` or an `application/*+json` media type; other types receive 415.
+
+There is no general browser CORS API. Web applications should use a trusted server-side proxy.
+Non-loopback listening still requires an API key; use TLS termination and an appropriate network
+boundary for remote access. Preserve the original API key when registering a Windows service;
+embedded quotes and trailing backslashes are escaped as Windows argv values.

@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference.Runtime.LlamaCpp;
 
 /// <summary>
@@ -139,6 +142,7 @@ public static class LlamaCppMemoryEstimator
                 IsComplete = false,
             };
         }
+
         return estimate;
     }
 

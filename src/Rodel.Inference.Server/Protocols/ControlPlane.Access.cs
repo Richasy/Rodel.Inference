@@ -1,7 +1,5 @@
-using System.Globalization;
-using System.Net;
-using System.Text;
-using System.Text.Json;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -11,15 +9,73 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-
 using Rodel.Inference.Core;
 using Rodel.Inference.Runtime.LlamaCpp;
+using System.Globalization;
+using System.Net;
+using System.Text;
+using System.Text.Json;
 
 namespace Rodel.Inference.Server;
 
 /// <summary>Deciding whether a request is allowed to reach a handler.</summary>
 internal static partial class ControlPlane
 {
+    /// <summary>Rejects browser cross-site requests and loopback DNS rebinding before authorization, body parsing or scheduling.</summary>
+    internal static async Task GuardRequestAsync(HttpContext http, RequestDelegate next, bool loopbackOnly, string? key)
+    {
+        var request = http.Request;
+        if (loopbackOnly && !IsLoopbackHost(request.Host.Host))
+        {
+            await WriteRequestRejectionAsync(http, StatusCodes.Status403Forbidden, "A loopback listener requires a localhost or loopback IP Host header.").ConfigureAwait(false);
+            return;
+        }
+
+        if (request.Headers["Sec-Fetch-Site"].ToString().Equals("cross-site", StringComparison.OrdinalIgnoreCase)
+            || request.Headers.TryGetValue("Origin", out var origins) && (origins.Count != 1 || !IsSameOrigin(origins.ToString(), request)))
+        {
+            await WriteRequestRejectionAsync(http, StatusCodes.Status403Forbidden, "Cross-origin browser requests are not allowed. Connect through a trusted server-side client.").ConfigureAwait(false);
+            return;
+        }
+
+        if (key is { Length: > 0 } && !IsAuthorized(http, key))
+        {
+            await WriteUnauthorizedAsync(http).ConfigureAwait(false);
+            return;
+        }
+
+        if (HttpMethods.IsPost(request.Method) && !request.HasJsonContentType())
+        {
+            await WriteRequestRejectionAsync(http, StatusCodes.Status415UnsupportedMediaType, "POST requests require an application/json or application/*+json Content-Type.").ConfigureAwait(false);
+            return;
+        }
+
+        await next(http).ConfigureAwait(false);
+    }
+
+    private static bool IsLoopbackHost(string host)
+        => host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || IPAddress.TryParse(host.Trim('[', ']'), out var address)
+            && IPAddress.IsLoopback(address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address);
+
+    private static bool IsSameOrigin(string value, HttpRequest request)
+        => Uri.TryCreate(value, UriKind.Absolute, out var origin)
+            && origin.Scheme is "http" or "https"
+            && origin.UserInfo.Length == 0 && origin.AbsolutePath == "/" && origin.Query.Length == 0 && origin.Fragment.Length == 0
+            && origin.Scheme.Equals(request.Scheme, StringComparison.OrdinalIgnoreCase)
+            && origin.Host.Trim('[', ']').Equals(request.Host.Host.Trim('[', ']'), StringComparison.OrdinalIgnoreCase)
+            && origin.Port == (request.Host.Port ?? (request.IsHttps ? 443 : 80));
+
+    private static async Task WriteRequestRejectionAsync(HttpContext http, int status, string message)
+    {
+        http.Response.StatusCode = status;
+        var error = new InferenceError(InferenceErrorKind.InvalidRequest, message);
+        if (IsMessagesRoute(http))
+            await WriteJsonAsync(http, AnthropicError.Envelope(error), AnthropicJson.Failure).ConfigureAwait(false);
+        else
+            await WriteJsonAsync(http, OpenAiError.Envelope(error), OpenAiJson.Failure).ConfigureAwait(false);
+    }
+
     /// <summary>Decides whether a request carries the configured key, in either spelling.</summary>
     /// <remarks>Internal so a test can pin both spellings; the daemon calls it from middleware.</remarks>
     /// <param name="http">The request.</param>

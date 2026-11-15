@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using Rodel.Inference.Payloads;
 
 namespace Rodel.Inference.Runtime.LlamaCpp;
@@ -405,6 +408,7 @@ public sealed class LlamaCppPayloadStore
                 installed.Add(await _fetcher.InstallAsync(companion, Path.GetDirectoryName(stagedServer)!, progress, cancellationToken)
                     .ConfigureAwait(false));
             }
+
             await PayloadRecord.WriteAsync(staging, installed, cancellationToken).ConfigureAwait(false);
         }
         catch

@@ -1,7 +1,9 @@
-using System.Globalization;
-using System.Text;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Core;
+using System.Globalization;
+using System.Text;
 
 namespace Rodel.Inference.Server;
 
@@ -142,15 +144,22 @@ internal static class WindowsServiceHost
     /// </remarks>
     private static string Quote(string value)
     {
-        // Backslashes are literal in a Windows path except immediately before the closing quote,
-        // where they would escape it. Doubling that run is the documented rule.
-        var trailing = 0;
-        for (var i = value.Length - 1; i >= 0 && value[i] == '\\'; i--)
+        var result = new StringBuilder("\"");
+        var slashes = 0;
+        foreach (var character in value)
         {
-            trailing++;
+            if (character == '\\')
+            {
+                slashes++;
+                continue;
+            }
+
+            result.Append('\\', character == '"' ? slashes * 2 + 1 : slashes);
+            result.Append(character);
+            slashes = 0;
         }
 
-        return "\"" + value + new string('\\', trailing) + "\"";
+        return result.Append('\\', slashes * 2).Append('"').ToString();
     }
 }
 

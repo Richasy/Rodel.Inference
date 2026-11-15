@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using Rodel.Inference.Server;
 
 namespace Rodel.Inference.Tests;
@@ -48,8 +51,8 @@ public sealed class WindowsServiceHostTests
     {
         var line = WindowsServiceHost.BuildCommandLine(Exe, Settings());
 
-        StringAssert.Contains(line, "--models-dir \"D:\\models\"");
-        StringAssert.Contains(line, "--runtimes-dir \"D:\\runtimes\"");
+        Assert.Contains("--models-dir \"D:\\models\"", line);
+        Assert.Contains("--runtimes-dir \"D:\\runtimes\"", line);
     }
 
     [TestMethod]
@@ -57,8 +60,8 @@ public sealed class WindowsServiceHostTests
     {
         var line = WindowsServiceHost.BuildCommandLine(Exe, Settings(port: 9999, host: "0.0.0.0"));
 
-        StringAssert.Contains(line, "--host \"0.0.0.0\"");
-        StringAssert.Contains(line, "--port 9999");
+        Assert.Contains("--host \"0.0.0.0\"", line);
+        Assert.Contains("--port 9999", line);
     }
 
     [TestMethod]
@@ -74,7 +77,7 @@ public sealed class WindowsServiceHostTests
     {
         var line = WindowsServiceHost.BuildCommandLine(Exe, Settings(apiKey: "s3cret token"));
 
-        StringAssert.Contains(line, "--api-key \"s3cret token\"");
+        Assert.Contains("--api-key \"s3cret token\"", line);
     }
 
     /// <summary>
@@ -89,7 +92,7 @@ public sealed class WindowsServiceHostTests
             Exe,
             Settings(models: @"C:\Users\Ada Lovelace\AppData\Local\Rodel.Inference\models"));
 
-        StringAssert.Contains(line, "--models-dir \"C:\\Users\\Ada Lovelace\\AppData\\Local\\Rodel.Inference\\models\"");
+        Assert.Contains("--models-dir \"C:\\Users\\Ada Lovelace\\AppData\\Local\\Rodel.Inference\\models\"", line);
     }
 
     /// <summary>
@@ -101,8 +104,18 @@ public sealed class WindowsServiceHostTests
     {
         var line = WindowsServiceHost.BuildCommandLine(Exe, Settings(models: @"D:\"));
 
-        StringAssert.Contains(line, "--models-dir \"D:\\\\\"");
-        StringAssert.Contains(line, "--runtimes-dir");
+        Assert.Contains("--models-dir \"D:\\\\\"", line);
+        Assert.Contains("--runtimes-dir", line);
+    }
+
+    /// <summary>A secret containing quotes or backslashes must reach the service process without being rewritten by argv parsing.</summary>
+    [TestMethod]
+    [DataRow("abc\"def", "\"abc\\\"def\"")]
+    [DataRow("abc\\\"def\\", "\"abc\\\\\\\"def\\\\\"")]
+    public void BuildCommandLine_PreservesQuotedApiKey(string key, string quoted)
+    {
+        var line = WindowsServiceHost.BuildCommandLine(Exe, Settings(apiKey: key));
+        Assert.Contains("--api-key " + quoted, line);
     }
 
     [TestMethod]
@@ -128,7 +141,7 @@ public sealed class WindowsServiceHostTests
         var privileged = new[] { @"NT AUTHORITY\SYSTEM", "LocalSystem", @".\Administrator" };
 
         CollectionAssert.DoesNotContain(privileged, WindowsServiceHost.Account);
-        StringAssert.Contains(WindowsServiceHost.Account, "LocalService");
+        Assert.Contains("LocalService", WindowsServiceHost.Account);
     }
 
     /// <summary>

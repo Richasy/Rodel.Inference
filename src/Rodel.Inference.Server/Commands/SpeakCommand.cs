@@ -1,13 +1,14 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
+using Microsoft.Extensions.AI;
+using Microsoft.Win32.SafeHandles;
+using Rodel.Inference.Core;
+using Rodel.Inference.Runtime.AudioCpp;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
-
-using Microsoft.Extensions.AI;
-using Microsoft.Win32.SafeHandles;
-
-using Rodel.Inference.Core;
-using Rodel.Inference.Runtime.AudioCpp;
 
 namespace Rodel.Inference.Server;
 
@@ -579,7 +580,7 @@ internal static partial class SpeakCommand
     {
         public static unsafe WindowsFileId Read(string path)
         {
-            using SafeFileHandle handle = File.OpenHandle(
+            using var handle = File.OpenHandle(
                 path,
                 FileMode.Open,
                 FileAccess.Read,

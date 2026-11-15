@@ -13,6 +13,8 @@
     <!-- The test host itself is not AOT-published; opting out keeps the analyzer from flagging the
          test framework's reflection. The projects under test keep IsAotCompatible=true. -->
     <IsAotCompatible>false</IsAotCompatible>
+    <!-- Tests describe behavior rather than publish an XML API. -->
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
 
   <ItemGroup>

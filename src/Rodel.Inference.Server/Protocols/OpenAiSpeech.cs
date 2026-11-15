@@ -1,11 +1,12 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
+using Microsoft.AspNetCore.Http;
+using Rodel.Inference.Core;
+using Rodel.Inference.Runtime.AudioCpp;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-
-using Microsoft.AspNetCore.Http;
-
-using Rodel.Inference.Core;
-using Rodel.Inference.Runtime.AudioCpp;
 
 namespace Rodel.Inference.Server;
 
@@ -97,13 +98,13 @@ internal static partial class ControlPlane
             return;
         }
 
-        var translated = ReadSpeechRequest(body);
-        if (translated.Request is not { } request)
+        var (Request, Rejection) = ReadSpeechRequest(body);
+        if (Request is not { } request)
         {
             await WriteErrorAsync(
                     http,
                     InferenceErrorKind.InvalidRequest,
-                    translated.Rejection ?? "Invalid speech request.")
+                    Rejection ?? "Invalid speech request.")
                 .ConfigureAwait(false);
             return;
         }

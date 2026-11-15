@@ -2,12 +2,10 @@
 
   <PropertyGroup>
     <!-- A CommonMark + GFM parser, vendored rather than referenced. A model answers in Markdown, so
-         the CLI has to read it before it can render it, and every available option was worse: Markdig
-         is reflection-based and this executable publishes with NativeAOT; the third-party
-         Markdown-to-console renderers on NuGet are micro-packages measured in hundreds of downloads;
-         and taking a reference on the sibling Sprout framework, whose Markdown package this code
-         comes from, would drag an entire GUI framework into a console application and into the
-         shipped NuGet packages.
+         the CLI has to read it before rendering. The existing parser provides a BCL-only AST with
+         NativeAOT validation and shared fixes. Taking a reference on the sibling Sprout framework,
+         whose Markdown package this code comes from, would introduce GUI dependencies into a
+         console application.
 
          Vendored means the parser and the AST only. Sprout renders the same AST to a self-drawn
          widget tree, which is not reusable here - a terminal renderer replaces it. Kept deliberately

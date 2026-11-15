@@ -4,14 +4,15 @@ description: The local model operating layer for .NET — a resident inference s
 ---
 
 Rodel.Inference is not an inference engine. It is the **operating layer** above one: engines
-(llama.cpp and ONNX Runtime GenAI today) are replaceable drivers, and the product is the scheduling,
+(llama.cpp, ONNX Runtime GenAI and audio.cpp) are replaceable drivers, and the product is the scheduling,
 distribution, protocol and governance around them.
 
 <Callout type="warn" title="Status">
-  Milestone 3. A model can be fetched, verified, loaded and talked to; a daemon serves the three
+  Preview software. A model can be fetched, verified, loaded and talked to; a daemon serves the three
   protocol surfaces — OpenAI Chat Completions, OpenAI Responses and Anthropic Messages — with a
   scheduler behind them; and the NuGet package gives .NET applications both modes from one API.
-  Windows service hosting and a CUDA-first second backend are available today.
+  Windows service hosting, a CUDA-first ONNX backend and audio.cpp speech synthesis are implemented.
+  Build from source; native availability and validation vary by platform, hardware and model.
 </Callout>
 
 ## What makes it different
@@ -27,7 +28,7 @@ The gap it fills is a reliable local-model layer for .NET specifically:
 
 <Cards>
   <Card title="Windows as a first-class target" description="Service hosting, Job Object process-tree cleanup, ETW, ARM64, enterprise proxies and private CAs." />
-  <Card title="Worker isolation" description="A native fault kills one worker, not the service. OOM degrades instead of failing." />
+  <Card title="Worker isolation" description="Separate native workers, measured memory, bounded recovery and crash backoff." />
   <Card title="Two registries" description="Hugging Face and ModelScope as peers, so the tool works where either one is impractical." />
   <Card title="Embedded and client modes" description="Host the engine in-process, or attach to a shared service — from one API." />
 </Cards>

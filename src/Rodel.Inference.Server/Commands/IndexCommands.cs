@@ -1,8 +1,9 @@
-using System.Text.Json;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Core;
-
 using Spectre.Console;
+using System.Text.Json;
 
 namespace Rodel.Inference.Server;
 

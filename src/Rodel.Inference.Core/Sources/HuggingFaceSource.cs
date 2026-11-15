@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
@@ -101,10 +104,9 @@ public sealed class HuggingFaceSource : IModelSource
             RegistryJsonContext.Default.ListHuggingFaceModelDto,
             cancellationToken).ConfigureAwait(false);
 
-        return (results ?? [])
+        return [.. (results ?? [])
             .Where(m => m.Id is not null)
-            .Select(m => new ModelSearchResult(Id, m.Id!, m.Downloads))
-            .ToList();
+            .Select(m => new ModelSearchResult(Id, m.Id!, m.Downloads))];
     }
 
     /// <inheritdoc />

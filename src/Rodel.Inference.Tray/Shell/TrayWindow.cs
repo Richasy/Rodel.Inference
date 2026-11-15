@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -29,16 +32,15 @@ internal sealed unsafe class TrayWindow : IDisposable
     private const string ClassName = "Rodel.Inference.Tray.Callback";
     private const nuint RefreshTimerId = 1;
 
-    private static TrayWindow? current;
+    private static TrayWindow? _current;
 
     private readonly uint _taskbarCreated;
-    private readonly nint _window;
     private nuint _timer;
     private bool _disposed;
 
     private TrayWindow(nint window, uint taskbarCreated)
     {
-        _window = window;
+        Handle = window;
         _taskbarCreated = taskbarCreated;
     }
 
@@ -55,7 +57,7 @@ internal sealed unsafe class TrayWindow : IDisposable
     public event Action? Tick;
 
     /// <summary>The window handle.</summary>
-    public nint Handle => _window;
+    public nint Handle { get; }
 
     /// <summary>Registers the class and creates the window.</summary>
     /// <returns>The created window.</returns>
@@ -107,7 +109,7 @@ internal sealed unsafe class TrayWindow : IDisposable
         }
 
         var created = new TrayWindow(window, taskbarCreated);
-        current = created;
+        _current = created;
         return created;
     }
 
@@ -116,7 +118,7 @@ internal sealed unsafe class TrayWindow : IDisposable
     public void StartTicking(TimeSpan interval)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        _timer = Win32.SetTimer(_window, RefreshTimerId, (uint)interval.TotalMilliseconds, 0);
+        _timer = Win32.SetTimer(Handle, RefreshTimerId, (uint)interval.TotalMilliseconds, 0);
     }
 
     /// <summary>Runs the message loop until the window is closed.</summary>
@@ -144,7 +146,7 @@ internal sealed unsafe class TrayWindow : IDisposable
     }
 
     /// <summary>Asks the message loop to end.</summary>
-    public void Quit() => Win32.PostMessage(_window, Win32.WM_CLOSE, 0, 0);
+    public void Quit() => Win32.PostMessage(Handle, Win32.WM_CLOSE, 0, 0);
 
     /// <inheritdoc/>
     public void Dispose()
@@ -158,25 +160,25 @@ internal sealed unsafe class TrayWindow : IDisposable
 
         if (_timer != 0)
         {
-            _ = Win32.KillTimer(_window, RefreshTimerId);
+            _ = Win32.KillTimer(Handle, RefreshTimerId);
             _timer = 0;
         }
 
-        if (_window != 0)
+        if (Handle != 0)
         {
-            _ = Win32.DestroyWindow(_window);
+            _ = Win32.DestroyWindow(Handle);
         }
 
-        if (ReferenceEquals(current, this))
+        if (ReferenceEquals(_current, this))
         {
-            current = null;
+            _current = null;
         }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static nint WindowProcedure(nint window, uint message, nuint wparam, nint lparam)
     {
-        var instance = current;
+        var instance = _current;
         if (instance is null)
         {
             return Win32.DefWindowProc(window, message, wparam, lparam);

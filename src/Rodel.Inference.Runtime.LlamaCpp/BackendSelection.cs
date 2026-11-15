@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference.Runtime.LlamaCpp;
 
 /// <summary>What decided which llama.cpp build a worker is launched from.</summary>

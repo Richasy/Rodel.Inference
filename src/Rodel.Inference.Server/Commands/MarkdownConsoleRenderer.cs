@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using Rodel.Inference.Markdown;
 
 using Spectre.Console;
@@ -123,7 +126,7 @@ internal static class MarkdownConsoleRenderer
                 : block.Ordered ? $"[grey]{number}.[/]" : "[grey]-[/]";
 
             var content = RenderBlocks(item.Children);
-            IRenderable body = content.Count switch
+            var body = content.Count switch
             {
                 0 => new Markup(Inlines(item.Inlines)),
                 1 => content[0],
@@ -149,7 +152,7 @@ internal static class MarkdownConsoleRenderer
     private static IRenderable Quote(MarkdownBlock block)
     {
         var body = RenderBlocks(block.Children);
-        IRenderable content = body.Count == 1 ? body[0] : new Rows(body);
+        var content = body.Count == 1 ? body[0] : new Rows(body);
 
         if (block.Alert is not { } severity)
         {

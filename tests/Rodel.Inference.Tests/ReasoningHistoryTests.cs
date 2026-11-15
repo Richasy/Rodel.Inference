@@ -1,13 +1,13 @@
-using System.Text;
-using System.Text.Json;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Microsoft.Extensions.AI;
-
 using Rodel.Inference.Core;
 using Rodel.Inference.Runtime.LlamaCpp;
 using Rodel.Inference.Runtime.Onnx;
 using Rodel.Inference.Server;
-
+using System.Text;
+using System.Text.Json;
 using MeaiChatMessage = Microsoft.Extensions.AI.ChatMessage;
 using MeaiChatRole = Microsoft.Extensions.AI.ChatRole;
 

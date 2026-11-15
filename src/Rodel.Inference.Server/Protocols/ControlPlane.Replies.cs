@@ -1,7 +1,5 @@
-using System.Globalization;
-using System.Net;
-using System.Text;
-using System.Text.Json;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -11,9 +9,12 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-
 using Rodel.Inference.Core;
 using Rodel.Inference.Runtime.LlamaCpp;
+using System.Globalization;
+using System.Net;
+using System.Text;
+using System.Text.Json;
 
 namespace Rodel.Inference.Server;
 

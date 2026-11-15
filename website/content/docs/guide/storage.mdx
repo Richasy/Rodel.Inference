@@ -114,3 +114,15 @@ it can still be changed.
 An environment variable set in your shell is **not** visible to a service running as another
 account. Use the config file for anything that must survive a service context; that is what it is
 for.
+
+## Concurrent updates
+
+Verified model publication and removal share a store-level filesystem lease across processes.
+Blob checks, loader presentation and manifest publication complete before a collector can inspect
+reachability. Downloads remain outside the lease. If another removal collected required content
+before commit, acquisition fails with a retry instruction instead of publishing a broken model.
+Draft tag kind and exact filename are checked again inside the same transaction.
+
+Core callers publishing verified files should use `ModelStore.CommitAsync`; `WriteAsync` is a
+metadata-only primitive and does not validate blob references. The zero-byte `.mutation.lock`
+file is retained; operating-system handles, not the file's existence, represent ownership.

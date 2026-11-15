@@ -5,8 +5,13 @@ description: 一个包，一套 API —— 有常驻服务就连上去，没有�
 
 加一个包，.NET 应用就能进行本地对话。同一套 API：有常驻服务时连上去，没有时把引擎托管在调用进程里。
 
+当前为预览源码分发。可按仓库 README 引用源码项目，或通过
+[打包脚本](https://github.com/Richasy/Rodel.Inference/blob/main/docs/development.md#package-and-publish-validation)
+构建完整本地包源。将本地源与 NuGet.org 一起配置好后，再添加生成的预览包；此示例不假定公共 NuGet 包已经发布。
+使用 SDK 的仓库引用前，先通过 `rin pull` 获取模型，也可以按下文绑定调用方管理的文件。
+
 ```powershell
-dotnet add package Rodel.Inference
+dotnet add package Rodel.Inference --prerelease
 ```
 
 ```csharp

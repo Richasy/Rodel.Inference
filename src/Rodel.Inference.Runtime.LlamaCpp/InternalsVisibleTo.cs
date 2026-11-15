@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Runtime.CompilerServices;
 
 // Payload verification is internal because it is a rule about one backend's release feed, not an

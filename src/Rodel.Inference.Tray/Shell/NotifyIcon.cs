@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
@@ -51,11 +54,8 @@ internal sealed class NotifyIcon : IDisposable
 
     private readonly ITrayShell _shell;
     private readonly nint _window;
-    private readonly Guid _item;
-
     private nint _icon;
     private string _toolTip = string.Empty;
-    private bool _visible;
     private bool _disposed;
 
     /// <summary>Creates the icon, without showing it.</summary>
@@ -69,14 +69,14 @@ internal sealed class NotifyIcon : IDisposable
 
         _shell = shell;
         _window = window;
-        _item = StableId(identity);
+        Item = StableId(identity);
     }
 
     /// <summary>Whether the icon is meant to be on screen.</summary>
-    public bool Visible => _visible;
+    public bool Visible { get; private set; }
 
     /// <summary>The identity the Shell knows this icon by.</summary>
-    public Guid Item => _item;
+    public Guid Item { get; }
 
     /// <summary>Why the last Explorer-restart recovery failed, or null.</summary>
     /// <remarks>
@@ -129,7 +129,7 @@ internal sealed class NotifyIcon : IDisposable
         _icon = icon;
         _toolTip = toolTip;
 
-        if (_visible)
+        if (Visible)
         {
             return Modify();
         }
@@ -139,7 +139,7 @@ internal sealed class NotifyIcon : IDisposable
             return false;
         }
 
-        _visible = true;
+        Visible = true;
         return true;
     }
 
@@ -159,7 +159,7 @@ internal sealed class NotifyIcon : IDisposable
     /// </remarks>
     public bool Recover()
     {
-        if (_disposed || !_visible)
+        if (_disposed || !Visible)
         {
             return false;
         }
@@ -181,13 +181,13 @@ internal sealed class NotifyIcon : IDisposable
     /// <summary>Removes the icon from the notification area.</summary>
     public void Hide()
     {
-        if (!_visible)
+        if (!Visible)
         {
             return;
         }
 
         Delete();
-        _visible = false;
+        Visible = false;
     }
 
     /// <inheritdoc/>
@@ -250,7 +250,7 @@ internal sealed class NotifyIcon : IDisposable
             Flags = flags,
             CallbackMessage = Win32.TrayCallbackMessage,
             Icon = _icon,
-            Item = _item,
+            Item = Item,
         };
 
         var tip = _toolTip.AsSpan();

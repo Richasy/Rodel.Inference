@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using Rodel.Inference.Core;
 using Rodel.Inference.Payloads;
 
@@ -25,7 +28,6 @@ namespace Rodel.Inference.Server;
 internal sealed class ConsoleReporter
 {
     private readonly TextWriter _writer;
-    private readonly IAnsiConsole _console;
     private readonly bool _interactive;
     private string? _currentFile;
     private DateTimeOffset? _startedAt;
@@ -36,27 +38,27 @@ internal sealed class ConsoleReporter
     {
         _writer = writer;
         _interactive = interactive;
-        _console = AnsiConsole.Create(new AnsiConsoleSettings
+        Console = AnsiConsole.Create(new AnsiConsoleSettings
         {
             Out = new AnsiConsoleOutput(writer),
             Ansi = interactive ? AnsiSupport.Detect : AnsiSupport.No,
             ColorSystem = ColorSystemSupport.Detect,
         });
 
-        Glyphs = ConsoleLayout.GlyphsFor(_console);
+        Glyphs = ConsoleLayout.GlyphsFor(Console);
     }
 
     /// <summary>Gets the marks this console can actually draw.</summary>
     public ConsoleGlyphs Glyphs { get; }
 
     /// <summary>Gets the console the layout helpers render through.</summary>
-    public IAnsiConsole Console => _console;
+    public IAnsiConsole Console { get; }
 
     /// <summary>Gets the width available for content.</summary>
-    public int Width => _console.Profile.Width;
+    public int Width => Console.Profile.Width;
 
     /// <summary>Writes a blank line.</summary>
-    public void Blank() => _console.WriteLine();
+    public void Blank() => Console.WriteLine();
 
     /// <summary>
     /// Writes a section heading, with optional metadata aligned to the right.
@@ -64,16 +66,16 @@ internal sealed class ConsoleReporter
     /// <param name="name">The section's name.</param>
     /// <param name="metadata">Dimmed metadata for the right-hand side, already marked up.</param>
     public void Section(string name, string? metadata) =>
-        _console.Write(ConsoleLayout.Heading(Markup.Escape(name), metadata, Width));
+        Console.Write(ConsoleLayout.Heading(Markup.Escape(name), metadata, Width));
 
     /// <summary>Writes rows of aligned columns, wrapping the final one to the console width.</summary>
     /// <param name="rows">The rows.</param>
     public void Columns(IReadOnlyList<ConsoleRow> rows) =>
-        _console.Write(ConsoleLayout.Columns(rows, width: Width));
+        Console.Write(ConsoleLayout.Columns(rows, width: Width));
 
     /// <summary>Writes one already-marked-up detail line.</summary>
     /// <param name="markup">The marked-up text.</param>
-    public void Rich(string markup) => _console.Write(ConsoleLayout.Line("    " + markup));
+    public void Rich(string markup) => Console.Write(ConsoleLayout.Line("    " + markup));
 
     /// <summary>
     /// Writes a dimmed sentence, wrapped so its continuation stays indented.
@@ -84,7 +86,7 @@ internal sealed class ConsoleReporter
     /// </remarks>
     /// <param name="markup">The marked-up text.</param>
     public void Note(string markup) =>
-        _console.Write(ConsoleLayout.Wrapped(
+        Console.Write(ConsoleLayout.Wrapped(
             ConsoleLayout.Commands(markup), indent: 4, width: Width, style: "grey"));
 
     /// <summary>
@@ -94,17 +96,17 @@ internal sealed class ConsoleReporter
     public void Path(string value) =>
         Rich($"[grey]{Markup.Escape(ConsoleLayout.Ellipsis(value, Math.Max(16, Width - 6)))}[/]");
 
-    public void Section(string name) => _console.MarkupLine($"  [bold]{Markup.Escape(name)}[/]");
+    public void Section(string name) => Console.MarkupLine($"  [bold]{Markup.Escape(name)}[/]");
 
-    public void Detail(string text) => _console.MarkupLine($"    {Markup.Escape(text)}");
+    public void Detail(string text) => Console.MarkupLine($"    {Markup.Escape(text)}");
 
-    public void Warning(string text) => _console.MarkupLine($"  [yellow]{Glyphs.Warn}[/] {Markup.Escape(text)}");
+    public void Warning(string text) => Console.MarkupLine($"  [yellow]{Glyphs.Warn}[/] {Markup.Escape(text)}");
 
-    public void Failure(string text) => _console.MarkupLine($"  [red]{Glyphs.Bad}[/] {Markup.Escape(text)}");
+    public void Failure(string text) => Console.MarkupLine($"  [red]{Glyphs.Bad}[/] {Markup.Escape(text)}");
 
     /// <summary>Writes a satisfied condition.</summary>
     /// <param name="text">What is fine.</param>
-    public void Success(string text) => _console.MarkupLine($"  [green]{Glyphs.Ok}[/] {Markup.Escape(text)}");
+    public void Success(string text) => Console.MarkupLine($"  [green]{Glyphs.Ok}[/] {Markup.Escape(text)}");
 
     /// <summary>
     /// Writes a refusal: a marked first line, then indented detail, blank lines kept blank.
@@ -192,7 +194,7 @@ internal sealed class ConsoleReporter
             // itself, so a terminal resize cannot desynchronise a line count the way a re-rendered
             // multi-line region does.
             _writer.Write('\r');
-            _console.Markup(line);
+            Console.Markup(line);
             if (percent >= 100)
             {
                 _writer.WriteLine();
@@ -200,7 +202,7 @@ internal sealed class ConsoleReporter
         }
         else if (percent % 10 == 0)
         {
-            _console.MarkupLine(line);
+            Console.MarkupLine(line);
         }
     }
 

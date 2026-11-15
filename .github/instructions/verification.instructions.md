@@ -57,6 +57,12 @@ integration-test only what is below it.
 4. If the change alters user-visible behaviour, `website/` is updated **in both languages** and
    `npm run build` succeeds in `website/`.
 
+Use `pwsh ./build/check-style.ps1` as the shared style-check entry point and add `-Fix` to apply fixes.
+`pwsh ./build/check-dependencies.ps1` rejects known NuGet advisories, including transitive packages.
+PR validation also runs website lint/type/audit checks and `build/pack-onnx-worker.ps1`, which
+publishes the NativeAOT executables and builds an isolated consumer of the complete package feed.
+Packaging changes must pass that consumer check and preserve all license/readme assets.
+
 No exceptions — fix or revert first; never commit a dirty or warning-emitting tree.
 
 ## AOT smoke

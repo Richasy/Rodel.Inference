@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference.Markdown;
 
 /// <summary>
@@ -9,8 +12,6 @@ namespace Rodel.Inference.Markdown;
 /// </summary>
 public sealed class MarkdownInline
 {
-    private readonly IReadOnlyList<MarkdownInline> _children;
-
     internal MarkdownInline(
         MarkdownInlineKind kind,
         string? text = null,
@@ -22,7 +23,7 @@ public sealed class MarkdownInline
         Text = text;
         Destination = destination;
         Title = title;
-        _children = children ?? [];
+        Children = children ?? [];
     }
 
     /// <summary>Gets the kind of inline run.</summary>
@@ -38,7 +39,7 @@ public sealed class MarkdownInline
     public string? Title { get; }
 
     /// <summary>Gets the nested inline runs (for emphasis / strong / strikethrough / link); empty otherwise.</summary>
-    public IReadOnlyList<MarkdownInline> Children => _children;
+    public IReadOnlyList<MarkdownInline> Children { get; }
 
     /// <summary>Gets the rendered 1-based number of a <see cref="MarkdownInlineKind.FootnoteRef"/> (first-reference order); zero otherwise.</summary>
     public int FootnoteNumber { get; internal init; }

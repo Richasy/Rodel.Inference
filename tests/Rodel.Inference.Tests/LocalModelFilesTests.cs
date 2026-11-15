@@ -1,8 +1,9 @@
-using System.Security.Cryptography;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Microsoft.Extensions.AI;
-
 using Rodel.Inference.Core;
+using System.Security.Cryptography;
 
 namespace Rodel.Inference.Tests;
 

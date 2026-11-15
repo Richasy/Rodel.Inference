@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference.Markdown;
 
 /// <summary>
@@ -21,8 +24,8 @@ internal static class AlertMarker
     {
         severity = default;
 
-        int i = 0;
-        int n = line.Length;
+        var i = 0;
+        var n = line.Length;
 
         // Optional leading whitespace (the marker may be indented inside the quote).
         while (i < n && (line[i] == ' ' || line[i] == '\t'))
@@ -39,13 +42,13 @@ internal static class AlertMarker
         i += 2;
 
         // The type name: ASCII letters only (GitHub's five markers are all-letter).
-        int nameStart = i;
+        var nameStart = i;
         while (i < n && IsAsciiLetter(line[i]))
         {
             i++;
         }
 
-        int nameLength = i - nameStart;
+        var nameLength = i - nameStart;
         if (nameLength == 0 || i >= n || line[i] != ']')
         {
             return false;

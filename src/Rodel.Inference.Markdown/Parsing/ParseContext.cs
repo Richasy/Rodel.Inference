@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference.Markdown;
 
 /// <summary>
@@ -7,12 +10,8 @@ namespace Rodel.Inference.Markdown;
 /// block and inline parsers, so a deeply-nested construct (a table cell, a list item) sees the same definitions and the
 /// same options without a forest of parameters.
 /// </summary>
-internal sealed class ParseContext
+internal sealed class ParseContext(MarkdownParseOptions options)
 {
-    public ParseContext(MarkdownParseOptions options)
-    {
-        Options = options;
-    }
 
     /// <summary>The link reference definitions collected in the block pass (label -> destination/title), first wins.</summary>
     public Dictionary<string, LinkDefinition> Definitions { get; } = [];
@@ -21,7 +20,7 @@ internal sealed class ParseContext
     public FootnoteContext Footnotes { get; } = new();
 
     /// <summary>The active parse options.</summary>
-    public MarkdownParseOptions Options { get; }
+    public MarkdownParseOptions Options { get; } = options;
 
     /// <summary>Whether the GFM extensions are enabled (a shorthand for <c>Options.GfmExtensions</c>).</summary>
     public bool Gfm => Options.GfmExtensions;
@@ -56,7 +55,7 @@ internal sealed class ParseContext
     /// <summary>Whether <paramref name="name"/> is a registered generic-container type (the markdown-it "validate claims it" check).</summary>
     public bool IsRegisteredContainer(string name)
     {
-        foreach (string registered in Options.Containers)
+        foreach (var registered in Options.Containers)
         {
             if (string.Equals(registered, name, StringComparison.Ordinal))
             {

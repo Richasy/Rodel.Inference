@@ -1,0 +1,16 @@
+Rodel.Inference
+Copyright (c) 2026 Richasy
+
+Project-authored source code and documentation are licensed under the MIT
+License; see LICENSE for the complete terms.
+
+Third-party software retains its original copyright notices and licenses.
+See THIRD-PARTY-NOTICES.txt for notices accompanying the managed dependencies
+and NativeAOT runtime. Dependencies resolved through NuGet and npm retain their
+own package licenses. Downloaded inference backends retain the licenses and
+notices in their original archives.
+
+Model weights, tokenizer data, reference voices, generated content and upstream
+model usage terms are separate from this repository's MIT license. Installing
+Rodel.Inference does not grant rights to those materials or to third-party
+names, trademarks or services.

@@ -30,9 +30,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           global-json-file: global.json
 
@@ -40,10 +40,16 @@ jobs:
         run: dotnet build src/Rodel.Inference.Server/Rodel.Inference.Server.csproj -c Release
 
       - name: Crawl
-        run: >
-          dotnet run --project src/Rodel.Inference.Server/Rodel.Inference.Server.csproj
-          -c Release --no-build --
-          index build --top ${{ inputs.top || '500' }} --out "$GITHUB_WORKSPACE/model-index.json"
+        env:
+          CRAWL_TOP: ${{ inputs.top || '500' }}
+        run: |
+          if ! [[ "$CRAWL_TOP" =~ ^[1-9][0-9]*$ ]]; then
+            echo '::error::top must be a positive integer'
+            exit 1
+          fi
+          dotnet run --project src/Rodel.Inference.Server/Rodel.Inference.Server.csproj \
+            -c Release --no-build -- \
+            index build --top "$CRAWL_TOP" --out "$GITHUB_WORKSPACE/model-index.json"
         # An absolute path, because `dotnet run --project` runs the application with its working
         # directory set to the *project* directory. A relative `--out` lands in
         # src/Rodel.Inference.Server/ and every later step looks in the workspace root, so the crawl

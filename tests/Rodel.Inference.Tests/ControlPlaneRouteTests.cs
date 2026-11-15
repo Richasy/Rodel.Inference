@@ -1,12 +1,13 @@
-using System.Text.Json;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-
 using Rodel.Inference.Core;
 using Rodel.Inference.Runtime.LlamaCpp;
 using Rodel.Inference.Server;
+using System.Text.Json;
 
 namespace Rodel.Inference.Tests;
 

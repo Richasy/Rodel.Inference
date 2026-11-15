@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference.Core;
 
 /// <summary>What a caller's model name resolved to.</summary>
@@ -118,8 +121,8 @@ public static class TargetLocator
 
         try
         {
-            var binding = await DraftModelResolver.ResolveAsync(store, target.Artifacts, profile.Load, cancellationToken).ConfigureAwait(false);
-            return new InferenceTarget(target with { Artifacts = binding.Artifacts }, profile with { Load = binding.Options });
+            var (Artifacts, Options) = await DraftModelResolver.ResolveAsync(store, target.Artifacts, profile.Load, cancellationToken).ConfigureAwait(false);
+            return new InferenceTarget(target with { Artifacts = Artifacts }, profile with { Load = Options });
         }
         catch (Exception error) when (error is ArgumentException or ModelLoadException)
         {

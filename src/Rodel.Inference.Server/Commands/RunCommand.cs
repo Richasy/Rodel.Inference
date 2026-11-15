@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using Rodel.Inference.Core;
 using Rodel.Inference.Runtime.LlamaCpp;
 using Rodel.Inference.Runtime.Onnx;
@@ -372,7 +375,7 @@ internal static class RunCommand
 
             Console.WriteLine();
 
-            ChatExchange exchange = (history, capture, token) =>
+            Task<TurnOutcome> exchange(IReadOnlyList<ChatMessage> history, System.Text.StringBuilder? capture, CancellationToken token) =>
                 StreamAsync(
                     worker,
                     profile is null
@@ -578,6 +581,7 @@ internal static class RunCommand
             MemoryView.Write(reporter, plan.Estimate, capacity, "known allocations only");
             return new RunPlan(plan.Estimate, info.Capabilities);
         }
+
         var context = LlamaCppMemoryEstimator.ResolveContextLength(info, options);
 
         reporter.Blank();

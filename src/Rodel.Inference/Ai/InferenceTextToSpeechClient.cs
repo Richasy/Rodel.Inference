@@ -1,6 +1,8 @@
-using System.Runtime.CompilerServices;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Microsoft.Extensions.AI;
+using System.Runtime.CompilerServices;
 
 namespace Rodel.Inference;
 

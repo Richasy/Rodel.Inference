@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference.Core;
 
 /// <summary>What a suggested change asks the user to give up.</summary>
@@ -236,6 +239,7 @@ public static class ModelFitPlanner
             {
                 continue;
             }
+
             if (!estimate.FitsFullyOnDevices)
             {
                 continue;

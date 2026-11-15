@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Globalization;
 using System.Text.RegularExpressions;
 
@@ -66,8 +69,10 @@ public static partial class GgufModelInspector
             ModelInfo? draftInfo = null;
             try { draftInfo = Describe(draftMetadata, draftSize); }
             catch (GgufFormatException) { /* Specialized heads need not declare full target geometry. */ }
+
             info = info with { DraftWeightsBytes = draftSize, DraftInfo = draftInfo };
         }
+
         return info;
     }
 

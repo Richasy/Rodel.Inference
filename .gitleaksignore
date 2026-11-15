@@ -1,0 +1,2 @@
+# Confirmed false positive: CancellationToken followed by a synthetic GGUF filename, not a credential.
+27ae50df098c87d5d2a852c43aea5b5c7900e0c0:tests/Rodel.Inference.Tests/DraftAndMoeTests.cs:generic-api-key:121

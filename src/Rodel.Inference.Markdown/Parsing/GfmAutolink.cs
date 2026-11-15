@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 namespace Rodel.Inference.Markdown;
 
 /// <summary>
@@ -49,13 +52,13 @@ internal static class GfmAutolink
             return false;
         }
 
-        if (!TryValidateDomain(text, domainStart, out int domainEnd))
+        if (!TryValidateDomain(text, domainStart, out var domainEnd))
         {
             return false;
         }
 
         // After the domain, zero or more non-space non-'<' characters extend the link.
-        int end = domainEnd;
+        var end = domainEnd;
         while (end < text.Length && !char.IsWhiteSpace(text[end]) && text[end] != '<')
         {
             end++;
@@ -82,7 +85,7 @@ internal static class GfmAutolink
         from = at;
         to = at;
 
-        int localStart = at;
+        var localStart = at;
         while (localStart > 0 && IsEmailLocalChar(text[localStart - 1]))
         {
             localStart--;
@@ -98,8 +101,8 @@ internal static class GfmAutolink
             return false;
         }
 
-        int i = at + 1;
-        int domainStart = i;
+        var i = at + 1;
+        var domainStart = i;
         var hasDot = false;
         while (i < text.Length && (char.IsAsciiLetterOrDigit(text[i]) || text[i] is '-' or '_' or '.'))
         {
@@ -117,7 +120,7 @@ internal static class GfmAutolink
         }
 
         // A trailing '.' is excluded; the last character may not then be '-' or '_'.
-        int end = i;
+        var end = i;
         while (end > domainStart && text[end - 1] == '.')
         {
             end--;
@@ -137,11 +140,11 @@ internal static class GfmAutolink
     {
         end = start;
         var segments = 0;
-        int i = start;
-        int lastSegmentEnd = start;
+        var i = start;
+        var lastSegmentEnd = start;
         while (true)
         {
-            int segStart = i;
+            var segStart = i;
             while (i < text.Length && (char.IsAsciiLetterOrDigit(text[i]) || text[i] is '_' or '-'))
             {
                 i++;
@@ -176,7 +179,7 @@ internal static class GfmAutolink
 
     private static bool SegmentHasUnderscore(string text, int from, int to)
     {
-        for (int k = from; k < to; k++)
+        for (var k = from; k < to; k++)
         {
             if (text[k] == '_')
             {
@@ -190,9 +193,9 @@ internal static class GfmAutolink
     // Re-scans the domain [start, end) and checks the last two dot-separated segments for an underscore.
     private static bool LastTwoSegmentsHaveUnderscore(string text, int start, int end)
     {
-        int lastDot = -1;
-        int secondLastDot = -1;
-        for (int k = start; k < end; k++)
+        var lastDot = -1;
+        var secondLastDot = -1;
+        for (var k = start; k < end; k++)
         {
             if (text[k] == '.')
             {
@@ -201,7 +204,7 @@ internal static class GfmAutolink
             }
         }
 
-        int from = secondLastDot >= 0 ? secondLastDot + 1 : start;
+        var from = secondLastDot >= 0 ? secondLastDot + 1 : start;
         return SegmentHasUnderscore(text, from, end);
     }
 
@@ -209,7 +212,7 @@ internal static class GfmAutolink
     {
         while (end > start)
         {
-            char c = text[end - 1];
+            var c = text[end - 1];
             if (c is '?' or '!' or '.' or ',' or ':' or '*' or '_' or '~')
             {
                 end--;
@@ -220,7 +223,7 @@ internal static class GfmAutolink
             {
                 var open = 0;
                 var close = 0;
-                for (int k = start; k < end; k++)
+                for (var k = start; k < end; k++)
                 {
                     if (text[k] == '(')
                     {
@@ -241,7 +244,7 @@ internal static class GfmAutolink
 
             if (c == ';')
             {
-                int k = end - 2;
+                var k = end - 2;
                 while (k >= start && char.IsAsciiLetterOrDigit(text[k]))
                 {
                     k--;

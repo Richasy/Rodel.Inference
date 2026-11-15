@@ -34,6 +34,18 @@ runtimes/llama/
 ## Local model store used during development (content-addressed blobs are large).
 .models/
 
+## Local credentials and large native/model artifacts
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.key
+*.safetensors
+*.onnx
+*.onnx_data
+runtimes/
+
 ## Documentation site (Next.js / fumadocs)
 website/node_modules/
 website/.next/

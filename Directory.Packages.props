@@ -81,5 +81,6 @@
          turns each package's public API into a checked-in text file, so a removal or a signature
          change fails the build instead of reaching a consumer. Carries no runtime dependency. -->
     <PackageVersion Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.6.0" />
+    <PackageVersion Include="Roslynator.Analyzers" Version="5.0.1" />
   </ItemGroup>
 </Project>

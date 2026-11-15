@@ -1,9 +1,10 @@
-using System.ComponentModel;
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-
 using Rodel.Inference.Payloads;
+using System.ComponentModel;
 
 namespace Rodel.Inference.Runtime.AudioCpp;
 
@@ -201,6 +202,7 @@ public sealed class AudioCppRuntime : IInferenceRuntime
         {
             return "Speculative decoding load settings require the llama.cpp backend.";
         }
+
         if (options.MoeExpertCache is not null)
             return "MoE expert caching requires the llama.cpp backend.";
 

@@ -1,8 +1,10 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
+using Rodel.Inference.Core;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.Versioning;
-
-using Rodel.Inference.Core;
 
 namespace Rodel.Inference.Server;
 

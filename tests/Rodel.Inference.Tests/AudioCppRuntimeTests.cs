@@ -1,10 +1,12 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
+using Rodel.Inference.Payloads;
+using Rodel.Inference.Runtime.AudioCpp;
 using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
-
-using Rodel.Inference.Payloads;
-using Rodel.Inference.Runtime.AudioCpp;
 
 namespace Rodel.Inference.Tests;
 

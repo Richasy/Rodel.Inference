@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Diagnostics.CodeAnalysis;
 
 namespace Rodel.Inference.Core;
@@ -32,18 +35,17 @@ public sealed record BrokenProfile(string Name, string Path, ProfileParseError E
 /// </remarks>
 public sealed class ProfileStore
 {
-    private readonly string _root;
 
     /// <summary>Creates a store over the profiles directory of a model store.</summary>
     /// <param name="modelsPath">The models directory; profiles live in a subdirectory of it.</param>
     public ProfileStore(string modelsPath)
     {
         ArgumentException.ThrowIfNullOrEmpty(modelsPath);
-        _root = Path.Combine(modelsPath, "profiles");
+        Root = Path.Combine(modelsPath, "profiles");
     }
 
     /// <summary>Where profile documents are read from.</summary>
-    public string Root => _root;
+    public string Root { get; }
 
     /// <summary>The path a profile of this name is stored at.</summary>
     /// <param name="name">A valid profile name.</param>
@@ -55,7 +57,7 @@ public sealed class ProfileStore
             throw new ArgumentException($"'{name}' is not a valid profile name.", nameof(name));
         }
 
-        return Path.Combine(_root, name + ProfileDocument.FileSuffix);
+        return Path.Combine(Root, name + ProfileDocument.FileSuffix);
     }
 
     /// <summary>
@@ -91,13 +93,13 @@ public sealed class ProfileStore
         var profiles = new List<InferenceProfile>();
         var broken = new List<BrokenProfile>();
 
-        if (!Directory.Exists(_root))
+        if (!Directory.Exists(Root))
         {
             return (profiles, broken);
         }
 
         foreach (var path in Directory
-            .EnumerateFiles(_root, "*" + ProfileDocument.FileSuffix)
+            .EnumerateFiles(Root, "*" + ProfileDocument.FileSuffix)
             .OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
         {
             cancellationToken.ThrowIfCancellationRequested();

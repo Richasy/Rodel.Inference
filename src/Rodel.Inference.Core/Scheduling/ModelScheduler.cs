@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using System.Globalization;
 
 namespace Rodel.Inference.Core;
@@ -11,7 +14,17 @@ namespace Rodel.Inference.Core;
 /// happened. A second exception distinguished by nothing anyone branches on is a second thing to
 /// document and catch.
 /// </remarks>
-public sealed class ModelLoadException : InvalidOperationException
+/// <remarks>Initializes a new instance of the <see cref="ModelLoadException"/> class.</remarks>
+/// <param name="error">The classified failure.</param>
+/// <param name="innerException">The failure that caused it, when there was one.</param>
+/// <remarks>
+/// Two overloads rather than one with a defaulted argument. An optional parameter on a type
+/// that also carries wider overloads is <c>RS0027</c>: the default is baked into every caller's
+/// compiled code, so adding a parameter later silently gives already-compiled callers a
+/// different overload from recompiled ones. The BCL's exception constructors avoid optional
+/// parameters for the same reason.
+/// </remarks>
+public sealed class ModelLoadException(InferenceError error, Exception? innerException) : InvalidOperationException(error?.Message, innerException)
 {
     /// <summary>Initializes a new instance of the <see cref="ModelLoadException"/> class.</summary>
     /// <param name="error">The classified failure.</param>
@@ -19,20 +32,6 @@ public sealed class ModelLoadException : InvalidOperationException
         : this(error, null)
     {
     }
-
-    /// <summary>Initializes a new instance of the <see cref="ModelLoadException"/> class.</summary>
-    /// <param name="error">The classified failure.</param>
-    /// <param name="innerException">The failure that caused it, when there was one.</param>
-    /// <remarks>
-    /// Two overloads rather than one with a defaulted argument. An optional parameter on a type
-    /// that also carries wider overloads is <c>RS0027</c>: the default is baked into every caller's
-    /// compiled code, so adding a parameter later silently gives already-compiled callers a
-    /// different overload from recompiled ones. The BCL's exception constructors avoid optional
-    /// parameters for the same reason.
-    /// </remarks>
-    public ModelLoadException(InferenceError error, Exception? innerException)
-        : base(error?.Message, innerException)
-        => Error = error ?? throw new ArgumentNullException(nameof(error));
 
     /// <summary>Initializes a new instance of the <see cref="ModelLoadException"/> class.</summary>
     public ModelLoadException()
@@ -56,7 +55,7 @@ public sealed class ModelLoadException : InvalidOperationException
     }
 
     /// <summary>The classified failure, so a protocol adapter can map it to a status code.</summary>
-    public InferenceError Error { get; }
+    public InferenceError Error { get; } = error ?? throw new ArgumentNullException(nameof(error));
 }
 
 /// <summary>
@@ -117,7 +116,7 @@ public sealed class ModelScheduler : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentNullException.ThrowIfNull(timeProvider);
         _default = runtime;
-        _runtimes = new Dictionary<ModelArtifactFormat, IInferenceRuntime>();
+        _runtimes = [];
         _time = timeProvider;
     }
 
@@ -217,7 +216,9 @@ public sealed class ModelScheduler : IAsyncDisposable
 
         if (artifacts.Draft is not null && options.Speculation?.DraftModel?.Digest is null
             || options.Speculation?.DraftModel is not null && artifacts.Draft is null)
+        {
             throw new ArgumentException("Resolve the draft identity and artifacts together with DraftModelResolver before scheduling.", nameof(options));
+        }
 
         var runtime = Runtime(artifacts.Format);
 
@@ -577,15 +578,9 @@ public sealed class ModelScheduler : IAsyncDisposable
         }
         catch (Exception failure) when (failure is not OperationCanceledException)
         {
-            var remedy = hardware is not null && CanDegrade(options)
+            var remedy = (hardware is not null && CanDegrade(options)
                 ? ModelFitPlanner.NextStepDown(runtime, info, options, hardware)
-                : null;
-
-            if (remedy is null)
-            {
-                throw RecordAndDescribe(key, model, failure, remedy: null);
-            }
-
+                : null) ?? throw RecordAndDescribe(key, model, failure, remedy: null);
             try
             {
                 worker = await runtime

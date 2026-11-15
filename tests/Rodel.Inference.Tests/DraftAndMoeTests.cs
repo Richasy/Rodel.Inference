@@ -1,3 +1,6 @@
+// Copyright (c) Richasy.
+// Licensed under the MIT License. See LICENSE in the repository root.
+
 using Rodel.Inference.Core;
 using Rodel.Inference.Runtime.LlamaCpp;
 using Rodel.Inference.Server;
@@ -46,7 +49,7 @@ public sealed class DraftAndMoeTests
         Assert.IsNull(profile.Load.MoeExpertCache.CpuExpertLayers);
         Assert.IsFalse(ProfileDocument.TryParse("bad", valid.Replace("draft-dspark", "ngram-simple", StringComparison.Ordinal), out _, out _));
         Assert.IsFalse(ProfileDocument.TryParse("bad", valid.Replace("moeCpuShare: 0.5", "moeCpuShare: 1.1", StringComparison.Ordinal), out _, out _));
-        Assert.IsFalse(ProfileDocument.TryParse("bad", valid.Replace("draftModel: hf:org/repo:dspark-Q8_0\n", "", StringComparison.Ordinal), out _, out _));
+        Assert.IsFalse(ProfileDocument.TryParse("bad", valid.Replace("draftModel: hf:org/repo:dspark-Q8_0\n", string.Empty, StringComparison.Ordinal), out _, out _));
     }
 
     [TestMethod]
@@ -118,7 +121,7 @@ public sealed class DraftAndMoeTests
             StringAssert.Contains(writer.ToString(), "different file");
             Assert.IsNull(await ModelAcquisition.AcquireAsync(context, reporter, reference, "run", false, TestContext.CancellationToken));
             Assert.IsNull(await ModelAcquisition.AcquireAsync(context, reporter, reference, "pull", false, TestContext.CancellationToken, "../head.gguf"));
-            var hit = await ModelAcquisition.AcquireAsync(context, reporter, reference, "pull", false, TestContext.CancellationToken, "head-Q8_0.gguf");
+            var hit = await ModelAcquisition.AcquireAsync(context, reporter, reference, "pull", false, TestContext.CancellationToken, "head-Q8_0.gguf"); // gitleaks:allow -- synthetic GGUF filename
             Assert.IsTrue(hit!.WasAlreadyStored);
         }
         finally { Directory.Delete(root, recursive: true); }
