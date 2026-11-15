@@ -85,6 +85,7 @@ public static class LlamaCppMemoryEstimator
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(hardware);
+        LlamaServerArguments.ValidateOptions(options);
 
         var context = ResolveContextLength(model, options);
 
@@ -116,7 +117,11 @@ public static class LlamaCppMemoryEstimator
             compute,
             deviceBytes,
             total - Math.Min(deviceBytes, total),
-            placed);
+            placed)
+        {
+            // The n-gram lookup grows with sequence history; the target estimate is a known floor.
+            IsComplete = options.Speculation is null,
+        };
     }
 
     /// <summary>
@@ -196,6 +201,7 @@ public static class LlamaCppMemoryEstimator
         {
             KvCacheType.Q8_0 => 34UL,
             KvCacheType.Q4_0 => 18UL,
+            KvCacheType.F8_E4M3 => 32UL,
             _ => 64UL,
         };
 

@@ -150,6 +150,12 @@ internal static class FitCommand
             reporter.Section("CPU", "no accelerator visible");
         }
 
+        if (!plan.Estimate.IsComplete)
+        {
+            reporter.Note("Memory lower bound only; the backend cannot predict the full footprint. Fit is unknown.");
+            return 0;
+        }
+
         if (plan.Fits)
         {
             reporter.Success($"fits {glyphs.Separator} {plan.Estimate.GpuLayers}/{model.BlockCount} layers on device");
@@ -331,6 +337,7 @@ internal static class FitCommand
     {
         KvCacheType.Q8_0 => "q8_0",
         KvCacheType.Q4_0 => "q4_0",
+        KvCacheType.F8_E4M3 => "f8_e4m3",
         _ => "f16",
     };
 

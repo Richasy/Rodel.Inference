@@ -1,0 +1,53 @@
+---
+title: 缓存精度与投机解码
+description: 通过 llama.cpp 生成配置启用 FP8 注意力缓存或 n-gram 草稿。
+---
+
+llama.cpp 生成 worker 可以使用 OCP FP8 E4M3 注意力缓存，或从重复文本中起草 token。
+两者都需要显式启用；仅更新后端不会自动开启。
+
+通过常规 `rin profile new` 命令创建 Profile，然后编辑 front matter：
+
+```markdown
+---
+model: hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+ctx: 8192
+kvCache: f8_e4m3
+speculation: ngram-simple
+speculationMaxTokens: 48
+---
+```
+
+在 `rin run` 中选择该 Profile，或将名称填入 Chat Completions、Responses、Messages 请求的 `model`。
+Client 模式使用 daemon 上的 Profile；显式 SDK 加载选项要求 Embedded 模式。
+
+FP8 的每个注意力缓存元素占一个字节，F16 占两个字节。模型权重、循环状态是单独的分配。
+Rodel 同时设置 K、V 缓存类型并开启 Flash Attention。需要模型与后端兼容；不支持的组合会失败，
+不会静默切换精度。FP8 可能改变输出，也不保证生成更快。
+
+`ngram-simple` 从当前历史中的重复 token 序列起草，不下载第二个模型。
+`speculationMaxTokens` 接受 1–1024，映射到该算法的 `size-m` 参数。不写 `speculation` 即关闭，
+只写长度而没有算法是错误。重复序列需要足够长才能匹配上游的查找规则；短语反复出现也可能没有草稿。
+
+worker 就绪后，Rodel 检查每个 slot 是否真正启用了投机解码。健康但关闭了该能力的 worker 会被拒绝并终止。
+能力检查与启动共用超时截止时间。
+
+n-gram 查找存在随历史变化的分配。内存估算保留已知的目标模型分配，并明确报告不完整的下界；
+不依据该下界给出能否放下的结论、自动驱逐或数字补救方案。更改草稿设置需要另一个 worker。
+
+worker 报告草稿数和接受数时，Chat Completions 在 `timings.draft_n`、`timings.draft_n_accepted`
+中携带它们，Client 模式也会保留。交互会话汇总在正常吞吐旁显示接受比例。缺失计数保持未知，
+只有同一轮完整、有效的计数对进入会话接受率总账。高接受率本身不证明加速，应在同一任务上比较生成吞吐。
+
+Embedded 应用可以使用同样的设置：
+
+```csharp
+var chat = await engine.GetChatClientWithOptionsAsync(model, new ModelLoadOptions
+{
+    KvCacheType = KvCacheType.F8_E4M3,
+    Speculation = new SpeculationOptions { MaxDraftTokens = 48 },
+});
+```
+
+投机解码仅限 llama.cpp 的生成 worker。ONNX Runtime GenAI 和 audio.cpp 在下载或启动之前拒绝这些设置。
+其他协议不会增加自创的加载参数字段；Profile 仍然是共享绑定。

@@ -141,6 +141,9 @@ public enum KvCacheType
 
     /// <summary>4-bit, roughly quartering the cache at a noticeable accuracy cost.</summary>
     Q4_0,
+
+    /// <summary>OCP FP8 E4M3, one byte per element. Requires a compatible model and backend.</summary>
+    F8_E4M3,
 }
 
 /// <summary>A prediction of what loading a model under given options will cost.</summary>

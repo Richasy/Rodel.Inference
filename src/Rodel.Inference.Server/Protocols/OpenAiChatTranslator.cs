@@ -598,7 +598,7 @@ internal static class OpenAiChatTranslator
     /// </remarks>
     private static TimingsDto? ToTimings(InferenceUsage usage)
     {
-        if (usage.PromptMilliseconds is null && usage.CompletionMilliseconds is null)
+        if (usage.PromptMilliseconds is null && usage.CompletionMilliseconds is null && usage.DraftTokens is null)
         {
             return null;
         }
@@ -612,6 +612,8 @@ internal static class OpenAiChatTranslator
             PredictedTokens = usage.CompletionTokens,
             PredictedMilliseconds = usage.CompletionMilliseconds,
             PredictedPerSecond = usage.CompletionTokensPerSecond,
+            DraftTokens = usage.DraftTokens,
+            AcceptedDraftTokens = usage.AcceptedDraftTokens,
         };
     }
 

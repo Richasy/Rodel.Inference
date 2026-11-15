@@ -39,6 +39,7 @@ public static class LlamaServerArguments
         ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(port);
         ArgumentNullException.ThrowIfNull(options);
+        ValidateOptions(options);
 
         var arguments = new List<string>
         {
@@ -117,6 +118,7 @@ public static class LlamaServerArguments
             {
                 KvCacheType.Q8_0 => "q8_0",
                 KvCacheType.Q4_0 => "q4_0",
+                KvCacheType.F8_E4M3 => "f8_e4m3",
                 _ => "f16",
             };
 
@@ -131,7 +133,30 @@ public static class LlamaServerArguments
             arguments.Add("on");
         }
 
+        if (options.Speculation is { } speculation)
+        {
+            arguments.AddRange(["--spec-type", "ngram-simple", "--spec-ngram-simple-size-m",
+                speculation.MaxDraftTokens.ToString(CultureInfo.InvariantCulture), "--slots"]);
+        }
+
         return arguments;
+    }
+
+    internal static void ValidateOptions(ModelLoadOptions options)
+    {
+        if (!Enum.IsDefined(options.KvCacheType))
+        {
+            throw new ArgumentOutOfRangeException(nameof(options));
+        }
+
+        if (options.Speculation is { } speculation)
+        {
+            speculation.Validate();
+            if (options.Purpose != WorkerPurpose.Generate)
+            {
+                throw new ArgumentException("Speculative decoding requires a generation worker.", nameof(options));
+            }
+        }
     }
 
     /// <summary>

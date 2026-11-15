@@ -43,7 +43,7 @@ public sealed record FitPlan(
     IReadOnlyList<FitRemedy> Remedies)
 {
     /// <summary>Whether the requested options fit without spilling to the CPU.</summary>
-    public bool Fits => Estimate.FitsFullyOnDevices;
+    public bool Fits => Estimate.IsComplete && Estimate.FitsFullyOnDevices;
 }
 
 /// <summary>
@@ -225,13 +225,17 @@ public static class ModelFitPlanner
         // give the saving straight back (ollama#8181, llama.cpp#22107).
         foreach (var candidate in new[] { KvCacheType.Q8_0, KvCacheType.Q4_0 })
         {
-            if (candidate <= options.KvCacheType)
+            if (candidate == options.KvCacheType)
             {
                 continue;
             }
 
             var probe = options with { KvCacheType = candidate };
             var estimate = runtime.EstimateMemory(model, probe, hardware);
+            if (estimate.KvCacheBytes >= runtime.EstimateMemory(model, options, hardware).KvCacheBytes)
+            {
+                continue;
+            }
             if (!estimate.FitsFullyOnDevices)
             {
                 continue;

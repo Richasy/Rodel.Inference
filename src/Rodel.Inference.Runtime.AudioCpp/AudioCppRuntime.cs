@@ -197,6 +197,11 @@ public sealed class AudioCppRuntime : IInferenceRuntime
             return $"The audio.cpp backend serves speech synthesis only; worker purpose '{options.Purpose}' is unsupported.";
         }
 
+        if (options.Speculation is not null)
+        {
+            return "Speculative decoding load settings require the llama.cpp backend.";
+        }
+
         if (options.ContextLength is not null)
         {
             return "The audio.cpp backend does not accept a context length.";

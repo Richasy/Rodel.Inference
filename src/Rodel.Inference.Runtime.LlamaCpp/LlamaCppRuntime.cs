@@ -272,6 +272,7 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         ArgumentNullException.ThrowIfNull(artifacts);
         ArgumentException.ThrowIfNullOrWhiteSpace(artifacts.ModelPath);
         ArgumentNullException.ThrowIfNull(options);
+        LlamaServerArguments.ValidateOptions(options);
 
         var candidates = _options.ResolveCandidates(_accelerators());
 
@@ -387,7 +388,7 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
 
         try
         {
-            await WaitForReadyAsync(http, process, cancellationToken).ConfigureAwait(false);
+            await WaitForInitializedAsync(http, process, options, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception failure)
         {
@@ -807,6 +808,24 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         _options.Variant is not null || _options.LocalPath is not null
             ? candidates
             : LlamaCppPayloadResolver.RefreshCandidates(candidates, _payloads.ListInstalled().Select(entry => entry.Payload.Id));
+
+    private async Task WaitForInitializedAsync(HttpClient http, Process process, ModelLoadOptions options, CancellationToken cancellationToken)
+    {
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        startup.CancelAfter(_options.ReadyTimeout);
+        try
+        {
+            await WaitForReadyAsync(http, process, startup.Token).ConfigureAwait(false);
+            if (options.Speculation is not null)
+            {
+                await LlamaServerCapabilities.VerifySpeculationAsync(http, startup.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Worker did not finish initialization within {_options.ReadyTimeout}.");
+        }
+    }
 
     private async Task WaitForReadyAsync(HttpClient http, Process process, CancellationToken cancellationToken)
     {

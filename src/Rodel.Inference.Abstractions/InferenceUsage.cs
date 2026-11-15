@@ -53,6 +53,16 @@ public readonly record struct InferenceUsage(
     double? PromptMilliseconds = null,
     double? CompletionMilliseconds = null)
 {
+    /// <summary>Candidate draft tokens, or null when the worker did not report speculation.</summary>
+    public int? DraftTokens { get; init; }
+
+    /// <summary>Accepted candidate tokens, or null when the worker did not report them.</summary>
+    public int? AcceptedDraftTokens { get; init; }
+
+    /// <summary>Accepted fraction; unknown for absent, zero, or inconsistent counters.</summary>
+    public double? DraftAcceptanceRate => DraftTokens is > 0 && AcceptedDraftTokens is >= 0
+        && AcceptedDraftTokens <= DraftTokens ? (double)AcceptedDraftTokens.Value / DraftTokens.Value : null;
+
     /// <summary>Total tokens billed for the request.</summary>
     public int TotalTokens => PromptTokens + CompletionTokens;
 

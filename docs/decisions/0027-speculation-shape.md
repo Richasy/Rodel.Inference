@@ -1,5 +1,25 @@
 # ADR 0027 — Speculation is a relation between two models, so it is not a flag on one
 
+> **2026-11-15 update:** the removal of unimplemented model capability/layer claims remains valid.
+> The universal two-model characterization below is superseded for draftless n-gram algorithms
+> and built-in MTP heads. Speculation is a worker load configuration, not a single-model capability.
+> The first supported algorithm is explicitly selected `ngram-simple`; independent draft models
+> remain a separate relation rather than model layers. Its history-dependent lookup allocation is
+> unknown before execution, so the memory plan is a known lower bound (`IsComplete=false`), never
+> a fit verdict or an eviction budget. A successful `/health` does not prove speculation enabled:
+> every `/slots` entry must report `speculative=true` within the same startup deadline, or the
+> worker is terminated. See upstream [#20039](https://github.com/ggml-org/llama.cpp/issues/20039)
+> for the failure this prevents. `draft_n` and `draft_n_accepted` remain raw nullable counters;
+> ratios are derived only from valid pairs and performance is measured separately.
+>
+> Validation on 2026-11-15 used the digest-verified b12359 CUDA 13.5 payload, an RTX 4090
+> (driver 610.88), and Qwen3-0.6B Q4_0 at context 2048. Native startup logs reported F16 KV
+> 224.00 MiB and F8_E4M3 KV 112.00 MiB. A repeated-code ngram run reported 32 drafted and 15
+> accepted tokens; this small sample is not a speedup claim. An injected hanging `/slots`
+> response timed out at five seconds and left no new worker process. The fixture-based wire
+> test covers the same raw counters through worker parsing, daemon rendering, Client parsing,
+> and Microsoft.Extensions.AI usage conversion.
+
 - **Status:** Accepted
 - **Date:** 2026-07-30
 - **Context:** `ModelCapabilities.Speculation` and `ModelLayerRole.Draft` were both declared at the

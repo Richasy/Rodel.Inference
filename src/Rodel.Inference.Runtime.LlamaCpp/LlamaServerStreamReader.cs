@@ -65,6 +65,12 @@ internal sealed class TimingsDto
     /// <summary>Wall time spent generating.</summary>
     [JsonPropertyName("predicted_ms")]
     public double? CompletionMilliseconds { get; set; }
+
+    [JsonPropertyName("draft_n")]
+    public int? DraftTokens { get; set; }
+
+    [JsonPropertyName("draft_n_accepted")]
+    public int? AcceptedDraftTokens { get; set; }
 }
 
 internal sealed class ChoiceDto
@@ -263,7 +269,11 @@ public static class LlamaServerStreamReader
                     chunk.Timings?.CacheTokens ?? 0,
                     chunk.Timings?.PromptTokensProcessed,
                     chunk.Timings?.PromptMilliseconds,
-                    chunk.Timings?.CompletionMilliseconds);
+                    chunk.Timings?.CompletionMilliseconds)
+                {
+                    DraftTokens = chunk.Timings?.DraftTokens,
+                    AcceptedDraftTokens = chunk.Timings?.AcceptedDraftTokens,
+                };
             }
 
             foreach (var choice in chunk.Choices ?? [])
