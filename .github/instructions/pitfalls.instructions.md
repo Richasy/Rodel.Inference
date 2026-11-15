@@ -11,6 +11,15 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 
 ## Build & tooling
 
+- **DO** read a semantic llama.cpp version's explicit build field, never its major version.
+  The verified v1.0.0 binary prints `version: 1.0.0-dev (build 12359, commit b1b770d90)`;
+  the old numeric regex silently returned `b1`. Retain legacy numeric output support.
+  ([upstream release](https://github.com/ggml-org/llama.cpp/releases/tag/v1.0.0))
+- **DO** discover versioned accelerator assets from installed inventory before consulting a release.
+  A hard-coded CUDA or HIP spelling becomes stale; discovering it online on every load would
+  reintroduce the registry-outage coupling in
+  [ollama #8873](https://github.com/ollama/ollama/issues/8873). Explicit variants stay exact.
+
 - **DO** replay the assistant's raw reasoning separately from its visible answer and tool calls.
   Ollama [#18534](https://github.com/ollama/ollama/issues/18534) measured a compatibility endpoint
   accepting and silently dropping `reasoning_content`; a successful HTTP response does not prove

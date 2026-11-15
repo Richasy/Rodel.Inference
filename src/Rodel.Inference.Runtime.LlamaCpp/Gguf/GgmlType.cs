@@ -52,6 +52,8 @@ internal enum GgmlType
     MXFP4 = 39,
     NVFP4 = 40,
     Q1_0 = 41,
+    Q2_0 = 42,
+    F8_E4M3 = 43,
 }
 
 /// <summary>
@@ -70,11 +72,11 @@ internal static class GgmlTypeInfo
     /// <returns>The block size in elements.</returns>
     public static ulong BlockSize(GgmlType type) => type switch
     {
-        GgmlType.F32 or GgmlType.F16 or GgmlType.BF16
+        GgmlType.F32 or GgmlType.F16 or GgmlType.BF16 or GgmlType.F8_E4M3
             or GgmlType.I8 or GgmlType.I16 or GgmlType.I32 or GgmlType.I64 or GgmlType.F64 => 1,
         GgmlType.Q4_0 or GgmlType.Q4_1 or GgmlType.Q5_0 or GgmlType.Q5_1
             or GgmlType.Q8_0 or GgmlType.Q8_1 or GgmlType.IQ4_NL or GgmlType.MXFP4 => 32,
-        GgmlType.NVFP4 => 64,
+        GgmlType.NVFP4 or GgmlType.Q2_0 => 64,
         GgmlType.Q1_0 => 128,
         _ => 256,
     };
@@ -124,6 +126,8 @@ internal static class GgmlTypeInfo
         38 => "MXFP4_MOE",
         39 => "NVFP4",
         40 => "Q1_0",
+        41 => "Q2_0",
+        42 => "F8_E4M3",
         _ => null,
     };
 }

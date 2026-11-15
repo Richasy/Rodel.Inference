@@ -185,7 +185,7 @@ public static class LocalBackendBuild
 
         var match = System.Text.RegularExpressions.Regex.Match(
             text,
-            @"version:\s*(?<build>\d{1,12})\b",
+            @"version:\s*\d+\.\d+\.\d+[^\r\n]*?\(build\s+(?<build>\d{1,12})\b|version:\s*(?<build>\d{1,12})(?=\s|$)",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase,
             TimeSpan.FromSeconds(1));
 

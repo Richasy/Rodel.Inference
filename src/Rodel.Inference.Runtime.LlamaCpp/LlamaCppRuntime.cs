@@ -154,7 +154,7 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
     public async ValueTask<HardwareProfile?> ProbeHardwareAsync(CancellationToken cancellationToken = default)
     {
         var accelerators = _accelerators();
-        var candidates = _options.ResolveCandidates(accelerators);
+        var candidates = InstalledCandidates(_options.ResolveCandidates(accelerators));
 
         var (totalMemory, freeMemory) = ReadSystemMemory();
 
@@ -566,6 +566,8 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
     {
         ArgumentNullException.ThrowIfNull(candidates);
 
+        candidates = InstalledCandidates(candidates);
+
         if (_options.LocalPath is { Length: > 0 } local)
         {
             var payload = await LocalBackendBuild.ReadAsync(local, cancellationToken).ConfigureAwait(false);
@@ -613,12 +615,14 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
     /// </remarks>
     /// <param name="candidates">Candidate payloads, best first.</param>
     /// <param name="cancellationToken">Cancels probing.</param>
+    /// <param name="build"></param>
     /// <returns>The payload to use, or null when none is installed.</returns>
     private async ValueTask<LlamaCppPayload?> FindUsableInstalledAsync(
         IReadOnlyList<LlamaCppPayloadId> candidates,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? build = null)
     {
-        var installed = _payloads.FindAllInstalled(candidates, build: null);
+        var installed = _payloads.FindAllInstalled(candidates, build);
         if (installed.Count == 0)
         {
             return null;
@@ -685,9 +689,38 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         string build,
         CancellationToken cancellationToken)
     {
+        candidates = InstalledCandidates(candidates);
+        var fallback = _payloads.FindBestInstalled(candidates, build: null);
+        if (await FindUsableInstalledAsync(candidates, cancellationToken, build).ConfigureAwait(false) is { } existing)
+        {
+            return existing;
+        }
+
         Exception? unobtainable = null;
 
-        if (_accelerators().Count == 0)
+        if (_options.Variant is null && _payloads.FindBest(candidates, build) is null)
+        {
+            try
+            {
+                var release = await _payloads.ReadReleaseAsync(build, cancellationToken).ConfigureAwait(false);
+                candidates = LlamaCppPayloadResolver.RefreshCandidates(
+                    candidates,
+                    release.Assets.Select(asset => LlamaCppPayloadId.TryParseAssetName(asset.Name, out _, out var id) ? id : default),
+                    publishedOnly: true);
+                if (candidates.Count == 0)
+                {
+                    unobtainable = new InvalidOperationException(
+                        $"Release {build} publishes no compatible llama.cpp payload. Available: {release.DescribeAssets()}");
+                }
+            }
+            catch (Exception failure) when (failure is HttpRequestException or InvalidOperationException)
+            {
+                unobtainable = failure;
+            }
+        }
+
+        if (candidates.Count > 0 && _accelerators().Count == 0
+            && (!candidates[^1].IsAccelerated || _options.Variant is not null))
         {
             var only = candidates[^1];
             if (_payloads.Find(only, build) is { } installed)
@@ -734,7 +767,7 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
                     }
                 }
 
-                if (index == candidates.Count - 1)
+                if (!payload.Id.IsAccelerated || _options.Variant is not null)
                 {
                     return payload;
                 }
@@ -758,7 +791,7 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         // machine is a worse answer than the newest one, and an enormously better answer than no
         // inference at all — which is what an upstream release carrying no assets used to mean, with
         // two perfectly good payloads sitting on disk.
-        if (_payloads.FindBestInstalled(candidates, build: null) is { } fallback)
+        if (fallback is not null)
         {
             RuntimeLog.PayloadFallback(_logger, fallback.Build, build, Describe(unobtainable));
             return fallback;
@@ -769,6 +802,11 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
     }
 
     private static string Describe(Exception? failure) => failure?.Message ?? "no candidate was available";
+
+    private IReadOnlyList<LlamaCppPayloadId> InstalledCandidates(IReadOnlyList<LlamaCppPayloadId> candidates) =>
+        _options.Variant is not null || _options.LocalPath is not null
+            ? candidates
+            : LlamaCppPayloadResolver.RefreshCandidates(candidates, _payloads.ListInstalled().Select(entry => entry.Payload.Id));
 
     private async Task WaitForReadyAsync(HttpClient http, Process process, CancellationToken cancellationToken)
     {

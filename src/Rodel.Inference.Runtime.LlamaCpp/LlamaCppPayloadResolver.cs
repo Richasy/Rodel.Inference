@@ -148,6 +148,53 @@ public static class LlamaCppPayloadResolver
             : [new LlamaCppPayloadId(os, token, arch)];
     }
 
+    /// <summary>
+    /// Discovers versioned variants without making installed inference depend on the network.
+    /// Seeds state family preference; available identifiers supply current vendor versions.
+    /// </summary>
+    internal static IReadOnlyList<LlamaCppPayloadId> RefreshCandidates(
+        IReadOnlyList<LlamaCppPayloadId> seeds,
+        IEnumerable<LlamaCppPayloadId> available,
+        bool publishedOnly = false)
+    {
+        var result = new List<LlamaCppPayloadId>();
+        var known = available.Distinct().ToArray();
+        foreach (var seed in seeds)
+        {
+            var family = Family(seed.Backend);
+            var matches = known.Where(id => id.Os == seed.Os && id.Arch == seed.Arch && Family(id.Backend) == family);
+            if (!publishedOnly)
+            {
+                matches = matches.Append(seed);
+            }
+
+            foreach (var match in matches.OrderByDescending(id => VendorVersion(id.Backend)))
+            {
+                if (!result.Contains(match))
+                {
+                    result.Add(match);
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static string Family(string backend) => backend.Split('-')[0] switch
+    {
+        "cuda" => "cuda",
+        "hip" or "rocm" => "hip",
+        _ => backend,
+    };
+
+    private static Version VendorVersion(string backend)
+    {
+        var separator = backend.IndexOf('-', StringComparison.Ordinal);
+        return separator >= 0 && Version.TryParse(backend[(separator + 1)..], out var version)
+            ? version
+            : new Version(0, 0);
+    }
+
     private static string ResolveOs(OSPlatform platform)
     {
         if (platform == OSPlatform.Windows)

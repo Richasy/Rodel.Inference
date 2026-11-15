@@ -73,8 +73,13 @@ public static class BackendCatalogue
         ArgumentNullException.ThrowIfNull(installed);
 
         var offers = new List<BackendOffer>();
+        var names = assetNames.ToArray();
+        candidates = LlamaCppPayloadResolver.RefreshCandidates(
+            candidates,
+            names.Select(name => LlamaCppPayloadId.TryParseAssetName(name, out _, out var id) ? id : default),
+            publishedOnly: true);
 
-        foreach (var name in assetNames)
+        foreach (var name in names)
         {
             if (!LlamaCppPayloadId.TryParseAssetName(name, out _, out var id))
             {

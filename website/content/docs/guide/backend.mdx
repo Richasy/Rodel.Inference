@@ -3,6 +3,23 @@ title: The backend, and how it is verified
 description: Where the llama.cpp binary comes from, what is checked before it is executed, and what happens when that check fails.
 ---
 
+## llama.cpp 1.0 compatibility
+
+The semantic release `v1.0.0` points to binary build `b12359`. Rodel follows the release's
+`nightly-tag.txt` automatically; use the binary build tag when pinning, for example
+`rin backend use b12359 --variant cuda-13.5`. Choose a variant from `rin backend ls --available`
+that your driver supports. This does not upgrade an already running worker.
+
+Automatic selection discovers versioned CUDA and ROCm variants from installed payloads first,
+without network access. When a download is needed it reads the selected release's assets. Newer
+vendor versions are tried first, with device probing and fallback retained. A stated `--variant`
+is still used verbatim. Clearing a pin with `--latest` continues to prefer installed payloads.
+
+Local builds may print either the legacy numeric version or a semantic version followed by
+`(build 12359, ...)`; diagnostics use the build number in both cases. GGUF inspection also
+recognizes Q2_0 and F8_E4M3 tensor layouts. These format checks do not imply that every backend
+can execute every tensor type.
+
 This project does not build llama.cpp. It downloads the official prebuilt archive for your hardware
 from the upstream release, extracts it, and runs `llama-server` out of it as a separate process.
 
