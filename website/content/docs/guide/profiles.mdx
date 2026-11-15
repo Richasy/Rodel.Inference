@@ -75,7 +75,12 @@ Every setting is optional except `model`. An unrecognised key is refused, naming
 | `description` | Shown by `rin profile ls`. Never sent to the model. | — |
 | `ctx` | Context length in tokens. | load |
 | `gpuLayers` | Layers to offload; `0` forces CPU. | load |
-| `kvCache` | `f16`, `q8_0` or `q4_0`. | load |
+| `kvCache` | `f16`, `q8_0`, `q4_0` or `f8_e4m3`. | load |
+| `speculation` | `ngram-simple`, `draft-simple`, `draft-eagle3`, `draft-dflash`, `draft-dspark` or `draft-mtp`. See [Decoding](/docs/guide/decoding). | load |
+| `speculationMaxTokens` | Positive draft length; ngram-simple accepts 1–1024 (default 48), draft modes default to 3. | load |
+| `draftModel` | Qualified, already stored draft reference; omitted for built-in MTP. | load |
+| `draftGpuLayers`, `draftMinProbability` | Separate draft offload and confidence cutoff (0–1). | load |
+| `moeCacheMiB`, `moeCpuLayers`, `moeCpuShare` | Positive cache capacity, CPU expert placement (`all` or positive initial-layer count), CPU share (0–1). | load |
 | `parallel` | Sequences the worker decodes concurrently. Defaults to 1, passed explicitly to llama.cpp so a newer backend's automatic default cannot divide the configured context unexpectedly. | load |
 | `keepAlive` | `30s`, `30m`, `2h`, `0` to unload at once, or `forever`. | load |
 | `temperature`, `topP`, `topK`, `maxTokens`, `repeatPenalty`, `seed` | Sampling defaults. | request |

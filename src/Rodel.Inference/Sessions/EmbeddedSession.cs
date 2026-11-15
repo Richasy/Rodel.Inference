@@ -112,9 +112,16 @@ internal sealed class EmbeddedSession : IInferenceSession
     }
 
     /// <inheritdoc />
-    public ValueTask<IReadOnlyList<string>> ListModelsAsync(CancellationToken cancellationToken = default)
-        => ValueTask.FromResult<IReadOnlyList<string>>(
-            [.. _store.List().Select(reference => reference.ToString())]);
+    public async ValueTask<IReadOnlyList<string>> ListModelsAsync(CancellationToken cancellationToken = default)
+    {
+        var models = new List<string>();
+        foreach (var reference in _store.List())
+        {
+            if (await _store.ReadAsync(reference, cancellationToken).ConfigureAwait(false) is { IsDraft: false })
+                models.Add(reference.ToString());
+        }
+        return models;
+    }
 
     /// <summary>Binds caller-owned files to this engine without changing its shared model store.</summary>
     /// <param name="artifacts">Absolute local GGUF artifact paths.</param>
@@ -127,7 +134,8 @@ internal sealed class EmbeddedSession : IInferenceSession
         CancellationToken cancellationToken)
     {
         var model = await LocalModelFiles.ResolveAsync(artifacts, cancellationToken).ConfigureAwait(false);
-        return Register(model, options);
+        var binding = await DraftModelResolver.ResolveAsync(_store, model.Artifacts, options, cancellationToken).ConfigureAwait(false);
+        return Register(model with { Artifacts = binding.Artifacts }, binding.Options);
     }
 
     /// <summary>Binds stored weights with explicit per-client load options without changing shared configuration.</summary>
@@ -136,7 +144,11 @@ internal sealed class EmbeddedSession : IInferenceSession
     /// <param name="cancellationToken">Cancels locating the stored model.</param>
     /// <returns>The engine-local binding key.</returns>
     public async ValueTask<string> RegisterModelAsync(string model, ModelLoadOptions options, CancellationToken cancellationToken)
-        => Register(await LocateAsync(model, cancellationToken).ConfigureAwait(false), options);
+    {
+        var located = await LocateAsync(model, cancellationToken).ConfigureAwait(false);
+        var binding = await DraftModelResolver.ResolveAsync(_store, located.Artifacts, options, cancellationToken).ConfigureAwait(false);
+        return Register(located with { Artifacts = binding.Artifacts }, binding.Options);
+    }
 
     private string Register(LocatedModel model, ModelLoadOptions options)
     {

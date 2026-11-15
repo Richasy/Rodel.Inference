@@ -1079,3 +1079,13 @@ static Rodel.Inference.Core.StorePaths.SaveConfigurationAsync(Rodel.Inference.Co
 static Rodel.Inference.Core.TargetFailure.operator !=(Rodel.Inference.Core.TargetFailure? left, Rodel.Inference.Core.TargetFailure? right) -> bool
 static Rodel.Inference.Core.TargetFailure.operator ==(Rodel.Inference.Core.TargetFailure? left, Rodel.Inference.Core.TargetFailure? right) -> bool
 static Rodel.Inference.Core.TargetLocator.LocateAsync(Rodel.Inference.Core.ProfileStore! profiles, Rodel.Inference.Core.ModelStore! store, string! name, System.Action<Rodel.Inference.Core.TargetFailure!>? failure = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Core.InferenceTarget?>
+Rodel.Inference.Core.DraftModelResolver
+Rodel.Inference.Core.LocalModelFiles
+Rodel.Inference.Core.ModelManifest.IsDraft.get -> bool
+Rodel.Inference.Core.ModelManifest.IsDraft.init -> void
+Rodel.Inference.Core.ModelPackageMetadata.IsDraft.get -> bool
+Rodel.Inference.Core.ModelPackageMetadata.IsDraft.init -> void
+Rodel.Inference.Core.ModelResolver.ResolveDraftAsync(Rodel.Inference.ModelReference! reference, string! fileName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Core.ModelResolution?>
+static Rodel.Inference.Core.DraftModelResolver.ResolveAsync(Rodel.Inference.Core.ModelStore! store, Rodel.Inference.ModelArtifacts! artifacts, Rodel.Inference.ModelLoadOptions! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<(Rodel.Inference.ModelArtifacts! Artifacts, Rodel.Inference.ModelLoadOptions! Options)>
+static Rodel.Inference.Core.LocalModelFiles.ResolveAsync(Rodel.Inference.ModelArtifacts! artifacts, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Core.LocatedModel>
+static Rodel.Inference.Core.ModelLocator.LocateDraftAsync(Rodel.Inference.Core.ModelStore! store, string! name, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Core.LocatedModel?>

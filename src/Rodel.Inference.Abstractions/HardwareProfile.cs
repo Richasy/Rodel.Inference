@@ -118,6 +118,15 @@ public sealed record ModelInfo(
 
     /// <summary>Whether some blocks attend over a sliding window rather than the whole context.</summary>
     public bool HasSlidingWindow => SlidingLayerCount > 0 && SlidingWindow > 0;
+
+    /// <summary>Number of MoE experts declared by the model.</summary>
+    public int ExpertCount { get; init; }
+
+    /// <summary>Known bytes of the separately bound draft weights.</summary>
+    public ulong DraftWeightsBytes { get; init; }
+
+    /// <summary>Draft geometry, when its header describes a complete ordinary model.</summary>
+    public ModelInfo? DraftInfo { get; init; }
 }
 
 /// <summary>How the key/value cache is stored, which trades accuracy for memory.</summary>
@@ -186,6 +195,9 @@ public sealed record MemoryEstimate(
     /// </remarks>
     public bool IsComplete { get; init; } = true;
 
+    /// <summary>Whether DeviceBytes and HostBytes describe a predicted placement rather than an unknown distribution.</summary>
+    public bool IsPlacementKnown { get; init; } = true;
+
     /// <summary>Total predicted footprint.</summary>
     public ulong TotalBytes => WeightsBytes + KvCacheBytes + ComputeBufferBytes;
 
@@ -195,5 +207,5 @@ public sealed record MemoryEstimate(
     /// placement it describes, and a documented value that can contradict the code is the defect
     /// this repository has already had once.
     /// </remarks>
-    public bool FitsFullyOnDevices => HostBytes == 0;
+    public bool FitsFullyOnDevices => IsPlacementKnown && HostBytes == 0;
 }

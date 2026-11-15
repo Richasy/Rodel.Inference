@@ -94,7 +94,7 @@ rin profile new <name> --model <reference>
 把模型下载到本地仓库，但不运行它。
 
 ```powershell
-rin pull <model> [--models-dir <path>] [--accept-license]
+rin pull <model> [--draft-file <repository-relative.gguf>] [--models-dir <path>] [--accept-license]
 ```
 
 ```
@@ -119,6 +119,11 @@ rin pull <model> [--models-dir <path>] [--accept-license]
 许可和衍生品声明会保留在 manifest 与呈现目录中。
 
 拉取一个已经在仓库里的模型不会传输任何数据，并且会明说，所以把它放进每次启动都会跑的脚本里是安全的。
+
+`--draft-file` 以精确文件名获取 GGUF 草稿模型或 head，包括全部分片，保存到独立显式标签，例如
+`hf:owner/repo:eagle3-Q8_0`。正常的 digest 校验与溯源仍然生效。draft-only 条目不能作为聊天模型运行，
+应在[投机解码 Profile](/docs/guide/decoding) 中将存储引用设为 `draftModel`。
+已有标签必须保留相同的精确文件和普通/draft-only 用途。
 
 官方 Qwen3-TTS 仓库会作为完整 audio.cpp 模型目录拉取，不转换成 GGUF。完成后不会推荐 `rin run`，
 因为那是 chat 命令；见[语音合成](/zh/docs/guide/speech)。

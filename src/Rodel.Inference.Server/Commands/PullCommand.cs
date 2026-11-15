@@ -16,7 +16,8 @@ internal static class PullCommand
         string modelReference,
         string? modelsDirectory,
         bool acceptLicense,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? draftFile = null)
     {
         if (!ModelReference.TryParse(modelReference, out var reference))
         {
@@ -52,7 +53,8 @@ internal static class PullCommand
                     reference,
                     "pull",
                     acceptLicense,
-                    cancellationToken)
+                    cancellationToken,
+                    draftFile)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -92,6 +94,7 @@ internal static class PullCommand
     {
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(reference);
+        if (manifest.IsDraft) return $"Use {reference} as draftModel in a generation profile.";
 
         return manifest.IsAudioCppDirectory
             ? null

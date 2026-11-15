@@ -42,6 +42,9 @@ public sealed record ModelLoadOptions
     /// <summary>Speculative decoding, or null to leave it disabled.</summary>
     public SpeculationOptions? Speculation { get; init; }
 
+    /// <summary>CPU expert placement and GPU caching, or null to use normal model placement.</summary>
+    public MoeExpertCacheOptions? MoeExpertCache { get; init; }
+
     /// <summary>Devices the model may be placed on. Empty means the scheduler chooses.</summary>
     public IReadOnlyList<string> DeviceIds { get; init; } = [];
 

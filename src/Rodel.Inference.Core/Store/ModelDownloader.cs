@@ -295,6 +295,7 @@ public sealed class ModelDownloader
                 ? package.DirectoryRoot
                 : null,
             RuntimeFamily = package.RuntimeFamily,
+            IsDraft = package.IsDraft,
         };
     }
 

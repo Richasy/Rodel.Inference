@@ -29,6 +29,9 @@ public sealed partial class LlamaServerMemoryReport
     private readonly Dictionary<BufferKey, ulong> _buffers = [];
     private readonly Dictionary<string, ulong> _freeAtLoad = new(StringComparer.Ordinal);
     private string _cache = string.Empty;
+    private string _owner = "target";
+    private readonly TaskCompletionSource<bool> _moeAllocation = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal bool ExpectMoeCache { get; init; }
     private int _offloadedLayers;
     private int _totalLayers;
 
@@ -52,7 +55,13 @@ public sealed partial class LlamaServerMemoryReport
     /// last-writer-wins keeps working unchanged.
     /// </para>
     /// </remarks>
-    private readonly record struct BufferKey(string Component, string Backend, string Kind, string Cache);
+    private readonly record struct BufferKey(string Component, string Backend, string Kind, string Cache, string Owner);
+
+    internal async Task VerifyMoeCacheAsync(CancellationToken cancellationToken)
+    {
+        if (!await _moeAllocation.Task.WaitAsync(cancellationToken).ConfigureAwait(false))
+            throw new InvalidOperationException("The worker did not allocate a nonzero MoE expert cache. Check the cache budget, CPU expert placement and backend support.");
+    }
 
     /// <summary>How many layers the worker placed on accelerators.</summary>
     /// <remarks>
@@ -103,6 +112,35 @@ public sealed partial class LlamaServerMemoryReport
     {
         ArgumentNullException.ThrowIfNull(line);
 
+        if (line.Contains("loading draft model", StringComparison.Ordinal)
+            || line.Contains("creating MTP draft context", StringComparison.Ordinal))
+        {
+            lock (_gate) { _owner = "draft"; _cache = string.Empty; }
+        }
+
+        if (MoeLine().Match(line) is { Success: true } moe)
+        {
+            var bytes = (ulong)(double.Parse(moe.Groups["mib"].ValueSpan, CultureInfo.InvariantCulture) * 1024 * 1024);
+            lock (_gate)
+            {
+                _buffers[new BufferKey("moe_cache", moe.Groups["backend"].Value, "MoE", string.Empty, _owner)] = bytes;
+            }
+            return;
+        }
+        if (ExpectMoeCache && (line.Contains("constructing llama_context", StringComparison.Ordinal)
+            || line.Contains("MoE cache is disabled", StringComparison.Ordinal)))
+        {
+            lock (_gate)
+            {
+                foreach (var key in _buffers.Keys.Where(key => key.Kind == "MoE" && key.Owner == _owner).ToArray()) _buffers.Remove(key);
+            }
+        }
+        if (ExpectMoeCache && line.Contains("listening on http", StringComparison.Ordinal))
+        {
+            lock (_gate)
+                _moeAllocation.TrySetResult(_buffers.Any(entry => entry.Key.Kind == "MoE" && entry.Key.Owner == "target" && entry.Value > 0));
+        }
+
         // Read before the buffer line, because it names the cache the next buffer belongs to.
         if (CacheLine().Match(line) is { Success: true } cache)
         {
@@ -127,7 +165,8 @@ public sealed partial class LlamaServerMemoryReport
                     buffer.Groups["component"].Value,
                     buffer.Groups["backend"].Value,
                     kind,
-                    kind is "KV" ? _cache : string.Empty);
+                    kind is "KV" ? _cache : string.Empty,
+                    _owner);
 
                 _buffers[key] = (ulong)(mib * 1024 * 1024);
             }
@@ -140,7 +179,7 @@ public sealed partial class LlamaServerMemoryReport
             var mib = ulong.Parse(device.Groups["mib"].ValueSpan, CultureInfo.InvariantCulture);
             lock (_gate)
             {
-                _freeAtLoad[device.Groups["id"].Value] = mib * 1024 * 1024;
+                if (_owner == "target") _freeAtLoad[device.Groups["id"].Value] = mib * 1024 * 1024;
             }
 
             return;
@@ -150,8 +189,11 @@ public sealed partial class LlamaServerMemoryReport
         {
             lock (_gate)
             {
-                _offloadedLayers = int.Parse(offload.Groups["placed"].ValueSpan, CultureInfo.InvariantCulture);
-                _totalLayers = int.Parse(offload.Groups["total"].ValueSpan, CultureInfo.InvariantCulture);
+                if (_owner == "target")
+                {
+                    _offloadedLayers = int.Parse(offload.Groups["placed"].ValueSpan, CultureInfo.InvariantCulture);
+                    _totalLayers = int.Parse(offload.Groups["total"].ValueSpan, CultureInfo.InvariantCulture);
+                }
             }
         }
     }
@@ -270,6 +312,9 @@ public sealed partial class LlamaServerMemoryReport
         @"(?<component>[A-Za-z_][A-Za-z0-9_]*):\s+(?<backend>\S+)\s+(?<kind>model|KV|compute|output|RS)\s+buffer size\s*=\s*(?<mib>[\d.]+)\s*MiB",
         RegexOptions.ExplicitCapture)]
     private static partial Regex BufferLine();
+
+    [GeneratedRegex(@"(?<backend>\S+)\s+MoE cache size\s*=\s*(?<mib>[\d.]+)\s*MiB", RegexOptions.ExplicitCapture)]
+    private static partial Regex MoeLine();
 
     // "llama_kv_cache_iswa: creating non-SWA KV cache, size = 32768 cells"
     // "llama_kv_cache_iswa: creating     SWA KV cache, size =  4608 cells"

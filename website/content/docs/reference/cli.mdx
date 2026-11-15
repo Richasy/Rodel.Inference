@@ -97,7 +97,7 @@ shadow it. `ls` exits `1` when a document exists and could not be read, and name
 Download a model into the store without running it.
 
 ```powershell
-rin pull <model> [--models-dir <path>] [--accept-license]
+rin pull <model> [--draft-file <repository-relative.gguf>] [--models-dir <path>] [--accept-license]
 ```
 
 ```
@@ -120,6 +120,12 @@ The provenance line — repository, immutable revision, size, licence and base m
 
 Pulling a model that is already stored transfers nothing and says so, which makes it safe in a
 script that runs on every start.
+
+`--draft-file` acquires an exact GGUF draft model or head, including every declared shard, under a
+separate explicit tag such as `hf:owner/repo:eagle3-Q8_0`. It preserves normal digest verification
+and provenance. Draft-only entries cannot run as chat models; use the stored reference as
+`draftModel` in a [speculative decoding profile](/docs/guide/decoding). An existing tag must keep
+the same exact file and normal/draft-only kind.
 
 `--accept-license` is required only when a model package declares restricted terms and has not been
 stored yet. The immutable terms URL, acceptance time, license and derivative notice remain in the

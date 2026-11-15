@@ -114,7 +114,7 @@ public static class ModelFitPlanner
         // remedy is a smaller number searched against that same too-low total, so any it produced
         // would be advice derived from a footprint known to be wrong. Report the estimate and offer
         // nothing.
-        if (!estimate.IsComplete)
+        if (!estimate.IsComplete || !estimate.IsPlacementKnown)
         {
             return new FitPlan(options, estimate, []);
         }
@@ -153,7 +153,7 @@ public static class ModelFitPlanner
         // No numeric remedy from an incomplete estimate: the ladder searches against a total the
         // backend could not fully price, so a step it returned would be advice built on a floor
         // rather than the real footprint.
-        return estimate.IsComplete
+        return estimate.IsComplete && estimate.IsPlacementKnown
             ? Search(runtime, model, options, hardware, estimate).FirstOrDefault()
             : null;
     }

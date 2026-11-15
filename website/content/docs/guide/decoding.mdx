@@ -1,6 +1,6 @@
 ---
 title: Cache precision and speculative decoding
-description: Opt into FP8 attention caches or n-gram drafting with a llama.cpp generation profile.
+description: Configure FP8 caches, draft models, MTP and MoE expert caching for llama.cpp generation.
 ---
 
 llama.cpp generation workers can use an OCP FP8 E4M3 attention cache or draft tokens from repeated
@@ -57,3 +57,116 @@ var chat = await engine.GetChatClientWithOptionsAsync(model, new ModelLoadOption
 Speculation is restricted to generation workers on llama.cpp. ONNX Runtime GenAI and audio.cpp
 refuse these settings before downloading or starting a worker. Other protocols do not gain invented
 load-time request fields; the profile remains the shared binding.
+
+## Independent draft models and MTP
+
+llama.cpp v1.0 supports these explicit algorithms. Compatibility is checked by the native worker,
+including the slot capability check above; choosing two files does not establish compatibility.
+
+| `speculation` | Draft input |
+| --- | --- |
+| `draft-simple` | A compatible smaller standalone GGUF model. |
+| `draft-eagle3` | An EAGLE3 head trained for the target. |
+| `draft-dflash` | A DFlash head trained for the target. |
+| `draft-dspark` | A DSpark head trained for the target. |
+| `draft-mtp` | An MTP head included in the target, or an explicitly supplied compatible sidecar. |
+
+Native b12359 CUDA validation covered simple drafting and built-in MTP. EAGLE3, DFlash, DSpark and
+separate MTP have argument and contract tests; trained target/head combinations have not been
+benchmarked here. Enabling these options does not establish compatibility or speedup for a given pair.
+
+Draft algorithms default to three draft tokens. `speculationMaxTokens` must be positive.
+`draftGpuLayers` controls a separate draft's placement; it is invalid for built-in MTP without a
+separate draft. `draftMinProbability` accepts 0–1, with zero disabling the confidence cutoff.
+
+A standalone single-file chat model already in the store can be selected as `draftModel`. Ordinary
+split models must first be acquired with `--draft-file` under a separate draft tag, so every shard
+contributes to the presentation identity. For a specialized head,
+use an exact repository-relative filename and a separate explicit stored tag:
+
+```powershell
+rin pull hf:owner/draft-repository:eagle3-Q8_0 --draft-file eagle3-head-Q8_0.gguf
+```
+
+Replace the repository and filename with the head publisher's actual files. The tag identifies this
+stored draft; it is separate from the target and is not a quantization search. All declared GGUF
+shards are fetched and verified. Draft-only entries remain visible to inventory and deletion, but
+are excluded from chat-model discovery and cannot run as ordinary chat models. An existing tag
+cannot be reused for a different exact file or switch between normal and draft-only storage.
+
+Bind the head in a generation profile:
+
+```markdown
+---
+model: hf:owner/target-repository:Q4_K_M
+speculation: draft-eagle3
+draftModel: hf:owner/draft-repository:eagle3-Q8_0
+speculationMaxTokens: 3
+draftGpuLayers: 99
+draftMinProbability: 0
+---
+```
+
+Stored drafts must be pulled before inference. Rodel resolves their content identity and files before
+worker reuse, and includes the draft identity in reuse and failure backoff. SDK callers supplying a
+digest pin receive an error if the stored tag has moved. Drafts are independent artifacts, never
+target-model layers, and no native `-hf` download bypasses the verified store.
+
+For built-in MTP, select a target containing the required head and use `speculation: draft-mtp`;
+omit `draftModel` and `draftGpuLayers`. Model-specific restrictions, including multimodal or parallel
+slot support, still apply. Ordinary discovery does not automatically select auxiliary MTP files.
+
+Embedded applications can bind caller-owned files without importing them:
+
+```csharp
+var chat = await engine.GetChatClientFromFilesWithOptionsAsync(
+    new ModelArtifacts(@"C:\models\target.gguf")
+    {
+        Draft = new ModelArtifacts(@"C:\models\compatible-draft.gguf"),
+    },
+    new ModelLoadOptions
+    {
+        ContextLength = 8192,
+        Speculation = new SpeculationOptions
+        {
+            Mode = SpeculativeMode.DraftSimple,
+            MaxDraftTokens = 3,
+            DraftGpuLayers = 99,
+        },
+    });
+```
+
+Local files require absolute paths; split files must name the first shard, and all shard contents
+contribute to draft identity. Stored bindings instead set `SpeculationOptions.DraftModel` to a
+qualified `ModelId`. Use either the stored reference or explicit draft artifacts in one binding.
+
+Independent drafts and built-in MTP have incomplete memory plans. Known draft weights are included;
+simple drafting also includes F16 draft KV at the target context length, independently of target FP8.
+Built-in MTP does not count target weights twice. Placement remains unknown, so plans cannot claim a
+device/host split or fit verdict and do not trigger eviction. Live measurements sum target and draft
+allocations, including their separate KV caches.
+
+## MoE expert cache
+
+On a compatible GPU backend, a mixture-of-experts target can keep expert weights on the CPU while
+caching experts on the GPU. This is a separate opt-in load setting:
+
+```markdown
+---
+model: hf:owner/moe-repository:Q4_K_M
+moeCacheMiB: 1024
+moeCpuLayers: all
+moeCpuShare: 0.5
+---
+```
+
+`moeCacheMiB` must be positive. `moeCpuLayers` is `all` (the default), or a positive count of initial
+layers whose experts stay on the CPU. `moeCpuShare` is 0–1 and defaults to zero. Dense models and
+explicit CPU-only offload are refused. The selected payload must report a GPU, and startup must
+report a nonzero target MoE cache allocation; a healthy worker with caching disabled is rejected.
+
+The MiB value is a capacity upper bound, not allocated memory. It is shown separately from the known
+memory lower bound, which has no fit verdict or numeric remedy. Actual occupancy and performance
+depend on expert reuse, placement and backend support. Embedded callers use
+`ModelLoadOptions.MoeExpertCache = new MoeExpertCacheOptions { CacheMiB = 1024, CpuShare = 0.5f }`.
+ONNX Runtime GenAI and audio.cpp reject this setting before downloading or starting a backend worker.

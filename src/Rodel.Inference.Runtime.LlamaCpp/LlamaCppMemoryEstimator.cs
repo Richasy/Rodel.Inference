@@ -111,7 +111,7 @@ public static class LlamaCppMemoryEstimator
             _ => (perLayer * (ulong)placed) + compute,
         };
 
-        return new MemoryEstimate(
+        var estimate = new MemoryEstimate(
             weights,
             kvCache,
             compute,
@@ -120,8 +120,26 @@ public static class LlamaCppMemoryEstimator
             placed)
         {
             // The n-gram lookup grows with sequence history; the target estimate is a known floor.
-            IsComplete = options.Speculation is null,
+            IsComplete = options.Speculation is null && options.MoeExpertCache is null,
         };
+        if (options.Speculation is { Mode: not SpeculativeMode.NgramSimple } || options.MoeExpertCache is not null)
+        {
+            var draftKv = options.Speculation is { Mode: SpeculativeMode.DraftSimple } && model.DraftInfo is { } draft
+                ? KvCacheBytes(draft, options with { KvCacheType = KvCacheType.F16 }, context) : 0;
+            if (options.MoeExpertCache is not null && model.ExpertCount == 0)
+                throw new ArgumentException("MoE expert caching requires an MoE model.", nameof(options));
+            return estimate with
+            {
+                WeightsBytes = checked(weights + model.DraftWeightsBytes),
+                KvCacheBytes = checked(kvCache + draftKv),
+                // Expert redistribution and two contexts cannot spend the same free-device budget twice.
+                DeviceBytes = 0,
+                HostBytes = 0,
+                IsPlacementKnown = false,
+                IsComplete = false,
+            };
+        }
+        return estimate;
     }
 
     /// <summary>

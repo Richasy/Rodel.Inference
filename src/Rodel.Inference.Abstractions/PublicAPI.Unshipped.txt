@@ -816,3 +816,43 @@ Rodel.Inference.SpeculativeMode
 Rodel.Inference.SpeculativeMode.NgramSimple = 0 -> Rodel.Inference.SpeculativeMode
 static Rodel.Inference.SpeculationOptions.operator !=(Rodel.Inference.SpeculationOptions? left, Rodel.Inference.SpeculationOptions? right) -> bool
 static Rodel.Inference.SpeculationOptions.operator ==(Rodel.Inference.SpeculationOptions? left, Rodel.Inference.SpeculationOptions? right) -> bool
+override Rodel.Inference.MoeExpertCacheOptions.Equals(object? obj) -> bool
+override Rodel.Inference.MoeExpertCacheOptions.GetHashCode() -> int
+override Rodel.Inference.MoeExpertCacheOptions.ToString() -> string!
+Rodel.Inference.MemoryEstimate.IsPlacementKnown.get -> bool
+Rodel.Inference.MemoryEstimate.IsPlacementKnown.init -> void
+Rodel.Inference.ModelArtifacts.Draft.get -> Rodel.Inference.ModelArtifacts?
+Rodel.Inference.ModelArtifacts.Draft.init -> void
+Rodel.Inference.ModelInfo.DraftInfo.get -> Rodel.Inference.ModelInfo?
+Rodel.Inference.ModelInfo.DraftInfo.init -> void
+Rodel.Inference.ModelInfo.DraftWeightsBytes.get -> ulong
+Rodel.Inference.ModelInfo.DraftWeightsBytes.init -> void
+Rodel.Inference.ModelInfo.ExpertCount.get -> int
+Rodel.Inference.ModelInfo.ExpertCount.init -> void
+Rodel.Inference.ModelLoadOptions.MoeExpertCache.get -> Rodel.Inference.MoeExpertCacheOptions?
+Rodel.Inference.ModelLoadOptions.MoeExpertCache.init -> void
+Rodel.Inference.MoeExpertCacheOptions
+Rodel.Inference.MoeExpertCacheOptions.<Clone>$() -> Rodel.Inference.MoeExpertCacheOptions!
+Rodel.Inference.MoeExpertCacheOptions.CacheMiB.get -> int
+Rodel.Inference.MoeExpertCacheOptions.CacheMiB.init -> void
+Rodel.Inference.MoeExpertCacheOptions.CpuExpertLayers.get -> int?
+Rodel.Inference.MoeExpertCacheOptions.CpuExpertLayers.init -> void
+Rodel.Inference.MoeExpertCacheOptions.CpuShare.get -> float
+Rodel.Inference.MoeExpertCacheOptions.CpuShare.init -> void
+Rodel.Inference.MoeExpertCacheOptions.Equals(Rodel.Inference.MoeExpertCacheOptions? other) -> bool
+Rodel.Inference.MoeExpertCacheOptions.MoeExpertCacheOptions() -> void
+Rodel.Inference.MoeExpertCacheOptions.Validate() -> void
+Rodel.Inference.SpeculationOptions.Algorithm.get -> string!
+Rodel.Inference.SpeculationOptions.DraftGpuLayers.get -> int?
+Rodel.Inference.SpeculationOptions.DraftGpuLayers.init -> void
+Rodel.Inference.SpeculationOptions.DraftMinProbability.get -> float
+Rodel.Inference.SpeculationOptions.DraftMinProbability.init -> void
+Rodel.Inference.SpeculationOptions.DraftModel.get -> Rodel.Inference.ModelId?
+Rodel.Inference.SpeculationOptions.DraftModel.init -> void
+Rodel.Inference.SpeculativeMode.DraftDflash = 3 -> Rodel.Inference.SpeculativeMode
+Rodel.Inference.SpeculativeMode.DraftDspark = 4 -> Rodel.Inference.SpeculativeMode
+Rodel.Inference.SpeculativeMode.DraftEagle3 = 2 -> Rodel.Inference.SpeculativeMode
+Rodel.Inference.SpeculativeMode.DraftMtp = 5 -> Rodel.Inference.SpeculativeMode
+Rodel.Inference.SpeculativeMode.DraftSimple = 1 -> Rodel.Inference.SpeculativeMode
+static Rodel.Inference.MoeExpertCacheOptions.operator !=(Rodel.Inference.MoeExpertCacheOptions? left, Rodel.Inference.MoeExpertCacheOptions? right) -> bool
+static Rodel.Inference.MoeExpertCacheOptions.operator ==(Rodel.Inference.MoeExpertCacheOptions? left, Rodel.Inference.MoeExpertCacheOptions? right) -> bool
