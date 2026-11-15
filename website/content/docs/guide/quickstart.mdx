@@ -46,6 +46,9 @@ Everything is verified against the digest the registry published, and only then 
 
 ## Run one prompt and exit
 
+Redirected CLI output remains plain text, including in CI environments. Progress and diagnostics
+do not add terminal escape sequences to a log file.
+
 ```powershell
 rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --prompt "Reply with exactly: PONG"
 ```

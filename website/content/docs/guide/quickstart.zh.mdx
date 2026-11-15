@@ -44,6 +44,8 @@ rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
 
 ## 单次提问后退出
 
+重定向的 CLI 输出保持纯文本，在 CI 环境中也一样。进度与诊断不会往日志文件中加入终端控制码。
+
 ```powershell
 rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --prompt "Reply with exactly: PONG"
 ```

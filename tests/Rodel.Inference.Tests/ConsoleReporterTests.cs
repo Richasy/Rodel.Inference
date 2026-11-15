@@ -104,6 +104,26 @@ public sealed class ConsoleReporterTests
         Assert.IsFalse(output.ToString().Contains('\u001b'), output.ToString());
     }
 
+    /// <summary>CI capability enrichment must not override the application's explicit redirected-output contract.</summary>
+    [TestMethod]
+    [DoNotParallelize]
+    public void RedirectedOutput_RemainsPlainTextUnderGitHubActionsEnrichment()
+    {
+        var previous = Environment.GetEnvironmentVariable("GITHUB_ACTIONS");
+        try
+        {
+            Environment.SetEnvironmentVariable("GITHUB_ACTIONS", "true");
+            var (reporter, output) = Create();
+            reporter.Section("Plan");
+            reporter.Warning("A model needs more memory.");
+            reporter.Report(new DownloadProgress("model.gguf", 100, 100));
+            Assert.IsFalse(output.ToString().Contains('\u001b'), output.ToString());
+            Assert.IsFalse(reporter.Console.Profile.Capabilities.Ansi);
+            Assert.IsFalse(reporter.Console.Profile.Capabilities.Interactive);
+        }
+        finally { Environment.SetEnvironmentVariable("GITHUB_ACTIONS", previous); }
+    }
+
     [TestMethod]
     public void Detail_KeepsSquareBrackets_ThatMarkupWouldOtherwiseClaim()
     {

@@ -42,7 +42,10 @@ internal sealed class ConsoleReporter
         {
             Out = new AnsiConsoleOutput(writer),
             Ansi = interactive ? AnsiSupport.Detect : AnsiSupport.No,
-            ColorSystem = ColorSystemSupport.Detect,
+            ColorSystem = interactive ? ColorSystemSupport.Detect : ColorSystemSupport.NoColors,
+            Interactive = interactive ? InteractionSupport.Detect : InteractionSupport.No,
+            // CI enrichers run after capability detection and can re-enable ANSI on redirected writers.
+            Enrichment = new ProfileEnrichment { UseDefaultEnrichers = interactive },
         });
 
         Glyphs = ConsoleLayout.GlyphsFor(Console);
