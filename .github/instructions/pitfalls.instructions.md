@@ -11,6 +11,13 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
 
 ## Build & tooling
 
+- **DO** verify speculative initialization through `/slots` under the startup deadline. A worker
+  can answer healthy after disabling an unsupported configuration; readiness alone does not prove
+  the requested mode ran ([llama.cpp #20039](https://github.com/ggml-org/llama.cpp/issues/20039)).
+- **DON'T** compare KV precision enum ordinals when searching fit remedies. FP8 was appended after
+  Q4 but costs more memory; compare actual cache estimates. FP8 elements are one byte, not Q8_0's
+  block-plus-scale geometry ([upstream FP8 implementation](https://github.com/ggml-org/llama.cpp/pull/28392)).
+
 - **DO** read a semantic llama.cpp version's explicit build field, never its major version.
   The verified v1.0.0 binary prints `version: 1.0.0-dev (build 12359, commit b1b770d90)`;
   the old numeric regex silently returned `b1`. Retain legacy numeric output support.

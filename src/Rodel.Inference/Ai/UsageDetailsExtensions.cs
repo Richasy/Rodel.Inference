@@ -46,6 +46,8 @@ public static class UsageDetailsExtensions
         Add(details, PromptTokens, usage.PromptTokensProcessed);
         Add(details, PromptMilliseconds, Round(usage.PromptMilliseconds));
         Add(details, CompletionMilliseconds, Round(usage.CompletionMilliseconds));
+        Add(details, "draft_n", usage.DraftTokens);
+        Add(details, "draft_n_accepted", usage.AcceptedDraftTokens);
 
         return details;
     }
@@ -65,7 +67,11 @@ public static class UsageDetailsExtensions
             (int)(Read(details, CacheTokens) ?? 0),
             (int?)Read(details, PromptTokens),
             Read(details, PromptMilliseconds),
-            Read(details, CompletionMilliseconds));
+            Read(details, CompletionMilliseconds))
+        {
+            DraftTokens = (int?)Read(details, "draft_n"),
+            AcceptedDraftTokens = (int?)Read(details, "draft_n_accepted"),
+        };
     }
 
     private static void Add(UsageDetails details, string name, long? value)

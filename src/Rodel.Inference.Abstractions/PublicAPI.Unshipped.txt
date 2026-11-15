@@ -792,3 +792,27 @@ static Rodel.Inference.SpeechSynthesisResult.operator !=(Rodel.Inference.SpeechS
 static Rodel.Inference.SpeechSynthesisResult.operator ==(Rodel.Inference.SpeechSynthesisResult? left, Rodel.Inference.SpeechSynthesisResult? right) -> bool
 static Rodel.Inference.SpeechVoiceReference.operator !=(Rodel.Inference.SpeechVoiceReference? left, Rodel.Inference.SpeechVoiceReference? right) -> bool
 static Rodel.Inference.SpeechVoiceReference.operator ==(Rodel.Inference.SpeechVoiceReference? left, Rodel.Inference.SpeechVoiceReference? right) -> bool
+override Rodel.Inference.SpeculationOptions.Equals(object? obj) -> bool
+override Rodel.Inference.SpeculationOptions.GetHashCode() -> int
+override Rodel.Inference.SpeculationOptions.ToString() -> string!
+Rodel.Inference.InferenceUsage.AcceptedDraftTokens.get -> int?
+Rodel.Inference.InferenceUsage.AcceptedDraftTokens.init -> void
+Rodel.Inference.InferenceUsage.DraftAcceptanceRate.get -> double?
+Rodel.Inference.InferenceUsage.DraftTokens.get -> int?
+Rodel.Inference.InferenceUsage.DraftTokens.init -> void
+Rodel.Inference.KvCacheType.F8_E4M3 = 3 -> Rodel.Inference.KvCacheType
+Rodel.Inference.ModelLoadOptions.Speculation.get -> Rodel.Inference.SpeculationOptions?
+Rodel.Inference.ModelLoadOptions.Speculation.init -> void
+Rodel.Inference.SpeculationOptions
+Rodel.Inference.SpeculationOptions.<Clone>$() -> Rodel.Inference.SpeculationOptions!
+Rodel.Inference.SpeculationOptions.Equals(Rodel.Inference.SpeculationOptions? other) -> bool
+Rodel.Inference.SpeculationOptions.MaxDraftTokens.get -> int
+Rodel.Inference.SpeculationOptions.MaxDraftTokens.init -> void
+Rodel.Inference.SpeculationOptions.Mode.get -> Rodel.Inference.SpeculativeMode
+Rodel.Inference.SpeculationOptions.Mode.init -> void
+Rodel.Inference.SpeculationOptions.SpeculationOptions() -> void
+Rodel.Inference.SpeculationOptions.Validate() -> void
+Rodel.Inference.SpeculativeMode
+Rodel.Inference.SpeculativeMode.NgramSimple = 0 -> Rodel.Inference.SpeculativeMode
+static Rodel.Inference.SpeculationOptions.operator !=(Rodel.Inference.SpeculationOptions? left, Rodel.Inference.SpeculationOptions? right) -> bool
+static Rodel.Inference.SpeculationOptions.operator ==(Rodel.Inference.SpeculationOptions? left, Rodel.Inference.SpeculationOptions? right) -> bool

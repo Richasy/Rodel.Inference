@@ -251,6 +251,12 @@ internal sealed class WirePromptTokensDetails
 /// </remarks>
 internal sealed class WireTimings
 {
+    [JsonPropertyName("draft_n")]
+    public int? DraftTokens { get; set; }
+
+    [JsonPropertyName("draft_n_accepted")]
+    public int? AcceptedDraftTokens { get; set; }
+
     [JsonPropertyName("prompt_n")]
     public int? PromptTokens { get; set; }
 

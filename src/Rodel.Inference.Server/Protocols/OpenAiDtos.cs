@@ -289,6 +289,14 @@ internal sealed class PromptTokensDetailsDto
 /// </remarks>
 internal sealed class TimingsDto
 {
+    [JsonPropertyName("draft_n")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DraftTokens { get; set; }
+
+    [JsonPropertyName("draft_n_accepted")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? AcceptedDraftTokens { get; set; }
+
     /// <summary>Prompt tokens served from a reused KV prefix.</summary>
     [JsonPropertyName("cache_n")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

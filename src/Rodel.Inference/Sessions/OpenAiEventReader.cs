@@ -130,7 +130,11 @@ internal sealed class OpenAiEventReader
                 usage.PromptTokensDetails?.CachedTokens ?? 0,
                 chunk.Timings?.PromptTokens,
                 chunk.Timings?.PromptMilliseconds,
-                chunk.Timings?.PredictedMilliseconds);
+                chunk.Timings?.PredictedMilliseconds)
+            {
+                DraftTokens = chunk.Timings?.DraftTokens,
+                AcceptedDraftTokens = chunk.Timings?.AcceptedDraftTokens,
+            };
         }
 
         foreach (var choice in chunk.Choices ?? [])

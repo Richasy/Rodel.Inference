@@ -548,9 +548,17 @@ internal static class RunCommand
         }
 
         var plan = ModelFitPlanner.Plan(runtime, info, options, hardware);
-        var context = LlamaCppMemoryEstimator.ResolveContextLength(info, options);
         var device = hardware.Devices.Count > 0 ? hardware.Devices[0] : null;
         var capacity = device?.FreeMemoryBytes ?? hardware.FreeSystemMemoryBytes;
+        if (!plan.Estimate.IsComplete)
+        {
+            reporter.Blank();
+            reporter.Section("Memory lower bound", Markup.Escape(info.Architecture));
+            reporter.Note("The backend cannot predict the full footprint of these options. No fit verdict or eviction is based on this estimate.");
+            MemoryView.Write(reporter, plan.Estimate, capacity, "known allocations only");
+            return new RunPlan(plan.Estimate, info.Capabilities);
+        }
+        var context = LlamaCppMemoryEstimator.ResolveContextLength(info, options);
 
         reporter.Blank();
         reporter.Section("Plan", $"{Markup.Escape(info.Architecture)} {glyphs.Separator} "

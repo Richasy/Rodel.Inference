@@ -311,6 +311,11 @@ public sealed class OnnxGenAiRuntime : IInferenceRuntime
                 + $"'{options.Purpose}' is not supported.";
         }
 
+        if (options.Speculation is not null)
+        {
+            return "Speculative decoding load settings require the llama.cpp backend.";
+        }
+
         if (options.ContextLength is not null)
         {
             return "The ONNX Runtime GenAI backend uses the context exported with the model; "

@@ -39,6 +39,9 @@ public sealed record ModelLoadOptions
     /// </summary>
     public KvCacheType KvCacheType { get; init; } = KvCacheType.F16;
 
+    /// <summary>Speculative decoding, or null to leave it disabled.</summary>
+    public SpeculationOptions? Speculation { get; init; }
+
     /// <summary>Devices the model may be placed on. Empty means the scheduler chooses.</summary>
     public IReadOnlyList<string> DeviceIds { get; init; } = [];
 

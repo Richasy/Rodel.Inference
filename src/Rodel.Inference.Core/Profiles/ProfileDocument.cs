@@ -35,6 +35,7 @@ public static class ProfileDocument
     [
         "model", "description", "ctx", "gpuLayers", "kvCache", "parallel", "keepAlive",
         "temperature", "topP", "topK", "maxTokens", "repeatPenalty", "seed", "stop",
+        "speculation", "speculationMaxTokens",
     ];
 
     /// <summary>
@@ -447,13 +448,41 @@ public static class ProfileDocument
         var cache = KvCacheType.F16;
         if (settings.TryGetValue("kvCache", out var kv))
         {
-            if (!Enum.TryParse(kv.Value, ignoreCase: true, out cache))
+            if (!Enum.TryParse(kv.Value, ignoreCase: true, out cache) || !Enum.IsDefined(cache))
             {
                 error = new ProfileParseError(
                     kv.Line,
-                    $"'{kv.Value}' is not a cache width. Valid widths are: f16, q8_0, q4_0.");
+                    $"'{kv.Value}' is not a cache width. Valid widths are: f16, q8_0, q4_0, f8_e4m3.");
                 return false;
             }
+        }
+
+        SpeculationOptions? speculation = null;
+        if (settings.TryGetValue("speculation", out var spec))
+        {
+            if (!string.Equals(spec.Value, "ngram-simple", StringComparison.OrdinalIgnoreCase))
+            {
+                error = new ProfileParseError(spec.Line, "'speculation' must be ngram-simple.");
+                return false;
+            }
+
+            if (!TryInt(settings, "speculationMaxTokens", 1, out var maximum, out error))
+            {
+                return false;
+            }
+
+            if (maximum is > 1024)
+            {
+                error = new ProfileParseError(settings["speculationMaxTokens"].Line, "'speculationMaxTokens' must be between 1 and 1024.");
+                return false;
+            }
+
+            speculation = new SpeculationOptions { MaxDraftTokens = maximum ?? 48 };
+        }
+        else if (settings.TryGetValue("speculationMaxTokens", out var orphan))
+        {
+            error = new ProfileParseError(orphan.Line, "'speculationMaxTokens' requires 'speculation'.");
+            return false;
         }
 
         var keepAlive = new ModelLoadOptions().KeepAlive;
@@ -469,6 +498,7 @@ public static class ProfileDocument
             GpuLayers = gpuLayers,
             ParallelSequences = parallel ?? 1,
             KvCacheType = cache,
+            Speculation = speculation,
             KeepAlive = keepAlive,
         };
 

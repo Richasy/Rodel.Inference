@@ -128,6 +128,12 @@ public static class SchedulerPolicy
             return false;
         }
 
+        if (resident.Speculation != requested.Speculation)
+        {
+            reason = Differs("speculative decoding", resident.Speculation, requested.Speculation);
+            return false;
+        }
+
         if (!resident.DeviceIds.SequenceEqual(requested.DeviceIds, StringComparer.Ordinal))
         {
             reason = Differs(

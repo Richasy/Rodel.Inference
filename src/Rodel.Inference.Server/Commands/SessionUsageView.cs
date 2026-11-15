@@ -43,6 +43,13 @@ internal static class SessionUsageView
             Row("total", usage.TotalTokens, string.Empty, bold: true),
         };
 
+        var speculativeUsage = new InferenceUsage { DraftTokens = usage.DraftTokens, AcceptedDraftTokens = usage.AcceptedDraftTokens };
+        if (speculativeUsage.DraftAcceptanceRate is { } accepted)
+        {
+            rows.Add(Row("draft accepted", usage.AcceptedDraftTokens!.Value,
+                accepted.ToString("P1", CultureInfo.InvariantCulture) + " of " + Count(usage.DraftTokens!.Value)));
+        }
+
         if (usage.UnmeasuredTurns > 0)
         {
             // Said rather than absorbed. A turn stopped with Ctrl+C ends before the frame carrying

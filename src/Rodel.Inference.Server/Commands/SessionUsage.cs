@@ -35,6 +35,10 @@ internal readonly record struct SessionUsage(
     int TimedCompletionTokens,
     double CompletionMilliseconds)
 {
+    public int? DraftTokens { get; init; }
+
+    public int? AcceptedDraftTokens { get; init; }
+
     /// <summary>A conversation that has not had a turn yet.</summary>
     public static SessionUsage Empty => default;
 
@@ -68,6 +72,8 @@ internal readonly record struct SessionUsage(
             PromptTokens = PromptTokens + counted.PromptTokens,
             CompletionTokens = CompletionTokens + counted.CompletionTokens,
             CachedPromptTokens = CachedPromptTokens + counted.CachedPromptTokens,
+            DraftTokens = counted.DraftAcceptanceRate is not null ? (DraftTokens ?? 0) + counted.DraftTokens : DraftTokens,
+            AcceptedDraftTokens = counted.DraftAcceptanceRate is not null ? (AcceptedDraftTokens ?? 0) + counted.AcceptedDraftTokens : AcceptedDraftTokens,
 
             // A token counts towards a rate only when the turn that produced it was also timed.
             // Billing totals and timing totals are therefore accumulated separately: a backend that
