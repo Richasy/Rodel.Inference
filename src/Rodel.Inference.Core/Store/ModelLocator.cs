@@ -83,11 +83,25 @@ public static class ModelLocator
         var canonicalName = ArtifactIdentity.CanonicalizeStoredName(reference);
         var displayName = reference.ToString();
         var modelId = new ModelId { Name = canonicalName, Digest = digest };
+        var artifacts = ResolveArtifacts(store, manifest);
+
+        return new LocatedModel(modelId, artifacts) { DisplayName = displayName };
+    }
+
+    /// <summary>
+    /// Resolves verified on-disk load artifacts for a stored manifest, shared across both
+    /// <see cref="LocateAsync"/> and CLI acquisition commands so legacy presentations and
+    /// rematerialization follow one exact rule.
+    /// </summary>
+    internal static ModelArtifacts ResolveArtifacts(ModelStore store, ModelManifest manifest)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(manifest);
 
         if (manifest.IsDirectory)
         {
             var directory = ArtifactMaterializer.ResolveForLoad(store.Layout, store.Blobs, manifest);
-            var artifacts = manifest.Format switch
+            return manifest.Format switch
             {
                 ModelArtifactFormat.OnnxGenAiDirectory => ModelArtifacts.OnnxGenAiDirectory(directory),
                 ModelArtifactFormat.AudioCppDirectory => ModelArtifacts.AudioCppDirectory(
@@ -98,8 +112,6 @@ public static class ModelLocator
                 _ => throw new InvalidOperationException(
                     $"Directory manifest for '{manifest.Repository}' has unsupported format '{manifest.Format}'."),
             };
-
-            return new LocatedModel(modelId, artifacts) { DisplayName = displayName };
         }
 
         var loadPath = manifest.IsSplit
@@ -108,20 +120,15 @@ public static class ModelLocator
                 Path.GetFileName(manifest.ModelLayers[0].Path))
             : store.Blobs.GetPath(manifest.GetModelLayer().Digest);
 
-        return new LocatedModel(
-            modelId,
-            new ModelArtifacts(
-                loadPath,
+        return new ModelArtifacts(
+            loadPath,
 
-                // Resolved here rather than at each call site, because every one of them would have
-                // to remember, and the one that forgot is what made a downloaded projector never
-                // reach the worker.
-                manifest.ProjectorLayer is { } projector
-                    ? store.Blobs.GetPath(projector.Digest)
-                    : null))
-        {
-            DisplayName = displayName,
-        };
+            // Resolved here rather than at each call site, because every one of them would have
+            // to remember, and the one that forgot is what made a downloaded projector never
+            // reach the worker.
+            manifest.ProjectorLayer is { } projector
+                ? store.Blobs.GetPath(projector.Digest)
+                : null);
     }
 
     /// <summary>

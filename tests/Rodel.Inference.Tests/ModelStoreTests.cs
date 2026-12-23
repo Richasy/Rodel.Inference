@@ -415,5 +415,109 @@ public sealed class ModelStoreTests
         Assert.IsTrue(store.Blobs.Contains(digestB));
     }
 
+    [TestMethod]
+    public async Task CommitAsync_PreservesBlobsAcrossAlternateDigestSpellings()
+    {
+        var store = new ModelStore(_root);
+        var lowerColon = DigestOf("shared-spelling-weights");
+        var hex = lowerColon["sha256:".Length..];
+        var upperHyphen = "sha256-" + hex.ToUpperInvariant();
+        var upperColon = "sha256:" + hex.ToUpperInvariant();
+
+        await store.Blobs.ImportAsync(
+            new MemoryStream("shared-spelling-weights"u8.ToArray()),
+            lowerColon,
+            TestContext.CancellationToken);
+
+        var reference = ModelReference.Parse("hf:owner/model:Q4_K_M");
+        await store.CommitAsync(
+            reference,
+            Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "m.gguf", lowerColon, 23)),
+            TestContext.CancellationToken);
+
+        // Replacing the manifest with an alternate legal spelling (sha256- / uppercase) for the
+        // exact same blob must NEVER reclaim that still-referenced blob.
+        await store.CommitAsync(
+            reference,
+            Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "m.gguf", upperHyphen, 23)),
+            TestContext.CancellationToken);
+        Assert.IsTrue(store.Blobs.Contains(lowerColon), "blob must survive sha256: -> sha256- replacement");
+
+        var gcAfterHyphen = await store.CollectGarbageAsync(TestContext.CancellationToken);
+        Assert.IsTrue(gcAfterHyphen.ScanComplete);
+        Assert.IsEmpty(gcAfterHyphen.RemovedBlobs);
+        Assert.IsTrue(store.Blobs.Contains(lowerColon));
+
+        await store.CommitAsync(
+            reference,
+            Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "m.gguf", upperColon, 23)),
+            TestContext.CancellationToken);
+        Assert.IsTrue(store.Blobs.Contains(lowerColon), "blob must survive sha256- -> sha256: replacement");
+
+        // Removing a sibling tag that uses a different spelling must still preserve the shared blob.
+        var sibling = ModelReference.Parse("hf:owner/model:alt");
+        await store.CommitAsync(
+            sibling,
+            Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "m.gguf", lowerColon, 23)),
+            TestContext.CancellationToken);
+
+        var removed = await store.RemoveAsync(sibling, TestContext.CancellationToken);
+        Assert.IsEmpty(removed);
+        Assert.IsTrue(store.Blobs.Contains(lowerColon));
+    }
+
+    [TestMethod]
+    public async Task GarbageCollection_AbortsSafelyOnManifestWithNullLayersOrNullLayerElement()
+    {
+        var store = new ModelStore(_root);
+        var digestA = DigestOf("healthy-a");
+        var digestB = DigestOf("healthy-b");
+        await store.Blobs.ImportAsync(new MemoryStream("healthy-a"u8.ToArray()), digestA, TestContext.CancellationToken);
+        await store.Blobs.ImportAsync(new MemoryStream("healthy-b"u8.ToArray()), digestB, TestContext.CancellationToken);
+
+        var refA = ModelReference.Parse("hf:owner/model:a");
+        var refB = ModelReference.Parse("hf:owner/model:b");
+        var refCorrupt = ModelReference.Parse("hf:owner/model:corrupt");
+
+        await store.CommitAsync(refA, Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "a.gguf", digestA, 9)), TestContext.CancellationToken);
+        await store.CommitAsync(refB, Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "b.gguf", digestB, 9)), TestContext.CancellationToken);
+
+        var corruptPath = store.GetManifestPath(refCorrupt);
+        Directory.CreateDirectory(Path.GetDirectoryName(corruptPath)!);
+
+        // Case 1: valid JSON that deserializes with Layers == null.
+        await File.WriteAllTextAsync(
+            corruptPath,
+            """{"schemaVersion":1,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":null}""",
+            TestContext.CancellationToken);
+
+        var gcNullLayers = await store.CollectGarbageAsync(TestContext.CancellationToken);
+        Assert.IsFalse(gcNullLayers.ScanComplete);
+        Assert.IsEmpty(gcNullLayers.RemovedBlobs);
+        Assert.IsTrue(store.Blobs.Contains(digestA));
+        Assert.IsTrue(store.Blobs.Contains(digestB));
+
+        // Sibling publish/remove must not throw NullReferenceException and must abort reclamation safely.
+        var removedA = await store.RemoveAsync(refA, TestContext.CancellationToken);
+        Assert.IsEmpty(removedA);
+        Assert.IsTrue(store.Blobs.Contains(digestA));
+        Assert.IsTrue(store.Blobs.Contains(digestB));
+
+        // Case 2: valid JSON that deserializes with a null element inside Layers.
+        await File.WriteAllTextAsync(
+            corruptPath,
+            """{"schemaVersion":1,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":[null]}""",
+            TestContext.CancellationToken);
+
+        var gcNullElement = await store.CollectGarbageAsync(TestContext.CancellationToken);
+        Assert.IsFalse(gcNullElement.ScanComplete);
+        Assert.IsEmpty(gcNullElement.RemovedBlobs);
+        Assert.IsTrue(store.Blobs.Contains(digestB));
+
+        // Re-publishing refA while the corrupt sibling exists must still succeed without throwing.
+        await store.CommitAsync(refA, Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "a.gguf", digestA, 9)), TestContext.CancellationToken);
+        Assert.IsNotNull(await store.ReadAsync(refA, TestContext.CancellationToken));
+    }
+
     public TestContext TestContext { get; set; } = null!;
 }

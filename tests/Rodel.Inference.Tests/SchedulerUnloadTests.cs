@@ -198,6 +198,37 @@ public sealed class SchedulerUnloadTests
         Assert.AreEqual(1, scheduler.Residents.Count);
     }
 
+    [TestMethod]
+    public async Task UnloadAsync_MatchesOmittedAndExplicitLatestCanonically()
+    {
+        var runtime = Runtime();
+        await using var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
+        var digest = "sha256:" + new string('a', 64);
+
+        // Resident loaded under canonical :latest must unload via omitted tag (with or without digest).
+        var canonical = new ModelId { Name = "hf:owner/repo:latest", Digest = digest };
+        var unrelated = new ModelId { Name = "hf:owner/repo:Q4_K_M", Digest = digest };
+        (await scheduler.AcquireAsync(canonical, Small, new ModelLoadOptions())).Dispose();
+        (await scheduler.AcquireAsync(unrelated, Other, new ModelLoadOptions())).Dispose();
+
+        Assert.AreEqual(1, await scheduler.UnloadAsync(new ModelId { Name = "hf:owner/repo", Digest = digest }));
+        Assert.AreEqual(1, scheduler.Residents.Count);
+        Assert.AreEqual("hf:owner/repo:Q4_K_M", scheduler.Residents[0].Model.Name);
+
+        // Resident loaded with omitted tag must unload via explicit :latest.
+        var omitted = new ModelId { Name = "hf:owner/repo", Digest = digest };
+        (await scheduler.AcquireAsync(omitted, Small, new ModelLoadOptions())).Dispose();
+
+        Assert.AreEqual(1, await scheduler.UnloadAsync(new ModelId { Name = "hf:owner/repo:latest", Digest = digest }));
+        Assert.AreEqual(1, scheduler.Residents.Count);
+
+        // Unloading without a digest (e.g. after on-disk removal) still matches canonical :latest.
+        (await scheduler.AcquireAsync(canonical, Small, new ModelLoadOptions())).Dispose();
+        Assert.AreEqual(1, await scheduler.UnloadAsync(new ModelId { Name = "hf:owner/repo" }));
+        Assert.AreEqual(1, scheduler.Residents.Count);
+        Assert.AreEqual("hf:owner/repo:Q4_K_M", scheduler.Residents[0].Model.Name);
+    }
+
     private static ScriptedRuntime Runtime()
     {
         var runtime = new ScriptedRuntime

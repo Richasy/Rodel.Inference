@@ -175,6 +175,28 @@ public sealed class DaemonEndpointTests
     }
 
     [TestMethod]
+    public void TryParse_PreservesValidIPv6PortsAndRejectsInvalidPorts()
+    {
+        Assert.IsTrue(DaemonEndpoint.TryParse("[::1]:11922", out var bracketedLoopback));
+        Assert.AreEqual("http://[::1]:11922/", bracketedLoopback.AbsoluteUri);
+        Assert.AreEqual(11922, bracketedLoopback.Port);
+
+        Assert.IsTrue(DaemonEndpoint.TryParse("[::]:11922", out var bracketedUnspecified));
+        Assert.AreEqual("http://[::1]:11922/", bracketedUnspecified.AbsoluteUri);
+        Assert.AreEqual(11922, bracketedUnspecified.Port);
+
+        Assert.IsTrue(DaemonEndpoint.TryParse("http://[::1]:11922", out var fullIpv6));
+        Assert.AreEqual("http://[::1]:11922/", fullIpv6.AbsoluteUri);
+        Assert.AreEqual(11922, fullIpv6.Port);
+
+        Assert.IsTrue(DaemonEndpoint.TryParse("::1", out var bareLoopback));
+        Assert.AreEqual("http://[::1]/", bareLoopback.AbsoluteUri);
+
+        Assert.IsFalse(DaemonEndpoint.TryParse("[::1]:65536", out _));
+        Assert.IsFalse(DaemonEndpoint.TryParse("http://[::1]:65536", out _));
+    }
+
+    [TestMethod]
     public async Task HealthProbe_ClassifiesHealthyAuthRequiredUnrecognizedAndUnreachable()
     {
         var endpoint = new Uri("http://127.0.0.1:11922");

@@ -228,6 +228,7 @@ internal static class OnnxGenAiProtocol
     {
         ArgumentNullException.ThrowIfNull(frame);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(maxChars, 0);
+        ValidateCommand(frame);
         return WriteBounded(frame, Relaxed.OnnxGenAiCommandFrame, maxChars);
     }
 
@@ -328,6 +329,99 @@ internal static class OnnxGenAiProtocol
         var frame = Parse(line, OnnxGenAiProtocolContext.Default.OnnxGenAiCommandFrame);
         ValidateCommand(frame);
         return frame;
+    }
+
+    /// <summary>
+    /// Attempts to parse and validate a command frame while preserving any valid <c>request_id</c>
+    /// on failure so the worker can report a correlated <c>InvalidRequest</c> error without forcing
+    /// the parent to retire a healthy worker.
+    /// </summary>
+    public static bool TryReadCommand(
+        string line,
+        out OnnxGenAiCommandFrame? frame,
+        out string? requestId,
+        out string? error)
+    {
+        frame = null;
+        requestId = null;
+        error = null;
+
+        OnnxGenAiCommandFrame parsed;
+        try
+        {
+            parsed = Parse(line, OnnxGenAiProtocolContext.Default.OnnxGenAiCommandFrame);
+        }
+        catch (OnnxGenAiProtocolException failure)
+        {
+            requestId = TryExtractRequestId(line);
+            error = failure.Message;
+            return false;
+        }
+
+        requestId = parsed.RequestId is { Length: > 0 } id ? id : null;
+        try
+        {
+            ValidateCommand(parsed);
+        }
+        catch (OnnxGenAiProtocolException failure)
+        {
+            error = failure.Message;
+            return false;
+        }
+
+        frame = parsed;
+        return true;
+    }
+
+    private static string? TryExtractRequestId(string line)
+    {
+        if (string.IsNullOrWhiteSpace(line) || line.Length > OnnxGenAiFrames.MaxFrameLength)
+        {
+            return null;
+        }
+
+        try
+        {
+            var bytes = Encoding.UTF8.GetBytes(line);
+            var reader = new Utf8JsonReader(bytes);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            {
+                return null;
+            }
+
+            while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+            {
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                {
+                    return null;
+                }
+
+                var isRequestId = reader.ValueTextEquals("request_id"u8);
+                if (!reader.Read())
+                {
+                    return null;
+                }
+
+                if (isRequestId)
+                {
+                    if (reader.TokenType == JsonTokenType.String)
+                    {
+                        var value = reader.GetString();
+                        return value is { Length: > 0 } ? value : null;
+                    }
+
+                    return null;
+                }
+
+                reader.Skip();
+            }
+        }
+        catch (JsonException)
+        {
+            // Malformed before request_id could be read: nothing safe to correlate.
+        }
+
+        return null;
     }
 
     /// <summary>Parses and strictly validates a response frame from a line.</summary>

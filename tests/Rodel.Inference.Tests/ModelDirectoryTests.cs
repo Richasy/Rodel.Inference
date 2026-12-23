@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Core;
+using System.Runtime.InteropServices;
 
 namespace Rodel.Inference.Tests;
 
@@ -526,5 +527,79 @@ public sealed class ModelDirectoryTests
             StringComparison.OrdinalIgnoreCase);
 
         Directory.Delete(root, recursive: true);
+    }
+
+    [TestMethod]
+    public void ByHandleFileInformation_MatchesWin32AbiSizeAndFieldOffsets()
+    {
+        Assert.AreEqual(52, Marshal.SizeOf<ArtifactMaterializer.ByHandleFileInformation>());
+        Assert.AreEqual(0, (int)Marshal.OffsetOf<ArtifactMaterializer.ByHandleFileInformation>(nameof(ArtifactMaterializer.ByHandleFileInformation.FileAttributes)));
+        Assert.AreEqual(4, (int)Marshal.OffsetOf<ArtifactMaterializer.ByHandleFileInformation>(nameof(ArtifactMaterializer.ByHandleFileInformation.CreationTime)));
+        Assert.AreEqual(12, (int)Marshal.OffsetOf<ArtifactMaterializer.ByHandleFileInformation>(nameof(ArtifactMaterializer.ByHandleFileInformation.LastAccessTime)));
+        Assert.AreEqual(20, (int)Marshal.OffsetOf<ArtifactMaterializer.ByHandleFileInformation>(nameof(ArtifactMaterializer.ByHandleFileInformation.LastWriteTime)));
+        Assert.AreEqual(28, (int)Marshal.OffsetOf<ArtifactMaterializer.ByHandleFileInformation>(nameof(ArtifactMaterializer.ByHandleFileInformation.VolumeSerialNumber)));
+        Assert.AreEqual(32, (int)Marshal.OffsetOf<ArtifactMaterializer.ByHandleFileInformation>(nameof(ArtifactMaterializer.ByHandleFileInformation.FileSizeHigh)));
+        Assert.AreEqual(36, (int)Marshal.OffsetOf<ArtifactMaterializer.ByHandleFileInformation>(nameof(ArtifactMaterializer.ByHandleFileInformation.FileSizeLow)));
+        Assert.AreEqual(40, (int)Marshal.OffsetOf<ArtifactMaterializer.ByHandleFileInformation>(nameof(ArtifactMaterializer.ByHandleFileInformation.NumberOfLinks)));
+        Assert.AreEqual(44, (int)Marshal.OffsetOf<ArtifactMaterializer.ByHandleFileInformation>(nameof(ArtifactMaterializer.ByHandleFileInformation.FileIndexHigh)));
+        Assert.AreEqual(48, (int)Marshal.OffsetOf<ArtifactMaterializer.ByHandleFileInformation>(nameof(ArtifactMaterializer.ByHandleFileInformation.FileIndexLow)));
+    }
+
+    [TestMethod]
+    public async Task LocateAsync_SteadyStateCopiedPresentationVerifiesViaStampWithoutReadingFileBytes()
+    {
+        var root = TempRoot();
+        try
+        {
+            var store = new ModelStore(root);
+            var manifest = StandardManifest();
+            var reference = ModelReference.Parse("hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32");
+            WriteEveryBlob(store, manifest);
+            await store.WriteAsync(reference, manifest);
+
+            // Force non-hardlink copied presentation.
+            var materialized = ArtifactMaterializer.MaterializeDirectory(
+                store.Layout,
+                store.Blobs,
+                manifest,
+                tryLink: static (_, _) => false);
+            Assert.IsTrue(materialized.All(kind => kind == MaterializedPresentation.Copied));
+
+            var canonicalDir = ModelDirectory.GetDirectory(store.Layout, manifest);
+            var stampPath = ArtifactMaterializer.GetStampPath(canonicalDir);
+            Assert.IsTrue(File.Exists(stampPath), "materialization must persist a presentation verification stamp");
+
+            // Simulate a fresh process so verification must rely on the persisted on-disk stamp.
+            ArtifactMaterializer.ClearStampCache();
+
+            var weightsPath = Path.Combine(canonicalDir, "model.onnx.data");
+
+            // Hold an exclusive FileShare.None handle on the copied weights file: any byte-level
+            // stream open/comparison would fail with IOException, whereas O(1) stamp metadata
+            // verification succeeds without opening or reading model bytes.
+            using (new FileStream(weightsPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var first = await ModelLocator.LocateAsync(store, reference.ToString());
+                var second = await ModelLocator.LocateAsync(store, reference.ToString());
+
+                Assert.IsNotNull(first);
+                Assert.IsNotNull(second);
+                Assert.AreEqual(canonicalDir, first.Value.Artifacts.ModelPath);
+                Assert.AreEqual(canonicalDir, second.Value.Artifacts.ModelPath);
+            }
+
+            // Tampering with the file invalidates the stamp and triggers rematerialization from the blob.
+            await File.WriteAllBytesAsync(weightsPath, [9, 9, 9]);
+            File.SetLastWriteTimeUtc(weightsPath, DateTime.UtcNow.AddSeconds(5));
+
+            var healed = await ModelLocator.LocateAsync(store, reference.ToString());
+            Assert.IsNotNull(healed);
+            Assert.AreEqual(canonicalDir, healed.Value.Artifacts.ModelPath);
+            Assert.AreEqual(30, new FileInfo(weightsPath).Length);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 }

@@ -122,10 +122,7 @@ public static class SplitModel
         }
 
         var directory = GetDirectory(layout, manifest);
-        if (Directory.Exists(directory))
-        {
-            Directory.Delete(directory, recursive: true);
-        }
+        ArtifactMaterializer.DeletePresentation(directory);
     }
 
     internal static void Remove(
@@ -140,20 +137,18 @@ public static class SplitModel
 
         var canonical = GetDirectory(layout, manifest);
         if (!remaining.Any(other => other.IsSplit
-            && string.Equals(GetDirectory(layout, other), canonical, StringComparison.OrdinalIgnoreCase))
-            && Directory.Exists(canonical))
+            && string.Equals(GetDirectory(layout, other), canonical, StringComparison.OrdinalIgnoreCase)))
         {
-            Directory.Delete(canonical, recursive: true);
+            ArtifactMaterializer.DeletePresentation(canonical);
         }
 
         var legacy = ArtifactIdentity.GetLegacySplitDirectory(layout, manifest);
         if (legacy is not null
             && !string.Equals(legacy, canonical, StringComparison.OrdinalIgnoreCase)
             && !remaining.Any(other => other.IsSplit
-                && string.Equals(ArtifactIdentity.GetLegacySplitDirectory(layout, other), legacy, StringComparison.OrdinalIgnoreCase))
-            && Directory.Exists(legacy))
+                && string.Equals(ArtifactIdentity.GetLegacySplitDirectory(layout, other), legacy, StringComparison.OrdinalIgnoreCase)))
         {
-            Directory.Delete(legacy, recursive: true);
+            ArtifactMaterializer.DeletePresentation(legacy);
         }
     }
 

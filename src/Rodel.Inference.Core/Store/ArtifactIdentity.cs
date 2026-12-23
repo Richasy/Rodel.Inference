@@ -12,10 +12,30 @@ namespace Rodel.Inference.Core;
 /// </summary>
 internal static class ArtifactIdentity
 {
+    internal static bool TryCanonicalizeDigest(string? digest, out string canonical)
+    {
+        canonical = string.Empty;
+        if (string.IsNullOrWhiteSpace(digest))
+        {
+            return false;
+        }
+
+        var trimmed = digest.Trim();
+        if (!ModelStoreLayout.TryNormalizeDigest(trimmed, out var normalized))
+        {
+            return false;
+        }
+
+        canonical = string.Concat("sha256:", normalized.AsSpan(7)).ToLowerInvariant();
+        return true;
+    }
+
     internal static string NormalizeDigest(string digest)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(digest);
-        return digest.Trim().ToLowerInvariant();
+        return TryCanonicalizeDigest(digest, out var canonical)
+            ? canonical
+            : digest.Trim().ToLowerInvariant();
     }
 
     internal static string ComputeGgufDigest(
@@ -159,6 +179,28 @@ internal static class ArtifactIdentity
     {
         ArgumentNullException.ThrowIfNull(reference);
         return reference.Tag is null ? $"{reference}:latest" : reference.ToString();
+    }
+
+    internal static string CanonicalizeModelName(string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        var trimmed = name.Trim();
+        return ModelReference.TryParse(trimmed, out var reference)
+            ? CanonicalizeStoredName(reference)
+            : trimmed;
+    }
+
+    internal static bool ModelNamesMatch(string left, string right)
+    {
+        if (string.IsNullOrWhiteSpace(left) || string.IsNullOrWhiteSpace(right))
+        {
+            return false;
+        }
+
+        return string.Equals(
+            CanonicalizeModelName(left),
+            CanonicalizeModelName(right),
+            StringComparison.OrdinalIgnoreCase);
     }
 
     private static string NormalizeRoot(string? root) =>

@@ -266,16 +266,11 @@ internal static partial class ControlPlane
             return;
         }
 
-        // Matched against what is resident rather than against the store, so a model that has since
-        // been removed from disk can still be unloaded out of memory.
-        var resident = scheduler.Residents
-            .FirstOrDefault(model => string.Equals(
-                model.Model.Name,
-                request.Model,
-                StringComparison.OrdinalIgnoreCase));
-
-        var unloaded = resident is not null
-            && await scheduler.UnloadAsync(resident.Model, cancellationToken).ConfigureAwait(false) > 0;
+        // Matched against what is resident (using canonical :latest matching) rather than against
+        // the store, so a model that has since been removed from disk can still be unloaded.
+        var unloaded = await scheduler
+            .UnloadAsync(new ModelId { Name = request.Model }, cancellationToken)
+            .ConfigureAwait(false) > 0;
 
         await WriteJsonAsync(
             http,

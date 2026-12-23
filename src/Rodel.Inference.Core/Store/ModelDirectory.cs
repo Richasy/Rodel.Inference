@@ -117,19 +117,17 @@ public static class ModelDirectory
 
         var canonical = GetDirectory(layout, manifest);
         if (!remaining.Any(other => other.IsDirectory
-            && string.Equals(GetDirectory(layout, other), canonical, StringComparison.OrdinalIgnoreCase))
-            && Directory.Exists(canonical))
+            && string.Equals(GetDirectory(layout, other), canonical, StringComparison.OrdinalIgnoreCase)))
         {
-            Directory.Delete(canonical, recursive: true);
+            ArtifactMaterializer.DeletePresentation(canonical);
         }
 
         var legacy = GetLegacyDirectory(layout, manifest);
         if (!string.Equals(legacy, canonical, StringComparison.OrdinalIgnoreCase)
             && !remaining.Any(other => other.IsDirectory
-                && string.Equals(GetLegacyDirectory(layout, other), legacy, StringComparison.OrdinalIgnoreCase))
-            && Directory.Exists(legacy))
+                && string.Equals(GetLegacyDirectory(layout, other), legacy, StringComparison.OrdinalIgnoreCase)))
         {
-            Directory.Delete(legacy, recursive: true);
+            ArtifactMaterializer.DeletePresentation(legacy);
         }
     }
 

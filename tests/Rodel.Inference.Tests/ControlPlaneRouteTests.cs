@@ -312,6 +312,66 @@ public sealed class ControlPlaneRouteTests
         }
     }
 
+    [TestMethod]
+    [DataRow("hf:owner/repo:latest", "hf:owner/repo")]
+    [DataRow("hf:owner/repo", "hf:owner/repo:latest")]
+    [DataRow("hf:owner/repo:latest", "hf:owner/repo:latest")]
+    public async Task UnloadModelRoute_MatchesOmittedAndExplicitLatestEvenAfterStoreRemoval(
+        string loadedName,
+        string unloadRequestName)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "rodel-unload-route-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            using var context = await CommandContext.CreateAsync(
+                Path.Combine(root, "models"),
+                Path.Combine(root, "runtimes"));
+            var runtime = new ScriptedRuntime
+            {
+                Hardware = SchedulerFixtures.Gpu(24 * SchedulerFixtures.Gib, totalBytes: 24 * SchedulerFixtures.Gib),
+            };
+            const string modelPath = @"C:\models\removed.gguf";
+            runtime.Register(modelPath, SchedulerFixtures.Model(2 * SchedulerFixtures.Gib));
+
+            await using var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
+            var loadedId = new ModelId { Name = loadedName, Digest = "sha256:" + new string('b', 64) };
+            (await scheduler.AcquireAsync(loadedId, new ModelArtifacts(modelPath), new ModelLoadOptions())).Dispose();
+            Assert.AreEqual(1, scheduler.Residents.Count);
+
+            // Model is intentionally NOT present in context.Store (simulating post-removal unload).
+            var llama = new LlamaCppRuntime(
+                context.Payloads,
+                new LlamaCppRuntimeOptions { PayloadRootPath = context.Paths.LlamaCppPayloads });
+            await using var app = WebApplication.CreateSlimBuilder().Build();
+            ControlPlane.MapRoutes(app, scheduler, llama, context);
+            var route = ((IEndpointRouteBuilder)app).DataSources
+                .SelectMany(source => source.Endpoints)
+                .OfType<RouteEndpoint>()
+                .Single(endpoint => endpoint.RoutePattern.RawText == "/models/unload");
+
+            var json = $"{{\"model\":\"{unloadRequestName}\"}}";
+            using var input = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(json));
+            using var output = new MemoryStream();
+            var http = new DefaultHttpContext { RequestServices = app.Services };
+            http.Request.Method = "POST";
+            http.Request.Path = "/models/unload";
+            http.Request.ContentType = "application/json";
+            http.Request.Body = input;
+            http.Response.Body = output;
+            await route.RequestDelegate!(http);
+
+            Assert.AreEqual(200, http.Response.StatusCode);
+            using var body = JsonDocument.Parse(output.ToArray());
+            Assert.IsTrue(body.RootElement.GetProperty("unloaded").GetBoolean());
+            Assert.AreEqual(0, scheduler.Residents.Count);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     /// <summary>
     /// Builds the endpoint table the daemon would serve, without listening on a port.
     /// </summary>

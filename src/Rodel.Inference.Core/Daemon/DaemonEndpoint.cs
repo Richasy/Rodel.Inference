@@ -133,8 +133,12 @@ public static class DaemonEndpoint
         var text = value.Trim();
         if (!text.Contains("://", StringComparison.Ordinal))
         {
-            // A bare IPv6 address such as "::1" or "::" needs brackets before prepending a scheme.
-            if (IPAddress.TryParse(text, out var bareIp)
+            // Only bracket genuinely unbracketed bare IPv6 literals such as "::1" or "::".
+            // IPAddress.TryParse also accepts bracketed forms like "[::1]:11922" (dropping the port)
+            // and invalid ports like "[::1]:65536", so bracketed inputs go straight to Uri.TryCreate.
+            if (!text.Contains('[', StringComparison.Ordinal)
+                && !text.Contains(']', StringComparison.Ordinal)
+                && IPAddress.TryParse(text, out var bareIp)
                 && bareIp.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
             {
                 text = $"http://[{bareIp}]";

@@ -170,8 +170,7 @@ public sealed class OnnxGenAiWorker : IInferenceWorker
             {
                 yield return new InferenceEvent.Failed(new InferenceError(
                     InferenceErrorKind.InvalidRequest,
-                    "The inference request exceeds the ONNX Runtime GenAI worker protocol limit.",
-                    serializeError));
+                    serializeError ?? "The inference request is invalid for the ONNX Runtime GenAI worker protocol."));
                 yield break;
             }
 
