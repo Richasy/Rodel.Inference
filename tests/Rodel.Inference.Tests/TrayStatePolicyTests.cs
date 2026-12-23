@@ -280,6 +280,70 @@ public sealed class TrayStatePolicyTests
             TrayStatePolicy.Describe(Observe(ServicePresence.Running, DaemonPresence.Ours)).Endpoint);
     }
 
+    [TestMethod]
+    public void IsLocalEndpoint_DistinguishesLoopbackFromRemoteHosts()
+    {
+        Assert.IsTrue(TrayStatePolicy.IsLocalEndpoint(null));
+        Assert.IsTrue(TrayStatePolicy.IsLocalEndpoint(new Uri("http://127.0.0.1:11922/")));
+        Assert.IsTrue(TrayStatePolicy.IsLocalEndpoint(new Uri("http://127.0.1.1:11922/")));
+        Assert.IsTrue(TrayStatePolicy.IsLocalEndpoint(new Uri("http://[::1]:11922/")));
+        Assert.IsTrue(TrayStatePolicy.IsLocalEndpoint(new Uri("http://localhost:11922/")));
+
+        Assert.IsFalse(TrayStatePolicy.IsLocalEndpoint(new Uri("http://192.168.1.50:11922/")));
+        Assert.IsFalse(TrayStatePolicy.IsLocalEndpoint(new Uri("https://gpu-box.lan:11922/")));
+        Assert.IsFalse(TrayStatePolicy.IsLocalEndpoint(new Uri("http://[2001:db8::1]:11922/")));
+        Assert.IsFalse(TrayStatePolicy.IsLocalEndpoint(new Uri("http://10.0.0.8:11922/")));
+    }
+
+    [TestMethod]
+    public void Describe_RemoteDaemonEndpoint_DoesNotAssociateWithLocalWindowsServiceScm()
+    {
+        Uri[] remoteEndpoints =
+        [
+            new("http://192.168.1.50:11922/"),
+            new("https://gpu-box.lan:11922/"),
+            new("http://[2001:db8::1]:11922/"),
+        ];
+
+        foreach (var remote in remoteEndpoints)
+        {
+            // Pointing at a remote daemon while a local Windows service happens to be running must NOT
+            // label the remote daemon as the local service and must NOT enable "Stop service".
+            var running = TrayStatePolicy.Describe(new TrayObservation(
+                ServicePresence.Running,
+                DaemonPresence.Ours,
+                remote,
+                ResidencyState.Empty,
+                []));
+
+            Assert.AreEqual(TrayCondition.Running, running.Condition);
+            Assert.AreEqual("Running (remote daemon)", running.Summary);
+            Assert.IsFalse(running.Summary.Contains("as a service", StringComparison.OrdinalIgnoreCase));
+            Assert.IsFalse(running.Start.Enabled);
+            Assert.IsNotNull(running.Start.Reason);
+            Assert.IsFalse(running.Stop.Enabled);
+            Assert.IsNotNull(running.Stop.Reason);
+            Assert.AreEqual(remote.ToString(), running.Endpoint);
+
+            // Local service transitions or running status must not be attributed to an unreachable remote daemon.
+            foreach (var service in Enum.GetValues<ServicePresence>())
+            {
+                var unreachable = TrayStatePolicy.Describe(new TrayObservation(
+                    service,
+                    DaemonPresence.Unreachable,
+                    remote,
+                    ResidencyState.NotQueried,
+                    []));
+
+                Assert.AreEqual(TrayCondition.Stopped, unreachable.Condition);
+                Assert.IsFalse(unreachable.Summary.Contains("Service is", StringComparison.OrdinalIgnoreCase));
+                Assert.IsTrue(unreachable.Summary.Contains("Remote daemon", StringComparison.Ordinal));
+                Assert.IsFalse(unreachable.Start.Enabled);
+                Assert.IsFalse(unreachable.Stop.Enabled);
+            }
+        }
+    }
+
     private static TrayObservation Observe(
         ServicePresence service,
         DaemonPresence daemon,
@@ -707,6 +771,83 @@ public sealed class DaemonObserverTests
 
         Assert.AreEqual(DaemonPresence.Ours, observation.Daemon);
         Assert.AreEqual(ResidencyState.Unavailable, observation.Residency);
+    }
+
+    [TestMethod]
+    public async Task ObserveAsync_InvalidExplicitEndpoint_MakesZeroHttpCallsSendsZeroAuthHeadersAndNeverFallsBack()
+    {
+        var httpCalls = 0;
+        var registrationCalls = 0;
+        var seenAuthHeaders = new List<string?>();
+
+        using var http = new HttpClient(new ScriptedHandler((req, _) =>
+        {
+            httpCalls++;
+            seenAuthHeaders.Add(req.Headers.Authorization?.ToString());
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+        }));
+
+        using var observer = new DaemonObserver(
+            serviceStatus: _ => "Running",
+            httpClient: http,
+            readRegistration: _ =>
+            {
+                registrationCalls++;
+                return ValueTask.FromResult<Uri?>(new Uri("http://127.0.0.1:19999/"));
+            },
+            environment: name => name switch
+            {
+                "RODEL_INFERENCE_ENDPOINT" => "https://localhost:99999",
+                "RODEL_INFERENCE_API_KEY" => "never-leak-this-token",
+                _ => null,
+            },
+            timeProvider: TimeProvider.System,
+            overallTimeout: DaemonObserver.DefaultOverallTimeout,
+            bodyReadTimeout: DaemonObserver.DefaultBodyReadTimeout);
+
+        var obs = await observer.ObserveAsync(includeResidents: true);
+
+        Assert.AreEqual(0, httpCalls, "invalid explicit endpoint must make zero HTTP requests.");
+        Assert.AreEqual(0, seenAuthHeaders.Count, "invalid explicit endpoint must transmit zero credentials.");
+        Assert.AreEqual(0, registrationCalls, "invalid explicit endpoint must never fall back to daemon.json.");
+        Assert.AreEqual(DaemonPresence.Unreachable, obs.Daemon);
+        Assert.IsNull(obs.Endpoint);
+        Assert.AreEqual("https://localhost:99999", obs.InvalidEndpoint);
+        Assert.AreEqual(ResidencyState.NotQueried, obs.Residency);
+
+        var view = TrayStatePolicy.Describe(obs);
+        Assert.AreEqual(TrayCondition.Stopped, view.Condition);
+        Assert.IsNull(view.Endpoint);
+        Assert.IsTrue(view.Summary.Contains("RODEL_INFERENCE_ENDPOINT", StringComparison.Ordinal));
+        Assert.IsFalse(view.Start.Enabled);
+        Assert.IsFalse(view.Stop.Enabled);
+    }
+
+    [TestMethod]
+    [DataRow("{}")]
+    [DataRow("""{"models":null}""")]
+    [DataRow("""{"models":[null]}""")]
+    [DataRow("""{"models":[{}]}""")]
+    [DataRow("""{"models":[{"model":"hf:org/m:Q4_0","device_memory_bytes":null}]}""")]
+    public async Task ObserveAsync_RejectsInvalidPsPayloadsAsUnavailableNeverEmptyOrLoaded(string invalidPsJson)
+    {
+        using var http = new HttpClient(new ScriptedHandler((req, _) => Task.FromResult(
+            req.RequestUri!.AbsolutePath == "/health"
+                ? new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"service":"rodel-inference"}""", Encoding.UTF8, "application/json"),
+                }
+                : new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(invalidPsJson, Encoding.UTF8, "application/json"),
+                })));
+
+        using var observer = CreateObserver(http);
+        var obs = await observer.ObserveAsync(includeResidents: true);
+
+        Assert.AreEqual(DaemonPresence.Ours, obs.Daemon);
+        Assert.AreEqual(ResidencyState.Unavailable, obs.Residency, $"Payload '{invalidPsJson}' must map to Unavailable.");
+        Assert.AreEqual(0, obs.Residents.Count);
     }
 
     [TestMethod]

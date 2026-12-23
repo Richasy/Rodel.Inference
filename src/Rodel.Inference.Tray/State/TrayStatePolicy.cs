@@ -3,6 +3,7 @@
 
 using Rodel.Inference.Core;
 using System.Globalization;
+using System.Net;
 
 namespace Rodel.Inference.Tray;
 
@@ -90,12 +91,14 @@ internal enum TrayCondition
 /// <param name="Endpoint">Where the daemon was looked for, or null when that could not be resolved.</param>
 /// <param name="Residency">Whether <c>/ps</c> succeeded with models, succeeded empty, failed, or was not queried.</param>
 /// <param name="Residents">What <c>/ps</c> reported, empty unless <paramref name="Residency"/> is <see cref="ResidencyState.Loaded"/>.</param>
+/// <param name="InvalidEndpoint">Raw configured endpoint text when <c>RODEL_INFERENCE_ENDPOINT</c> was invalid.</param>
 internal sealed record TrayObservation(
     ServicePresence Service,
     DaemonPresence Daemon,
     Uri? Endpoint,
     ResidencyState Residency,
-    IReadOnlyList<ResidentModelReport> Residents)
+    IReadOnlyList<ResidentModelReport> Residents,
+    string? InvalidEndpoint = null)
 {
     /// <summary>An observation of a machine where nothing has been found yet.</summary>
     public static TrayObservation Empty { get; } =
@@ -185,17 +188,42 @@ internal static class TrayStatePolicy
         ArgumentNullException.ThrowIfNull(observation);
 
         var endpoint = observation.Endpoint?.ToString();
+        var isInvalidEndpoint = !string.IsNullOrWhiteSpace(observation.InvalidEndpoint);
+        var isRemote = !isInvalidEndpoint
+            && observation.Endpoint is not null
+            && !IsLocalEndpoint(observation.Endpoint);
 
         return new TrayView(
             Condition(observation.Daemon),
-            Summarize(observation, endpoint),
+            Summarize(observation, endpoint, isRemote, isInvalidEndpoint),
             observation.Daemon is DaemonPresence.Unreachable ? null : endpoint,
             NormalizeResidency(observation),
-            DescribeStart(observation),
-            DescribeStop(observation),
+            DescribeStart(observation, isRemote, isInvalidEndpoint),
+            DescribeStop(observation, isRemote, isInvalidEndpoint),
             observation.Daemon is DaemonPresence.Unreachable
                 ? "Exit tray"
                 : "Exit tray (the daemon keeps running)");
+    }
+
+    /// <summary>
+    /// Determines whether an observed endpoint targets the local machine's loopback interface,
+    /// as opposed to a remote host whose lifetime is unrelated to the local Windows Service SCM.
+    /// </summary>
+    internal static bool IsLocalEndpoint(Uri? endpoint)
+    {
+        if (endpoint is null)
+        {
+            return true;
+        }
+
+        var host = endpoint.Host.Trim('[', ']');
+        if (IPAddress.TryParse(host, out var address))
+        {
+            return IPAddress.IsLoopback(address)
+                || (address.IsIPv4MappedToIPv6 && IPAddress.IsLoopback(address.MapToIPv4()));
+        }
+
+        return string.Equals(host.TrimEnd('.'), "localhost", StringComparison.OrdinalIgnoreCase);
     }
 
     private static ResidencyState NormalizeResidency(TrayObservation observation)
@@ -218,8 +246,37 @@ internal static class TrayStatePolicy
         _ => TrayCondition.Stopped,
     };
 
-    private static string Summarize(TrayObservation observation, string? endpoint) =>
-        (observation.Service, observation.Daemon) switch
+    private static string Summarize(
+        TrayObservation observation,
+        string? endpoint,
+        bool isRemote,
+        bool isInvalidEndpoint)
+    {
+        if (isInvalidEndpoint)
+        {
+            return string.Create(
+                CultureInfo.InvariantCulture,
+                $"Invalid RODEL_INFERENCE_ENDPOINT ({observation.InvalidEndpoint})");
+        }
+
+        if (isRemote)
+        {
+            return observation.Daemon switch
+            {
+                DaemonPresence.Ours => "Running (remote daemon)",
+                DaemonPresence.AuthRequired => endpoint is not null
+                    ? string.Create(CultureInfo.InvariantCulture, $"Authentication required at {endpoint}")
+                    : "Authentication required",
+                DaemonPresence.Unrecognized => endpoint is not null
+                    ? string.Create(CultureInfo.InvariantCulture, $"Another process is answering at {endpoint}")
+                    : "Another process is answering",
+                _ => endpoint is not null
+                    ? string.Create(CultureInfo.InvariantCulture, $"Remote daemon unreachable at {endpoint}")
+                    : "Remote daemon unreachable",
+            };
+        }
+
+        return (observation.Service, observation.Daemon) switch
         {
             // A transition is reported as itself. Naming the direction is what stops a user clicking
             // start again while the service is already on its way up.
@@ -246,10 +303,28 @@ internal static class TrayStatePolicy
             (ServicePresence.NotInstalled, DaemonPresence.Unreachable) => "Not running, no service installed",
             _ => "Not running",
         };
+    }
 
-    private static TrayAction DescribeStart(TrayObservation observation)
+    private static TrayAction DescribeStart(
+        TrayObservation observation,
+        bool isRemote,
+        bool isInvalidEndpoint)
     {
         const string Label = "Start service";
+
+        if (isInvalidEndpoint)
+        {
+            return Disabled(
+                Label,
+                "RODEL_INFERENCE_ENDPOINT is invalid; fix or unset it to manage the local service");
+        }
+
+        if (isRemote)
+        {
+            return Disabled(
+                Label,
+                "observing a remote endpoint; local service control does not apply");
+        }
 
         if (observation.Service is ServicePresence.NotInstalled)
         {
@@ -278,9 +353,26 @@ internal static class TrayStatePolicy
         return new TrayAction(true, Label, null);
     }
 
-    private static TrayAction DescribeStop(TrayObservation observation)
+    private static TrayAction DescribeStop(
+        TrayObservation observation,
+        bool isRemote,
+        bool isInvalidEndpoint)
     {
         const string Label = "Stop service";
+
+        if (isInvalidEndpoint)
+        {
+            return Disabled(
+                Label,
+                "RODEL_INFERENCE_ENDPOINT is invalid; fix or unset it to manage the local service");
+        }
+
+        if (isRemote)
+        {
+            return Disabled(
+                Label,
+                "observing a remote endpoint; local service control does not apply");
+        }
 
         if (observation.Service is ServicePresence.NotInstalled)
         {

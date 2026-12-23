@@ -44,11 +44,15 @@ internal static class LinkReferenceDefinitions
     }
 
     /// <summary>Normalizes a link label for matching: trim, collapse internal whitespace to one space, case-fold.</summary>
-    public static string NormalizeLabel(string label)
+    public static string NormalizeLabel(string label) => NormalizeLabel(label.AsSpan());
+
+    /// <summary>Normalizes a link label span for matching without requiring an intermediate substring allocation.</summary>
+    public static string NormalizeLabel(ReadOnlySpan<char> label)
     {
-        var sb = new StringBuilder(label.Length);
+        var trimmed = label.Trim();
+        var sb = new StringBuilder(trimmed.Length);
         var prevSpace = false;
-        foreach (var c in label.Trim())
+        foreach (var c in trimmed)
         {
             if (char.IsWhiteSpace(c))
             {

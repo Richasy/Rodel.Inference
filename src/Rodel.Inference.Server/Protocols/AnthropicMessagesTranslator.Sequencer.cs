@@ -54,7 +54,8 @@ internal static partial class AnthropicMessagesTranslator
         private readonly bool _retainContent = retainContent;
         private readonly List<RetainedBlock>? _retained = retainContent ? [] : null;
         private Dictionary<string, ToolState>? _toolsById;
-        private Queue<ToolState>? _deferredTools;
+        private Queue<DeferredEntry>? _deferred;
+        private DeferredNonTool? _deferredTail;
         private ActiveKind _activeKind;
         private int _activeIndex = -1;
         private ToolState? _activeTool;
@@ -87,8 +88,9 @@ internal static partial class AnthropicMessagesTranslator
 
             if (_activeKind is ActiveKind.Tool)
             {
-                _deferredTools ??= new Queue<ToolState>();
-                _deferredTools.Enqueue(tool);
+                _deferred ??= new Queue<DeferredEntry>();
+                _deferred.Enqueue(DeferredEntry.ForTool(tool));
+                _deferredTail = null;
                 return;
             }
 
@@ -146,7 +148,7 @@ internal static partial class AnthropicMessagesTranslator
                 case ToolLifecycle.Active:
                     tool.CompletedSignaled = true;
                     CloseActiveTool(emit);
-                    PromoteDeferredTools(emit);
+                    PromoteDeferred(emit);
                     break;
             }
         }
@@ -162,12 +164,21 @@ internal static partial class AnthropicMessagesTranslator
                 CloseActiveTool(emit);
             }
 
-            while (_deferredTools is { Count: > 0 })
+            _deferredTail = null;
+            while (_deferred is { Count: > 0 })
             {
-                var next = _deferredTools.Dequeue();
-                ActivateTool(next, emit);
-                FlushDeferredBuffer(next, emit);
-                CloseActiveTool(emit);
+                var entry = _deferred.Dequeue();
+                if (entry.Tool is { } nextTool)
+                {
+                    ActivateTool(nextTool, emit);
+                    FlushDeferredBuffer(nextTool, emit);
+                    CloseActiveTool(emit);
+                }
+                else if (entry.NonTool is { } block)
+                {
+                    OpenNonTool(block.Kind, block.Buffer.ToString(), emit);
+                    CloseActiveNonTool(emit);
+                }
             }
         }
 
@@ -239,21 +250,61 @@ internal static partial class AnthropicMessagesTranslator
             emit?.Add(new BlockEvent(BlockEventKind.InputJsonDelta, tool.Index, text));
         }
 
-        private void PromoteDeferredTools(List<BlockEvent>? emit)
+        private void PromoteDeferred(List<BlockEvent>? emit)
         {
-            while (_deferredTools is { Count: > 0 })
+            while (_deferred is { Count: > 0 })
             {
-                var next = _deferredTools.Dequeue();
-                ActivateTool(next, emit);
-                FlushDeferredBuffer(next, emit);
-
-                if (!next.CompletedSignaled)
+                var entry = _deferred.Dequeue();
+                if (_deferred.Count == 0)
                 {
-                    break;
+                    _deferredTail = null;
                 }
 
-                CloseActiveTool(emit);
+                if (entry.Tool is { } nextTool)
+                {
+                    ActivateTool(nextTool, emit);
+                    FlushDeferredBuffer(nextTool, emit);
+
+                    if (!nextTool.CompletedSignaled)
+                    {
+                        break;
+                    }
+
+                    CloseActiveTool(emit);
+                }
+                else if (entry.NonTool is { } block)
+                {
+                    OpenNonTool(block.Kind, block.Buffer.ToString(), emit);
+
+                    // Keep the promoted non-tool block open only when it is the tail of the queue
+                    // so subsequent deltas of the same kind continue into it without extra blocks.
+                    if (_deferred.Count > 0)
+                    {
+                        CloseActiveNonTool(emit);
+                    }
+                }
             }
+        }
+
+        private void OpenNonTool(ActiveKind kind, string text, List<BlockEvent>? emit)
+        {
+            _activeIndex = _nextIndex++;
+            _activeKind = kind;
+
+            if (_retainContent)
+            {
+                _activeRetained = new RetainedBlock(kind);
+                _activeRetained.Buffer.Append(text);
+                _retained!.Add(_activeRetained);
+            }
+
+            emit?.Add(new BlockEvent(
+                kind is ActiveKind.Thinking ? BlockEventKind.StartThinking : BlockEventKind.StartText,
+                _activeIndex));
+            emit?.Add(new BlockEvent(
+                kind is ActiveKind.Thinking ? BlockEventKind.ThinkingDelta : BlockEventKind.TextDelta,
+                _activeIndex,
+                text));
         }
 
         private void CloseActiveNonTool(List<BlockEvent>? emit)
@@ -295,22 +346,34 @@ internal static partial class AnthropicMessagesTranslator
                 return;
             }
 
-            if (_activeKind != kind)
+            // Preserve any open incomplete tool call until ToolCallCompleted or terminal drain;
+            // defer interleaved text/reasoning so subsequent tool argument fragments are never dropped.
+            if (_activeKind is ActiveKind.Tool)
             {
-                CloseAll(emit);
-
-                _activeIndex = _nextIndex++;
-                _activeKind = kind;
-
-                if (_retainContent)
+                if (_deferredTail is not null && _deferredTail.Kind == kind)
                 {
-                    _activeRetained = new RetainedBlock(kind);
-                    _retained!.Add(_activeRetained);
+                    _deferredTail.Buffer.Append(text);
+                }
+                else
+                {
+                    var deferred = new DeferredNonTool(kind, text);
+                    _deferred ??= new Queue<DeferredEntry>();
+                    _deferred.Enqueue(DeferredEntry.ForNonTool(deferred));
+                    _deferredTail = deferred;
                 }
 
-                emit?.Add(new BlockEvent(
-                    kind is ActiveKind.Thinking ? BlockEventKind.StartThinking : BlockEventKind.StartText,
-                    _activeIndex));
+                return;
+            }
+
+            if (_activeKind != kind)
+            {
+                if (_activeKind is ActiveKind.Text or ActiveKind.Thinking)
+                {
+                    CloseActiveNonTool(emit);
+                }
+
+                OpenNonTool(kind, text, emit);
+                return;
             }
 
             if (_retainContent)
@@ -359,6 +422,20 @@ internal static partial class AnthropicMessagesTranslator
             Deferred,
             Active,
             Closed,
+        }
+
+        private readonly record struct DeferredEntry(ToolState? Tool, DeferredNonTool? NonTool)
+        {
+            public static DeferredEntry ForTool(ToolState tool) => new(tool, null);
+
+            public static DeferredEntry ForNonTool(DeferredNonTool block) => new(null, block);
+        }
+
+        private sealed class DeferredNonTool(ActiveKind kind, string initialText)
+        {
+            public ActiveKind Kind { get; } = kind;
+
+            public StringBuilder Buffer { get; } = new(initialText);
         }
 
         private sealed class ToolState(string callId, string name)

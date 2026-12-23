@@ -350,24 +350,6 @@ public sealed class InferenceEngine : IAsyncDisposable
         await _session.EnsureAvailableAsync(model, purpose, cancellationToken).ConfigureAwait(false);
     }
 
-    internal static bool MatchesAvailableModel(string requested, string candidate)
-    {
-        if (string.Equals(requested, candidate, StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        if (!ModelReference.TryParse(requested, out var requestedReference)
-            || !ModelReference.TryParse(candidate, out var candidateReference))
-        {
-            return false;
-        }
-
-        return requestedReference.Source == candidateReference.Source
-            && string.Equals(requestedReference.Name, candidateReference.Name, StringComparison.Ordinal)
-            && string.Equals(
-                requestedReference.Tag ?? "latest",
-                candidateReference.Tag ?? "latest",
-                StringComparison.Ordinal);
-    }
+    internal static bool MatchesAvailableModel(string requested, string candidate) =>
+        ModelLocator.MatchesModelReference(requested, candidate);
 }

@@ -14,7 +14,43 @@ namespace Rodel.Inference.Markdown;
 /// </summary>
 internal static class MarkdownLinkSyntax
 {
-    private const int MaxLabelLength = 999;
+    internal const int MaxLabelLength = 999;
+
+    /// <summary>
+    /// Checks CommonMark §4.7 link-label validity without allocating: length in [1, 999],
+    /// at least one non-whitespace character, and no unescaped square brackets.
+    /// </summary>
+    internal static bool IsValidLinkLabel(ReadOnlySpan<char> span)
+    {
+        if (span.IsEmpty || span.Length > MaxLabelLength)
+        {
+            return false;
+        }
+
+        var hasNonWhitespace = false;
+        for (var i = 0; i < span.Length; i++)
+        {
+            var c = span[i];
+            if (c == '\\' && i + 1 < span.Length)
+            {
+                hasNonWhitespace = true;
+                i++;
+                continue;
+            }
+
+            if (c is '[' or ']')
+            {
+                return false;
+            }
+
+            if (!char.IsWhiteSpace(c))
+            {
+                hasNonWhitespace = true;
+            }
+        }
+
+        return hasNonWhitespace;
+    }
 
     /// <summary>Parses a link label starting at the <c>[</c> at <paramref name="start"/>; no nested unescaped brackets.</summary>
     public static bool TryParseLabel(string text, int start, out string label, out int next)

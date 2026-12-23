@@ -3,7 +3,6 @@
 
 using Rodel.Inference.Core;
 using Rodel.Inference.Runtime.LlamaCpp;
-
 using Spectre.Console;
 
 namespace Rodel.Inference.Server;
@@ -21,7 +20,8 @@ internal static partial class RunCommand
 {
     /// <summary>
     /// Shows local fit information during an attached run when matching artifacts are already
-    /// present locally, without ever triggering downloads, disk mutations or mandatory probes.
+    /// present locally, performing strictly read-only inspection and isolating any local store,
+    /// manifest, or backend error so the remote attached session is never aborted.
     /// </summary>
     private static async Task<RunPlan> TryShowLocalAttachedPlanAsync(
         CommandContext context,
@@ -36,63 +36,110 @@ internal static partial class RunCommand
             return new RunPlan(null, ModelCapabilities.None);
         }
 
-        ModelManifest? manifest;
         try
         {
-            manifest = await context.Store.ReadAsync(reference, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return new RunPlan(null, ModelCapabilities.None);
-        }
+            var manifest = await context.Store.ReadAsync(reference, cancellationToken).ConfigureAwait(false);
+            if (manifest is null)
+            {
+                return new RunPlan(null, ModelCapabilities.None);
+            }
 
-        if (manifest is null || !ModelAcquisition.HasEveryLayer(context, manifest))
-        {
-            return new RunPlan(null, ModelCapabilities.None);
-        }
+            var artifacts = ModelLocator.TryResolveExistingArtifactsReadOnly(context.Store, manifest);
+            if (artifacts is null || artifacts.Format == ModelArtifactFormat.AudioCppDirectory)
+            {
+                return new RunPlan(null, ModelCapabilities.None);
+            }
 
-        ModelArtifacts artifacts;
-        try
-        {
-            artifacts = ModelAcquisition.Artifacts(context, manifest);
-        }
-        catch (Exception ex) when (ex is ModelLoadException or IOException or UnauthorizedAccessException)
-        {
-            return new RunPlan(null, ModelCapabilities.None);
-        }
+            var options = profile?.Load ?? new ModelLoadOptions();
+            var resolvedDraft = await TryResolveDraftReadOnlyAsync(
+                context.Store,
+                artifacts,
+                options,
+                cancellationToken).ConfigureAwait(false);
+            if (resolvedDraft is null)
+            {
+                return new RunPlan(null, ModelCapabilities.None);
+            }
 
-        if (artifacts.Format == ModelArtifactFormat.AudioCppDirectory)
-        {
-            return new RunPlan(null, ModelCapabilities.None);
-        }
+            (artifacts, options) = resolvedDraft.Value;
 
-        var options = profile?.Load ?? new ModelLoadOptions();
-        try
-        {
-            (artifacts, options) = await DraftModelResolver
-                .ResolveAsync(context.Store, artifacts, options, cancellationToken)
-                .ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is ArgumentException or ModelLoadException or IOException or UnauthorizedAccessException)
-        {
-            return new RunPlan(null, ModelCapabilities.None);
-        }
-
-        var runtimes = createRuntimes(context);
-        try
-        {
+            var runtimes = createRuntimes(context);
             return await ShowFormatPlanAsync(
                 runtimes,
                 reporter,
                 manifest,
                 artifacts,
                 options,
+                skipOnFailure: true,
                 cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
+            // Local fit planning is strictly advisory once attached to a running service. A corrupt
+            // local manifest, unmaterialized presentation, missing file, or unsupported local ONNX
+            // execution provider must never abort the attached session.
             return new RunPlan(null, ModelCapabilities.None);
         }
+    }
+
+    private static async ValueTask<(ModelArtifacts Artifacts, ModelLoadOptions Options)?> TryResolveDraftReadOnlyAsync(
+        ModelStore store,
+        ModelArtifacts artifacts,
+        ModelLoadOptions options,
+        CancellationToken cancellationToken)
+    {
+        if (options.Speculation is not { } spec)
+        {
+            return artifacts.Draft is null ? (artifacts, options) : null;
+        }
+
+        LocatedModel? draft = null;
+        if (artifacts.Draft is { } files)
+        {
+            if (spec.DraftModel is not null
+                || files.Draft is not null
+                || files.HasProjector
+                || files.Format != ModelArtifactFormat.Gguf)
+            {
+                return null;
+            }
+
+            draft = await LocalModelFiles.ResolveAsync(files, cancellationToken).ConfigureAwait(false);
+        }
+        else if (spec.DraftModel is { } draftRef)
+        {
+            if (!ModelReference.TryParse(draftRef.Name, out var parsed) || !parsed.IsQualified)
+            {
+                return null;
+            }
+
+            draft = await ModelLocator.TryLocateDraftReadOnlyAsync(store, draftRef.Name, cancellationToken).ConfigureAwait(false);
+            if (draft is null)
+            {
+                return null;
+            }
+
+            if (draftRef.Digest is not null
+                && !string.Equals(draftRef.Digest, draft.Value.Id.Digest, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+        }
+
+        if (draft is { } resolved)
+        {
+            if (resolved.Artifacts.Format != ModelArtifactFormat.Gguf || resolved.Artifacts.HasProjector)
+            {
+                return null;
+            }
+
+            spec = spec with { DraftModel = resolved.Id };
+            artifacts = artifacts with { Draft = resolved.Artifacts };
+        }
+
+        spec = spec with { MaxDraftTokens = spec.MaxDraftTokens };
+        spec.Validate();
+        return (artifacts, options with { Speculation = spec });
     }
 
     private static Task<RunPlan> ShowFormatPlanAsync(
@@ -102,14 +149,25 @@ internal static partial class RunCommand
         ModelArtifacts artifacts,
         ModelLoadOptions options,
         CancellationToken cancellationToken) =>
+        ShowFormatPlanAsync(runtimes, reporter, manifest, artifacts, options, skipOnFailure: false, cancellationToken);
+
+    private static Task<RunPlan> ShowFormatPlanAsync(
+        IReadOnlyDictionary<ModelArtifactFormat, IInferenceRuntime> runtimes,
+        ConsoleReporter reporter,
+        ModelManifest manifest,
+        ModelArtifacts artifacts,
+        ModelLoadOptions options,
+        bool skipOnFailure,
+        CancellationToken cancellationToken) =>
         artifacts.Format == ModelArtifactFormat.OnnxGenAiDirectory
-            ? ShowOnnxPlanAsync(runtimes[artifacts.Format], reporter, artifacts, options, cancellationToken)
+            ? ShowOnnxPlanAsync(runtimes[artifacts.Format], reporter, artifacts, options, skipOnFailure, cancellationToken)
             : ShowPlanAsync(
                 runtimes[ModelArtifactFormat.Gguf],
                 reporter,
                 manifest,
                 artifacts,
                 options,
+                skipOnFailure,
                 cancellationToken);
 
     /// <summary>
@@ -178,6 +236,7 @@ internal static partial class RunCommand
         ConsoleReporter reporter,
         ModelArtifacts artifacts,
         ModelLoadOptions options,
+        bool skipOnFailure,
         CancellationToken cancellationToken)
     {
         var glyphs = reporter.Glyphs;
@@ -189,6 +248,11 @@ internal static partial class RunCommand
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
         {
+            if (skipOnFailure)
+            {
+                return new RunPlan(null, ModelCapabilities.None);
+            }
+
             reporter.Blank();
             reporter.Section("Plan", null);
             reporter.Rich($"[yellow]{glyphs.Warn}[/] [grey]not predictable: {Markup.Escape(ex.Message)}[/]");
@@ -221,6 +285,7 @@ internal static partial class RunCommand
         ModelManifest manifest,
         ModelArtifacts artifacts,
         ModelLoadOptions options,
+        bool skipOnFailure,
         CancellationToken cancellationToken)
     {
         var glyphs = reporter.Glyphs;
@@ -232,6 +297,11 @@ internal static partial class RunCommand
         }
         catch (Exception ex) when (ex is GgufFormatException or IOException)
         {
+            if (skipOnFailure)
+            {
+                return new RunPlan(null, ModelCapabilities.None);
+            }
+
             // A model this reader cannot describe can still be one the worker loads, so this
             // degrades to the size we do know rather than failing the run. No capabilities either,
             // which the spinner reads as "generating" — the honest word for a model nothing here

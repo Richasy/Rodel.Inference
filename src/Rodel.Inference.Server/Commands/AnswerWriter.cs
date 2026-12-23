@@ -98,20 +98,6 @@ internal sealed class AnswerWriter : IDisposable
             timeProvider);
     }
 
-    /// <summary>Creates a writer over the process console.</summary>
-    /// <param name="mode">What the caller asked to do with reasoning.</param>
-    /// <param name="spinnerLabel">What the spinner says while nothing has arrived.</param>
-    /// <returns>A writer that renders only when standard output is a terminal.</returns>
-    public static AnswerWriter ForConsole(ThinkingDisplay mode, string spinnerLabel)
-    {
-        var render = !Console.IsOutputRedirected;
-        return new AnswerWriter(
-            Console.Out,
-            render,
-            ThinkingDisplayPolicy.ShouldShow(mode, render),
-            spinnerLabel);
-    }
-
     /// <summary>Starts waiting for the model.</summary>
     public void Begin() => _spinner.Start();
 
@@ -306,7 +292,7 @@ internal sealed class AnswerWriter : IDisposable
 
         foreach (var defined in newlyDefined)
         {
-            if (_references.UnresolvedReferenceKeys.Remove(defined.NormalizedKey))
+            if (_references.RemoveUnresolved(defined.NormalizedKey))
             {
                 // A prior block already printed an unresolved reference to this label; emit the
                 // definition visibly in document order so its destination is never silently dropped.

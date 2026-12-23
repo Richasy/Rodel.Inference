@@ -998,6 +998,192 @@ public sealed class AnthropicMessagesTranslatorTests
     }
 
     [TestMethod]
+    public async Task InterleavedTextAndReasoningDuringOpenToolCall_PreservesArgumentsInStreamPipeWriterAndMessage()
+    {
+        // TextDelta arriving between ToolCallArgumentsDelta fragments must NOT close the open tool
+        // call or drop subsequent argument fragments; both streaming paths and ToMessage agree.
+        InferenceEvent[] interleavedText =
+        [
+            Started(),
+            new InferenceEvent.ToolCallStarted("call_a", 0, "calc"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_a", "{\"x\":"),
+            new InferenceEvent.TextDelta("between"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_a", "42}"),
+            new InferenceEvent.ToolCallCompleted("call_a"),
+            new InferenceEvent.Completed(InferenceFinishReason.ToolCalls, null),
+        ];
+
+        await AssertInterleavedScriptMatchesAllTransportsAsync(
+            interleavedText,
+            [
+                ("tool_use", "call_a", "{\"x\":42}"),
+                ("text", null, "between"),
+            ]).ConfigureAwait(false);
+
+        // ReasoningDelta arriving between ToolCallArgumentsDelta fragments preserves complete tool JSON
+        // and emits thinking block with signature_delta before stop once the tool call completes.
+        InferenceEvent[] interleavedReasoning =
+        [
+            Started(),
+            new InferenceEvent.ToolCallStarted("call_a", 0, "calc"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_a", "{\"x\":"),
+            new InferenceEvent.ReasoningDelta("thinking mid-call"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_a", "42}"),
+            new InferenceEvent.ToolCallCompleted("call_a"),
+            new InferenceEvent.Completed(InferenceFinishReason.ToolCalls, null),
+        ];
+
+        await AssertInterleavedScriptMatchesAllTransportsAsync(
+            interleavedReasoning,
+            [
+                ("tool_use", "call_a", "{\"x\":42}"),
+                ("thinking", null, "thinking mid-call"),
+            ]).ConfigureAwait(false);
+
+        // Parallel open tool calls with interleaved text and reasoning preserve all blocks sequentially.
+        InferenceEvent[] parallelWithMixed =
+        [
+            Started(),
+            new InferenceEvent.ToolCallStarted("call_a", 0, "first"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_a", "{\"a\":"),
+            new InferenceEvent.TextDelta("mid-1"),
+            new InferenceEvent.ToolCallStarted("call_b", 1, "second"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_b", "{\"b\":"),
+            new InferenceEvent.ReasoningDelta("thought"),
+            new InferenceEvent.TextDelta("mid-2"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_a", "1}"),
+            new InferenceEvent.ToolCallCompleted("call_a"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_b", "2}"),
+            new InferenceEvent.ToolCallCompleted("call_b"),
+            new InferenceEvent.Completed(InferenceFinishReason.ToolCalls, null),
+        ];
+
+        await AssertInterleavedScriptMatchesAllTransportsAsync(
+            parallelWithMixed,
+            [
+                ("tool_use", "call_a", "{\"a\":1}"),
+                ("text", null, "mid-1"),
+                ("tool_use", "call_b", "{\"b\":2}"),
+                ("thinking", null, "thought"),
+                ("text", null, "mid-2"),
+            ]).ConfigureAwait(false);
+    }
+
+    private static async Task AssertInterleavedScriptMatchesAllTransportsAsync(
+        InferenceEvent[] script,
+        (string Type, string? CallId, string ExpectedContent)[] expectedBlocks)
+    {
+        var frames = await StreamAsync(script).ConfigureAwait(false);
+
+        // PipeWriter WriteStreamAsync must match ToStream byte-for-byte.
+        using var ms = new MemoryStream();
+        var pipeWriter = PipeWriter.Create(ms, new StreamPipeWriterOptions(leaveOpen: true));
+        await AnthropicMessagesTranslator.WriteStreamAsync(Script(script), pipeWriter, Id, Model)
+            .ConfigureAwait(false);
+        await pipeWriter.CompleteAsync().ConfigureAwait(false);
+        Assert.AreEqual(string.Concat(frames), Encoding.UTF8.GetString(ms.ToArray()));
+
+        var (message, error) = AnthropicMessagesTranslator.ToMessage(script, Id, Model);
+        Assert.IsNull(error);
+        Assert.IsNotNull(message);
+
+        // Validate strict sequential block lifecycle across streamed frames with zero post-close deltas.
+        var openIndex = -1;
+        var nextExpectedIndex = 0;
+        var closedIndices = new HashSet<int>();
+        var blockTypes = new Dictionary<int, string>();
+        var blockIds = new Dictionary<int, string?>();
+        var blockPayloads = new Dictionary<int, StringBuilder>();
+        var signatureSeen = new HashSet<int>();
+
+        foreach (var frame in frames)
+        {
+            var dataIndex = frame.IndexOf("data: ", StringComparison.Ordinal);
+            using var doc = JsonDocument.Parse(frame[(dataIndex + 6)..]);
+            var root = doc.RootElement;
+            var type = root.GetProperty("type").GetString();
+
+            switch (type)
+            {
+                case "content_block_start":
+                    Assert.AreEqual(-1, openIndex, "Opened a second content block before closing the active one.");
+                    var startIndex = root.GetProperty("index").GetInt32();
+                    Assert.AreEqual(nextExpectedIndex++, startIndex);
+                    openIndex = startIndex;
+                    var block = root.GetProperty("content_block");
+                    var blockType = block.GetProperty("type").GetString()!;
+                    blockTypes[startIndex] = blockType;
+                    blockIds[startIndex] = blockType == "tool_use" ? block.GetProperty("id").GetString() : null;
+                    blockPayloads[startIndex] = new StringBuilder();
+                    break;
+
+                case "content_block_delta":
+                    var deltaIndex = root.GetProperty("index").GetInt32();
+                    Assert.AreEqual(openIndex, deltaIndex, $"Delta for block {deltaIndex} emitted while open block is {openIndex}.");
+                    Assert.IsFalse(closedIndices.Contains(deltaIndex), $"Delta emitted after stop for block {deltaIndex}.");
+                    var delta = root.GetProperty("delta");
+                    switch (delta.GetProperty("type").GetString())
+                    {
+                        case "input_json_delta":
+                            blockPayloads[deltaIndex].Append(delta.GetProperty("partial_json").GetString());
+                            break;
+                        case "text_delta":
+                            blockPayloads[deltaIndex].Append(delta.GetProperty("text").GetString());
+                            break;
+                        case "thinking_delta":
+                            blockPayloads[deltaIndex].Append(delta.GetProperty("thinking").GetString());
+                            break;
+                        case "signature_delta":
+                            signatureSeen.Add(deltaIndex);
+                            break;
+                    }
+
+                    break;
+
+                case "content_block_stop":
+                    var stopIndex = root.GetProperty("index").GetInt32();
+                    Assert.AreEqual(openIndex, stopIndex);
+                    if (blockTypes[stopIndex] == "thinking")
+                    {
+                        Assert.IsTrue(signatureSeen.Contains(stopIndex), "thinking block must emit signature_delta before stop.");
+                    }
+
+                    closedIndices.Add(stopIndex);
+                    openIndex = -1;
+                    break;
+            }
+        }
+
+        Assert.AreEqual(-1, openIndex, "Stream ended with an unclosed content block.");
+        Assert.AreEqual(expectedBlocks.Length, nextExpectedIndex);
+        Assert.AreEqual(expectedBlocks.Length, message.Content.Count);
+
+        for (var i = 0; i < expectedBlocks.Length; i++)
+        {
+            var expected = expectedBlocks[i];
+            Assert.AreEqual(expected.Type, blockTypes[i]);
+            Assert.AreEqual(expected.CallId, blockIds[i]);
+            Assert.AreEqual(expected.ExpectedContent, blockPayloads[i].ToString());
+
+            var dto = message.Content[i];
+            Assert.AreEqual(expected.Type, dto.Type);
+            if (expected.Type == "tool_use")
+            {
+                Assert.AreEqual(expected.CallId, dto.Id);
+                Assert.AreEqual(expected.ExpectedContent, dto.Input!.Json);
+            }
+            else if (expected.Type == "thinking")
+            {
+                Assert.AreEqual(expected.ExpectedContent, dto.Thinking);
+            }
+            else
+            {
+                Assert.AreEqual(expected.ExpectedContent, dto.Text);
+            }
+        }
+    }
+
+    [TestMethod]
     [DataRow("""{"model":"m","max_tokens":16,"messages":[null]}""")]
     [DataRow("""{"model":"m","max_tokens":16,"messages":[{"role":"user","content":"hi"}],"tools":[null]}""")]
     [DataRow("""{"model":"m","max_tokens":16,"messages":[{"role":"user","content":"hi"}],"stop_sequences":[null]}""")]

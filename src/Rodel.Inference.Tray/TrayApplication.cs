@@ -38,6 +38,7 @@ internal sealed partial class TrayApplication : IDisposable
     internal const uint CommandExit = 105;
 
     internal static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan MenuRefreshTimeout = TimeSpan.FromMilliseconds(300);
     internal static readonly TimeSpan IconRetryBaseDelay = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan IconRetryMaxDelay = TimeSpan.FromSeconds(60);
 
@@ -54,6 +55,7 @@ internal sealed partial class TrayApplication : IDisposable
     private readonly Func<ServiceRequestResult> _stopService;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly ConcurrentQueue<ObservationCompletion> _completions = new();
+    private readonly ConcurrentQueue<MenuReadySignal> _menuSignals = new();
 
     private TrayView _view;
     private Uri? _observedEndpoint;
@@ -62,11 +64,16 @@ internal sealed partial class TrayApplication : IDisposable
     private string? _notice;
     private long _generation;
     private long _activeGeneration;
+    private bool _activeIncludeResidents;
     private long _lastAppliedGeneration;
     private long _minimumAcceptedGeneration;
     private bool _inFlight;
     private bool _pendingRefresh;
     private bool _pendingIncludeResidents;
+    private PendingMenuRequest? _pendingMenu;
+    private ITimer? _pendingMenuTimer;
+    private long _menuRequestId;
+    private long _lastShownMenuRequestId;
     private int _iconRetryAttempts;
     private DateTimeOffset? _nextIconRetryAt;
     private int _closing;
@@ -191,15 +198,22 @@ internal sealed partial class TrayApplication : IDisposable
         }
 
         _lifetime.Cancel();
+        Interlocked.Exchange(ref _pendingMenuTimer, null)?.Dispose();
+        _pendingMenu = null;
 
         _window.TaskbarCreated -= OnTaskbarCreated;
         _window.Notified -= OnNotified;
         _window.CommandInvoked -= OnCommand;
         _window.Tick -= OnTick;
         _window.ObservationReady -= OnObservationReady;
+        _window.MenuReady -= OnMenuReady;
         _window.Closing -= OnClosing;
 
         while (_completions.TryDequeue(out _))
+        {
+        }
+
+        while (_menuSignals.TryDequeue(out _))
         {
         }
 
@@ -222,15 +236,32 @@ internal sealed partial class TrayApplication : IDisposable
     }
 
     /// <summary>Enqueues an observation completion and wakes the UI thread via <see cref="Win32.TrayObservationMessage"/>.</summary>
-    internal void PostCompletion(long generation, TrayObservation? observation)
+    internal void PostCompletion(long generation, TrayObservation? observation) =>
+        PostCompletion(
+            generation,
+            includedResidents: observation?.Residency is not (null or ResidencyState.NotQueried),
+            observation);
+
+    private void PostCompletion(long generation, bool includedResidents, TrayObservation? observation)
     {
         if (IsShuttingDown)
         {
             return;
         }
 
-        _completions.Enqueue(new ObservationCompletion(generation, observation));
+        _completions.Enqueue(new ObservationCompletion(generation, includedResidents, observation));
         _ = _window.PostObservationReady();
+    }
+
+    private void PostMenuReady(MenuReadySignal signal)
+    {
+        if (IsShuttingDown)
+        {
+            return;
+        }
+
+        _menuSignals.Enqueue(signal);
+        _ = _window.PostMenuReady();
     }
 
     private void Initialize()
@@ -240,6 +271,7 @@ internal sealed partial class TrayApplication : IDisposable
         _window.CommandInvoked += OnCommand;
         _window.Tick += OnTick;
         _window.ObservationReady += OnObservationReady;
+        _window.MenuReady += OnMenuReady;
         _window.Closing += OnClosing;
 
         if (!_icon.Show(_iconLookup(_view.Condition), ToolTip()))
@@ -283,6 +315,8 @@ internal sealed partial class TrayApplication : IDisposable
     {
         Volatile.Write(ref _closing, 1);
         _lifetime.Cancel();
+        Interlocked.Exchange(ref _pendingMenuTimer, null)?.Dispose();
+        _pendingMenu = null;
         _icon.Hide();
     }
 
@@ -311,18 +345,108 @@ internal sealed partial class TrayApplication : IDisposable
             return;
         }
 
-        ShowMenu(callback);
+        RequestMenu(callback);
     }
 
-    private void ShowMenu(TrayCallback callback)
+    private void RequestMenu(TrayCallback callback)
     {
-        // Trigger a non-blocking residency refresh in the background and open immediately from
-        // cached UI-thread state so a stalled daemon never freezes the notification-area callback.
-        BeginRefresh(includeResidents: true, coalesceIfBusy: true);
-
+        // TrackPopupMenuEx is modal once opened, so firing /ps afterwards could never update the
+        // visible menu. Capture the click anchor now, run a bounded non-blocking async /ps refresh
+        // (coalesced if one is already in flight), and post WM_APP back to the UI thread when the
+        // fresh residency arrives or the short menu budget elapses.
         var (x, y) = Anchor(callback);
+        var requestId = ++_menuRequestId;
+
+        Interlocked.Exchange(ref _pendingMenuTimer, null)?.Dispose();
+
+        long targetGeneration;
+        if (_inFlight && _activeIncludeResidents && _activeGeneration >= _minimumAcceptedGeneration)
+        {
+            targetGeneration = _activeGeneration;
+        }
+        else if (_inFlight)
+        {
+            _pendingRefresh = true;
+            _pendingIncludeResidents = true;
+            targetGeneration = _generation + 1;
+        }
+        else
+        {
+            BeginRefresh(includeResidents: true, coalesceIfBusy: true);
+            targetGeneration = _activeGeneration;
+        }
+
+        _pendingMenu = new PendingMenuRequest(requestId, x, y, targetGeneration);
+        var timer = _timeProvider.CreateTimer(
+            static state =>
+            {
+                var (owner, id, px, py) = ((TrayApplication, long, int, int))state!;
+                owner.PostMenuReady(new MenuReadySignal(id, px, py, FromTimeoutTimer: true, ForceUnavailable: true));
+            },
+            (this, requestId, x, y),
+            MenuRefreshTimeout,
+            Timeout.InfiniteTimeSpan);
+        Interlocked.Exchange(ref _pendingMenuTimer, timer)?.Dispose();
+        if (IsShuttingDown)
+        {
+            Interlocked.Exchange(ref _pendingMenuTimer, null)?.Dispose();
+        }
+    }
+
+    private void OnMenuReady()
+    {
+        if (IsShuttingDown)
+        {
+            while (_menuSignals.TryDequeue(out _))
+            {
+            }
+
+            return;
+        }
+
+        while (_menuSignals.TryDequeue(out var signal))
+        {
+            if (IsShuttingDown || signal.RequestId <= _lastShownMenuRequestId)
+            {
+                continue;
+            }
+
+            if (signal.FromTimeoutTimer)
+            {
+                if (_pendingMenu is null || _pendingMenu.RequestId != signal.RequestId)
+                {
+                    continue;
+                }
+
+                _pendingMenu = null;
+                Interlocked.Exchange(ref _pendingMenuTimer, null)?.Dispose();
+            }
+            else if (signal.RequestId < _menuRequestId)
+            {
+                continue;
+            }
+
+            _lastShownMenuRequestId = signal.RequestId;
+            OpenMenuOnUiThread(signal.X, signal.Y, signal.ForceUnavailable);
+        }
+    }
+
+    private void OpenMenuOnUiThread(int x, int y, bool forceUnavailable)
+    {
+        if (IsShuttingDown)
+        {
+            return;
+        }
+
+        var menuView = forceUnavailable && _view.Condition is TrayCondition.Running
+            ? _view with { Residency = ResidencyState.Unavailable }
+            : _view;
+        var menuResidents = forceUnavailable && _view.Condition is TrayCondition.Running
+            ? []
+            : _residents;
+
         var logon = _readLogon();
-        var rows = BuildMenu(_view, _residents, logon, _notice);
+        var rows = BuildMenu(menuView, menuResidents, logon, _notice);
 
         // Cleared once shown. A notice that outlives the menu it belongs to becomes a stale claim
         // about the machine.
@@ -485,6 +609,7 @@ internal sealed partial class TrayApplication : IDisposable
         _inFlight = true;
         var generation = ++_generation;
         _activeGeneration = generation;
+        _activeIncludeResidents = includeResidents;
         var token = _lifetime.Token;
 
         _ = Task.Run(() => ObserveInBackgroundAsync(generation, includeResidents, token));
@@ -508,7 +633,7 @@ internal sealed partial class TrayApplication : IDisposable
         }
         finally
         {
-            PostCompletion(generation, observation);
+            PostCompletion(generation, includeResidents, observation);
         }
     }
 
@@ -540,6 +665,7 @@ internal sealed partial class TrayApplication : IDisposable
         if (isActive)
         {
             _inFlight = false;
+            _activeIncludeResidents = false;
         }
 
         if (completion.Generation <= _lastAppliedGeneration
@@ -563,6 +689,20 @@ internal sealed partial class TrayApplication : IDisposable
         else
         {
             TryRecoverIconIfDue();
+        }
+
+        if (_pendingMenu is { } pending
+            && completion.Generation >= pending.TargetGeneration
+            && completion.IncludedResidents)
+        {
+            _pendingMenu = null;
+            Interlocked.Exchange(ref _pendingMenuTimer, null)?.Dispose();
+            PostMenuReady(new MenuReadySignal(
+                pending.RequestId,
+                pending.X,
+                pending.Y,
+                FromTimeoutTimer: false,
+                ForceUnavailable: completion.Observation is null));
         }
 
         if (isActive)
@@ -683,7 +823,19 @@ internal sealed partial class TrayApplication : IDisposable
         }
     }
 
-    private readonly record struct ObservationCompletion(long Generation, TrayObservation? Observation);
+    private readonly record struct ObservationCompletion(
+        long Generation,
+        bool IncludedResidents,
+        TrayObservation? Observation);
+
+    private sealed record PendingMenuRequest(long RequestId, int X, int Y, long TargetGeneration);
+
+    private readonly record struct MenuReadySignal(
+        long RequestId,
+        int X,
+        int Y,
+        bool FromTimeoutTimer,
+        bool ForceUnavailable);
 
     private sealed class OwnedResources(IconSet icons, DaemonObserver observer) : IDisposable
     {

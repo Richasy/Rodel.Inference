@@ -593,6 +593,79 @@ public sealed class DualModeEquivalenceTests
     }
 
     [TestMethod]
+    [DataRow(1)]
+    [DataRow(2)]
+    [DataRow(3)]
+    public async Task OpenAiEventReader_HandlesUtf8BomSplitAcrossArbitraryChunkBoundaries(int chunkSize)
+    {
+        var wire = "data: {\"id\":\"c1\",\"model\":\"m\",\"created\":1,\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"first\"}}]}\n\n"
+            + "data: {\"id\":\"c1\",\"model\":\"m\",\"created\":1,\"choices\":[{\"delta\":{\"content\":\"second\"},\"finish_reason\":\"stop\"}]}\n\n"
+            + "data: [DONE]\n\n";
+        var utf8 = Encoding.UTF8.GetBytes(wire);
+        var withBom = new byte[3 + utf8.Length];
+        withBom[0] = 0xEF;
+        withBom[1] = 0xBB;
+        withBom[2] = 0xBF;
+        utf8.CopyTo(withBom, 3);
+
+        await using var stream = new FixedChunkStream(withBom, chunkSize);
+        var events = new List<InferenceEvent>();
+        await foreach (var evt in OpenAiEventReader.ReadAsync(stream))
+        {
+            events.Add(evt);
+        }
+
+        Assert.AreEqual(1, events.OfType<InferenceEvent.Started>().Count(), "First frame after split BOM must not be lost.");
+        CollectionAssert.AreEqual(
+            new[] { "first", "second" },
+            events.OfType<InferenceEvent.TextDelta>().Select(d => d.Text).ToArray());
+        Assert.AreEqual(1, events.OfType<InferenceEvent.Completed>().Count());
+        Assert.AreEqual(0, events.OfType<InferenceEvent.Failed>().Count());
+    }
+
+    [TestMethod]
+    [DataRow("""{"id":"c1","model":"m","created":999999999999999,"choices":[{"delta":{"role":"assistant","content":"hi"}}]}""")]
+    [DataRow("""{"id":"c1","model":"m","created":-999999999999999,"choices":[{"delta":{"content":"hi"}}]}""")]
+    [DataRow("""{"id":"c1","model":"m","created":1,"choices":[{"delta":{"content":"\uZZZZ"}}]}""")]
+    [DataRow("""{"id":"c1","model":"m","created":1,"choices":[{"delta":{"content":"\uD800"}}]}""")]
+    [DataRow("""{"id":"\uDC00","model":"m","created":1,"choices":[{"delta":{"role":"assistant","content":"hi"}}]}""")]
+    [DataRow("""{"id":"\uD800","model":"m","created":1,"choices":[{"delta":{"content":"hi"}}]}""")]
+    public async Task OpenAiEventReader_OutOfRangeTimestampAndInvalidUnicodeEscapesEmitSingleTerminalFailed(
+        string malformedPayload)
+    {
+        // Synchronous Read + Complete path.
+        var reader = new OpenAiEventReader();
+        var syncEvents = new List<InferenceEvent>();
+        syncEvents.AddRange(reader.Read(malformedPayload));
+        syncEvents.AddRange(reader.Read("""{"id":"c1","model":"m","created":1,"choices":[{"delta":{"content":"ignored"}}]}"""));
+        syncEvents.AddRange(reader.Read(OpenAiEventReader.DonePayload));
+        syncEvents.AddRange(reader.Complete(terminated: true));
+
+        var syncFailed = syncEvents.OfType<InferenceEvent.Failed>().ToList();
+        Assert.HasCount(1, syncFailed);
+        Assert.AreEqual(InferenceErrorKind.Internal, syncFailed[0].Error.Kind);
+        Assert.IsFalse(syncEvents.Exists(evt => evt is InferenceEvent.Completed));
+        Assert.IsFalse(syncEvents.Exists(evt => evt is InferenceEvent.TextDelta));
+
+        // Async ReadAsync(Stream) path.
+        var wire = $"data: {malformedPayload}\n\n"
+            + "data: {\"id\":\"c1\",\"model\":\"m\",\"created\":1,\"choices\":[{\"delta\":{\"content\":\"ignored\"}}]}\n\n"
+            + "data: [DONE]\n\n";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(wire));
+        var asyncEvents = new List<InferenceEvent>();
+        await foreach (var evt in OpenAiEventReader.ReadAsync(stream))
+        {
+            asyncEvents.Add(evt);
+        }
+
+        var asyncFailed = asyncEvents.OfType<InferenceEvent.Failed>().ToList();
+        Assert.HasCount(1, asyncFailed);
+        Assert.AreEqual(InferenceErrorKind.Internal, asyncFailed[0].Error.Kind);
+        Assert.IsFalse(asyncEvents.Exists(evt => evt is InferenceEvent.Completed));
+        Assert.IsFalse(asyncEvents.Exists(evt => evt is InferenceEvent.TextDelta));
+    }
+
+    [TestMethod]
     public async Task RequestValidation_RejectsInvalidToolsSchemasGrammarAndReasoningIdenticallyAcrossModes()
     {
         var root = Path.Combine(Path.GetTempPath(), "rin-req-val-" + Guid.NewGuid().ToString("N"));
@@ -652,6 +725,45 @@ public sealed class DualModeEquivalenceTests
         Assert.AreEqual(InferenceErrorKind.ModelNotFound, DaemonErrorMapper.FromStreamError("not_found_error", "x").Kind);
         Assert.AreEqual(InferenceErrorKind.Unauthorized, DaemonErrorMapper.FromStreamError("authentication_error", "x").Kind);
         Assert.AreEqual(InferenceErrorKind.Overloaded, DaemonErrorMapper.FromStreamError("rate_limit_error", "x").Kind);
+    }
+
+    private sealed class FixedChunkStream(byte[] data, int chunkSize) : Stream
+    {
+        private int _position;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => data.Length;
+
+        public override long Position { get => _position; set => throw new NotSupportedException(); }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var remaining = data.Length - _position;
+            if (remaining <= 0)
+            {
+                return ValueTask.FromResult(0);
+            }
+
+            var toRead = Math.Min(Math.Min(chunkSize, remaining), buffer.Length);
+            data.AsSpan(_position, toRead).CopyTo(buffer.Span);
+            _position += toRead;
+            return ValueTask.FromResult(toRead);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override void Flush() => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private sealed class FaultingStream(byte[] prefix) : Stream

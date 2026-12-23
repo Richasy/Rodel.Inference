@@ -43,7 +43,7 @@ internal sealed class OpenAiEventReader
 
     /// <summary>
     /// Reads an SSE byte stream directly using pooled UTF-8 buffers without intermediate
-    /// <see cref="StreamReader"/> line allocations.
+    /// <see cref="StreamReader"/> line allocations, driving the single production chunk/event state machine.
     /// </summary>
     public static async IAsyncEnumerable<InferenceEvent> ReadAsync(
         Stream stream,
@@ -54,12 +54,10 @@ internal sealed class OpenAiEventReader
         var readBuffer = ArrayPool<byte>.Shared.Rent(DefaultReadBufferSize);
         var lineBuffer = new PooledByteBuffer(DefaultScratchBufferSize);
         var eventBuffer = new PooledByteBuffer(DefaultScratchBufferSize);
-        var scratch = new ChunkScratch();
-        Dictionary<int, string>? callIds = null;
-        InferenceFinishReason? finish = null;
-        InferenceUsage? usage = null;
+        var state = new OpenAiEventReader();
+        var batch = new List<InferenceEvent>();
         var pendingCr = false;
-        var checkedBom = false;
+        var bomState = 0; // 0 = initial, 1 = saw 0xEF, 2 = saw 0xEF 0xBB, 3 = done
         var terminated = false;
 
         try
@@ -83,16 +81,13 @@ internal sealed class OpenAiEventReader
                 if (read == 0)
                 {
                     eof = true;
+                    FlushPartialBom(ref bomState, ref lineBuffer);
                 }
 
                 var pos = 0;
-                if (!eof && !checkedBom)
+                if (!eof && bomState < 3)
                 {
-                    checkedBom = true;
-                    if (read >= 3 && readBuffer[0] == 0xEF && readBuffer[1] == 0xBB && readBuffer[2] == 0xBF)
-                    {
-                        pos = 3;
-                    }
+                    AdvanceBom(readBuffer.AsSpan(0, read), ref pos, ref bomState, ref lineBuffer);
                 }
 
                 while (true)
@@ -171,130 +166,41 @@ internal sealed class OpenAiEventReader
                         goto FinalizeStream;
                     }
 
-                    ParseChunk(payload, scratch);
+                    state.ProcessPayload(payload, out var single, batch);
                     eventBuffer.Clear();
 
-                    if (scratch.Error is { } error)
+                    if (single is not null)
                     {
-                        yield return new InferenceEvent.Failed(error);
-                        yield break;
-                    }
-
-                    if (scratch.HasUsage)
-                    {
-                        usage = BuildUsage(scratch);
-                    }
-
-                    if (scratch.FirstHasRole)
-                    {
-                        yield return CreateStarted(scratch);
-                    }
-
-                    if (scratch.FirstContent is { Length: > 0 } content)
-                    {
-                        yield return new InferenceEvent.TextDelta(content);
-                    }
-
-                    if (scratch.FirstReasoning is { Length: > 0 } reasoning)
-                    {
-                        yield return new InferenceEvent.ReasoningDelta(reasoning);
-                    }
-
-                    if (scratch.FirstToolCalls is { Count: > 0 } firstCalls)
-                    {
-                        callIds ??= [];
-                        foreach (var call in firstCalls)
+                        yield return single;
+                        if (state._failed)
                         {
-                            if (call.Id is { Length: > 0 } id)
-                            {
-                                callIds[call.Index] = id;
-                            }
-
-                            if (!callIds.TryGetValue(call.Index, out var callId))
-                            {
-                                continue;
-                            }
-
-                            if (call.Name is { Length: > 0 } name)
-                            {
-                                yield return new InferenceEvent.ToolCallStarted(callId, call.Index, name);
-                            }
-
-                            if (call.Arguments is { Length: > 0 } arguments)
-                            {
-                                yield return new InferenceEvent.ToolCallArgumentsDelta(callId, arguments);
-                            }
+                            yield break;
                         }
+
+                        continue;
                     }
 
-                    if (scratch.FirstHasFinishReason)
+                    if (batch.Count > 0)
                     {
-                        finish = scratch.FirstFinishReason;
-                    }
-
-                    if (scratch.ExtraChoices is { Count: > 0 } extraChoices)
-                    {
-                        foreach (var choice in extraChoices)
+                        for (var i = 0; i < batch.Count; i++)
                         {
-                            if (choice.HasRole)
-                            {
-                                yield return CreateStarted(scratch);
-                            }
+                            yield return batch[i];
+                        }
 
-                            if (choice.Content is { Length: > 0 } extraContent)
-                            {
-                                yield return new InferenceEvent.TextDelta(extraContent);
-                            }
-
-                            if (choice.Reasoning is { Length: > 0 } extraReasoning)
-                            {
-                                yield return new InferenceEvent.ReasoningDelta(extraReasoning);
-                            }
-
-                            if (choice.ToolCalls is { Count: > 0 } extraCalls)
-                            {
-                                callIds ??= [];
-                                foreach (var call in extraCalls)
-                                {
-                                    if (call.Id is { Length: > 0 } id)
-                                    {
-                                        callIds[call.Index] = id;
-                                    }
-
-                                    if (!callIds.TryGetValue(call.Index, out var callId))
-                                    {
-                                        continue;
-                                    }
-
-                                    if (call.Name is { Length: > 0 } name)
-                                    {
-                                        yield return new InferenceEvent.ToolCallStarted(callId, call.Index, name);
-                                    }
-
-                                    if (call.Arguments is { Length: > 0 } arguments)
-                                    {
-                                        yield return new InferenceEvent.ToolCallArgumentsDelta(callId, arguments);
-                                    }
-                                }
-                            }
-
-                            if (choice.HasFinishReason)
-                            {
-                                finish = choice.FinishReason;
-                            }
+                        batch.Clear();
+                        if (state._failed)
+                        {
+                            yield break;
                         }
                     }
                 }
             }
 
         FinalizeStream:
-            if (!terminated)
+            if (state.TryComplete(terminated, out var terminal))
             {
-                yield return new InferenceEvent.Failed(DaemonErrorMapper.FromTruncatedStream());
-                yield break;
+                yield return terminal!;
             }
-
-            yield return new InferenceEvent.Completed(finish ?? InferenceFinishReason.Stop, usage);
         }
         finally
         {
@@ -352,12 +258,44 @@ internal sealed class OpenAiEventReader
             return [];
         }
 
-        ParseChunk(trimmed, _scratch);
+        _eventScratch ??= [];
+        _eventScratch.Clear();
+        ProcessPayload(trimmed, out var single, _eventScratch);
+
+        if (single is not null)
+        {
+            return [single];
+        }
+
+        return _eventScratch.Count == 0 ? [] : [.. _eventScratch];
+    }
+
+    /// <summary>
+    /// Emits whatever was held back until the stream ended.
+    /// </summary>
+    /// <param name="terminated">Whether the terminal marker was actually seen.</param>
+    /// <returns>The terminal event, or nothing when the stream already failed.</returns>
+    public IReadOnlyList<InferenceEvent> Complete(bool terminated) =>
+        TryComplete(terminated, out var terminal) ? [terminal!] : [];
+
+    private void ProcessPayload(
+        ReadOnlySpan<byte> payload,
+        out InferenceEvent? singleEvent,
+        List<InferenceEvent> multiEvents)
+    {
+        singleEvent = null;
+        if (_failed)
+        {
+            return;
+        }
+
+        ParseChunk(payload, _scratch);
 
         if (_scratch.Error is { } error)
         {
             _failed = true;
-            return [new InferenceEvent.Failed(error)];
+            singleEvent = new InferenceEvent.Failed(error);
+            return;
         }
 
         if (_scratch.HasUsage)
@@ -381,64 +319,122 @@ internal sealed class OpenAiEventReader
 
             if (content is { Length: > 0 } && reasoning is not { Length: > 0 })
             {
-                return [new InferenceEvent.TextDelta(content)];
+                singleEvent = new InferenceEvent.TextDelta(content);
+                return;
             }
 
             if (reasoning is { Length: > 0 } && content is not { Length: > 0 })
             {
-                return [new InferenceEvent.ReasoningDelta(reasoning)];
+                singleEvent = new InferenceEvent.ReasoningDelta(reasoning);
+                return;
             }
 
             if (content is not { Length: > 0 } && reasoning is not { Length: > 0 })
             {
-                return [];
+                return;
             }
         }
-
-        _eventScratch ??= [];
-        _eventScratch.Clear();
 
         AppendChoice(
             _scratch.FirstHasRole,
             _scratch.FirstContent,
             _scratch.FirstReasoning,
             _scratch.FirstToolCalls,
-            _eventScratch);
+            multiEvents);
 
         if (hasExtraChoices)
         {
             foreach (var choice in _scratch.ExtraChoices!)
             {
-                AppendChoice(choice.HasRole, choice.Content, choice.Reasoning, choice.ToolCalls, _eventScratch);
+                AppendChoice(choice.HasRole, choice.Content, choice.Reasoning, choice.ToolCalls, multiEvents);
                 if (choice.HasFinishReason)
                 {
                     _finish = choice.FinishReason;
                 }
             }
         }
-
-        return _eventScratch.Count == 0 ? [] : [.. _eventScratch];
     }
 
-    /// <summary>
-    /// Emits whatever was held back until the stream ended.
-    /// </summary>
-    /// <param name="terminated">Whether the terminal marker was actually seen.</param>
-    /// <returns>The terminal event, or nothing when the stream already failed.</returns>
-    public IReadOnlyList<InferenceEvent> Complete(bool terminated)
+    private bool TryComplete(bool terminated, out InferenceEvent? terminal)
     {
         if (_failed)
         {
-            return [];
+            terminal = null;
+            return false;
         }
 
         if (!terminated)
         {
             _failed = true;
-            return [new InferenceEvent.Failed(DaemonErrorMapper.FromTruncatedStream())];
+            terminal = new InferenceEvent.Failed(DaemonErrorMapper.FromTruncatedStream());
+            return true;
         }
 
-        return [new InferenceEvent.Completed(_finish ?? InferenceFinishReason.Stop, _usage)];
+        terminal = new InferenceEvent.Completed(_finish ?? InferenceFinishReason.Stop, _usage);
+        return true;
+    }
+
+    private static void AdvanceBom(
+        ReadOnlySpan<byte> chunk,
+        ref int pos,
+        ref int bomState,
+        ref PooledByteBuffer lineBuffer)
+    {
+        while (bomState < 3 && pos < chunk.Length)
+        {
+            var value = chunk[pos];
+            if (bomState == 0)
+            {
+                if (value == 0xEF)
+                {
+                    bomState = 1;
+                    pos++;
+                    continue;
+                }
+
+                bomState = 3;
+                break;
+            }
+
+            if (bomState == 1)
+            {
+                if (value == 0xBB)
+                {
+                    bomState = 2;
+                    pos++;
+                    continue;
+                }
+
+                lineBuffer.Append([0xEF]);
+                bomState = 3;
+                break;
+            }
+
+            if (value == 0xBF)
+            {
+                bomState = 3;
+                pos++;
+                break;
+            }
+
+            lineBuffer.Append([0xEF, 0xBB]);
+            bomState = 3;
+            break;
+        }
+    }
+
+    private static void FlushPartialBom(ref int bomState, ref PooledByteBuffer lineBuffer)
+    {
+        if (bomState == 1)
+        {
+            lineBuffer.Append([0xEF]);
+        }
+        else if (bomState == 2)
+        {
+            lineBuffer.Append([0xEF, 0xBB]);
+        }
+
+        bomState = 3;
     }
 
     private void AppendChoice(
