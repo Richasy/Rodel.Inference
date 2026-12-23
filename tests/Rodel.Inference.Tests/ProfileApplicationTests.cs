@@ -202,4 +202,25 @@ public sealed class ProfileApplicationTests
         CollectionAssert.AreEqual(tools, result.Tools!.ToArray());
         Assert.IsInstanceOfType<OutputConstraint.Json>(result.Constraint);
     }
+
+    [TestMethod]
+    public void ValidatePurpose_RejectsPromptBearingProfilesOnEmbedAndRerankButAllowsLoadOnly()
+    {
+        var gguf = new LocatedModel(
+            new ModelId { Name = "hf:owner/repo:Q4_K_M", Digest = "sha256:" + new string('a', 64) },
+            new ModelArtifacts(@"C:\models\m.gguf"));
+
+        var promptProfile = Profile(system: "You are a coder.");
+        var prefixProfile = Profile(prefix: [ChatMessage.FromText(ChatRole.User, "hi")]);
+        var loadOnlyProfile = Profile();
+
+        Assert.IsNull(new InferenceTarget(gguf, promptProfile).ValidatePurpose(WorkerPurpose.Generate));
+        Assert.IsNotNull(new InferenceTarget(gguf, promptProfile).ValidatePurpose(WorkerPurpose.Embed));
+        Assert.IsNotNull(new InferenceTarget(gguf, promptProfile).ValidatePurpose(WorkerPurpose.Rerank));
+        Assert.IsNotNull(new InferenceTarget(gguf, prefixProfile).ValidatePurpose(WorkerPurpose.Embed));
+        Assert.IsNotNull(new InferenceTarget(gguf, prefixProfile).ValidatePurpose(WorkerPurpose.Rerank));
+
+        Assert.IsNull(new InferenceTarget(gguf, loadOnlyProfile).ValidatePurpose(WorkerPurpose.Embed));
+        Assert.IsNull(new InferenceTarget(gguf, loadOnlyProfile).ValidatePurpose(WorkerPurpose.Rerank));
+    }
 }

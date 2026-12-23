@@ -199,8 +199,166 @@ public sealed class ModelResolverTests
     [TestMethod]
     public async Task ResolveAsync_ReturnsNullWhenNoRegistryHasIt()
     {
-        var resolver = new ModelResolver([]);
+        var queried = new List<string>();
+        var missSource = new MissReportingSource(ModelSourceId.HuggingFace, queried);
+        var resolver = new ModelResolver([missSource]);
 
         Assert.IsNull(await resolver.ResolveAsync(ModelReference.Parse("hf:nobody/nothing")));
+        CollectionAssert.AreEqual(new[] { "nobody/nothing" }, queried);
+    }
+
+    [TestMethod]
+    public void SelectShards_RejectsIncompleteCrossDirectoryDuplicateAndMismatchedBasenameShards()
+    {
+        var incomplete = Artifact(
+            File("dir/Kimi-IQ1_S-00001-of-00003.gguf"),
+            File("dir/Kimi-IQ1_S-00003-of-00003.gguf"));
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            ModelResolver.SelectShards(incomplete, incomplete.Files[0]));
+
+        var crossDir = Artifact(
+            File("dirA/Kimi-IQ1_S-00001-of-00002.gguf"),
+            File("dirB/Kimi-IQ1_S-00002-of-00002.gguf"));
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            ModelResolver.SelectShards(crossDir, crossDir.Files[0]));
+
+        var duplicateIndex = Artifact(
+            File("dir/Kimi-IQ1_S-00001-of-00002.gguf"),
+            File("dir/Kimi-IQ1_S-00001-of-00002.gguf"),
+            File("dir/Kimi-IQ1_S-00002-of-00002.gguf"));
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            ModelResolver.SelectShards(duplicateIndex, duplicateIndex.Files[0]));
+
+        var mismatchedBasename = Artifact(
+            File("dir/Kimi-IQ1_S-00001-of-00002.gguf"),
+            File("dir/kimi-IQ1_S-00002-of-00002.gguf"));
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            ModelResolver.SelectShards(mismatchedBasename, mismatchedBasename.Files[0]));
+
+        var conflictingCount = Artifact(
+            File("dir/Kimi-IQ1_S-00001-of-00002.gguf"),
+            File("dir/Kimi-IQ1_S-00002-of-00002.gguf"),
+            File("dir/Kimi-IQ1_S-00002-of-00003.gguf"));
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            ModelResolver.SelectShards(conflictingCount, conflictingCount.Files[0]));
+    }
+
+    [TestMethod]
+    public async Task ResolveDraftAsync_RejectsCrossDirectoryShards()
+    {
+        var artifact = Artifact(
+            File("dirA/head-Q8_0-00001-of-00002.gguf"),
+            File("dirB/head-Q8_0-00002-of-00002.gguf"));
+        var resolver = new ModelResolver([new StaticArtifactSource(artifact)]);
+
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () =>
+            await resolver.ResolveDraftAsync(
+                ModelReference.Parse("hf:unsloth/Qwen3.6-27B-GGUF:head"),
+                "dirA/head-Q8_0-00001-of-00002.gguf"));
+    }
+
+    [TestMethod]
+    public async Task ModelIndexCrawler_SkipsIncompleteSplitQuantizations()
+    {
+        var artifact = new ModelArtifact(
+            ModelSourceId.HuggingFace,
+            "unsloth/Qwen3.6-27B-GGUF",
+            "abc123",
+            "Qwen/Qwen3.6-27B",
+            ModelRelation.Quantized,
+            "apache-2.0",
+            1000,
+            [
+                File("broken/Qwen3.6-27B-IQ1_S-00001-of-00003.gguf", 100),
+                File("other/Qwen3.6-27B-IQ1_S-00002-of-00003.gguf", 100),
+                File("good/Qwen3.6-27B-Q4_K_M-00001-of-00002.gguf", 200),
+                File("good/Qwen3.6-27B-Q4_K_M-00002-of-00002.gguf", 300),
+            ]);
+        var source = new StaticArtifactSource(artifact);
+        var crawler = new ModelIndexCrawler([source]);
+
+        var report = await crawler.BuildAsync(10, DateTimeOffset.UtcNow);
+        var indexed = report.Index.Models.Single();
+        Assert.AreEqual(1, indexed.Quantizations.Count);
+        Assert.AreEqual("Q4_K_M", indexed.Quantizations[0].Tag);
+        Assert.AreEqual(500L, indexed.Quantizations[0].SizeBytes);
+    }
+
+    [TestMethod]
+    public void SelectFile_ThousandUntaggedF16FilesStaysWellUnderAllocationBudget()
+    {
+        var files = new ModelFile[1000];
+        for (var i = 0; i < files.Length; i++)
+        {
+            files[i] = new ModelFile($"variants/model-{i:D4}-F16.gguf", 10_000L + (files.Length - i), null);
+        }
+
+        var artifact = Artifact(files);
+
+        // Warm up JIT/metadata once before measuring thread-local allocations.
+        var warm = ModelResolver.SelectFile(artifact, requested: null);
+        Assert.AreEqual("variants/model-0999-F16.gguf", warm!.Path);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var selected = ModelResolver.SelectFile(artifact, requested: null);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.AreEqual("variants/model-0999-F16.gguf", selected!.Path);
+        Assert.IsLessThan(
+            1_000_000L,
+            allocated,
+            $"Single-pass 1,000-file untagged F16 selection allocated {allocated} bytes (budget < 1 MB).");
+    }
+
+    private sealed class MissReportingSource(ModelSourceId id, List<string> queried) : IModelSource
+    {
+        public ModelSourceId Id => id;
+
+        public ValueTask<ModelArtifact?> GetArtifactAsync(string repository, CancellationToken cancellationToken = default)
+        {
+            queried.Add(repository);
+            return ValueTask.FromResult<ModelArtifact?>(null);
+        }
+
+        public ValueTask<IReadOnlyList<ModelSearchResult>> SearchAsync(string query, int limit = 20, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<IReadOnlyList<ModelSearchResult>>([]);
+
+        public ValueTask<string?> GetBaseModelAsync(string repository, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<string?>(null);
+
+        public ValueTask<IReadOnlyList<ModelListing>> ListAsync(int limit, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<IReadOnlyList<ModelListing>>([]);
+
+        public Uri GetDownloadUri(string repository, string revision, string filePath) =>
+            new($"https://example.test/{repository}/{revision}/{filePath}");
+
+        public ValueTask<TimeSpan?> ProbeAsync(CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<TimeSpan?>(TimeSpan.FromMilliseconds(1));
+    }
+
+    private sealed class StaticArtifactSource(ModelArtifact artifact) : IModelSource
+    {
+        public ModelSourceId Id => artifact.Source;
+
+        public ValueTask<ModelArtifact?> GetArtifactAsync(string repository, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<ModelArtifact?>(string.Equals(repository, artifact.Repository, StringComparison.Ordinal) ? artifact : null);
+
+        public ValueTask<IReadOnlyList<ModelSearchResult>> SearchAsync(string query, int limit = 20, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<IReadOnlyList<ModelSearchResult>>([]);
+
+        public ValueTask<string?> GetBaseModelAsync(string repository, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<string?>(null);
+
+        public ValueTask<IReadOnlyList<ModelListing>> ListAsync(int limit, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<IReadOnlyList<ModelListing>>(
+            [
+                new ModelListing(artifact.Source, artifact.Repository, artifact.Downloads, artifact.BaseModel, artifact.Relation),
+            ]);
+
+        public Uri GetDownloadUri(string repository, string revision, string filePath) =>
+            new($"https://example.test/{repository}/{revision}/{filePath}");
+
+        public ValueTask<TimeSpan?> ProbeAsync(CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<TimeSpan?>(TimeSpan.FromMilliseconds(1));
     }
 }

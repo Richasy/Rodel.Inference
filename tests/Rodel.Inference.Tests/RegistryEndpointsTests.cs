@@ -24,7 +24,7 @@ public sealed class RegistryEndpointsTests
     {
         var resolved = RegistryEndpoints.HuggingFace(configuration: null, environment: _ => null);
 
-        Assert.AreEqual(RegistryEndpoints.HuggingFaceDefault, resolved.Endpoint);
+        Assert.AreEqual(new Uri("https://huggingface.co/"), resolved.Endpoint);
         Assert.AreEqual(PathOrigin.Default, resolved.Origin);
         Assert.IsTrue(resolved.IsDefault);
     }

@@ -85,7 +85,8 @@ public sealed record ModelFile(string Path, long SizeBytes, string? Sha256)
     /// Whether this file is a multimodal projector, which loads alongside a text model rather than
     /// being a model in its own right.
     /// </summary>
-    public bool IsProjector => IsGguf && FileName.Contains("mmproj", StringComparison.OrdinalIgnoreCase);
+    public bool IsProjector =>
+        IsGguf && FileNameSpan.Contains("mmproj", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Whether this file is a model rather than something published beside one.
@@ -103,11 +104,37 @@ public sealed record ModelFile(string Path, long SizeBytes, string? Sha256)
     /// would have downloaded something that is not the model at all.
     /// </para>
     /// </remarks>
-    public bool IsModel =>
-        IsGguf
-        && !AuxiliaryMarkers.Any(marker => FileName.Contains(marker, StringComparison.OrdinalIgnoreCase));
+    public bool IsModel
+    {
+        get
+        {
+            if (!IsGguf)
+            {
+                return false;
+            }
 
-    private string FileName => System.IO.Path.GetFileName(Path);
+            var fileName = FileNameSpan;
+            foreach (var marker in AuxiliaryMarkers)
+            {
+                if (fileName.Contains(marker, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
+
+    internal ReadOnlySpan<char> FileNameSpan
+    {
+        get
+        {
+            var span = Path.AsSpan();
+            var slash = span.LastIndexOfAny('/', '\\');
+            return slash < 0 ? span : span[(slash + 1)..];
+        }
+    }
 }
 
 /// <summary>

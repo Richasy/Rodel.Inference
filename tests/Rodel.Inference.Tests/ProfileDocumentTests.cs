@@ -421,4 +421,79 @@ public sealed class ProfileDocumentTests
     {
         StringAssert.Contains(Refuse("---\nmodel: a\nctx: 0\n---\n").Message, "at least 1");
     }
+
+    [TestMethod]
+    [DataRow("1e308h")]
+    [DataRow("999999999999h")]
+    [DataRow("2000h")]
+    [DataRow("5000000s")]
+    public void RefusesKeepAliveOverflowAndExceedingTimerBoundWithoutThrowing(string duration)
+    {
+        var error = Refuse($"---\nmodel: hf:owner/repo:Q4_K_M\nkeepAlive: {duration}\n---\n");
+
+        Assert.AreEqual(3, error.Line);
+        StringAssert.Contains(error.Message, "forever");
+    }
+
+    [TestMethod]
+    public void PreservesWhitespaceInsideQuotedStopSequences()
+    {
+        var profile = Parse(
+            """
+            ---
+            model: hf:owner/repo:Q4_K_M
+            stop: ["  ", " END ", "\nUser: "]
+            ---
+            """);
+
+        CollectionAssert.AreEqual(
+            new[] { "  ", " END ", "\nUser: " },
+            profile.Sampling!.StopSequences.ToArray());
+    }
+
+    [TestMethod]
+    [DataRow("stop: [\"</review>\", \"END]", 3)]
+    [DataRow("stop: [END\", \"STOP\"]", 3)]
+    [DataRow("stop: ['a\", \"b\"]", 3)]
+    [DataRow("description: \"unterminated", 3)]
+    public void RejectsUnmatchedQuotesWithExactLineDiagnostics(string lineText, int expectedLine)
+    {
+        var error = Refuse($"---\nmodel: hf:owner/repo:Q4_K_M\n{lineText}\n---\n");
+
+        Assert.AreEqual(expectedLine, error.Line);
+        StringAssert.Contains(error.Message.ToLowerInvariant(), "quote");
+    }
+
+    [TestMethod]
+    public async Task ProfileStore_ListAsync_IsolatesPerFileIoFailuresWithoutBreakingSiblings()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "rin-profiles-" + Guid.NewGuid().ToString("N"));
+        var store = new ProfileStore(root);
+        Directory.CreateDirectory(store.Root);
+        try
+        {
+            await File.WriteAllTextAsync(
+                store.GetPath("healthy"),
+                "---\nmodel: hf:owner/repo:Q4_K_M\n---\nBe concise.\n");
+
+            var lockedPath = store.GetPath("locked");
+            await File.WriteAllTextAsync(
+                lockedPath,
+                "---\nmodel: hf:owner/repo:Q4_K_M\n---\nLocked.\n");
+
+            using var exclusive = new FileStream(lockedPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+            var (profiles, broken) = await store.ListAsync();
+
+            Assert.AreEqual(1, profiles.Count);
+            Assert.AreEqual("healthy", profiles[0].Name);
+            Assert.AreEqual(1, broken.Count);
+            Assert.AreEqual("locked", broken[0].Name);
+            StringAssert.Contains(broken[0].Error.Message, "Could not read profile file");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 }

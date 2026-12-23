@@ -25,20 +25,6 @@ namespace Rodel.Inference.Core;
 /// </remarks>
 public sealed class ModelResolver
 {
-    /// <summary>
-    /// Quantizations in descending preference, used when the caller names none.
-    /// </summary>
-    /// <remarks>
-    /// Ordered by the quality-per-byte tradeoff the llama.cpp community has settled on rather than
-    /// by size alone: Q4_K_M is the usual default, and the IQ variants are preferred over the
-    /// legacy Q4_0/Q5_0 formats at comparable size.
-    /// </remarks>
-    private static readonly string[] PreferredQuantizations =
-    [
-        "Q4_K_M", "Q4_K_S", "IQ4_NL", "IQ4_XS", "Q5_K_M", "Q5_K_S",
-        "Q6_K", "Q8_0", "Q3_K_M", "IQ3_M", "Q4_0",
-    ];
-
     private static readonly string[] Qwen3TtsFiles =
     [
         "config.json",
@@ -77,30 +63,28 @@ public sealed class ModelResolver
         }
 
         if (!reference.IsQualified || reference.Tag is null)
+        {
             throw new ArgumentException("A draft acquisition requires a qualified repository and a separate explicit tag.", nameof(reference));
+        }
+
         foreach (var source in SelectSources(reference.Source))
         {
             var artifact = await source.GetArtifactAsync(reference.Name, cancellationToken).ConfigureAwait(false);
-            if (artifact is null) continue;
+            if (artifact is null)
+            {
+                continue;
+            }
+
             var file = artifact.Files.SingleOrDefault(candidate => string.Equals(candidate.Path, fileName, StringComparison.Ordinal));
             if (file is null || !file.IsGguf || file.IsProjector
-                || Path.GetFileName(file.Path).Contains("imatrix", StringComparison.OrdinalIgnoreCase)
+                || file.FileNameSpan.Contains("imatrix", StringComparison.OrdinalIgnoreCase)
                 || GgufFileName.IsTrailingShard(file.Path))
             {
                 throw new InvalidOperationException($"'{fileName}' is not an exact standalone GGUF draft or first shard in '{reference.Name}'.");
             }
 
-            IReadOnlyList<ModelFile> shards = [file];
-            if (GgufFileName.ReadShard(file.Path) is { } split)
-            {
-                shards = [.. artifact.Files.Where(candidate => candidate.IsGguf
-                    && Path.GetDirectoryName(candidate.Path) == Path.GetDirectoryName(file.Path)
-                    && GgufFileName.ReadShard(candidate.Path) is { } part && part.Group == split.Group && part.Count == split.Count)
-                    .OrderBy(candidate => GgufFileName.ReadShard(candidate.Path)!.Value.Index)];
-                if (!shards.Select(candidate => GgufFileName.ReadShard(candidate.Path)!.Value.Index).SequenceEqual(Enumerable.Range(1, split.Count)))
-                    throw new InvalidOperationException("The draft repository does not contain every declared shard.");
-            }
-
+            var inventory = ArtifactInventory.Build(artifact);
+            var shards = inventory.ResolveShardsOrThrow(file, requireModelFile: false);
             return new ModelResolution(source, artifact, file, shards, null);
         }
 
@@ -160,10 +144,11 @@ public sealed class ModelResolver
             }
 
             // An ONNX Runtime GenAI repository declares itself by carrying one or more
-            // genai_config.json files; a GGUF repository never does. So detecting them is what routes
-            // between the two, and it leaves GGUF resolution below untouched for every GGUF repo.
-            var onnxVariants = FindOnnxVariants(artifact);
-            var file = SelectFile(artifact, reference.Tag);
+            // genai_config.json files; a GGUF repository never does. Build one inventory pass for
+            // variants, GGUF candidates, shards, and projectors together.
+            var inventory = ArtifactInventory.Build(artifact);
+            var onnxVariants = inventory.OnnxVariants;
+            var file = inventory.SelectModelFile(reference.Tag);
             if (onnxVariants.Count > 0)
             {
                 var onnxMatches = reference.Tag is null
@@ -210,7 +195,7 @@ public sealed class ModelResolver
                 // files (common/download.cpp, list_available_gguf_files).
                 if (reference.Tag is { } requested)
                 {
-                    var available = ListQuantizations(artifact);
+                    var available = inventory.ListQuantizations();
                     throw new InvalidOperationException(
                         $"'{artifact.Repository}' publishes no '{requested}' quantization. "
                         + (available.Count > 0
@@ -221,8 +206,8 @@ public sealed class ModelResolver
                 continue;
             }
 
-            var projector = artifact.Files.FirstOrDefault(f => f.IsProjector);
-            return new ModelResolution(source, artifact, file, SelectShards(artifact, file), projector);
+            var shards = inventory.ResolveShardsOrThrow(file, requireModelFile: true);
+            return new ModelResolution(source, artifact, file, shards, inventory.Projector);
         }
 
         return null;
@@ -241,9 +226,8 @@ public sealed class ModelResolver
     /// requested import gap at 206 reactions.
     /// </para>
     /// <para>
-    /// The count comes from the file names rather than from the header, so it needs no download.
-    /// A mismatch between the names and the header is caught by the loader itself, which compares
-    /// them and refuses.
+    /// Strict validation requires exact directory, exact basename, exact count, and unique
+    /// contiguous indices <c>1..N</c>.
     /// </para>
     /// </remarks>
     /// <param name="artifact">The repository.</param>
@@ -254,18 +238,7 @@ public sealed class ModelResolver
         ArgumentNullException.ThrowIfNull(artifact);
         ArgumentNullException.ThrowIfNull(primary);
 
-        if (GgufFileName.ReadShard(primary.Path) is not { } shard)
-        {
-            return [primary];
-        }
-
-        return [.. artifact.ModelFiles
-            .Select(file => (File: file, Shard: GgufFileName.ReadShard(file.Path)))
-            .Where(entry => entry.Shard is { } other
-                && string.Equals(other.Group, shard.Group, StringComparison.OrdinalIgnoreCase)
-                && other.Count == shard.Count)
-            .OrderBy(entry => entry.Shard!.Value.Index)
-            .Select(entry => entry.File)];
+        return ArtifactInventory.Build(artifact).ResolveShardsOrThrow(primary, requireModelFile: true);
     }
 
     /// <summary>
@@ -283,60 +256,16 @@ public sealed class ModelResolver
     /// <param name="artifact">The repository.</param>
     /// <param name="requested">The quantization the caller asked for, if any.</param>
     /// <returns>The chosen file, or null when nothing matched.</returns>
-    public static ModelFile? SelectFile(ModelArtifact artifact, string? requested)
-    {
-        ArgumentNullException.ThrowIfNull(artifact);
-
-        // A multi-part model is published as name-00001-of-00006.gguf; only the first shard carries
-        // the metadata, so handing back any other one gives the caller the middle of a model.
-        var candidates = artifact.ModelFiles
-            .Where(f => !GgufFileName.IsTrailingShard(f.Path))
-            .ToList();
-
-        if (candidates.Count == 0)
-        {
-            return null;
-        }
-
-        if (requested is not null)
-        {
-            return candidates.FirstOrDefault(f => string.Equals(
-                GgufFileName.ReadQuantization(f.Path),
-                requested,
-                StringComparison.OrdinalIgnoreCase));
-        }
-
-        foreach (var quantization in PreferredQuantizations)
-        {
-            var match = candidates.FirstOrDefault(f => string.Equals(
-                GgufFileName.ReadQuantization(f.Path),
-                quantization,
-                StringComparison.OrdinalIgnoreCase));
-
-            if (match is not null)
-            {
-                return match;
-            }
-        }
-
-        return candidates.MinBy(f => f.SizeBytes);
-    }
+    public static ModelFile? SelectFile(ModelArtifact artifact, string? requested) =>
+        ArtifactInventory.SelectFileSinglePass(artifact, requested);
 
     /// <summary>
     /// Lists the quantizations a repository publishes, for an error that names the alternatives.
     /// </summary>
     /// <param name="artifact">The repository.</param>
     /// <returns>Quantization names, in the order the registry listed them.</returns>
-    public static IReadOnlyList<string> ListQuantizations(ModelArtifact artifact)
-    {
-        ArgumentNullException.ThrowIfNull(artifact);
-
-        return [.. artifact.ModelFiles
-            .Where(f => !GgufFileName.IsTrailingShard(f.Path))
-            .Select(f => GgufFileName.ReadQuantization(f.Path))
-            .OfType<string>()
-            .Distinct(StringComparer.OrdinalIgnoreCase)];
-    }
+    public static IReadOnlyList<string> ListQuantizations(ModelArtifact artifact) =>
+        ArtifactInventory.Build(artifact).ListQuantizations();
 
     /// <summary>The config file every ONNX Runtime GenAI model directory carries at its root.</summary>
     public const string OnnxConfigFileName = "genai_config.json";
@@ -351,31 +280,8 @@ public sealed class ModelResolver
     /// </remarks>
     /// <param name="artifact">The repository.</param>
     /// <returns>The variants, by root in a stable order; empty when the repository publishes none.</returns>
-    public static IReadOnlyList<OnnxVariantCandidate> FindOnnxVariants(ModelArtifact artifact)
-    {
-        ArgumentNullException.ThrowIfNull(artifact);
-
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var candidates = new List<OnnxVariantCandidate>();
-
-        foreach (var file in artifact.Files)
-        {
-            var normalized = file.Path.Replace('\\', '/');
-            if (!LastSegment(normalized).Equals(OnnxConfigFileName, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            var root = ParentOf(normalized);
-            if (seen.Add(root))
-            {
-                var leaf = LastSegment(root);
-                candidates.Add(new OnnxVariantCandidate(root, leaf.Length == 0 ? null : leaf));
-            }
-        }
-
-        return [.. candidates.OrderBy(c => c.Root, StringComparer.Ordinal)];
-    }
+    public static IReadOnlyList<OnnxVariantCandidate> FindOnnxVariants(ModelArtifact artifact) =>
+        ArtifactInventory.Build(artifact).OnnxVariants;
 
     /// <summary>
     /// Resolves an ONNX Runtime GenAI reference to a variant, refusing rather than guessing.
@@ -660,12 +566,6 @@ public sealed class ModelResolver
     {
         var slash = path.LastIndexOf('/');
         return slash < 0 ? path : path[(slash + 1)..];
-    }
-
-    private static string ParentOf(string path)
-    {
-        var slash = path.LastIndexOf('/');
-        return slash < 0 ? string.Empty : path[..slash];
     }
 
     private IEnumerable<IModelSource> SelectSources(ModelSourceId requested) =>

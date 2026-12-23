@@ -9,7 +9,12 @@ namespace Rodel.Inference.Core;
 public readonly record struct InferenceTarget(LocatedModel Model, InferenceProfile? Profile)
 {
     /// <summary>The name to echo back, which is what the caller can use again.</summary>
-    public string Name => Profile?.Name ?? Model.Id.Name;
+    public string Name => Profile?.Name ?? Model.DisplayName;
+
+    /// <summary>Whether the selected profile carries a conversation system prompt or message prefix.</summary>
+    internal bool HasConversationPrompt =>
+        Profile is { } profile
+        && (profile.System is { Length: > 0 } || profile.Messages.Count > 0);
 
     /// <summary>
     /// The options a worker for this target is started with.
@@ -29,6 +34,13 @@ public readonly record struct InferenceTarget(LocatedModel Model, InferenceProfi
     /// <returns>The request to send to the worker.</returns>
     public InferenceRequest Apply(InferenceRequest request) =>
         Profile is { } profile ? ProfileApplication.Apply(profile, request) : request;
+
+    /// <summary>
+    /// Validates whether this target is compatible with the requested worker purpose.
+    /// Returns <see langword="null"/> when allowed, or an actionable refusal message otherwise.
+    /// </summary>
+    internal string? ValidatePurpose(WorkerPurpose purpose) =>
+        TargetLocator.ValidatePurpose(this, purpose);
 }
 
 /// <summary>Why a name could not be turned into something loadable.</summary>
@@ -129,5 +141,53 @@ public static class TargetLocator
             failure?.Invoke(new TargetFailure($"Profile '{name}': {error.Message}", Invalid: true));
             return null;
         }
+    }
+
+    /// <summary>
+    /// Shared target-purpose validation for both the embedded SDK and HTTP control plane.
+    /// </summary>
+    internal static string? ValidatePurpose(InferenceTarget target, WorkerPurpose purpose)
+    {
+        if (ValidateProfilePurpose(target.Profile, purpose) is { } profileRefusal)
+        {
+            return profileRefusal;
+        }
+
+        if (purpose is not WorkerPurpose.Synthesize
+            && target.Model.Artifacts.Format == ModelArtifactFormat.AudioCppDirectory)
+        {
+            return $"'{target.Name}' is a speech-synthesis model and cannot serve this endpoint.";
+        }
+
+        if (purpose is WorkerPurpose.Embed or WorkerPurpose.Rerank
+            && target.Model.Artifacts.Format == ModelArtifactFormat.OnnxGenAiDirectory)
+        {
+            return purpose is WorkerPurpose.Embed
+                ? $"'{target.Name}' is served by the ONNX Runtime GenAI backend, which does not serve "
+                    + "embeddings. Use the llama.cpp backend with an embedding model."
+                : $"'{target.Name}' is served by the ONNX Runtime GenAI backend, which does not serve "
+                    + "reranking. Use the llama.cpp backend for a cross-encoder such as "
+                    + "bge-reranker-v2-m3.";
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Rejects prompt-bearing profiles on non-generation purposes (such as embedding or reranking)
+    /// so conversation prompts are never silently ignored.
+    /// </summary>
+    internal static string? ValidateProfilePurpose(InferenceProfile? profile, WorkerPurpose purpose)
+    {
+        if (purpose is not WorkerPurpose.Generate
+            && profile is not null
+            && (profile.System is { Length: > 0 } || profile.Messages.Count > 0))
+        {
+            return $"Profile '{profile.Name}' carries a system prompt or a message prefix, which this "
+                + $"endpoint cannot apply. Name the model itself, '{profile.Model}', or use a "
+                + "profile that only sets load options.";
+        }
+
+        return null;
     }
 }

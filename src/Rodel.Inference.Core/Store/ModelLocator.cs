@@ -6,7 +6,17 @@ namespace Rodel.Inference.Core;
 /// <summary>A model in the store, ready to be handed to the scheduler.</summary>
 /// <param name="Id">Its identity, name and digest together.</param>
 /// <param name="Artifacts">The files it consists of, weights and projector together.</param>
-public readonly record struct LocatedModel(ModelId Id, ModelArtifacts Artifacts);
+public readonly record struct LocatedModel(ModelId Id, ModelArtifacts Artifacts)
+{
+    private readonly string? _displayName;
+
+    /// <summary>Caller-facing spelling preserved separately from canonical stored identity.</summary>
+    internal string DisplayName
+    {
+        get => _displayName ?? Id?.Name ?? string.Empty;
+        init => _displayName = value;
+    }
+}
 
 /// <summary>
 /// Turns the model name in a request into something that can actually be loaded.
@@ -70,9 +80,13 @@ public static class ModelLocator
             return null;
         }
 
+        var canonicalName = ArtifactIdentity.CanonicalizeStoredName(reference);
+        var displayName = reference.ToString();
+        var modelId = new ModelId { Name = canonicalName, Digest = digest };
+
         if (manifest.IsDirectory)
         {
-            var directory = ModelDirectory.GetDirectory(store.Layout, manifest);
+            var directory = ArtifactMaterializer.ResolveForLoad(store.Layout, store.Blobs, manifest);
             var artifacts = manifest.Format switch
             {
                 ModelArtifactFormat.OnnxGenAiDirectory => ModelArtifacts.OnnxGenAiDirectory(directory),
@@ -85,22 +99,29 @@ public static class ModelLocator
                     $"Directory manifest for '{manifest.Repository}' has unsupported format '{manifest.Format}'."),
             };
 
-            return new LocatedModel(
-                new ModelId { Name = reference.ToString(), Digest = digest },
-                artifacts);
+            return new LocatedModel(modelId, artifacts) { DisplayName = displayName };
         }
 
+        var loadPath = manifest.IsSplit
+            ? Path.Combine(
+                ArtifactMaterializer.ResolveForLoad(store.Layout, store.Blobs, manifest),
+                Path.GetFileName(manifest.ModelLayers[0].Path))
+            : store.Blobs.GetPath(manifest.GetModelLayer().Digest);
+
         return new LocatedModel(
-            new ModelId { Name = reference.ToString(), Digest = digest },
+            modelId,
             new ModelArtifacts(
-                SplitModel.GetLoadPath(store.Layout, store.Blobs, manifest),
+                loadPath,
 
                 // Resolved here rather than at each call site, because every one of them would have
                 // to remember, and the one that forgot is what made a downloaded projector never
                 // reach the worker.
                 manifest.ProjectorLayer is { } projector
                     ? store.Blobs.GetPath(projector.Digest)
-                    : null));
+                    : null))
+        {
+            DisplayName = displayName,
+        };
     }
 
     /// <summary>

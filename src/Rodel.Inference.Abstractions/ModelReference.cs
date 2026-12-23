@@ -132,26 +132,78 @@ public sealed record ModelReference
             return false;
         }
 
-        if (tag is not null && string.IsNullOrWhiteSpace(tag))
+        if (name.Contains('\\', StringComparison.Ordinal))
         {
-            error = $"Model reference '{value}' has an empty tag.";
+            error = $"Model name '{name}' must not contain backslashes.";
             return false;
         }
 
-        if (tag is not null && (tag.Contains('/', StringComparison.Ordinal)
-            || tag.Contains('\\', StringComparison.Ordinal)))
+        var slashIndex = name.IndexOf('/', StringComparison.Ordinal);
+        if (slashIndex >= 0)
         {
-            error = $"Tag '{tag}' must be one name, not a path.";
+            var owner = name.AsSpan(0, slashIndex);
+            var repo = name.AsSpan(slashIndex + 1);
+            if (repo.Contains('/'))
+            {
+                error = $"Repository '{name}' must be in the form owner/repository.";
+                return false;
+            }
+
+            if (!IsValidSegment(owner) || !IsValidSegment(repo))
+            {
+                error = $"Repository '{name}' must be in the form owner/repository with valid path segments.";
+                return false;
+            }
+        }
+        else if (!IsValidSegment(name.AsSpan()))
+        {
+            error = $"Model name '{name}' contains invalid characters or traversal segments.";
             return false;
         }
 
-        if (name.AsSpan().Count('/') > 1)
+        if (tag is not null)
         {
-            error = $"Repository '{name}' must be in the form owner/repository.";
-            return false;
+            if (string.IsNullOrWhiteSpace(tag))
+            {
+                error = $"Model reference '{value}' has an empty tag.";
+                return false;
+            }
+
+            if (tag.Contains('/', StringComparison.Ordinal)
+                || tag.Contains('\\', StringComparison.Ordinal))
+            {
+                error = $"Tag '{tag}' must be one name, not a path.";
+                return false;
+            }
+
+            if (!IsValidSegment(tag.AsSpan()))
+            {
+                error = $"Tag '{tag}' contains invalid characters or traversal segments.";
+                return false;
+            }
         }
 
         reference = new ModelReference(source, name, tag);
+        return true;
+    }
+
+    private static bool IsValidSegment(ReadOnlySpan<char> segment)
+    {
+        if (segment.Length == 0 || segment is "." or "..")
+        {
+            return false;
+        }
+
+        foreach (var c in segment)
+        {
+            if (char.IsWhiteSpace(c)
+                || char.IsControl(c)
+                || c is '/' or '\\' or ':' or '<' or '>' or '"' or '|' or '?' or '*')
+            {
+                return false;
+            }
+        }
+
         return true;
     }
 

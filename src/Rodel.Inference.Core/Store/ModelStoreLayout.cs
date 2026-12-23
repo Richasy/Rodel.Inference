@@ -65,6 +65,15 @@ public sealed class ModelStoreLayout
     /// </remarks>
     public string DirectoryModelsPath => Path.Combine(RootPath, "directories");
 
+    /// <summary>Private directory for cross-process blob acquisition locks.</summary>
+    internal string BlobLocksPath => Path.Combine(RootPath, ".locks", "blobs");
+
+    /// <summary>Private directory for crash-recoverable acquisition pins protecting in-flight blobs from GC.</summary>
+    internal string PinsPath => Path.Combine(RootPath, ".locks", "pins");
+
+    /// <summary>Private staging directory for atomic manifest publication outside <see cref="ManifestsPath"/>.</summary>
+    internal string ManifestStagingPath => Path.Combine(RootPath, ".staging", "manifests");
+
     /// <summary>
     /// Resolves the on-disk path for a blob digest.
     /// </summary>

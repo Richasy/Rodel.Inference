@@ -1,8 +1,6 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
-using System.Text.RegularExpressions;
-
 namespace Rodel.Inference.Core;
 
 /// <summary>One shard of a split GGUF model.</summary>
@@ -21,8 +19,10 @@ public readonly record struct GgufShard(string Group, int Index, int Count);
 /// file name is the only place both are recorded. Parsing it in one place keeps the index, the
 /// resolver and the store from disagreeing about which file is which.
 /// </remarks>
-public static partial class GgufFileName
+public static class GgufFileName
 {
+    private const int ShardSuffixLength = 15; // "-00001-of-00006"
+
     /// <summary>
     /// Reads the shard suffix, if the file has one.
     /// </summary>
@@ -32,17 +32,9 @@ public static partial class GgufFileName
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        var name = Strip(path);
-        var match = ShardPattern().Match(name);
-        if (!match.Success)
-        {
-            return null;
-        }
-
-        return new GgufShard(
-            name[..match.Index],
-            int.Parse(match.Groups["index"].ValueSpan, System.Globalization.CultureInfo.InvariantCulture),
-            int.Parse(match.Groups["count"].ValueSpan, System.Globalization.CultureInfo.InvariantCulture));
+        return TryReadShardSpan(path.AsSpan(), out var group, out var index, out var count)
+            ? new GgufShard(group.ToString(), index, count)
+            : null;
     }
 
     /// <summary>
@@ -54,7 +46,12 @@ public static partial class GgufFileName
     /// </remarks>
     /// <param name="path">Path within the repository.</param>
     /// <returns><see langword="true"/> when the file is a trailing shard.</returns>
-    public static bool IsTrailingShard(string path) => ReadShard(path) is { Index: > 1 };
+    public static bool IsTrailingShard(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        return TryReadShardSpan(path.AsSpan(), out _, out var index, out _) && index > 1;
+    }
 
     /// <summary>
     /// Reads the quantization the file name declares.
@@ -70,16 +67,63 @@ public static partial class GgufFileName
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        var name = Strip(path);
-        if (ReadShard(path) is { } shard)
+        var span = ReadQuantizationSpan(path.AsSpan());
+        return span.IsEmpty ? null : span.ToString();
+    }
+
+    internal static bool TryReadShardSpan(
+        ReadOnlySpan<char> path,
+        out ReadOnlySpan<char> group,
+        out int index,
+        out int count)
+    {
+        var name = StripSpan(path);
+        if (name.Length >= ShardSuffixLength
+            && name[^ShardSuffixLength] == '-'
+            && name.Slice(name.Length - 9, 4).SequenceEqual("-of-")
+            && TryParseFiveDigits(name.Slice(name.Length - 14, 5), out index)
+            && TryParseFiveDigits(name.Slice(name.Length - 5, 5), out count))
         {
-            name = shard.Group;
+            group = name[..^ShardSuffixLength];
+            return true;
         }
 
-        string? found = null;
-        foreach (var token in name.Split(['-', '.'], StringSplitOptions.RemoveEmptyEntries))
+        group = [];
+        index = 0;
+        count = 0;
+        return false;
+    }
+
+    internal static ReadOnlySpan<char> ReadQuantizationSpan(ReadOnlySpan<char> path)
+    {
+        var name = StripSpan(path);
+        if (TryReadShardSpan(path, out var group, out _, out _))
         {
-            if (QuantizationPattern().IsMatch(token))
+            name = group;
+        }
+
+        ReadOnlySpan<char> found = [];
+        var position = 0;
+        while (position < name.Length)
+        {
+            while (position < name.Length && name[position] is '-' or '.')
+            {
+                position++;
+            }
+
+            if (position >= name.Length)
+            {
+                break;
+            }
+
+            var start = position;
+            while (position < name.Length && name[position] is not ('-' or '.'))
+            {
+                position++;
+            }
+
+            var token = name[start..position];
+            if (IsQuantizationToken(token))
             {
                 found = token;
             }
@@ -88,24 +132,97 @@ public static partial class GgufFileName
         return found;
     }
 
-    private static string Strip(string path)
+    private static ReadOnlySpan<char> StripSpan(ReadOnlySpan<char> path)
     {
-        var name = System.IO.Path.GetFileName(path);
+        var slash = path.LastIndexOfAny('/', '\\');
+        var name = slash < 0 ? path : path[(slash + 1)..];
         return name.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) ? name[..^5] : name;
     }
 
-    [GeneratedRegex(@"-(?<index>\d{5})-of-(?<count>\d{5})$", RegexOptions.CultureInvariant)]
-    private static partial Regex ShardPattern();
+    private static bool TryParseFiveDigits(ReadOnlySpan<char> digits, out int value)
+    {
+        value = 0;
+        for (var i = 0; i < 5; i++)
+        {
+            var c = digits[i];
+            if ((uint)(c - '0') > 9)
+            {
+                value = 0;
+                return false;
+            }
 
-    /// <summary>
-    /// What a quantization name looks like in a file name.
-    /// </summary>
-    /// <remarks>
-    /// Covers the k-quants (<c>Q4_K_M</c>), the i-quants (<c>IQ4_NL</c>), the legacy forms
-    /// (<c>Q8_0</c>) and the unquantized float types published alongside them.
-    /// </remarks>
-    [GeneratedRegex(
-        @"^(i?q\d+(_[a-z0-9]+)*|orig|f16|bf16|f32|fp16|fp32)$",
-        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
-    private static partial Regex QuantizationPattern();
+            value = (value * 10) + (c - '0');
+        }
+
+        return true;
+    }
+
+    private static bool IsQuantizationToken(ReadOnlySpan<char> token)
+    {
+        if (token.IsEmpty)
+        {
+            return false;
+        }
+
+        if (token.Equals("orig", StringComparison.OrdinalIgnoreCase)
+            || token.Equals("f16", StringComparison.OrdinalIgnoreCase)
+            || token.Equals("bf16", StringComparison.OrdinalIgnoreCase)
+            || token.Equals("f32", StringComparison.OrdinalIgnoreCase)
+            || token.Equals("fp16", StringComparison.OrdinalIgnoreCase)
+            || token.Equals("fp32", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var i = 0;
+        if (token[0] is 'i' or 'I')
+        {
+            i = 1;
+            if (i >= token.Length)
+            {
+                return false;
+            }
+        }
+
+        if (token[i] is not ('q' or 'Q'))
+        {
+            return false;
+        }
+
+        i++;
+        var digits = 0;
+        while (i < token.Length && char.IsAsciiDigit(token[i]))
+        {
+            digits++;
+            i++;
+        }
+
+        if (digits == 0)
+        {
+            return false;
+        }
+
+        while (i < token.Length)
+        {
+            if (token[i] != '_')
+            {
+                return false;
+            }
+
+            i++;
+            var partLength = 0;
+            while (i < token.Length && char.IsAsciiLetterOrDigit(token[i]))
+            {
+                partLength++;
+                i++;
+            }
+
+            if (partLength == 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 }

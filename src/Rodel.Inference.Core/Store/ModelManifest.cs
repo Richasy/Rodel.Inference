@@ -193,15 +193,12 @@ public sealed record ModelManifest
     /// The immutable identity of the complete model, as a SHA-256 digest.
     /// </summary>
     /// <remarks>
-    /// A GGUF model already has one primary content digest. An ONNX model is a directory, so its
-    /// identity is the digest of the complete sorted (relative path, local SHA-256) set used to name
-    /// its presentation directory. Using its first small config file instead made <c>/ps</c> report
-    /// the digest of <c>added_tokens.json</c> as though it identified 2.1 GB of model weights.
+    /// A single-file GGUF without a projector uses its weights digest directly. Multi-shard GGUF
+    /// models, multimodal GGUF models carrying a projector, and directory-shaped models derive a
+    /// composite SHA-256 covering every ordered shard, projector, format, and directory metadata.
     /// </remarks>
     [JsonIgnore]
-    public string ModelDigest => IsDirectory || IsDraft && IsSplit
-        ? "sha256:" + ModelDirectory.ComputeIdentity(this)
-        : GetModelLayer().Digest;
+    public string ModelDigest => ArtifactIdentity.ComputeManifestDigest(this);
 
     /// <summary>The weights layer.</summary>
     /// <returns>The layer whose role is <see cref="ModelLayerRole.Model"/>.</returns>

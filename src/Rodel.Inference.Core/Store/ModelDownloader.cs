@@ -1,6 +1,7 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
+using System.Buffers;
 using System.Net;
 using System.Net.Http.Headers;
 
@@ -62,7 +63,12 @@ public sealed class ModelDownloader
     {
         ArgumentNullException.ThrowIfNull(uri);
         ArgumentException.ThrowIfNullOrWhiteSpace(digest);
+        if (!ModelStoreLayout.TryNormalizeDigest(digest, out var normalized))
+        {
+            throw new ArgumentException($"Not a well-formed sha256 digest: '{digest}'.", nameof(digest));
+        }
 
+        using var pin = _blobs.Pin(digest);
         if (_blobs.Contains(digest))
         {
             // Content addressing means a present blob is already verified, so a cache hit needs no
@@ -70,14 +76,18 @@ public sealed class ModelDownloader
             return _blobs.GetPath(digest);
         }
 
-        var staging = _blobs.GetStagingPath(digest);
-        if (await TransferAsync(uri, staging, displayPath, progress, cancellationToken).ConfigureAwait(false))
+        await using var acquisition = await BlobAcquisitionLock
+            .AcquireAsync(_blobs.Layout, normalized.ToLowerInvariant(), cancellationToken)
+            .ConfigureAwait(false);
+
+        if (_blobs.Contains(digest))
         {
-            // A 416 means the staged file is already the full length; verification decides good.
-            return await _blobs.PublishAsync(staging, digest, cancellationToken).ConfigureAwait(false);
+            return _blobs.GetPath(digest);
         }
 
-        return await _blobs.PublishAsync(staging, digest, cancellationToken).ConfigureAwait(false);
+        var staging = _blobs.GetStagingPath(digest);
+        _ = await TransferAsync(uri, staging, displayPath, progress, cancellationToken).ConfigureAwait(false);
+        return await _blobs.PublishLockedAsync(staging, digest, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -105,15 +115,36 @@ public sealed class ModelDownloader
     {
         ArgumentNullException.ThrowIfNull(uri);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceSha1);
-
-        if (knownLocalDigest is { Length: > 0 } && _blobs.Contains(knownLocalDigest))
+        if (!BlobStore.TryNormalizeSourceDigest(sourceSha1, out var normalizedSha1))
         {
-            return (knownLocalDigest, _blobs.GetPath(knownLocalDigest));
+            throw new ArgumentException($"Not a well-formed source digest: '{sourceSha1}'.", nameof(sourceSha1));
+        }
+
+        if (knownLocalDigest is { Length: > 0 })
+        {
+            using var knownPin = _blobs.Pin(knownLocalDigest);
+            if (_blobs.Contains(knownLocalDigest))
+            {
+                return (knownLocalDigest, _blobs.GetPath(knownLocalDigest));
+            }
+        }
+
+        await using var acquisition = await BlobAcquisitionLock
+            .AcquireAsync(_blobs.Layout, normalizedSha1.ToLowerInvariant(), cancellationToken)
+            .ConfigureAwait(false);
+
+        if (knownLocalDigest is { Length: > 0 })
+        {
+            using var knownPin = _blobs.Pin(knownLocalDigest);
+            if (_blobs.Contains(knownLocalDigest))
+            {
+                return (knownLocalDigest, _blobs.GetPath(knownLocalDigest));
+            }
         }
 
         var staging = _blobs.GetSourceStagingPath(sourceSha1);
-        await TransferAsync(uri, staging, displayPath, progress, cancellationToken).ConfigureAwait(false);
-        return await _blobs.PublishFromGitBlobAsync(staging, sourceSha1, cancellationToken).ConfigureAwait(false);
+        _ = await TransferAsync(uri, staging, displayPath, progress, cancellationToken).ConfigureAwait(false);
+        return await _blobs.PublishFromGitBlobLockedAsync(staging, sourceSha1, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -189,14 +220,21 @@ public sealed class ModelDownloader
             useAsync: true))
         {
             var completed = resumeFrom;
-            var buffer = new byte[CopyBufferSize];
-
-            int read;
-            while ((read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+            var buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
+            try
             {
-                await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                completed += read;
-                progress?.Report(new DownloadProgress(displayPath, completed, total));
+                int read;
+                while ((read = await source.ReadAsync(buffer.AsMemory(0, CopyBufferSize), cancellationToken)
+                    .ConfigureAwait(false)) > 0)
+                {
+                    await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                    completed += read;
+                    progress?.Report(new DownloadProgress(displayPath, completed, total));
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
             }
 
             transferred = completed;
@@ -240,6 +278,10 @@ public sealed class ModelDownloader
         ArgumentNullException.ThrowIfNull(layers);
         package ??= new ModelPackageMetadata();
         ValidatePackage(package);
+
+        using var scope = AcquisitionPinScope.TryGetAmbient(_blobs.Layout) is null
+            ? _blobs.BeginPinScope()
+            : null;
 
         var stored = new List<ModelLayer>(layers.Count);
 
