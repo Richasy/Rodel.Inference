@@ -421,6 +421,123 @@ public sealed class LlamaCppMemoryEstimatorTests
     }
 
     [TestMethod]
+    public void Estimate_DeductsLazyPerLayerEmbeddingAndRespectsProjectorMode()
+    {
+        // Qwen4-35B-A3B IQ4_XS keeps its 10.73 GiB per_layer_token_embd.weight (> 4 GiB) on disk
+        // under default --lazy-mode auto, plus a 0.84 GiB mmproj.
+        const ulong lazyPle = 11_520_258_048UL;
+        const ulong projector = 902_822_624UL;
+        const ulong totalOnDisk = 31_018_404_608UL + projector;
+        var qwen4 = FitFixtures.Model(
+            fileSizeBytes: totalOnDisk,
+            blockCount: 41,
+            trainedContext: 1_048_576,
+            headCountKv: 4,
+            keyLength: 256,
+            valueLength: 256,
+            attentionLayerCount: 11) with
+        {
+            LazyWeightsBytes = lazyPle,
+            ProjectorWeightsBytes = projector,
+        };
+
+        var gpu24 = FitFixtures.Gpu(22_500UL * 1024 * 1024);
+        var defaultFit = LlamaCppMemoryEstimator.Estimate(qwen4, new ModelLoadOptions { ContextLength = 32768 }, gpu24);
+        Assert.IsTrue(defaultFit.FitsFullyOnDevices);
+        Assert.AreEqual(totalOnDisk - lazyPle, defaultFit.WeightsBytes);
+
+        var hostProjector = LlamaCppMemoryEstimator.Estimate(
+            qwen4,
+            new ModelLoadOptions { ContextLength = 32768, ProjectorMode = ProjectorMode.Host },
+            gpu24);
+        Assert.AreEqual(totalOnDisk - lazyPle, hostProjector.WeightsBytes);
+        Assert.AreEqual(projector, hostProjector.HostProjectorBytes);
+        Assert.AreEqual(projector, hostProjector.HostBytes);
+        Assert.AreEqual(0UL, hostProjector.SpilledHostBytes);
+        Assert.AreEqual(totalOnDisk - lazyPle - projector + hostProjector.KvCacheBytes + hostProjector.ComputeBufferBytes, hostProjector.DeviceBytes);
+        Assert.IsTrue(hostProjector.FitsFullyOnDevices);
+
+        using (var chartWriter = new StringWriter())
+        {
+            Rodel.Inference.Server.MemoryView.Write(
+                new Rodel.Inference.Server.ConsoleReporter(chartWriter, interactive: false),
+                hostProjector,
+                22_500UL * 1024 * 1024,
+                "free on CUDA0");
+            var chart = chartWriter.ToString();
+            StringAssert.Contains(chart, "host projector");
+            StringAssert.Contains(chart, "combined");
+        }
+
+        var disabledProjector = LlamaCppMemoryEstimator.Estimate(
+            qwen4,
+            new ModelLoadOptions { ContextLength = 32768, ProjectorMode = ProjectorMode.Disabled },
+            gpu24);
+        Assert.AreEqual(totalOnDisk - lazyPle - projector, disabledProjector.WeightsBytes);
+        Assert.AreEqual(0UL, disabledProjector.HostBytes);
+        Assert.IsTrue(disabledProjector.TotalBytes < hostProjector.TotalBytes);
+
+        // On CPU-only hosts, a host-placed projector still occupies host memory; a disabled one does not.
+        var cpuHostProjector = LlamaCppMemoryEstimator.Estimate(
+            qwen4,
+            new ModelLoadOptions { ContextLength = 32768, ProjectorMode = ProjectorMode.Host },
+            FitFixtures.CpuOnly());
+        Assert.AreEqual(totalOnDisk - lazyPle, cpuHostProjector.WeightsBytes);
+        Assert.IsFalse(cpuHostProjector.FitsFullyOnDevices);
+        var cpuDisabledProjector = LlamaCppMemoryEstimator.Estimate(
+            qwen4,
+            new ModelLoadOptions { ContextLength = 32768, ProjectorMode = ProjectorMode.Disabled },
+            FitFixtures.CpuOnly());
+        Assert.AreEqual(totalOnDisk - lazyPle - projector, cpuDisabledProjector.WeightsBytes);
+    }
+
+    [TestMethod]
+    public void GgufMetadata_DetectsLazyPerLayerEmbeddingAboveFourGiBAndTrailingShard()
+    {
+        // Q4_0 (type 2): block 32, 18 bytes/block. 128 * 160_003_584 / 32 * 18 = 11_520_258_048 bytes (> 4 GiB).
+        using var largeStream = GgufBuilder.Model("qwen4exp")
+            .Tensor("per_layer_token_embd.weight", 2, 128, 160_003_584)
+            .Stream();
+        Assert.AreEqual(11_520_258_048UL, GgufMetadata.Read(largeStream).LazyWeightsBytes);
+
+        // Architectures that do not mark per_layer_token_embd.weight as TENSOR_READ_LAZY (such as gemma3n) stay resident.
+        using var gemma3nStream = GgufBuilder.Model("gemma3n")
+            .Tensor("per_layer_token_embd.weight", 2, 128, 160_003_584)
+            .Stream();
+        Assert.AreEqual(0UL, GgufMetadata.Read(gemma3nStream).LazyWeightsBytes);
+
+        // Below 4 GiB stays resident under --lazy-mode auto.
+        using var smallStream = GgufBuilder.Model("qwen4exp")
+            .Tensor("per_layer_token_embd.weight", 2, 128, 1024)
+            .Stream();
+        Assert.AreEqual(0UL, GgufMetadata.Read(smallStream).LazyWeightsBytes);
+
+        // Split Gemma4 GGUF where per_layer_token_embd.weight lives in shard 2 (without general.architecture),
+        // using upstream's actual key `embedding_length_per_layer_input`.
+        var root = Path.Combine(Path.GetTempPath(), "rodel-ple-split-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var shard1 = Path.Combine(root, "gemma4-00001-of-00002.gguf");
+            var shard2 = Path.Combine(root, "gemma4-00002-of-00002.gguf");
+            File.WriteAllBytes(shard1, GgufBuilder.Model("gemma4")
+                .UInt32Value("split.count", 2)
+                .UInt32Value("gemma4.embedding_length_per_layer_input", 256)
+                .Build());
+            File.WriteAllBytes(shard2, new GgufBuilder()
+                .Tensor("per_layer_token_embd.weight", 2, 128, 160_003_584)
+                .Build());
+
+            var info = GgufModelInspector.Inspect(new ModelArtifacts(shard1));
+            Assert.AreEqual(11_520_258_048UL, info.LazyWeightsBytes);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
     public void Estimate_FitsWhenTheDeviceHasRoom()
     {
         var estimate = LlamaCppMemoryEstimator.Estimate(

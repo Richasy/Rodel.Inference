@@ -124,7 +124,8 @@ internal static class ProfileCommands
         Add(load, "kv cache", profile.Load.KvCacheType is KvCacheType.F16 ? null : profile.Load.KvCacheType.ToString());
         Add(load, "speculation", profile.Load.Speculation is { } spec ? $"{spec.Mode}, up to {spec.MaxDraftTokens} tokens" : null);
         Add(load, "draft model", profile.Load.Speculation?.DraftModel?.Name);
-        Add(load, "MoE cache budget", profile.Load.MoeExpertCache is { } moe ? $"{moe.CacheMiB} MiB; CPU experts {(moe.CpuExpertLayers?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "all")}; CPU miss share {moe.CpuShare.ToString(System.Globalization.CultureInfo.InvariantCulture)}" : null);
+        Add(load, "MoE cache", profile.Load.MoeExpertCache is { } moe ? DescribeMoe(moe) : null);
+        Add(load, "projector", profile.Load.ProjectorMode is ProjectorMode.Default ? null : profile.Load.ProjectorMode.ToString());
         Add(load, "parallel", profile.Load.ParallelSequences is 1 ? null : profile.Load.ParallelSequences.ToString(System.Globalization.CultureInfo.InvariantCulture));
         Add(load, "keep alive", DescribeKeepAlive(profile.Load.KeepAlive));
 
@@ -145,6 +146,8 @@ internal static class ProfileCommands
             Add(rows, "repeat penalty", sampling.RepeatPenalty?.ToString(System.Globalization.CultureInfo.InvariantCulture));
             Add(rows, "seed", sampling.Seed?.ToString(System.Globalization.CultureInfo.InvariantCulture));
             Add(rows, "stop", sampling.StopSequences.Count > 0 ? string.Join(", ", sampling.StopSequences) : null);
+            Add(rows, "reasoning effort", sampling.ReasoningEffort);
+            Add(rows, "reasoning budget", sampling.ReasoningBudgetTokens?.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
             if (rows.Count > 0)
             {
@@ -285,6 +288,18 @@ internal static class ProfileCommands
 
     private static string Text(ChatMessage message) =>
         string.Join("\n\n", message.Content.OfType<ContentPart.Text>().Select(part => part.Value));
+
+    private static string DescribeMoe(MoeExpertCacheOptions moe)
+    {
+        var budget = moe.AutoFit
+            ? (moe.CacheMiB is { } fitMiB ? $"auto-fit ({fitMiB} MiB)" : "auto-fit")
+            : $"{moe.CacheMiB} MiB";
+        var layers = moe.CpuExpertLayers?.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            ?? (moe.AllCpuExpertLayers || !moe.AutoFit ? "all" : "auto");
+        var share = moe.CpuShare?.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            ?? (moe.AutoFit ? "auto" : "0");
+        return $"{budget}; CPU experts {layers}; CPU miss share {share}";
+    }
 
     private static string? DescribeKeepAlive(TimeSpan keepAlive)
     {

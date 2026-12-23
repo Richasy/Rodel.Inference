@@ -130,6 +130,15 @@ public sealed record ModelInfo(
 
     /// <summary>Draft geometry, when its header describes a complete ordinary model.</summary>
     public ModelInfo? DraftInfo { get; init; }
+
+    /// <summary>
+    /// Bytes of tensors that llama.cpp reads lazily from disk under its default
+    /// <c>--lazy-mode auto</c> (tensors such as <c>per_layer_token_embd.weight</c> above 4 GiB).
+    /// </summary>
+    public ulong LazyWeightsBytes { get; init; }
+
+    /// <summary>Bytes of the companion multimodal projector included in <see cref="FileSizeBytes"/>.</summary>
+    public ulong ProjectorWeightsBytes { get; init; }
 }
 
 /// <summary>How the key/value cache is stored, which trades accuracy for memory.</summary>
@@ -201,14 +210,20 @@ public sealed record MemoryEstimate(
     /// <summary>Whether DeviceBytes and HostBytes describe a predicted placement rather than an unknown distribution.</summary>
     public bool IsPlacementKnown { get; init; } = true;
 
+    /// <summary>Projector bytes intentionally held in host memory (<see cref="ProjectorMode.Host"/>), separate from spilled transformer layers.</summary>
+    public ulong HostProjectorBytes { get; init; }
+
+    /// <summary>Host bytes caused by transformer layers spilling off accelerators.</summary>
+    public ulong SpilledHostBytes => HostBytes > HostProjectorBytes ? HostBytes - HostProjectorBytes : 0;
+
     /// <summary>Total predicted footprint.</summary>
     public ulong TotalBytes => WeightsBytes + KvCacheBytes + ComputeBufferBytes;
 
-    /// <summary>Whether the total fits without spilling layers to the CPU.</summary>
+    /// <summary>Whether every transformer layer and cache fits without spilling layers to the CPU.</summary>
     /// <remarks>
     /// Derived rather than stored. Holding it separately would allow it to disagree with the
     /// placement it describes, and a documented value that can contradict the code is the defect
     /// this repository has already had once.
     /// </remarks>
-    public bool FitsFullyOnDevices => IsPlacementKnown && HostBytes == 0;
+    public bool FitsFullyOnDevices => IsPlacementKnown && SpilledHostBytes == 0;
 }

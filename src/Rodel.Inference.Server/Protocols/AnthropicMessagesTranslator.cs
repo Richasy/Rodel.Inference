@@ -281,11 +281,17 @@ internal static class AnthropicMessagesTranslator
         if (request.Tools is { Count: > 0 } offered)
         {
             tools = [];
+            var seenNames = new HashSet<string>(StringComparer.Ordinal);
             foreach (var tool in offered)
             {
                 if (tool.Name is not { Length: > 0 } name)
                 {
                     return (null, "every entry in 'tools' needs a name.");
+                }
+
+                if (!seenNames.Add(name))
+                {
+                    return (null, $"duplicate tool name '{name}' in 'tools'.");
                 }
 
                 if (tool.InputSchema is not { } schema || schema.ValueKind is not JsonValueKind.Object)
@@ -297,16 +303,99 @@ internal static class AnthropicMessagesTranslator
             }
         }
 
-        // Accepted where it asks for the behaviour that already happens, refused where it asks for
-        // behaviour this daemon cannot produce. Silently ignoring a forced tool choice is LM Studio
-        // https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/1463 in a different costume:
-        // the request succeeds and does something else.
-        if (request.ToolChoice?.Type is { Length: > 0 } choice && choice is not "auto")
+        ToolChoice? toolChoice = null;
+        if (request.ToolChoice is { } choice)
         {
-            return (
-                null,
-                $"'tool_choice' of type '{choice}' is not supported; only 'auto' is. Omit it, or "
-                    + "offer the model a single tool.");
+            if (string.IsNullOrWhiteSpace(choice.Type))
+            {
+                return (null, "'tool_choice.type' is required.");
+            }
+
+            switch (choice.Type)
+            {
+                case "auto":
+                    toolChoice = new ToolChoice.Auto();
+                    break;
+                case "none":
+                    toolChoice = new ToolChoice.None();
+                    tools = null;
+                    break;
+                case "any":
+                    if (tools is not { Count: > 0 })
+                    {
+                        return (null, "'tool_choice' of type 'any' requires at least one entry in 'tools'.");
+                    }
+
+                    toolChoice = new ToolChoice.Required();
+                    break;
+                case "tool":
+                    if (string.IsNullOrWhiteSpace(choice.Name))
+                    {
+                        return (null, "'tool_choice' of type 'tool' requires a non-empty 'name'.");
+                    }
+
+                    var matches = tools?.Count(tool => string.Equals(tool.Name, choice.Name, StringComparison.Ordinal)) ?? 0;
+                    if (matches == 0)
+                    {
+                        return (null, $"'tool_choice' names '{choice.Name}', which is not present in 'tools'.");
+                    }
+
+                    if (matches > 1)
+                    {
+                        return (null, $"'tool_choice' names '{choice.Name}', which matches multiple entries in 'tools'.");
+                    }
+
+                    toolChoice = new ToolChoice.Named(choice.Name);
+                    break;
+                default:
+                    return (
+                        null,
+                        $"'tool_choice' of type '{choice.Type}' is not supported; expected 'auto', 'none', 'any' or 'tool'.");
+            }
+        }
+
+        string? reasoningEffort = null;
+        int? reasoningBudget = null;
+        if (request.OutputConfig?.Effort is not null)
+        {
+            if (string.IsNullOrWhiteSpace(request.OutputConfig.Effort))
+            {
+                return (null, "'output_config.effort' must not be empty.");
+            }
+
+            reasoningEffort = request.OutputConfig.Effort.Trim();
+        }
+
+        if (request.Thinking is { } thinking)
+        {
+            switch (thinking.Type)
+            {
+                case "enabled":
+                    if (thinking.BudgetTokens is not { } budget || budget <= 0)
+                    {
+                        return (null, "'thinking.budget_tokens' must be a positive integer when thinking is enabled.");
+                    }
+
+                    reasoningBudget = budget;
+                    break;
+                case "disabled":
+                    if (reasoningEffort is not null
+                        && !string.Equals(reasoningEffort, "none", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(reasoningEffort, "off", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return (null, "'thinking' type 'disabled' conflicts with 'output_config.effort'.");
+                    }
+
+                    reasoningEffort = "none";
+                    reasoningBudget = 0;
+                    break;
+                case "adaptive":
+                    break;
+                default:
+                    return (
+                        null,
+                        $"'thinking.type' of '{thinking.Type ?? "(missing)"}' is not supported; expected 'enabled', 'disabled' or 'adaptive'.");
+            }
         }
 
         var sampling = new SamplingOptions
@@ -316,9 +405,11 @@ internal static class AnthropicMessagesTranslator
             TopK = request.TopK,
             MaxTokens = maxTokens,
             StopSequences = request.StopSequences is { Count: > 0 } stops ? [.. stops] : [],
+            ReasoningEffort = reasoningEffort,
+            ReasoningBudgetTokens = reasoningBudget,
         };
 
-        return (new InferenceRequest(messages, sampling, tools), null);
+        return (new InferenceRequest(messages, sampling, tools) { ToolChoice = toolChoice }, null);
     }
 
     /// <summary>

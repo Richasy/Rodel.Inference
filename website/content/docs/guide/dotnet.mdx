@@ -238,10 +238,15 @@ turn that asked for a tool reports `tool_calls` as its finish reason whatever st
 
 `ChatOptions.ToolMode` defaults to `Auto`: the model may use an offered tool or answer normally.
 Set `ChatToolMode.None` to withhold new tool definitions for one turn; earlier tool calls and their
-results remain in the conversation. This works in both Embedded and Client mode.
-`ChatToolMode.RequireAny` and `RequireSpecific(...)` throw `NotSupportedException` before sending a
-request, because this SDK cannot enforce either constraint. They are never silently treated as
-`Auto`.
+results remain in the conversation. `ChatToolMode.RequireAny` and `ChatToolMode.RequireSpecific(...)`
+require at least one declared tool (or one uniquely matching tool name) in `ChatOptions.Tools` and
+are enforced on llama.cpp in both Embedded and Client mode, while backends without tool support
+refuse them rather than downgrading to `Auto`.
+
+`ChatOptions.Reasoning.Effort` (`None`, `Low`, `Medium`, `High`, `ExtraHigh`) maps to
+`reasoning_effort` (`none`, `low`, `medium`, `high`, `xhigh`), and an integer
+`AdditionalProperties["reasoning_budget_tokens"]` (`>= -1`) forwards the thinking token budget in
+both Embedded and Client mode.
 
 ## Which models are available
 

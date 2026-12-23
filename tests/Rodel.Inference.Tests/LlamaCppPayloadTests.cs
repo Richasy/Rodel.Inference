@@ -21,6 +21,7 @@ public sealed class LlamaCppPayloadIdTests
     [DataRow("win", "sycl", "x64", "llama-b10107-bin-win-sycl-x64.zip")]
     [DataRow("win", "cpu", "x64", "llama-b10107-bin-win-cpu-x64.zip")]
     [DataRow("win", "cpu", "arm64", "llama-b10107-bin-win-cpu-arm64.zip")]
+    [DataRow("ubuntu", "cuda-13.5", "x64", "llama-b10107-bin-ubuntu-cuda-13.5-x64.tar.gz")]
     [DataRow("ubuntu", "vulkan", "x64", "llama-b10107-bin-ubuntu-vulkan-x64.tar.gz")]
     [DataRow("ubuntu", "rocm-7.2", "x64", "llama-b10107-bin-ubuntu-rocm-7.2-x64.tar.gz")]
     [DataRow("ubuntu", "sycl-fp16", "x64", "llama-b10107-bin-ubuntu-sycl-fp16-x64.tar.gz")]
@@ -152,13 +153,25 @@ public sealed class LlamaCppPayloadResolverTests
     }
 
     [TestMethod]
-    public void SkipsCudaOnLinuxBecauseUpstreamPublishesNone()
+    public void OffersLinuxCudaArchivesNewestFirst()
     {
         var candidates = LlamaCppPayloadResolver.Resolve(
             [AcceleratorKind.Cuda, AcceleratorKind.Vulkan],
             OSPlatform.Linux);
 
-        CollectionAssert.AreEqual(new[] { "ubuntu-vulkan-x64", "ubuntu-x64" }, Names(candidates).ToArray());
+        CollectionAssert.AreEqual(
+            new[] { "ubuntu-cuda-13.5-x64", "ubuntu-cuda-12.8-x64", "ubuntu-vulkan-x64", "ubuntu-x64" },
+            Names(candidates).ToArray());
+
+        // ARM64 Linux publishes no CUDA archive, so it falls through to Vulkan and CPU.
+        var armCandidates = LlamaCppPayloadResolver.Resolve(
+            [AcceleratorKind.Cuda, AcceleratorKind.Vulkan],
+            OSPlatform.Linux,
+            Architecture.Arm64);
+
+        CollectionAssert.AreEqual(
+            new[] { "ubuntu-vulkan-arm64", "ubuntu-arm64" },
+            Names(armCandidates).ToArray());
     }
 
     [TestMethod]
@@ -278,5 +291,100 @@ public sealed class LlamaCppPayloadStoreTests
         Assert.AreNotEqual(a, b);
         Assert.AreNotEqual(a, c);
         StringAssert.EndsWith(a, "b10107-win-cpu-x64");
+    }
+
+    [TestMethod]
+    public async Task InstallAsync_FlattensNestedLinuxCudaCompanionLibrariesBesideServer()
+    {
+        var serverTar = CreateTarGz(
+            ($"llama-b13642/{LlamaCppPayloadStore.ServerFileName}", "elf-server"),
+            ("llama-b13642/libllama.so", "elf-llama"));
+        var cudartTar = CreateTarGz(
+            ("cudart-llama-b13642-bin-ubuntu-cuda-13.5-x64/libcudart.so.13", "elf-cudart"),
+            ("cudart-llama-b13642-bin-ubuntu-cuda-13.5-x64/libcublas.so.13", "elf-cublas"));
+
+        using var http = new HttpClient(new LinuxCudaReleaseHandler(serverTar, cudartTar));
+        var store = new LlamaCppPayloadStore(http, _root);
+
+        var installed = await store.InstallAsync(
+            new LlamaCppPayloadId("ubuntu", "cuda-13.5", "x64"),
+            "b13642");
+
+        var serverDirectory = Path.GetDirectoryName(installed.ServerPath)!;
+        Assert.IsTrue(File.Exists(Path.Combine(serverDirectory, "libcudart.so.13")));
+        Assert.IsTrue(File.Exists(Path.Combine(serverDirectory, "libcublas.so.13")));
+        Assert.IsFalse(Directory.Exists(Path.Combine(serverDirectory, "cudart-llama-b13642-bin-ubuntu-cuda-13.5-x64")));
+        Assert.IsFalse(Directory.Exists(Path.Combine(installed.Directory, ".cudart-stage")));
+    }
+
+    private static byte[] CreateTarGz(params (string Name, string Content)[] entries)
+    {
+        using var output = new MemoryStream();
+        using (var gzip = new System.IO.Compression.GZipStream(output, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+        using (var tar = new System.Formats.Tar.TarWriter(gzip, leaveOpen: true))
+        {
+            foreach (var (name, content) in entries)
+            {
+                var bytes = System.Text.Encoding.UTF8.GetBytes(content);
+                using var stream = new MemoryStream(bytes);
+                var entry = new System.Formats.Tar.PaxTarEntry(System.Formats.Tar.TarEntryType.RegularFile, name)
+                {
+                    DataStream = stream,
+                };
+                tar.WriteEntry(entry);
+            }
+        }
+
+        return output.ToArray();
+    }
+
+    private sealed class LinuxCudaReleaseHandler(byte[] serverTar, byte[] cudartTar) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("cudart.tar.gz", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(cudartTar),
+                });
+            }
+
+            if (path.EndsWith("server.tar.gz", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(serverTar),
+                });
+            }
+
+            var json = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                tag_name = "b13642",
+                assets = new[]
+                {
+                    new
+                    {
+                        name = "llama-b13642-bin-ubuntu-cuda-13.5-x64.tar.gz",
+                        browser_download_url = "https://assets.example/server.tar.gz",
+                        size = serverTar.Length,
+                        digest = "sha256:" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(serverTar)),
+                    },
+                    new
+                    {
+                        name = "cudart-llama-b13642-bin-ubuntu-cuda-13.5-x64.tar.gz",
+                        browser_download_url = "https://assets.example/cudart.tar.gz",
+                        size = cudartTar.Length,
+                        digest = "sha256:" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(cudartTar)),
+                    },
+                },
+            });
+
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json"),
+            });
+        }
     }
 }

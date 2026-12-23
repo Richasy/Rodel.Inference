@@ -319,6 +319,7 @@ internal static partial class ControlPlane
     /// </summary>
     /// <param name="request">The canonical request, already parsed.</param>
     /// <param name="model">The stored model, with the projector it was pulled with.</param>
+    /// <param name="loadOptions">The effective load options for this target, including any profile projector setting.</param>
     /// <param name="runtime">The backend, which knows how to read a model's modalities.</param>
     /// <param name="cancellationToken">Cancels the inspection.</param>
     /// <returns>The refusal, or null when the request may proceed.</returns>
@@ -338,6 +339,7 @@ internal static partial class ControlPlane
     private static async Task<string?> RefuseUnsupportedMediaAsync(
         InferenceRequest request,
         LocatedModel model,
+        ModelLoadOptions loadOptions,
         IInferenceRuntime runtime,
         CancellationToken cancellationToken)
     {
@@ -356,6 +358,13 @@ internal static partial class ControlPlane
         if (!images && !audio)
         {
             return null;
+        }
+
+        if (loadOptions.ProjectorMode == ProjectorMode.Disabled)
+        {
+            return $"'{model.Id.Name}' cannot accept "
+                + (images ? "images" : "audio")
+                + " because the selected profile disables the multimodal projector (projector: off).";
         }
 
         if (model.Artifacts.Format == ModelArtifactFormat.OnnxGenAiDirectory)
@@ -450,8 +459,9 @@ internal static partial class ControlPlane
         // One call, before the streaming and non-streaming branches diverge, so the two shapes
         // cannot come to disagree about what the model was actually sent.
         request = target.Apply(request);
+        var loadOptions = target.GetLoadOptions();
 
-        if (await RefuseUnsupportedMediaAsync(request, model, runtime, cancellationToken)
+        if (await RefuseUnsupportedMediaAsync(request, model, loadOptions, runtime, cancellationToken)
             .ConfigureAwait(false) is { } unsupported)
         {
             await WriteErrorAsync(http, InferenceErrorKind.InvalidRequest, unsupported).ConfigureAwait(false);
@@ -462,7 +472,7 @@ internal static partial class ControlPlane
         try
         {
             lease = await scheduler
-                .AcquireAsync(model.Id, model.Artifacts, target.GetLoadOptions(), cancellationToken)
+                .AcquireAsync(model.Id, model.Artifacts, loadOptions, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (ModelLoadException failure)
@@ -619,8 +629,9 @@ internal static partial class ControlPlane
         // One call, before the streaming and non-streaming branches diverge, so the two shapes
         // cannot come to disagree about what the model was actually sent.
         request = target.Apply(request);
+        var loadOptions = target.GetLoadOptions();
 
-        if (await RefuseUnsupportedMediaAsync(request, model, runtime, cancellationToken)
+        if (await RefuseUnsupportedMediaAsync(request, model, loadOptions, runtime, cancellationToken)
             .ConfigureAwait(false) is { } unsupported)
         {
             await WriteMessagesErrorAsync(http, InferenceErrorKind.InvalidRequest, unsupported)
@@ -632,7 +643,7 @@ internal static partial class ControlPlane
         try
         {
             lease = await scheduler
-                .AcquireAsync(model.Id, model.Artifacts, target.GetLoadOptions(), cancellationToken)
+                .AcquireAsync(model.Id, model.Artifacts, loadOptions, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (ModelLoadException failure)
@@ -753,8 +764,9 @@ internal static partial class ControlPlane
         // One call, before the streaming and non-streaming branches diverge, so the two shapes
         // cannot come to disagree about what the model was actually sent.
         request = target.Apply(request);
+        var loadOptions = target.GetLoadOptions();
 
-        if (await RefuseUnsupportedMediaAsync(request, model, runtime, cancellationToken)
+        if (await RefuseUnsupportedMediaAsync(request, model, loadOptions, runtime, cancellationToken)
             .ConfigureAwait(false) is { } unsupported)
         {
             await WriteErrorAsync(http, InferenceErrorKind.InvalidRequest, unsupported).ConfigureAwait(false);
@@ -765,7 +777,7 @@ internal static partial class ControlPlane
         try
         {
             lease = await scheduler
-                .AcquireAsync(model.Id, model.Artifacts, target.GetLoadOptions(), cancellationToken)
+                .AcquireAsync(model.Id, model.Artifacts, loadOptions, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (ModelLoadException failure)

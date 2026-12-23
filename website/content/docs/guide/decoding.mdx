@@ -60,7 +60,8 @@ load-time request fields; the profile remains the shared binding.
 
 ## Independent draft models and MTP
 
-llama.cpp v1.0 supports these explicit algorithms. Compatibility is checked by the native worker,
+llama.cpp v1.0+ supports these explicit algorithms (`draft-dflash2` and `draft-lilicorr` require
+llama.cpp v1.1+ / newer builds). Compatibility is checked by the native worker,
 including the slot capability check above; choosing two files does not establish compatibility.
 
 | `speculation` | Draft input |
@@ -68,7 +69,9 @@ including the slot capability check above; choosing two files does not establish
 | `draft-simple` | A compatible smaller standalone GGUF model. |
 | `draft-eagle3` | An EAGLE3 head trained for the target. |
 | `draft-dflash` | A DFlash head trained for the target. |
+| `draft-dflash2` | A DFlash2 head trained for the target. |
 | `draft-dspark` | A DSpark head trained for the target. |
+| `draft-lilicorr` | A LiliCorr head trained for the target. |
 | `draft-mtp` | An MTP head included in the target, or an explicitly supplied compatible sidecar. |
 
 Native b12359 CUDA validation covered simple drafting and built-in MTP. EAGLE3, DFlash, DSpark and
@@ -160,13 +163,18 @@ moeCpuShare: 0.5
 ---
 ```
 
-`moeCacheMiB` must be positive. `moeCpuLayers` is `all` (the default), or a positive count of initial
-layers whose experts stay on the CPU. `moeCpuShare` is 0–1 and defaults to zero. Dense models and
-explicit CPU-only offload are refused. The selected payload must report a GPU, and startup must
-report a nonzero target MoE cache allocation; a healthy worker with caching disabled is rejected.
+`moeCacheMiB` accepts either a positive MiB cap or `auto` (`--moe-cache-fit`, letting llama.cpp choose
+unset expert-placement, cache-size and CPU-share parameters from live memory and CPU count).
+Under a fixed `moeCacheMiB`, `moeCpuLayers` defaults to `all`; under `auto`, omitting `moeCpuLayers`
+lets llama.cpp choose how many layers stay on the CPU, while explicit `all` passes `--cpu-moe` and a
+positive integer pins that initial-layer count. `moeCpuShare` is 0–1 and defaults to zero when a fixed
+budget is given. Dense models and explicit CPU-only offload are refused. The selected payload must report a GPU,
+and startup must report a nonzero target MoE cache allocation (or, under `auto`, confirm that the whole
+model fit on device with zero CPU experts); a healthy worker with caching disabled is rejected.
 
 The MiB value is a capacity upper bound, not allocated memory. It is shown separately from the known
 memory lower bound, which has no fit verdict or numeric remedy. Actual occupancy and performance
 depend on expert reuse, placement and backend support. Embedded callers use
-`ModelLoadOptions.MoeExpertCache = new MoeExpertCacheOptions { CacheMiB = 1024, CpuShare = 0.5f }`.
+`ModelLoadOptions.MoeExpertCache = new MoeExpertCacheOptions { AutoFit = true }` or pass an explicit
+`CacheMiB`.
 ONNX Runtime GenAI and audio.cpp reject this setting before downloading or starting a backend worker.

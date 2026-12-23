@@ -405,8 +405,12 @@ public sealed class LlamaCppPayloadStore
                 ?? release.Find("cudart-" + assetName.Replace("llama-" + build + "-", "llama-", StringComparison.Ordinal));
             if (id.Backend.StartsWith("cuda-", StringComparison.Ordinal) && companion is not null)
             {
-                installed.Add(await _fetcher.InstallAsync(companion, Path.GetDirectoryName(stagedServer)!, progress, cancellationToken)
+                var companionStage = Path.Combine(staging, ".cudart-stage");
+                await PayloadStaging.PrepareAsync(companionStage, cancellationToken).ConfigureAwait(false);
+                installed.Add(await _fetcher.InstallAsync(companion, companionStage, progress, cancellationToken)
                     .ConfigureAwait(false));
+                FlattenCompanionInto(companionStage, Path.GetDirectoryName(stagedServer)!);
+                PayloadStaging.Discard(companionStage);
             }
 
             await PayloadRecord.WriteAsync(staging, installed, cancellationToken).ConfigureAwait(false);
@@ -467,5 +471,43 @@ public sealed class LlamaCppPayloadStore
         return Directory
             .EnumerateFiles(directory, ServerFileName, SearchOption.AllDirectories)
             .FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Moves companion runtime files beside <c>llama-server</c>, stripping a single wrapper directory
+    /// when an archive packs one (as Linux <c>cudart-*.tar.gz</c> releases do while binaries search
+    /// <c>$ORIGIN</c>).
+    /// </summary>
+    private static void FlattenCompanionInto(string sourceDirectory, string targetDirectory)
+    {
+        var source = sourceDirectory;
+        while (Directory.GetFiles(source).Length == 0)
+        {
+            var subdirectories = Directory.GetDirectories(source);
+            if (subdirectories.Length != 1)
+            {
+                break;
+            }
+
+            source = subdirectories[0];
+        }
+
+        MoveDirectoryContents(source, targetDirectory);
+    }
+
+    private static void MoveDirectoryContents(string sourceDirectory, string targetDirectory)
+    {
+        Directory.CreateDirectory(targetDirectory);
+
+        foreach (var file in Directory.GetFiles(sourceDirectory))
+        {
+            var destination = Path.Combine(targetDirectory, Path.GetFileName(file));
+            File.Move(file, destination, overwrite: true);
+        }
+
+        foreach (var directory in Directory.GetDirectories(sourceDirectory))
+        {
+            MoveDirectoryContents(directory, Path.Combine(targetDirectory, Path.GetFileName(directory)));
+        }
     }
 }

@@ -90,6 +90,15 @@ public sealed class GgufMetadata
     private const int MaxRetainedArrayElements = 1024;
     private const uint MaxTensorDimensions = 4;
 
+    // Matches upstream's llama_model_loader::lazy_read::add auto threshold (4 GiB) and the
+    // architectures that actually mark per_layer_token_embd.weight with TENSOR_READ_LAZY (notably
+    // excluding gemma3n, which keeps the same tensor name resident).
+    private const ulong LazyAutoThresholdBytes = 4UL * 1024 * 1024 * 1024;
+    private const string PerLayerTokenEmbedding = "per_layer_token_embd.weight";
+
+    internal static bool SupportsLazyPerLayerEmbedding(string architecture) =>
+        architecture is "gemma4" or "qwen4exp" or "deepseek41" or "hy-v4-flash";
+
     private readonly Dictionary<string, object> _values;
 
     private GgufMetadata(
@@ -97,13 +106,15 @@ public sealed class GgufMetadata
         string architecture,
         Dictionary<string, object> values,
         ulong tensorElementCount,
-        bool hasRerankHead)
+        bool hasRerankHead,
+        ulong lazyWeightsBytes)
     {
         Version = version;
         Architecture = architecture;
         _values = values;
         TensorElementCount = tensorElementCount;
         HasRerankHead = hasRerankHead;
+        LazyWeightsBytes = lazyWeightsBytes;
     }
 
     /// <summary>The GGUF version the file declares.</summary>
@@ -111,6 +122,12 @@ public sealed class GgufMetadata
 
     /// <summary>The value of <c>general.architecture</c>.</summary>
     public string Architecture { get; }
+
+    /// <summary>
+    /// Bytes of tensors in this file that llama.cpp reads lazily from disk under its default
+    /// <c>--lazy-mode auto</c> (such as <c>per_layer_token_embd.weight</c> above 4 GiB).
+    /// </summary>
+    public ulong LazyWeightsBytes { get; }
 
     /// <summary>
     /// Whether the file carries a classification output head, which is what makes it a reranker.
@@ -154,7 +171,29 @@ public sealed class GgufMetadata
 
         try
         {
-            return ReadCore(stream);
+            return ReadCore(stream, requireArchitecture: true);
+        }
+        catch (EndOfStreamException exception)
+        {
+            throw new GgufFormatException("The file ends inside its GGUF header.", exception);
+        }
+        catch (OverflowException exception)
+        {
+            throw new GgufFormatException("The GGUF header declares tensor shapes that overflow.", exception);
+        }
+    }
+
+    /// <summary>
+    /// Reads only the lazy-tensor byte total from a GGUF header, including trailing shards that omit
+    /// <c>general.architecture</c>.
+    /// </summary>
+    internal static ulong ReadLazyWeightsBytes(Stream stream)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+
+        try
+        {
+            return ReadCore(stream, requireArchitecture: false).LazyWeightsBytes;
         }
         catch (EndOfStreamException exception)
         {
@@ -294,7 +333,7 @@ public sealed class GgufMetadata
         return _values.TryGetValue($"{Architecture}.{key}", out var prefixed) ? prefixed : null;
     }
 
-    private static GgufMetadata ReadCore(Stream stream)
+    private static GgufMetadata ReadCore(Stream stream, bool requireArchitecture)
     {
         var magic = ReadUInt32(stream);
         if (magic == MagicBigEndian)
@@ -335,9 +374,18 @@ public sealed class GgufMetadata
             values[key] = ReadValue(stream, type, version);
         }
 
-        if (values.GetValueOrDefault("general.architecture") is not string architecture)
+        string architecture;
+        if (values.GetValueOrDefault("general.architecture") is string declaredArchitecture)
+        {
+            architecture = declaredArchitecture;
+        }
+        else if (requireArchitecture)
         {
             throw new GgufFormatException("The GGUF file declares no 'general.architecture'.");
+        }
+        else
+        {
+            architecture = string.Empty;
         }
 
         var alignment = AsInt64(values.GetValueOrDefault("general.alignment")) is { } declared
@@ -349,33 +397,40 @@ public sealed class GgufMetadata
             throw new GgufFormatException($"The GGUF alignment {alignment} is not a power of two.");
         }
 
-        var (elementCount, hasRerankHead) = ReadTensorInfos(stream, tensorCount, version);
-        return new GgufMetadata(version, architecture, values, elementCount, hasRerankHead);
+        var allowLazyPerLayerEmbedding = !requireArchitecture || SupportsLazyPerLayerEmbedding(architecture);
+        var (elementCount, hasRerankHead, lazyWeightsBytes) = ReadTensorInfos(
+            stream,
+            tensorCount,
+            version,
+            allowLazyPerLayerEmbedding);
+        return new GgufMetadata(version, architecture, values, elementCount, hasRerankHead, lazyWeightsBytes);
     }
 
     /// <summary>
     /// Walks the tensor descriptors, summing their elements and validating their geometry.
     /// </summary>
     /// <remarks>
-    /// Nothing is read from the tensor data itself. The walk exists to count parameters and to
-    /// reject a file whose quantized rows are not a whole number of blocks, which is the shape a
-    /// truncated or mis-transferred artifact takes.
+    /// Nothing is read from the tensor data itself. The walk exists to count parameters, track
+    /// tensors above the lazy-read threshold, and reject files whose quantized rows are not a whole
+    /// number of blocks, which is the shape a truncated or mis-transferred artifact takes.
     /// </remarks>
-    private static (ulong ElementTotal, bool HasRerankHead) ReadTensorInfos(
+    private static (ulong ElementTotal, bool HasRerankHead, ulong LazyWeightsBytes) ReadTensorInfos(
         Stream stream,
         ulong tensorCount,
-        uint version)
+        uint version,
+        bool allowLazyPerLayerEmbedding)
     {
         const string RerankHead = "cls.output.weight";
 
         var elementTotal = 0UL;
         var hasRerankHead = false;
+        var lazyWeightsBytes = 0UL;
 
         for (var i = 0UL; i < tensorCount; i++)
         {
-            // The name was read and discarded before. It is the only place a reranker announces
-            // itself: no metadata key distinguishes one from an ordinary encoder.
-            if (string.Equals(ReadString(stream, version), RerankHead, StringComparison.Ordinal))
+            // The name is the only place a reranker or a lazy per-layer embedding announces itself.
+            var name = ReadString(stream, version);
+            if (string.Equals(name, RerankHead, StringComparison.Ordinal))
             {
                 hasRerankHead = true;
             }
@@ -411,10 +466,19 @@ public sealed class GgufMetadata
                     + $"{blockSize}-element block {type} quantizes in.");
             }
 
+            if (allowLazyPerLayerEmbedding && string.Equals(name, PerLayerTokenEmbedding, StringComparison.Ordinal))
+            {
+                var bytes = GgmlTypeInfo.TensorBytes(type, elements);
+                if (bytes > LazyAutoThresholdBytes)
+                {
+                    lazyWeightsBytes = checked(lazyWeightsBytes + bytes);
+                }
+            }
+
             elementTotal = checked(elementTotal + elements);
         }
 
-        return (elementTotal, hasRerankHead);
+        return (elementTotal, hasRerankHead, lazyWeightsBytes);
     }
 
     private static object ReadValue(Stream stream, GgufValueType type, uint version) => type switch

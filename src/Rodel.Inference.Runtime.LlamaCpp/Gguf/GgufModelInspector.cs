@@ -50,15 +50,30 @@ public static partial class GgufModelInspector
         var projector = GgufProjector.Read(artifacts.ProjectorPath);
 
         var size = MeasureShards(modelPath, metadata);
+        var lazyBytes = metadata.LazyWeightsBytes;
+        if (lazyBytes == 0
+            && (metadata.GetInt64("split.count") ?? 0) > 1
+            && GgufMetadata.SupportsLazyPerLayerEmbedding(metadata.Architecture)
+            && (metadata.Contains("ple.layers") || metadata.Contains("embedding_length_per_layer_input")))
+        {
+            lazyBytes = MeasureTrailingShardLazyWeights(modelPath, metadata);
+        }
+
+        var projectorSize = 0UL;
         if (artifacts.ProjectorPath is { Length: > 0 } projectorPath)
         {
             // Charged to the model. The projector is loaded with the weights and, unless offload is
             // turned off, onto the same device — so leaving it out would under-predict every
             // multimodal load by the size of its encoder.
-            size += (ulong)new FileInfo(projectorPath).Length;
+            projectorSize = (ulong)new FileInfo(projectorPath).Length;
+            size += projectorSize;
         }
 
-        var info = Describe(metadata, size, projector);
+        var info = Describe(metadata, size, projector) with
+        {
+            LazyWeightsBytes = lazyBytes,
+            ProjectorWeightsBytes = projectorSize,
+        };
         if (artifacts.Draft is { } draft)
         {
             if (draft.Format != ModelArtifactFormat.Gguf || draft.HasProjector || draft.Draft is not null)
@@ -155,6 +170,7 @@ public static partial class GgufModelInspector
             recurrentState)
         {
             ExpertCount = (int)Math.Clamp(metadata.GetInt64("expert_count") ?? 0, 0, int.MaxValue),
+            LazyWeightsBytes = metadata.LazyWeightsBytes,
         };
     }
 
@@ -412,6 +428,39 @@ public static partial class GgufModelInspector
         }
 
         return total;
+    }
+
+    private static ulong MeasureTrailingShardLazyWeights(string modelPath, GgufMetadata metadata)
+    {
+        var first = new FileInfo(modelPath);
+        var shardCount = metadata.GetInt64("split.count") ?? 0;
+        var match = ShardSuffix().Match(first.Name);
+        if (shardCount <= 1 || !match.Success)
+        {
+            return 0;
+        }
+
+        var directory = first.DirectoryName ?? ".";
+        var stem = first.Name[..match.Index];
+        var lazy = 0UL;
+
+        for (var shard = 2L; shard <= shardCount; shard++)
+        {
+            var name = string.Create(
+                CultureInfo.InvariantCulture,
+                $"{stem}-{shard:00000}-of-{shardCount:00000}.gguf");
+            var path = Path.Combine(directory, name);
+            using var shardStream = new FileStream(
+                path,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                bufferSize: 64 * 1024,
+                FileOptions.SequentialScan);
+            lazy = checked(lazy + GgufMetadata.ReadLazyWeightsBytes(shardStream));
+        }
+
+        return lazy;
     }
 
     private static void RejectTrailingShard(string modelPath)

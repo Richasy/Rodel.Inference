@@ -26,6 +26,7 @@ public sealed class LlamaV1CompatibilityTests
     [TestMethod]
     [DataRow(42U, 128UL, "Q2_0", 41L)]
     [DataRow(43U, 96UL, "F8_E4M3", 42L)]
+    [DataRow(143U, 128UL, "PTQ1_0", 143L)]
     public void Gguf_ReadsCurrentTensorGeometry(uint type, ulong width, string name, long fileType)
     {
         using var stream = GgufBuilder.Model().Tensor("review.weight", type, width, 2).Stream();
@@ -34,9 +35,11 @@ public sealed class LlamaV1CompatibilityTests
     }
 
     [TestMethod]
-    public void Gguf_StillRejectsMisalignedQ2Rows()
+    [DataRow(42U, 96UL)]
+    [DataRow(143U, 64UL)]
+    public void Gguf_StillRejectsMisalignedQuantizedRows(uint type, ulong width)
     {
-        using var stream = GgufBuilder.Model().Tensor("review.weight", 42, 96, 2).Stream();
+        using var stream = GgufBuilder.Model().Tensor("review.weight", type, width, 2).Stream();
         Assert.ThrowsExactly<GgufFormatException>(() => GgufMetadata.Read(stream));
     }
 

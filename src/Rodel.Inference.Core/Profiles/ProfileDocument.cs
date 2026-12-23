@@ -38,8 +38,9 @@ public static class ProfileDocument
 
     private static readonly string[] KnownKeys =
     [
-        "model", "description", "ctx", "gpuLayers", "kvCache", "parallel", "keepAlive",
+        "model", "description", "ctx", "gpuLayers", "kvCache", "parallel", "keepAlive", "projector",
         "temperature", "topP", "topK", "maxTokens", "repeatPenalty", "seed", "stop",
+        "reasoningEffort", "reasoningBudget",
         "speculation", "speculationMaxTokens",
         "draftModel", "draftGpuLayers", "draftMinProbability", "moeCacheMiB", "moeCpuLayers", "moeCpuShare",
     ];
@@ -469,7 +470,7 @@ public static class ProfileDocument
                 string.Equals(new SpeculationOptions { Mode = candidate!.Value }.Algorithm, spec.Value, StringComparison.OrdinalIgnoreCase));
             if (mode is null)
             {
-                error = new ProfileParseError(spec.Line, "Unknown speculative algorithm. Use ngram-simple, draft-simple, draft-eagle3, draft-dflash, draft-dspark or draft-mtp.");
+                error = new ProfileParseError(spec.Line, "Unknown speculative algorithm. Use ngram-simple, draft-simple, draft-eagle3, draft-dflash, draft-dflash2, draft-dspark, draft-lilicorr or draft-mtp.");
                 return false;
             }
 
@@ -518,25 +519,46 @@ public static class ProfileDocument
         }
 
         MoeExpertCacheOptions? moe = null;
-        if (!TryInt(settings, "moeCacheMiB", 1, out var cacheBudget, out error)
-            || !TryFloat(settings, "moeCpuShare", out var cpuShare, out error))
+        if (!TryFloat(settings, "moeCpuShare", out var cpuShare, out error))
         {
             return false;
         }
 
-        if (cacheBudget is { } mib)
+        if (settings.TryGetValue("moeCacheMiB", out var cacheSetting))
         {
-            int? cpuLayers = null;
-            if (settings.TryGetValue("moeCpuLayers", out var layers) && !string.Equals(layers.Value, "all", StringComparison.OrdinalIgnoreCase))
+            var autoFit = string.Equals(cacheSetting.Value, "auto", StringComparison.OrdinalIgnoreCase);
+            int? cacheBudget = null;
+            if (!autoFit && !TryInt(settings, "moeCacheMiB", 1, out cacheBudget, out error))
             {
-                if (!TryInt(settings, "moeCpuLayers", 1, out cpuLayers, out error)) return false;
+                return false;
             }
 
-            moe = new MoeExpertCacheOptions { CacheMiB = mib, CpuExpertLayers = cpuLayers, CpuShare = cpuShare ?? 0 };
+            int? cpuLayers = null;
+            var allCpuLayers = false;
+            if (settings.TryGetValue("moeCpuLayers", out var layers))
+            {
+                if (string.Equals(layers.Value, "all", StringComparison.OrdinalIgnoreCase))
+                {
+                    allCpuLayers = true;
+                }
+                else if (!TryInt(settings, "moeCpuLayers", 1, out cpuLayers, out error))
+                {
+                    return false;
+                }
+            }
+
+            moe = new MoeExpertCacheOptions
+            {
+                CacheMiB = cacheBudget,
+                AutoFit = autoFit,
+                CpuExpertLayers = cpuLayers,
+                AllCpuExpertLayers = allCpuLayers,
+                CpuShare = autoFit ? cpuShare : cpuShare ?? 0,
+            };
             try { moe.Validate(); }
             catch (ArgumentException invalid)
             {
-                error = new ProfileParseError(settings["moeCacheMiB"].Line, invalid.Message);
+                error = new ProfileParseError(cacheSetting.Line, invalid.Message);
                 return false;
             }
         }
@@ -544,6 +566,18 @@ public static class ProfileDocument
         {
             error = new ProfileParseError(settings[moeOrphan].Line, $"'{moeOrphan}' requires 'moeCacheMiB'.");
             return false;
+        }
+
+        var projector = ProjectorMode.Default;
+        if (settings.TryGetValue("projector", out var projectorSetting))
+        {
+            if (!TryProjectorMode(projectorSetting.Value, out projector))
+            {
+                error = new ProfileParseError(
+                    projectorSetting.Line,
+                    $"'{projectorSetting.Value}' is not a projector mode. Use auto, cpu or off.");
+                return false;
+            }
         }
 
         var keepAlive = new ModelLoadOptions().KeepAlive;
@@ -561,11 +595,39 @@ public static class ProfileDocument
             KvCacheType = cache,
             Speculation = speculation,
             MoeExpertCache = moe,
+            ProjectorMode = projector,
             KeepAlive = keepAlive,
         };
 
         error = null;
         return true;
+    }
+
+    private static bool TryProjectorMode(string value, out ProjectorMode mode)
+    {
+        if (string.Equals(value, "auto", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "default", StringComparison.OrdinalIgnoreCase))
+        {
+            mode = ProjectorMode.Default;
+            return true;
+        }
+
+        if (string.Equals(value, "cpu", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "host", StringComparison.OrdinalIgnoreCase))
+        {
+            mode = ProjectorMode.Host;
+            return true;
+        }
+
+        if (string.Equals(value, "off", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "disabled", StringComparison.OrdinalIgnoreCase))
+        {
+            mode = ProjectorMode.Disabled;
+            return true;
+        }
+
+        mode = ProjectorMode.Default;
+        return false;
     }
 
     private static bool TryBuildSampling(
@@ -579,9 +641,22 @@ public static class ProfileDocument
             !TryFloat(settings, "topP", out var topP, out error) ||
             !TryFloat(settings, "repeatPenalty", out var repeatPenalty, out error) ||
             !TryInt(settings, "topK", 1, out var topK, out error) ||
-            !TryInt(settings, "maxTokens", 1, out var maxTokens, out error))
+            !TryInt(settings, "maxTokens", 1, out var maxTokens, out error) ||
+            !TryInt(settings, "reasoningBudget", -1, out var reasoningBudget, out error))
         {
             return false;
+        }
+
+        string? reasoningEffort = null;
+        if (settings.TryGetValue("reasoningEffort", out var effortRaw))
+        {
+            if (string.IsNullOrWhiteSpace(effortRaw.Value))
+            {
+                error = new ProfileParseError(effortRaw.Line, "'reasoningEffort' must not be empty.");
+                return false;
+            }
+
+            reasoningEffort = effortRaw.Value;
         }
 
         ulong? seed = null;
@@ -610,7 +685,8 @@ public static class ProfileDocument
         }
 
         if (temperature is null && topP is null && topK is null && maxTokens is null &&
-            repeatPenalty is null && seed is null && stop.Count == 0)
+            repeatPenalty is null && seed is null && stop.Count == 0 &&
+            reasoningEffort is null && reasoningBudget is null)
         {
             error = null;
             return true;
@@ -625,6 +701,8 @@ public static class ProfileDocument
             RepeatPenalty = repeatPenalty,
             Seed = seed,
             StopSequences = stop,
+            ReasoningEffort = reasoningEffort,
+            ReasoningBudgetTokens = reasoningBudget,
         };
 
         error = null;

@@ -198,10 +198,16 @@ internal static class OnnxGenAiModelInspector
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        if (request.Tools is { Count: > 0 })
+        if (request.Tools is { Count: > 0 } || request.ToolChoice is ToolChoice.Required or ToolChoice.Named)
         {
             return "The ONNX Runtime GenAI backend does not support tool calling yet. "
                 + "Retry without tools, or use the llama.cpp backend for this model.";
+        }
+
+        if (request.Sampling?.ReasoningEffort is { Length: > 0 }
+            || request.Sampling?.ReasoningBudgetTokens is not null)
+        {
+            return "Reasoning effort and budget controls require the llama.cpp backend.";
         }
 
         if (request.Constraint is not null)

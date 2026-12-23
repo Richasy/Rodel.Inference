@@ -463,9 +463,9 @@ internal static class RunCommand
     {
         null or { DeviceBytes: 0 } or { IsPlacementKnown: false } => null,
         { IsComplete: false } floor => $"lower bound {ConsoleReporter.Format((long)floor.TotalBytes)}",
-        { FitsFullyOnDevices: true } fits => $"predicted {ConsoleReporter.Format((long)fits.TotalBytes)}",
-        var spills => $"predicted {ConsoleReporter.Format((long)spills.TotalBytes)} total, "
-            + $"{ConsoleReporter.Format((long)spills.DeviceBytes)} of it on device",
+        { FitsFullyOnDevices: true, HostProjectorBytes: 0 } fits => $"predicted {ConsoleReporter.Format((long)fits.TotalBytes)}",
+        var split => $"predicted {ConsoleReporter.Format((long)split.TotalBytes)} total, "
+            + $"{ConsoleReporter.Format((long)split.DeviceBytes)} of it on device",
     };
 
     /// <summary>
@@ -577,7 +577,12 @@ internal static class RunCommand
             reporter.Section("Memory lower bound", Markup.Escape(info.Architecture));
             reporter.Note("The backend cannot predict the full footprint of these options. No fit verdict or eviction is based on this estimate.");
             if (options.MoeExpertCache is { } cache)
-                reporter.Note($"MoE GPU cache budget: {cache.CacheMiB} MiB. The worker reports its actual allocation after loading.");
+            {
+                var budget = cache.AutoFit
+                    ? (cache.CacheMiB is { } fitMiB ? $"auto-fit ({fitMiB} MiB)" : "auto-fit")
+                    : $"{cache.CacheMiB} MiB";
+                reporter.Note($"MoE GPU cache budget: {budget}. The worker reports its actual allocation after loading.");
+            }
             MemoryView.Write(reporter, plan.Estimate, capacity, "known allocations only");
             return new RunPlan(plan.Estimate, info.Capabilities);
         }
@@ -601,7 +606,7 @@ internal static class RunCommand
         }
 
         reporter.Warning($"{plan.Estimate.GpuLayers}/{info.BlockCount} layers fit on device, "
-            + $"{ConsoleReporter.Format((long)plan.Estimate.HostBytes)} spills to host memory");
+            + $"{ConsoleReporter.Format((long)plan.Estimate.SpilledHostBytes)} spills to host memory");
 
         if (plan.Remedies.Count == 0)
         {

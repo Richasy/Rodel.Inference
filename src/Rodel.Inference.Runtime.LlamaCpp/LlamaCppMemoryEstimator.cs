@@ -92,25 +92,40 @@ public static class LlamaCppMemoryEstimator
 
         var context = ResolveContextLength(model, options);
 
-        var weights = model.FileSizeBytes;
-        var kvCache = KvCacheBytes(model, options, context);
-        var compute = ComputeBufferBytes(model, options.BatchSize);
-        var total = checked(weights + kvCache + compute);
-
         var layers = Math.Max(model.BlockCount, 1);
         var budgets = DeviceBudgets(hardware, options.DeviceIds, marginBytes);
         var requested = Math.Clamp(options.GpuLayers ?? layers, 0, layers);
 
-        var placed = PlaceLayers(weights, kvCache, compute, layers, requested, budgets);
+        // Under llama.cpp's default --lazy-mode auto, tensors above 4 GiB marked for lazy read
+        // (such as per_layer_token_embd.weight) are faulted on demand from disk rather than held in
+        // memory. Disabled projectors are never loaded; host-placed projectors remain in total and
+        // host memory while staying out of the accelerator layer budget.
+        var weights = model.FileSizeBytes - Math.Min(model.FileSizeBytes, model.LazyWeightsBytes);
+        if (options.ProjectorMode == ProjectorMode.Disabled)
+        {
+            weights -= Math.Min(weights, model.ProjectorWeightsBytes);
+        }
+
+        var hostProjector = options.ProjectorMode == ProjectorMode.Host
+            ? Math.Min(weights, model.ProjectorWeightsBytes)
+            : 0UL;
+        var deviceEligibleWeights = weights - hostProjector;
+
+        var kvCache = KvCacheBytes(model, options, context);
+        var compute = ComputeBufferBytes(model, options.BatchSize);
+        var total = checked(weights + kvCache + compute);
+        var deviceTotal = checked(deviceEligibleWeights + kvCache + compute);
+
+        var placed = PlaceLayers(deviceEligibleWeights, kvCache, compute, layers, requested, budgets);
 
         // A per-layer share is a division and loses a remainder. When every layer is placed, charge
-        // the exact total instead, so a full offload never reports a spill of bytes that are only an
-        // artefact of the rounding.
-        var perLayer = PerLayerBytes(weights, kvCache, layers);
+        // the exact device-eligible total instead, so a full offload never reports a spill of bytes
+        // that are only an artefact of the rounding.
+        var perLayer = PerLayerBytes(deviceEligibleWeights, kvCache, layers);
         var deviceBytes = placed switch
         {
             0 => 0UL,
-            _ when placed == layers => total,
+            _ when placed == layers => deviceTotal,
             _ => (perLayer * (ulong)placed) + compute,
         };
 
@@ -124,6 +139,7 @@ public static class LlamaCppMemoryEstimator
         {
             // The n-gram lookup grows with sequence history; the target estimate is a known floor.
             IsComplete = options.Speculation is null && options.MoeExpertCache is null,
+            HostProjectorBytes = hostProjector,
         };
         if (options.Speculation is { Mode: not SpeculativeMode.NgramSimple } || options.MoeExpertCache is not null)
         {

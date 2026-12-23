@@ -3,6 +3,19 @@
 
 namespace Rodel.Inference;
 
+/// <summary>How a multimodal projector (<c>mmproj</c>) is placed when the model carries one.</summary>
+public enum ProjectorMode
+{
+    /// <summary>Load the projector alongside the model on the accelerator, matching upstream's default.</summary>
+    Default,
+
+    /// <summary>Keep multimodal input enabled, but hold the projector in host memory (<c>--no-mmproj-offload</c>).</summary>
+    Host,
+
+    /// <summary>Do not load the projector; the worker runs text-only and rejects image/audio input.</summary>
+    Disabled,
+}
+
 /// <summary>
 /// Options that determine how a model is loaded, and therefore what a worker can serve without
 /// being restarted.
@@ -47,6 +60,9 @@ public sealed record ModelLoadOptions
 
     /// <summary>CPU expert placement and GPU caching, or null to use normal model placement.</summary>
     public MoeExpertCacheOptions? MoeExpertCache { get; init; }
+
+    /// <summary>How the companion multimodal projector is placed, when the model has one.</summary>
+    public ProjectorMode ProjectorMode { get; init; } = ProjectorMode.Default;
 
     /// <summary>Devices the model may be placed on. Empty means the scheduler chooses.</summary>
     public IReadOnlyList<string> DeviceIds { get; init; } = [];

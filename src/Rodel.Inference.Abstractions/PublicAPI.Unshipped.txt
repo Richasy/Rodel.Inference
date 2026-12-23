@@ -6,6 +6,7 @@
 abstract Rodel.Inference.ContentPart.<Clone>$() -> Rodel.Inference.ContentPart!
 abstract Rodel.Inference.InferenceEvent.<Clone>$() -> Rodel.Inference.InferenceEvent!
 abstract Rodel.Inference.OutputConstraint.<Clone>$() -> Rodel.Inference.OutputConstraint!
+abstract Rodel.Inference.ToolChoice.<Clone>$() -> Rodel.Inference.ToolChoice!
 override Rodel.Inference.ChatMessage.Equals(object? obj) -> bool
 override Rodel.Inference.ChatMessage.GetHashCode() -> int
 override Rodel.Inference.ChatMessage.ToString() -> string!
@@ -128,6 +129,25 @@ override Rodel.Inference.SamplingOptions.ToString() -> string!
 override Rodel.Inference.ToolCall.Equals(object? obj) -> bool
 override Rodel.Inference.ToolCall.GetHashCode() -> int
 override Rodel.Inference.ToolCall.ToString() -> string!
+override Rodel.Inference.ToolChoice.Auto.<Clone>$() -> Rodel.Inference.ToolChoice.Auto!
+override Rodel.Inference.ToolChoice.Auto.Equals(object? obj) -> bool
+override Rodel.Inference.ToolChoice.Auto.GetHashCode() -> int
+override Rodel.Inference.ToolChoice.Auto.ToString() -> string!
+override Rodel.Inference.ToolChoice.Equals(object? obj) -> bool
+override Rodel.Inference.ToolChoice.GetHashCode() -> int
+override Rodel.Inference.ToolChoice.Named.<Clone>$() -> Rodel.Inference.ToolChoice.Named!
+override Rodel.Inference.ToolChoice.Named.Equals(object? obj) -> bool
+override Rodel.Inference.ToolChoice.Named.GetHashCode() -> int
+override Rodel.Inference.ToolChoice.Named.ToString() -> string!
+override Rodel.Inference.ToolChoice.None.<Clone>$() -> Rodel.Inference.ToolChoice.None!
+override Rodel.Inference.ToolChoice.None.Equals(object? obj) -> bool
+override Rodel.Inference.ToolChoice.None.GetHashCode() -> int
+override Rodel.Inference.ToolChoice.None.ToString() -> string!
+override Rodel.Inference.ToolChoice.Required.<Clone>$() -> Rodel.Inference.ToolChoice.Required!
+override Rodel.Inference.ToolChoice.Required.Equals(object? obj) -> bool
+override Rodel.Inference.ToolChoice.Required.GetHashCode() -> int
+override Rodel.Inference.ToolChoice.Required.ToString() -> string!
+override Rodel.Inference.ToolChoice.ToString() -> string!
 override Rodel.Inference.ToolDefinition.Equals(object? obj) -> bool
 override Rodel.Inference.ToolDefinition.GetHashCode() -> int
 override Rodel.Inference.ToolDefinition.ToString() -> string!
@@ -149,6 +169,10 @@ override sealed Rodel.Inference.InferenceEvent.UsageReported.Equals(Rodel.Infere
 override sealed Rodel.Inference.OutputConstraint.Grammar.Equals(Rodel.Inference.OutputConstraint? other) -> bool
 override sealed Rodel.Inference.OutputConstraint.Json.Equals(Rodel.Inference.OutputConstraint? other) -> bool
 override sealed Rodel.Inference.OutputConstraint.JsonSchema.Equals(Rodel.Inference.OutputConstraint? other) -> bool
+override sealed Rodel.Inference.ToolChoice.Auto.Equals(Rodel.Inference.ToolChoice? other) -> bool
+override sealed Rodel.Inference.ToolChoice.Named.Equals(Rodel.Inference.ToolChoice? other) -> bool
+override sealed Rodel.Inference.ToolChoice.None.Equals(Rodel.Inference.ToolChoice? other) -> bool
+override sealed Rodel.Inference.ToolChoice.Required.Equals(Rodel.Inference.ToolChoice? other) -> bool
 Rodel.Inference.ChatMessage
 Rodel.Inference.ChatMessage.<Clone>$() -> Rodel.Inference.ChatMessage!
 Rodel.Inference.ChatMessage.ChatMessage(Rodel.Inference.ChatRole Role, System.Collections.Generic.IReadOnlyList<Rodel.Inference.ContentPart!>! Content, string? ToolCallId = null, System.Collections.Generic.IReadOnlyList<Rodel.Inference.ToolCall!>? ToolCalls = null) -> void
@@ -357,6 +381,8 @@ Rodel.Inference.InferenceRequest.Messages.get -> System.Collections.Generic.IRea
 Rodel.Inference.InferenceRequest.Messages.init -> void
 Rodel.Inference.InferenceRequest.Sampling.get -> Rodel.Inference.SamplingOptions?
 Rodel.Inference.InferenceRequest.Sampling.init -> void
+Rodel.Inference.InferenceRequest.ToolChoice.get -> Rodel.Inference.ToolChoice?
+Rodel.Inference.InferenceRequest.ToolChoice.init -> void
 Rodel.Inference.InferenceRequest.Tools.get -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.ToolDefinition!>?
 Rodel.Inference.InferenceRequest.Tools.init -> void
 Rodel.Inference.InferenceUsage
@@ -396,11 +422,14 @@ Rodel.Inference.MemoryEstimate.GpuLayers.get -> int
 Rodel.Inference.MemoryEstimate.GpuLayers.init -> void
 Rodel.Inference.MemoryEstimate.HostBytes.get -> ulong
 Rodel.Inference.MemoryEstimate.HostBytes.init -> void
+Rodel.Inference.MemoryEstimate.HostProjectorBytes.get -> ulong
+Rodel.Inference.MemoryEstimate.HostProjectorBytes.init -> void
 Rodel.Inference.MemoryEstimate.IsComplete.get -> bool
 Rodel.Inference.MemoryEstimate.IsComplete.init -> void
 Rodel.Inference.MemoryEstimate.KvCacheBytes.get -> ulong
 Rodel.Inference.MemoryEstimate.KvCacheBytes.init -> void
 Rodel.Inference.MemoryEstimate.MemoryEstimate(ulong WeightsBytes, ulong KvCacheBytes, ulong ComputeBufferBytes, ulong DeviceBytes, ulong HostBytes, int GpuLayers) -> void
+Rodel.Inference.MemoryEstimate.SpilledHostBytes.get -> ulong
 Rodel.Inference.MemoryEstimate.TotalBytes.get -> ulong
 Rodel.Inference.MemoryEstimate.WeightsBytes.get -> ulong
 Rodel.Inference.MemoryEstimate.WeightsBytes.init -> void
@@ -463,9 +492,13 @@ Rodel.Inference.ModelInfo.KeyLength.get -> int
 Rodel.Inference.ModelInfo.KeyLength.init -> void
 Rodel.Inference.ModelInfo.KvElementsPerToken.get -> ulong
 Rodel.Inference.ModelInfo.KvElementsPerToken.init -> void
+Rodel.Inference.ModelInfo.LazyWeightsBytes.get -> ulong
+Rodel.Inference.ModelInfo.LazyWeightsBytes.init -> void
 Rodel.Inference.ModelInfo.ModelInfo(string! Architecture, string? Quantization, long? ParameterCount, int TrainedContextLength, Rodel.Inference.ModelCapabilities Capabilities, ulong FileSizeBytes, int BlockCount, int EmbeddingLength, ulong KvElementsPerToken, ulong SwaKvElementsPerToken, int SlidingWindow, int KeyLength, int ValueLength, int HeadCountKv, int AttentionLayerCount, int SlidingLayerCount, ulong RecurrentStateBytes) -> void
 Rodel.Inference.ModelInfo.ParameterCount.get -> long?
 Rodel.Inference.ModelInfo.ParameterCount.init -> void
+Rodel.Inference.ModelInfo.ProjectorWeightsBytes.get -> ulong
+Rodel.Inference.ModelInfo.ProjectorWeightsBytes.init -> void
 Rodel.Inference.ModelInfo.Quantization.get -> string?
 Rodel.Inference.ModelInfo.Quantization.init -> void
 Rodel.Inference.ModelInfo.RecurrentStateBytes.get -> ulong
@@ -498,6 +531,8 @@ Rodel.Inference.ModelLoadOptions.KvCacheType.init -> void
 Rodel.Inference.ModelLoadOptions.ModelLoadOptions() -> void
 Rodel.Inference.ModelLoadOptions.ParallelSequences.get -> int
 Rodel.Inference.ModelLoadOptions.ParallelSequences.init -> void
+Rodel.Inference.ModelLoadOptions.ProjectorMode.get -> Rodel.Inference.ProjectorMode
+Rodel.Inference.ModelLoadOptions.ProjectorMode.init -> void
 Rodel.Inference.ModelLoadOptions.Purpose.get -> Rodel.Inference.WorkerPurpose
 Rodel.Inference.ModelLoadOptions.Purpose.init -> void
 Rodel.Inference.ModelReference
@@ -511,6 +546,12 @@ Rodel.Inference.ModelSourceId
 Rodel.Inference.ModelSourceId.Auto = 0 -> Rodel.Inference.ModelSourceId
 Rodel.Inference.ModelSourceId.HuggingFace = 1 -> Rodel.Inference.ModelSourceId
 Rodel.Inference.ModelSourceId.ModelScope = 2 -> Rodel.Inference.ModelSourceId
+Rodel.Inference.MoeExpertCacheOptions.AllCpuExpertLayers.get -> bool
+Rodel.Inference.MoeExpertCacheOptions.AllCpuExpertLayers.init -> void
+Rodel.Inference.MoeExpertCacheOptions.AutoFit.get -> bool
+Rodel.Inference.MoeExpertCacheOptions.AutoFit.init -> void
+Rodel.Inference.MoeExpertCacheOptions.CacheMiB.get -> int?
+Rodel.Inference.MoeExpertCacheOptions.CpuShare.get -> float?
 Rodel.Inference.OutputConstraint
 Rodel.Inference.OutputConstraint.Grammar
 Rodel.Inference.OutputConstraint.Grammar.Deconstruct(out string! Gbnf) -> void
@@ -528,6 +569,10 @@ Rodel.Inference.OutputConstraint.JsonSchema.JsonSchema(string! Schema) -> void
 Rodel.Inference.OutputConstraint.JsonSchema.Schema.get -> string!
 Rodel.Inference.OutputConstraint.JsonSchema.Schema.init -> void
 Rodel.Inference.OutputConstraint.OutputConstraint(Rodel.Inference.OutputConstraint! original) -> void
+Rodel.Inference.ProjectorMode
+Rodel.Inference.ProjectorMode.Default = 0 -> Rodel.Inference.ProjectorMode
+Rodel.Inference.ProjectorMode.Disabled = 2 -> Rodel.Inference.ProjectorMode
+Rodel.Inference.ProjectorMode.Host = 1 -> Rodel.Inference.ProjectorMode
 Rodel.Inference.RerankedDocument
 Rodel.Inference.RerankedDocument.Deconstruct(out int Index, out double Score) -> void
 Rodel.Inference.RerankedDocument.Equals(Rodel.Inference.RerankedDocument other) -> bool
@@ -562,6 +607,10 @@ Rodel.Inference.SamplingOptions.FrequencyPenalty.get -> float?
 Rodel.Inference.SamplingOptions.FrequencyPenalty.init -> void
 Rodel.Inference.SamplingOptions.MaxTokens.get -> int?
 Rodel.Inference.SamplingOptions.MaxTokens.init -> void
+Rodel.Inference.SamplingOptions.ReasoningBudgetTokens.get -> int?
+Rodel.Inference.SamplingOptions.ReasoningBudgetTokens.init -> void
+Rodel.Inference.SamplingOptions.ReasoningEffort.get -> string?
+Rodel.Inference.SamplingOptions.ReasoningEffort.init -> void
 Rodel.Inference.SamplingOptions.RepeatPenalty.get -> float?
 Rodel.Inference.SamplingOptions.RepeatPenalty.init -> void
 Rodel.Inference.SamplingOptions.SamplingOptions() -> void
@@ -575,6 +624,8 @@ Rodel.Inference.SamplingOptions.TopK.get -> int?
 Rodel.Inference.SamplingOptions.TopK.init -> void
 Rodel.Inference.SamplingOptions.TopP.get -> float?
 Rodel.Inference.SamplingOptions.TopP.init -> void
+Rodel.Inference.SpeculativeMode.DraftDflash2 = 6 -> Rodel.Inference.SpeculativeMode
+Rodel.Inference.SpeculativeMode.DraftLilicorr = 7 -> Rodel.Inference.SpeculativeMode
 Rodel.Inference.ToolCall
 Rodel.Inference.ToolCall.<Clone>$() -> Rodel.Inference.ToolCall!
 Rodel.Inference.ToolCall.ArgumentsJson.get -> string!
@@ -586,6 +637,24 @@ Rodel.Inference.ToolCall.Id.init -> void
 Rodel.Inference.ToolCall.ToolCall(string! Id, string! ToolName, string! ArgumentsJson) -> void
 Rodel.Inference.ToolCall.ToolName.get -> string!
 Rodel.Inference.ToolCall.ToolName.init -> void
+Rodel.Inference.ToolChoice
+Rodel.Inference.ToolChoice.Auto
+Rodel.Inference.ToolChoice.Auto.Auto() -> void
+Rodel.Inference.ToolChoice.Auto.Equals(Rodel.Inference.ToolChoice.Auto? other) -> bool
+Rodel.Inference.ToolChoice.Named
+Rodel.Inference.ToolChoice.Named.Deconstruct(out string! Name) -> void
+Rodel.Inference.ToolChoice.Named.Equals(Rodel.Inference.ToolChoice.Named? other) -> bool
+Rodel.Inference.ToolChoice.Named.Name.get -> string!
+Rodel.Inference.ToolChoice.Named.Name.init -> void
+Rodel.Inference.ToolChoice.Named.Named(string! Name) -> void
+Rodel.Inference.ToolChoice.None
+Rodel.Inference.ToolChoice.None.Equals(Rodel.Inference.ToolChoice.None? other) -> bool
+Rodel.Inference.ToolChoice.None.None() -> void
+Rodel.Inference.ToolChoice.Required
+Rodel.Inference.ToolChoice.Required.Equals(Rodel.Inference.ToolChoice.Required? other) -> bool
+Rodel.Inference.ToolChoice.Required.Required() -> void
+Rodel.Inference.ToolChoice.ToolChoice(Rodel.Inference.ToolChoice! original) -> void
+Rodel.Inference.ToolChoice.Validate(System.Collections.Generic.IReadOnlyList<Rodel.Inference.ToolDefinition!>? tools) -> void
 Rodel.Inference.ToolDefinition
 Rodel.Inference.ToolDefinition.<Clone>$() -> Rodel.Inference.ToolDefinition!
 Rodel.Inference.ToolDefinition.Deconstruct(out string! Name, out string! Description, out string! ParametersSchema) -> void
@@ -694,6 +763,16 @@ static Rodel.Inference.SamplingOptions.operator !=(Rodel.Inference.SamplingOptio
 static Rodel.Inference.SamplingOptions.operator ==(Rodel.Inference.SamplingOptions? left, Rodel.Inference.SamplingOptions? right) -> bool
 static Rodel.Inference.ToolCall.operator !=(Rodel.Inference.ToolCall? left, Rodel.Inference.ToolCall? right) -> bool
 static Rodel.Inference.ToolCall.operator ==(Rodel.Inference.ToolCall? left, Rodel.Inference.ToolCall? right) -> bool
+static Rodel.Inference.ToolChoice.Auto.operator !=(Rodel.Inference.ToolChoice.Auto? left, Rodel.Inference.ToolChoice.Auto? right) -> bool
+static Rodel.Inference.ToolChoice.Auto.operator ==(Rodel.Inference.ToolChoice.Auto? left, Rodel.Inference.ToolChoice.Auto? right) -> bool
+static Rodel.Inference.ToolChoice.Named.operator !=(Rodel.Inference.ToolChoice.Named? left, Rodel.Inference.ToolChoice.Named? right) -> bool
+static Rodel.Inference.ToolChoice.Named.operator ==(Rodel.Inference.ToolChoice.Named? left, Rodel.Inference.ToolChoice.Named? right) -> bool
+static Rodel.Inference.ToolChoice.None.operator !=(Rodel.Inference.ToolChoice.None? left, Rodel.Inference.ToolChoice.None? right) -> bool
+static Rodel.Inference.ToolChoice.None.operator ==(Rodel.Inference.ToolChoice.None? left, Rodel.Inference.ToolChoice.None? right) -> bool
+static Rodel.Inference.ToolChoice.operator !=(Rodel.Inference.ToolChoice? left, Rodel.Inference.ToolChoice? right) -> bool
+static Rodel.Inference.ToolChoice.operator ==(Rodel.Inference.ToolChoice? left, Rodel.Inference.ToolChoice? right) -> bool
+static Rodel.Inference.ToolChoice.Required.operator !=(Rodel.Inference.ToolChoice.Required? left, Rodel.Inference.ToolChoice.Required? right) -> bool
+static Rodel.Inference.ToolChoice.Required.operator ==(Rodel.Inference.ToolChoice.Required? left, Rodel.Inference.ToolChoice.Required? right) -> bool
 static Rodel.Inference.ToolDefinition.operator !=(Rodel.Inference.ToolDefinition? left, Rodel.Inference.ToolDefinition? right) -> bool
 static Rodel.Inference.ToolDefinition.operator ==(Rodel.Inference.ToolDefinition? left, Rodel.Inference.ToolDefinition? right) -> bool
 static Rodel.Inference.WorkerMetrics.operator !=(Rodel.Inference.WorkerMetrics? left, Rodel.Inference.WorkerMetrics? right) -> bool
@@ -833,11 +912,9 @@ Rodel.Inference.ModelLoadOptions.MoeExpertCache.get -> Rodel.Inference.MoeExpert
 Rodel.Inference.ModelLoadOptions.MoeExpertCache.init -> void
 Rodel.Inference.MoeExpertCacheOptions
 Rodel.Inference.MoeExpertCacheOptions.<Clone>$() -> Rodel.Inference.MoeExpertCacheOptions!
-Rodel.Inference.MoeExpertCacheOptions.CacheMiB.get -> int
 Rodel.Inference.MoeExpertCacheOptions.CacheMiB.init -> void
 Rodel.Inference.MoeExpertCacheOptions.CpuExpertLayers.get -> int?
 Rodel.Inference.MoeExpertCacheOptions.CpuExpertLayers.init -> void
-Rodel.Inference.MoeExpertCacheOptions.CpuShare.get -> float
 Rodel.Inference.MoeExpertCacheOptions.CpuShare.init -> void
 Rodel.Inference.MoeExpertCacheOptions.Equals(Rodel.Inference.MoeExpertCacheOptions? other) -> bool
 Rodel.Inference.MoeExpertCacheOptions.MoeExpertCacheOptions() -> void
@@ -856,3 +933,6 @@ Rodel.Inference.SpeculativeMode.DraftMtp = 5 -> Rodel.Inference.SpeculativeMode
 Rodel.Inference.SpeculativeMode.DraftSimple = 1 -> Rodel.Inference.SpeculativeMode
 static Rodel.Inference.MoeExpertCacheOptions.operator !=(Rodel.Inference.MoeExpertCacheOptions? left, Rodel.Inference.MoeExpertCacheOptions? right) -> bool
 static Rodel.Inference.MoeExpertCacheOptions.operator ==(Rodel.Inference.MoeExpertCacheOptions? left, Rodel.Inference.MoeExpertCacheOptions? right) -> bool
+virtual Rodel.Inference.ToolChoice.EqualityContract.get -> System.Type!
+virtual Rodel.Inference.ToolChoice.Equals(Rodel.Inference.ToolChoice? other) -> bool
+virtual Rodel.Inference.ToolChoice.PrintMembers(System.Text.StringBuilder! builder) -> bool

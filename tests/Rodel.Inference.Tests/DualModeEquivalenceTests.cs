@@ -350,6 +350,62 @@ public sealed class DualModeEquivalenceTests
         Assert.AreEqual(Gbnf, ((OutputConstraint.Grammar)canonical!.Constraint!).Gbnf);
     }
 
+    [TestMethod]
+    public async Task Client_PutsToolChoiceAndReasoningControlsOnTheWireWhereTheDaemonReadsThemBack()
+    {
+        using var handler = new CapturingHandler();
+        using var http = new HttpClient(handler);
+        var session = ClientSession.Create(new Uri("http://127.0.0.1:11922/"), null, http, ownsHttp: false);
+
+        await using (session.ConfigureAwait(false))
+        {
+            var request = new InferenceRequest(
+                [ChatMessage.FromText(ChatRole.User, "weather?")],
+                new SamplingOptions { ReasoningEffort = "xhigh", ReasoningBudgetTokens = 2048 },
+                [new ToolDefinition("get_weather", "Lookup", "{\"type\":\"object\"}")])
+            {
+                ToolChoice = new ToolChoice.Named("get_weather"),
+            };
+
+            await foreach (var _ in session.InferAsync(Model, request))
+            {
+            }
+        }
+
+        var parsed = JsonSerializer.Deserialize(handler.Body!, OpenAiJsonContext.Default.ChatCompletionRequestDto);
+        var (canonical, rejection) = OpenAiChatTranslator.ToInferenceRequest(parsed!);
+
+        Assert.IsNull(rejection);
+        Assert.AreEqual(new ToolChoice.Named("get_weather"), canonical!.ToolChoice);
+        Assert.AreEqual("xhigh", canonical.Sampling!.ReasoningEffort);
+        Assert.AreEqual(2048, canonical.Sampling.ReasoningBudgetTokens);
+
+        // ClientSession refuses forced choices without matching tools and duplicate tool names.
+        await using var invalidSession = ClientSession.Create(new Uri("http://127.0.0.1:11922/"), null, http, ownsHttp: false);
+        await Assert.ThrowsExactlyAsync<ArgumentException>(async () =>
+        {
+            await foreach (var _ in invalidSession.InferAsync(
+                Model,
+                new InferenceRequest([ChatMessage.FromText(ChatRole.User, "hi")]) { ToolChoice = new ToolChoice.Required() }))
+            {
+            }
+        });
+        await Assert.ThrowsExactlyAsync<ArgumentException>(async () =>
+        {
+            await foreach (var _ in invalidSession.InferAsync(
+                Model,
+                new InferenceRequest(
+                    [ChatMessage.FromText(ChatRole.User, "hi")],
+                    Tools:
+                    [
+                        new ToolDefinition("lookup", "a", "{}"),
+                        new ToolDefinition("lookup", "b", "{}"),
+                    ])))
+            {
+            }
+        });
+    }
+
     private sealed class CapturingHandler : HttpMessageHandler
     {
         public string? Body { get; private set; }

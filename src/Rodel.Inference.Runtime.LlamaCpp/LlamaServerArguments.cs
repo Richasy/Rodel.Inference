@@ -70,10 +70,14 @@ public static class LlamaServerArguments
             "--log-verbosity", "4",
         };
 
-        if (projectorPath is not null)
+        if (projectorPath is not null && options.ProjectorMode != ProjectorMode.Disabled)
         {
             arguments.Add("--mmproj");
             arguments.Add(projectorPath);
+            if (options.ProjectorMode == ProjectorMode.Host)
+            {
+                arguments.Add("--no-mmproj-offload");
+            }
         }
 
         if (options.ContextLength is { } context)
@@ -157,12 +161,37 @@ public static class LlamaServerArguments
 
         if (options.MoeExpertCache is { } cache)
         {
-            if (cache.CpuExpertLayers is { } expertLayers)
-                arguments.AddRange(["--n-cpu-moe", expertLayers.ToString(CultureInfo.InvariantCulture)]);
+            if (cache.AutoFit)
+            {
+                arguments.Add("--moe-cache-fit");
+                if (cache.AllCpuExpertLayers)
+                {
+                    arguments.Add("--cpu-moe");
+                }
+                else if (cache.CpuExpertLayers is { } fitLayers)
+                {
+                    arguments.AddRange(["--n-cpu-moe", fitLayers.ToString(CultureInfo.InvariantCulture)]);
+                }
+
+                if (cache.CacheMiB is { } fitMiB)
+                {
+                    arguments.AddRange(["--moe-cache-mib", fitMiB.ToString(CultureInfo.InvariantCulture)]);
+                }
+
+                if (cache.CpuShare is { } fitShare)
+                {
+                    arguments.AddRange(["--moe-cache-cpu-share", fitShare.ToString(CultureInfo.InvariantCulture)]);
+                }
+            }
             else
-                arguments.Add("--cpu-moe");
-            arguments.AddRange(["--moe-cache-mib", cache.CacheMiB.ToString(CultureInfo.InvariantCulture),
-                "--moe-cache-cpu-share", cache.CpuShare.ToString(CultureInfo.InvariantCulture)]);
+            {
+                if (cache.CpuExpertLayers is { } expertLayers)
+                    arguments.AddRange(["--n-cpu-moe", expertLayers.ToString(CultureInfo.InvariantCulture)]);
+                else
+                    arguments.Add("--cpu-moe");
+                arguments.AddRange(["--moe-cache-mib", cache.CacheMiB!.Value.ToString(CultureInfo.InvariantCulture),
+                    "--moe-cache-cpu-share", (cache.CpuShare ?? 0f).ToString(CultureInfo.InvariantCulture)]);
+            }
         }
 
         return arguments;
@@ -173,6 +202,11 @@ public static class LlamaServerArguments
         if (!Enum.IsDefined(options.KvCacheType))
         {
             throw new ArgumentOutOfRangeException(nameof(options));
+        }
+
+        if (!Enum.IsDefined(options.ProjectorMode))
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "Unknown projector placement mode.");
         }
 
         if (options.Speculation is { } speculation)
