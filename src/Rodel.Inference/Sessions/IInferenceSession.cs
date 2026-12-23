@@ -29,6 +29,19 @@ internal interface IInferenceSession : IAsyncDisposable
     /// <returns>Model references, in the form a caller passes back in.</returns>
     ValueTask<IReadOnlyList<string>> ListModelsAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Verifies that a single target is available for the requested worker purpose without scanning
+    /// the entire catalog.
+    /// </summary>
+    /// <param name="model">The model reference or profile name.</param>
+    /// <param name="purpose">What the target will be asked to serve.</param>
+    /// <param name="cancellationToken">Cancels the lookup.</param>
+    /// <returns>A task that completes when the target is available.</returns>
+    ValueTask EnsureAvailableAsync(
+        string model,
+        WorkerPurpose purpose,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Runs one request, yielding the canonical event stream.</summary>
     /// <param name="model">The model to serve it.</param>
     /// <param name="request">The conversation and its parameters.</param>

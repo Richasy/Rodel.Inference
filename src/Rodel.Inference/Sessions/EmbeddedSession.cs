@@ -5,14 +5,19 @@ using Rodel.Inference.Core;
 using Rodel.Inference.Runtime.AudioCpp;
 using Rodel.Inference.Runtime.LlamaCpp;
 using Rodel.Inference.Runtime.Onnx;
-using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace Rodel.Inference;
+
+/// <summary>
+/// Immutable client-owned binding carrying resolved artifacts, load settings, and optional profile
+/// for an embedded chat client without retaining per-client state on <see cref="EmbeddedSession"/>.
+/// </summary>
+internal sealed record EmbeddedModelBinding(
+    LocatedModel Model,
+    ModelLoadOptions Options,
+    InferenceProfile? Profile,
+    string DisplayModel);
 
 /// <summary>
 /// Hosts the control plane inside the calling process.
@@ -25,24 +30,37 @@ namespace Rodel.Inference;
 /// the host application down with it. See ADR 0001 D2.
 /// </para>
 /// <para>
-/// The scheduler is driven directly rather than through a loopback HTTP server started in-process.
-/// Serialising a request only to parse it again in the same process buys nothing, and the real
-/// objection is not the cost: a listening socket inside an application is reachable by anything else
-/// on the machine, and it would race the real daemon for the same port. The two modes are kept
-/// consistent instead by both producing the canonical event stream and sharing every layer above it.
+/// Target resolution, profile application, and worker-purpose validation share
+/// <see cref="TargetLocator"/> and <see cref="InferenceTarget"/> with the HTTP daemon so both modes
+/// enforce identical rules.
 /// </para>
 /// </remarks>
 internal sealed class EmbeddedSession : IInferenceSession
 {
     private readonly HttpClient _http;
     private readonly ModelStore _store;
+    private readonly ProfileStore _profiles;
     private readonly ModelScheduler _scheduler;
-    private readonly ConcurrentDictionary<string, (LocatedModel Model, ModelLoadOptions Options)> _localModels = new(StringComparer.Ordinal);
 
     internal EmbeddedSession(HttpClient http, ModelStore store, ModelScheduler scheduler)
+        : this(http, store, new ProfileStore(store.Layout.RootPath), scheduler)
     {
+    }
+
+    internal EmbeddedSession(
+        HttpClient http,
+        ModelStore store,
+        ProfileStore profiles,
+        ModelScheduler scheduler)
+    {
+        ArgumentNullException.ThrowIfNull(http);
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(profiles);
+        ArgumentNullException.ThrowIfNull(scheduler);
+
         _http = http;
         _store = store;
+        _profiles = profiles;
         _scheduler = scheduler;
     }
 
@@ -52,13 +70,6 @@ internal sealed class EmbeddedSession : IInferenceSession
     /// <summary>Builds the object graph an in-process engine needs.</summary>
     /// <param name="cancellationToken">Cancels reading the configuration file.</param>
     /// <returns>The session.</returns>
-    /// <remarks>
-    /// The store is located exactly the way the daemon and the CLI locate it, with no override on
-    /// this API. An override could only ever apply in Embedded mode — a service owns its own store —
-    /// and a setting honoured in one mode and silently ignored in the other is worse than not having
-    /// one. An application that needs a different store sets <c>RODEL_INFERENCE_MODELS</c>, which
-    /// every part of this project already reads.
-    /// </remarks>
     public static async ValueTask<EmbeddedSession> CreateAsync(CancellationToken cancellationToken = default)
     {
         var configuration = await StorePaths
@@ -88,10 +99,6 @@ internal sealed class EmbeddedSession : IInferenceSession
                     : configuration.LlamaCppVariant.Trim(),
             });
 
-        // The ONNX backend, driven by the standalone rin-onnx-worker packed under the package's
-        // runtimes/<rid>/native/. A consumer's own process cannot host the worker, so it never
-        // self-relaunches; a missing worker fails at load naming the file to find, not by launching
-        // the consumer's application.
         var onnx = new OnnxGenAiRuntime(
             new OnnxGenAiPayloadStore(http, paths.OnnxPayloads),
             new OnnxGenAiRuntimeOptions
@@ -110,7 +117,9 @@ internal sealed class EmbeddedSession : IInferenceSession
             [ModelArtifactFormat.AudioCppDirectory] = audio,
         });
 
-        return new EmbeddedSession(http, new ModelStore(paths.Models.Path), scheduler);
+        var store = new ModelStore(paths.Models.Path);
+        var profiles = new ProfileStore(paths.Models.Path);
+        return new EmbeddedSession(http, store, profiles, scheduler);
     }
 
     /// <inheritdoc />
@@ -120,69 +129,101 @@ internal sealed class EmbeddedSession : IInferenceSession
         foreach (var reference in _store.List())
         {
             if (await _store.ReadAsync(reference, cancellationToken).ConfigureAwait(false) is { IsDraft: false })
+            {
                 models.Add(reference.ToString());
+            }
+        }
+
+        var (profiles, _) = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var profile in profiles)
+        {
+            models.Add(profile.Name);
         }
 
         return models;
     }
 
-    /// <summary>Binds caller-owned files to this engine without changing its shared model store.</summary>
+    /// <inheritdoc />
+    public async ValueTask EnsureAvailableAsync(
+        string model,
+        WorkerPurpose purpose,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
+        _ = await ResolveTargetAsync(model, purpose, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Produces an immutable client-owned binding for caller-owned files without session retention.</summary>
     /// <param name="artifacts">Absolute local GGUF artifact paths.</param>
     /// <param name="options">Explicit caller load settings, not sampling parameters.</param>
     /// <param name="cancellationToken">Cancels file identity resolution.</param>
-    /// <returns>An engine-local key retaining the exact artifact identity for this client.</returns>
-    public async ValueTask<string> RegisterLocalModelAsync(
+    /// <returns>An immutable client-owned binding retaining the exact artifact identity.</returns>
+    public async ValueTask<EmbeddedModelBinding> RegisterLocalModelAsync(
         ModelArtifacts artifacts,
         ModelLoadOptions options,
         CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(artifacts);
+        ArgumentNullException.ThrowIfNull(options);
+
         var model = await LocalModelFiles.ResolveAsync(artifacts, cancellationToken).ConfigureAwait(false);
-        var (Artifacts, Options) = await DraftModelResolver.ResolveAsync(_store, model.Artifacts, options, cancellationToken).ConfigureAwait(false);
-        return Register(model with { Artifacts = Artifacts }, Options);
+        var (resolvedArtifacts, resolvedOptions) = await DraftModelResolver
+            .ResolveAsync(_store, model.Artifacts, options, cancellationToken)
+            .ConfigureAwait(false);
+        var captured = resolvedOptions with { DeviceIds = [.. resolvedOptions.DeviceIds] };
+        return new EmbeddedModelBinding(
+            model with { Artifacts = resolvedArtifacts },
+            captured,
+            Profile: null,
+            Path.GetFullPath(artifacts.ModelPath));
     }
 
-    /// <summary>Binds stored weights with explicit per-client load options without changing shared configuration.</summary>
-    /// <param name="model">An available model reference.</param>
+    /// <summary>Produces an immutable client-owned binding for a stored target with explicit load options.</summary>
+    /// <param name="model">An available model reference or profile name.</param>
     /// <param name="options">Caller-supplied worker load settings.</param>
-    /// <param name="cancellationToken">Cancels locating the stored model.</param>
-    /// <returns>The engine-local binding key.</returns>
-    public async ValueTask<string> RegisterModelAsync(string model, ModelLoadOptions options, CancellationToken cancellationToken)
+    /// <param name="cancellationToken">Cancels locating the target.</param>
+    /// <returns>An immutable client-owned binding.</returns>
+    public async ValueTask<EmbeddedModelBinding> RegisterModelAsync(
+        string model,
+        ModelLoadOptions options,
+        CancellationToken cancellationToken)
     {
-        var located = await LocateAsync(model, cancellationToken).ConfigureAwait(false);
-        var (Artifacts, Options) = await DraftModelResolver.ResolveAsync(_store, located.Artifacts, options, cancellationToken).ConfigureAwait(false);
-        return Register(located with { Artifacts = Artifacts }, Options);
-    }
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
+        ArgumentNullException.ThrowIfNull(options);
 
-    private string Register(LocatedModel model, ModelLoadOptions options)
-    {
-        var captured = options with { DeviceIds = [.. options.DeviceIds] };
-        var optionsHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            JsonSerializer.Serialize(captured, ModelLoadJsonContext.Default.ModelLoadOptions))));
-        var key = $"bound:{model.Id}@{optionsHash}:{model.Artifacts.ProjectorPath}";
-        _localModels[key] = (model, captured);
-        return key;
+        var target = await ResolveTargetAsync(model, WorkerPurpose.Generate, cancellationToken).ConfigureAwait(false);
+        var baseArtifacts = target.Model.Artifacts with { Draft = null };
+        var (resolvedArtifacts, resolvedOptions) = await DraftModelResolver
+            .ResolveAsync(_store, baseArtifacts, options, cancellationToken)
+            .ConfigureAwait(false);
+        var captured = resolvedOptions with { DeviceIds = [.. resolvedOptions.DeviceIds] };
+        return new EmbeddedModelBinding(
+            target.Model with { Artifacts = resolvedArtifacts },
+            captured,
+            target.Profile,
+            model);
     }
 
     /// <inheritdoc />
-    public async IAsyncEnumerable<InferenceEvent> InferAsync(
+    public IAsyncEnumerable<InferenceEvent> InferAsync(
         string model,
         InferenceRequest request,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default)
     {
-        var located = await LocateAsync(model, cancellationToken).ConfigureAwait(false);
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
+        InferenceRequestValidator.Validate(request);
+        return InferNamedCoreAsync(model, request, cancellationToken);
+    }
 
-        // Held for the whole response. Releasing it once generation started is what would let the
-        // scheduler evict the worker out from under a stream that is still being read.
-        using var lease = await _scheduler
-            .AcquireAsync(located.Id, located.Artifacts,
-                _localModels.TryGetValue(model, out var binding) ? binding.Options : new ModelLoadOptions(), cancellationToken)
-            .ConfigureAwait(false);
-
-        var events = lease.Worker.InferAsync(request, cancellationToken);
-        await foreach (var evt in events.WithCancellation(cancellationToken).ConfigureAwait(false))
-        {
-            yield return evt;
-        }
+    /// <summary>Runs one generation request against an immutable client-owned binding.</summary>
+    public IAsyncEnumerable<InferenceEvent> InferAsync(
+        EmbeddedModelBinding binding,
+        InferenceRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        InferenceRequestValidator.Validate(request);
+        return InferBoundCoreAsync(binding, request, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -191,15 +232,17 @@ internal sealed class EmbeddedSession : IInferenceSession
         EmbeddingRequest request,
         CancellationToken cancellationToken = default)
     {
-        var located = await LocateAsync(model, cancellationToken).ConfigureAwait(false);
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(request.Inputs);
 
-        // A separate worker from the chat one even for the same model: the backend is launched with
-        // a flag that restricts the process to embeddings. See ADR 0006.
+        var target = await ResolveTargetAsync(model, WorkerPurpose.Embed, cancellationToken).ConfigureAwait(false);
+
         using var lease = await _scheduler
             .AcquireAsync(
-                located.Id,
-                located.Artifacts,
-                new ModelLoadOptions { Purpose = WorkerPurpose.Embed },
+                target.Model.Id,
+                target.Model.Artifacts,
+                target.GetLoadOptions(WorkerPurpose.Embed),
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -212,16 +255,18 @@ internal sealed class EmbeddedSession : IInferenceSession
         SpeechSynthesisRequest request,
         CancellationToken cancellationToken = default)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
         ArgumentNullException.ThrowIfNull(request);
-        var located = await LocateAsync(model, cancellationToken).ConfigureAwait(false);
 
-        ValidateSpeechRequest(request, located.Artifacts);
+        var target = await ResolveTargetAsync(model, WorkerPurpose.Synthesize, cancellationToken).ConfigureAwait(false);
+
+        ValidateSpeechRequest(request, target.Model.Artifacts);
 
         using var lease = await _scheduler
             .AcquireAsync(
-                located.Id,
-                located.Artifacts,
-                new ModelLoadOptions { Purpose = WorkerPurpose.Synthesize },
+                target.Model.Id,
+                target.Model.Artifacts,
+                target.GetLoadOptions(WorkerPurpose.Synthesize),
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -260,19 +305,81 @@ internal sealed class EmbeddedSession : IInferenceSession
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
-        // The scheduler owns worker process trees, so this is what stops several gigabytes of device
-        // memory outliving the application that asked for it.
         await _scheduler.DisposeAsync().ConfigureAwait(false);
         _http.Dispose();
     }
 
-    private async ValueTask<LocatedModel> LocateAsync(string model, CancellationToken cancellationToken)
-        => _localModels.TryGetValue(model, out var local) ? local.Model
-            : await ModelLocator.LocateAsync(_store, model, cancellationToken).ConfigureAwait(false)
-            ?? throw new ModelLoadException(new InferenceError(
-                InferenceErrorKind.ModelNotFound,
-                $"'{model}' is not in the store. {ModelLocator.DescribeHowToGet(model)}"));
-}
+    private async IAsyncEnumerable<InferenceEvent> InferNamedCoreAsync(
+        string model,
+        InferenceRequest request,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var target = await ResolveTargetAsync(model, WorkerPurpose.Generate, cancellationToken).ConfigureAwait(false);
+        var effectiveRequest = target.Apply(request);
 
-[JsonSerializable(typeof(ModelLoadOptions))]
-internal sealed partial class ModelLoadJsonContext : JsonSerializerContext;
+        using var lease = await _scheduler
+            .AcquireAsync(
+                target.Model.Id,
+                target.Model.Artifacts,
+                target.GetLoadOptions(WorkerPurpose.Generate),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        await foreach (var evt in lease.Worker.InferAsync(effectiveRequest, cancellationToken)
+            .WithCancellation(cancellationToken)
+            .ConfigureAwait(false))
+        {
+            yield return evt;
+        }
+    }
+
+    private async IAsyncEnumerable<InferenceEvent> InferBoundCoreAsync(
+        EmbeddedModelBinding binding,
+        InferenceRequest request,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var effectiveRequest = binding.Profile is { } profile
+            ? ProfileApplication.Apply(profile, request)
+            : request;
+
+        using var lease = await _scheduler
+            .AcquireAsync(
+                binding.Model.Id,
+                binding.Model.Artifacts,
+                binding.Options,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        await foreach (var evt in lease.Worker.InferAsync(effectiveRequest, cancellationToken)
+            .WithCancellation(cancellationToken)
+            .ConfigureAwait(false))
+        {
+            yield return evt;
+        }
+    }
+
+    private async ValueTask<InferenceTarget> ResolveTargetAsync(
+        string model,
+        WorkerPurpose purpose,
+        CancellationToken cancellationToken)
+    {
+        TargetFailure? failure = null;
+        var found = await TargetLocator
+            .LocateAsync(_profiles, _store, model, error => failure = error, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (found is not { } target)
+        {
+            throw new ModelLoadException(new InferenceError(
+                failure?.Invalid == true ? InferenceErrorKind.InvalidRequest : InferenceErrorKind.ModelNotFound,
+                failure?.Message ?? $"'{model}' is not in the store. {ModelLocator.DescribeHowToGet(model)}"));
+        }
+
+        if (target.ValidatePurpose(purpose) is { } refusal)
+        {
+            throw new ModelLoadException(new InferenceError(InferenceErrorKind.InvalidRequest, refusal));
+        }
+
+        return target;
+    }
+}

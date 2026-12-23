@@ -47,7 +47,7 @@ internal static class ChatRequestTranslator
 
         var (tools, toolChoice) = ToTools(options);
 
-        return new InferenceRequest(
+        var request = new InferenceRequest(
             translated,
             ToSampling(options),
             tools,
@@ -55,6 +55,9 @@ internal static class ChatRequestTranslator
         {
             ToolChoice = toolChoice,
         };
+
+        InferenceRequestValidator.Validate(request);
+        return request;
     }
 
     private static void Append(List<ChatMessage> target, MeaiChatMessage message)

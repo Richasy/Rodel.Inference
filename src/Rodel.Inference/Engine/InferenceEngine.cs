@@ -3,7 +3,6 @@
 
 using Microsoft.Extensions.AI;
 using Rodel.Inference.Core;
-using System.Text.Json;
 
 namespace Rodel.Inference;
 
@@ -54,7 +53,7 @@ public sealed class InferenceEngine : IAsyncDisposable
 
     private readonly IInferenceSession _session;
 
-    private InferenceEngine(IInferenceSession session, ModeResolution resolution)
+    internal InferenceEngine(IInferenceSession session, ModeResolution resolution)
     {
         _session = session;
         Resolution = resolution;
@@ -178,7 +177,7 @@ public sealed class InferenceEngine : IAsyncDisposable
             return await GetChatClientFromFilesAsync(new ModelArtifacts(model), cancellationToken).ConfigureAwait(false);
         }
 
-        await EnsureAvailableAsync(model, cancellationToken).ConfigureAwait(false);
+        await EnsureAvailableAsync(model, WorkerPurpose.Generate, cancellationToken).ConfigureAwait(false);
         return new InferenceChatClient(_session, model);
     }
 
@@ -220,9 +219,8 @@ public sealed class InferenceEngine : IAsyncDisposable
             throw new InvalidOperationException("Explicit model load settings require an Embedded engine.");
         }
 
-        await EnsureAvailableAsync(model, cancellationToken).ConfigureAwait(false);
-        var key = await embedded.RegisterModelAsync(model, options, cancellationToken).ConfigureAwait(false);
-        return new InferenceChatClient(_session, key, model);
+        var binding = await embedded.RegisterModelAsync(model, options, cancellationToken).ConfigureAwait(false);
+        return new InferenceChatClient(embedded, binding);
     }
 
     /// <summary>Produces an Embedded local-artifact client with explicit worker load settings, without importing files.</summary>
@@ -245,8 +243,8 @@ public sealed class InferenceEngine : IAsyncDisposable
             throw new InvalidOperationException("Local model files require an explicitly Embedded engine.");
         }
 
-        var model = await embedded.RegisterLocalModelAsync(artifacts, options, cancellationToken).ConfigureAwait(false);
-        return new InferenceChatClient(_session, model, Path.GetFullPath(artifacts.ModelPath));
+        var binding = await embedded.RegisterLocalModelAsync(artifacts, options, cancellationToken).ConfigureAwait(false);
+        return new InferenceChatClient(embedded, binding);
     }
 
     /// <summary>
@@ -260,7 +258,7 @@ public sealed class InferenceEngine : IAsyncDisposable
         string model,
         CancellationToken cancellationToken = default)
     {
-        await EnsureAvailableAsync(model, cancellationToken).ConfigureAwait(false);
+        await EnsureAvailableAsync(model, WorkerPurpose.Embed, cancellationToken).ConfigureAwait(false);
         return new InferenceEmbeddingGenerator(_session, model);
     }
 
@@ -274,7 +272,7 @@ public sealed class InferenceEngine : IAsyncDisposable
         string model,
         CancellationToken cancellationToken = default)
     {
-        await EnsureAvailableAsync(model, cancellationToken).ConfigureAwait(false);
+        await EnsureAvailableAsync(model, WorkerPurpose.Synthesize, cancellationToken).ConfigureAwait(false);
         return new InferenceTextToSpeechClient(_session, model);
     }
 #pragma warning restore MEAI001
@@ -291,11 +289,12 @@ public sealed class InferenceEngine : IAsyncDisposable
     /// <inheritdoc />
     public override string ToString() => Resolution.Explanation;
 
-    private static HttpClient CreateHttpClient(Uri endpoint)
+    internal static HttpClient CreateHttpClient(Uri endpoint)
     {
         // No overall timeout: a long generation is not a stuck request, and a client-side deadline
         // would cut off exactly the responses worth waiting for. The handshake bounds itself.
-        var http = LoopbackHttp.For(endpoint, Timeout.InfiniteTimeSpan);
+        var normalized = DaemonEndpoint.Normalize(endpoint);
+        var http = LoopbackHttp.For(normalized, Timeout.InfiniteTimeSpan);
         http.DefaultRequestHeaders.UserAgent.ParseAdd("Rodel.Inference");
         return http;
     }
@@ -315,99 +314,40 @@ public sealed class InferenceEngine : IAsyncDisposable
     /// <summary>
     /// Asks an endpoint whether it is one of ours.
     /// </summary>
-    /// <remarks>
-    /// A status code is not an answer. Any process may hold the port and return 200, and both wrong
-    /// answers are expensive: attaching to a stranger, or hosting a second engine and loading the
-    /// same weights twice. The service names itself in the body, and that name is what is checked.
-    /// </remarks>
     internal static async ValueTask<EndpointProbeResult> ShakeHandsAsync(
         HttpClient http,
         Uri endpoint,
         string? apiKey,
         CancellationToken cancellationToken)
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(HandshakeTimeout);
+        var observation = await DaemonHealthProbe
+            .ProbeAsync(http, endpoint, apiKey, HandshakeTimeout, cancellationToken)
+            .ConfigureAwait(false);
 
-        try
+        return observation.Status switch
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(endpoint, "health"));
-            if (apiKey is { Length: > 0 } key)
-            {
-                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key);
-            }
-
-            using var response = await http.SendAsync(request, deadline.Token).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                if (response.StatusCode is System.Net.HttpStatusCode.NotFound)
-                {
-                    return EndpointProbeResult.Absent;
-                }
-
-                if (response.StatusCode is System.Net.HttpStatusCode.Unauthorized
-                    or System.Net.HttpStatusCode.Forbidden)
-                {
-                    return EndpointProbeResult.Rejected(
-                        $"The service at {endpoint} rejected authentication during its health check. "
-                        + $"Provide its API key through {nameof(InferenceEngineOptions)}."
-                        + $"{nameof(InferenceEngineOptions.ApiKey)} or "
-                        + $"{InferenceEngineOptions.ApiKeyVariable}.");
-                }
-
-                return EndpointProbeResult.Rejected(
-                    $"A service at {endpoint} answered HTTP {(int)response.StatusCode} "
-                    + "during its health check.");
-            }
-
-            var stream = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
-            await using (stream.ConfigureAwait(false))
-            {
-                var identity = await JsonSerializer
-                    .DeserializeAsync(stream, DaemonJson.Identity, deadline.Token)
-                    .ConfigureAwait(false);
-
-                return identity?.IsRodelInference == true
-                    ? EndpointProbeResult.Available
-                    : EndpointProbeResult.Absent;
-            }
-        }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException or IOException)
-        {
-            return EndpointProbeResult.Absent;
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            // The handshake ran out of time. The caller's own cancellation is deliberately not
-            // swallowed: that is a caller giving up, not an absent service.
-            return EndpointProbeResult.Absent;
-        }
+            DaemonHealthStatus.Healthy => EndpointProbeResult.Available,
+            DaemonHealthStatus.AuthRequired => EndpointProbeResult.Rejected(
+                $"The service at {endpoint} rejected authentication during its health check. "
+                + $"Provide its API key through {nameof(InferenceEngineOptions)}."
+                + $"{nameof(InferenceEngineOptions.ApiKey)} or "
+                + $"{InferenceEngineOptions.ApiKeyVariable}."),
+            DaemonHealthStatus.Unrecognized when observation.StatusCode is { } code
+                && (int)code is < 200 or >= 300
+                && code is not System.Net.HttpStatusCode.NotFound => EndpointProbeResult.Rejected(
+                    $"A service at {endpoint} answered HTTP {(int)code} "
+                    + "during its health check."),
+            _ => EndpointProbeResult.Absent,
+        };
     }
 
-    private async ValueTask EnsureAvailableAsync(string model, CancellationToken cancellationToken)
+    private async ValueTask EnsureAvailableAsync(
+        string model,
+        WorkerPurpose purpose,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(model);
-
-        var available = await _session.ListModelsAsync(cancellationToken).ConfigureAwait(false);
-        if (available.Any(candidate => MatchesAvailableModel(model, candidate)))
-        {
-            return;
-        }
-
-        var where = Mode is InferenceMode.Client
-            ? $"The service at {Endpoint} does not have it."
-            : "It is not in the model store.";
-
-        // Naming what is there turns "not found" into something the caller can act on without
-        // going to another tool to ask. Bounded, because a store can hold a lot of models.
-        var known = available.Count == 0
-            ? "Nothing is available yet."
-            : "Available: " + string.Join(", ", available.Take(5))
-                + (available.Count > 5 ? $", and {available.Count - 5} more." : ".");
-
-        throw new ModelLoadException(new InferenceError(
-            InferenceErrorKind.ModelNotFound,
-            $"'{model}' is not available. {where} {known} {ModelLocator.DescribeHowToGet(model)}"));
+        await _session.EnsureAvailableAsync(model, purpose, cancellationToken).ConfigureAwait(false);
     }
 
     internal static bool MatchesAvailableModel(string requested, string candidate)

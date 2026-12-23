@@ -28,6 +28,7 @@ internal sealed class InferenceChatClient : IChatClient
     private readonly IInferenceSession _session;
     private readonly string _model;
     private readonly string _displayModel;
+    private readonly EmbeddedModelBinding? _binding;
     private readonly ChatClientMetadata _metadata;
 
     public InferenceChatClient(IInferenceSession session, string model, string? displayModel = null)
@@ -35,6 +36,18 @@ internal sealed class InferenceChatClient : IChatClient
         _session = session;
         _model = model;
         _displayModel = displayModel ?? model;
+        _metadata = new ChatClientMetadata(DaemonEndpointName, session.Endpoint, _displayModel);
+    }
+
+    internal InferenceChatClient(EmbeddedSession session, EmbeddedModelBinding binding)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(binding);
+
+        _session = session;
+        _binding = binding;
+        _model = binding.DisplayModel;
+        _displayModel = binding.DisplayModel;
         _metadata = new ChatClientMetadata(DaemonEndpointName, session.Endpoint, _displayModel);
     }
 
@@ -59,13 +72,18 @@ internal sealed class InferenceChatClient : IChatClient
     {
         ArgumentNullException.ThrowIfNull(messages);
 
-        // The per-request override wins, which is the convention every client in the ecosystem
-        // follows. Repeating a local client's display path must retain its bound artifact key.
-        var model = options?.ModelId is { Length: > 0 } named
-            && !string.Equals(named, _displayModel, StringComparison.Ordinal) ? named : _model;
+        var request = ChatRequestTranslator.ToRequest(messages, options);
+        var overrideModel = options?.ModelId is { Length: > 0 } named
+            && !string.Equals(named, _displayModel, StringComparison.Ordinal)
+                ? named
+                : null;
+
+        var events = overrideModel is null && _binding is not null
+            ? ((EmbeddedSession)_session).InferAsync(_binding, request, cancellationToken)
+            : _session.InferAsync(overrideModel ?? _model, request, cancellationToken);
 
         return ChatUpdateTranslator.ToUpdatesAsync(
-            _session.InferAsync(model, ChatRequestTranslator.ToRequest(messages, options), cancellationToken),
+            events,
             options?.ModelId is { Length: > 0 } selected ? selected : _displayModel,
             cancellationToken);
     }

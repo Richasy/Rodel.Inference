@@ -58,9 +58,17 @@ internal static class EngineResolution
     {
         if (options.Endpoint is { } stated)
         {
+            if (!stated.IsAbsoluteUri || stated.Scheme is not ("http" or "https") || stated.Host.Length == 0)
+            {
+                return (
+                    null,
+                    $"{nameof(InferenceEngineOptions)}.{nameof(InferenceEngineOptions.Endpoint)} is set to "
+                    + $"'{stated}', which is not an absolute http or https endpoint.");
+            }
+
             return (
                 new ResolvedEndpoint(
-                    DaemonEndpoint.EnsureBase(DaemonEndpoint.ToConnectable(stated)),
+                    DaemonEndpoint.Normalize(stated),
                     EndpointOrigin.CallerOptions,
                     $"{nameof(InferenceEngineOptions)}.{nameof(InferenceEngineOptions.Endpoint)}"),
                 null);
@@ -82,7 +90,7 @@ internal static class EngineResolution
         {
             return (
                 new ResolvedEndpoint(
-                    DaemonEndpoint.EnsureBase(DaemonEndpoint.ToConnectable(registration)),
+                    DaemonEndpoint.Normalize(registration),
                     EndpointOrigin.DaemonRegistration,
                     "daemon.json"),
                 null);

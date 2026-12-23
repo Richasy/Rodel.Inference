@@ -1,8 +1,13 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
+using Microsoft.Extensions.AI;
 using Rodel.Inference.Core;
+using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Http.Headers;
+using System.Reflection;
+using System.Text;
 
 namespace Rodel.Inference.Tests;
 
@@ -370,6 +375,158 @@ public sealed class EngineResolutionTests
         Assert.AreEqual(new Uri("http://127.0.0.1:11922"), resolution!.Endpoint!.Endpoint);
     }
 
+    [TestMethod]
+    public async Task Decide_RejectsANonHttpStatedEndpoint()
+    {
+        var (resolution, failure) = await DecideAsync(
+            new InferenceEngineOptions { Endpoint = new Uri("ftp://127.0.0.1:11922") });
+
+        Assert.IsNull(resolution);
+        StringAssert.Contains(failure!, nameof(InferenceEngineOptions.Endpoint));
+    }
+
+    [TestMethod]
+    public void CreateHttpClient_DisablesProxyForLocalAndUnspecifiedEndpointsAndKeepsItForRemote()
+    {
+        foreach (var local in new[]
+        {
+            "http://127.0.0.1:11922/",
+            "http://0.0.0.0:11922/",
+            "http://[::1]:11922/",
+            "http://[::]:11922/",
+            "http://localhost:11922/",
+        })
+        {
+            using var client = InferenceEngine.CreateHttpClient(new Uri(local));
+            Assert.IsFalse(UsesProxy(client), $"Local endpoint '{local}' must disable proxy.");
+        }
+
+        using var remote = InferenceEngine.CreateHttpClient(new Uri("https://remote.example.com:11922/"));
+        Assert.IsTrue(UsesProxy(remote), "Remote endpoint should retain system proxy behavior.");
+    }
+
+    [TestMethod]
+    public async Task ShakeHands_MapsHealthProbeObservationsConsistently()
+    {
+        using var healthyHttp = new HttpClient(new JsonStatusHandler(
+            HttpStatusCode.OK,
+            """{"service":"rodel-inference","status":"ok"}"""));
+        var healthy = await InferenceEngine.ShakeHandsAsync(healthyHttp, Registered, null, CancellationToken.None);
+        Assert.IsTrue(healthy.Answered);
+        Assert.IsNull(healthy.Failure);
+
+        using var strangerHttp = new HttpClient(new JsonStatusHandler(HttpStatusCode.OK, """{"service":"other"}"""));
+        var stranger = await InferenceEngine.ShakeHandsAsync(strangerHttp, Registered, null, CancellationToken.None);
+        Assert.IsFalse(stranger.Answered);
+        Assert.IsNull(stranger.Failure);
+
+        using var notFoundHttp = new HttpClient(new StatusHandler(HttpStatusCode.NotFound));
+        var notFound = await InferenceEngine.ShakeHandsAsync(notFoundHttp, Registered, null, CancellationToken.None);
+        Assert.IsFalse(notFound.Answered);
+        Assert.IsNull(notFound.Failure);
+
+        using var errorHttp = new HttpClient(new StatusHandler(HttpStatusCode.InternalServerError));
+        var serverError = await InferenceEngine.ShakeHandsAsync(errorHttp, Registered, null, CancellationToken.None);
+        Assert.IsFalse(serverError.Answered);
+        StringAssert.Contains(serverError.Failure!, "500");
+    }
+
+    /// <summary>
+    /// Multiple client engines sharing one caller-owned <see cref="HttpClient"/> must never mutate
+    /// <see cref="HttpClient.DefaultRequestHeaders"/> or leak bearer tokens across engines or
+    /// dispose the shared client when one engine is disposed.
+    /// </summary>
+    [TestMethod]
+    public async Task SharedBorrowedHttpClient_IsolatesPerEngineAuthHeadersAcrossAllOperationsAndDisposal()
+    {
+        var handler = new RecordingMultiSurfaceHandler();
+        using var sharedHttp = new HttpClient(handler);
+        var callerDefault = new AuthenticationHeaderValue("Bearer", "caller-default");
+        sharedHttp.DefaultRequestHeaders.Authorization = callerDefault;
+
+        var engineA = await InferenceEngine.CreateAsync(new InferenceEngineOptions
+        {
+            Endpoint = new Uri("http://127.0.0.1:11922"),
+            ApiKey = "key-alpha",
+            HttpClient = sharedHttp,
+        });
+
+        var engineB = await InferenceEngine.CreateAsync(new InferenceEngineOptions
+        {
+            Endpoint = new Uri("http://127.0.0.1:11923"),
+            ApiKey = "key-beta",
+            HttpClient = sharedHttp,
+        });
+
+        // Verify direct ClientSession.Create with apiKey: null never touches DefaultRequestHeaders either.
+        await using var noKeySession = ClientSession.Create(
+            new Uri("http://127.0.0.1:11924/"),
+            apiKey: null,
+            sharedHttp,
+            ownsHttp: false);
+
+        try
+        {
+            // Caller's DefaultRequestHeaders must remain completely untouched after creating all sessions.
+            Assert.AreEqual(callerDefault, sharedHttp.DefaultRequestHeaders.Authorization);
+
+            await engineA.GetModelsAsync();
+            var chatA = await engineA.GetChatClientAsync("hf:owner/repo:Q4_0");
+            await chatA.GetResponseAsync("hi");
+            var embedA = await engineA.GetEmbeddingGeneratorAsync("hf:owner/repo:Q4_0");
+            await embedA.GenerateAsync(["one"]);
+#pragma warning disable MEAI001
+            var ttsA = await engineA.GetTextToSpeechClientAsync("hf:owner/tts:latest");
+            await ttsA.GetAudioAsync("hello");
+#pragma warning restore MEAI001
+
+            // Disposing engineA must NOT dispose the borrowed HttpClient.
+            await engineA.DisposeAsync();
+            Assert.AreEqual(callerDefault, sharedHttp.DefaultRequestHeaders.Authorization);
+
+            await engineB.GetModelsAsync();
+            var chatB = await engineB.GetChatClientAsync("hf:owner/repo:Q4_0");
+            await chatB.GetResponseAsync("hi");
+            var embedB = await engineB.GetEmbeddingGeneratorAsync("hf:owner/repo:Q4_0");
+            await embedB.GenerateAsync(["one"]);
+#pragma warning disable MEAI001
+            var ttsB = await engineB.GetTextToSpeechClientAsync("hf:owner/tts:latest");
+            await ttsB.GetAudioAsync("hello");
+#pragma warning restore MEAI001
+
+            await noKeySession.ListModelsAsync();
+
+            Assert.AreEqual(callerDefault, sharedHttp.DefaultRequestHeaders.Authorization);
+
+            var alphaRequests = handler.Recorded.Where(r => r.Uri.Port == 11922).ToList();
+            var betaRequests = handler.Recorded.Where(r => r.Uri.Port == 11923).ToList();
+            var defaultRequests = handler.Recorded.Where(r => r.Uri.Port == 11924).ToList();
+
+            Assert.IsGreaterThanOrEqualTo(6, alphaRequests.Count);
+            Assert.IsGreaterThanOrEqualTo(6, betaRequests.Count);
+            Assert.IsGreaterThanOrEqualTo(1, defaultRequests.Count);
+
+            Assert.IsTrue(alphaRequests.TrueForAll(r => r.Auth == "Bearer key-alpha"));
+            Assert.IsTrue(betaRequests.TrueForAll(r => r.Auth == "Bearer key-beta"));
+            Assert.IsTrue(defaultRequests.TrueForAll(r => r.Auth == "Bearer caller-default"));
+        }
+        finally
+        {
+            await engineA.DisposeAsync();
+            await engineB.DisposeAsync();
+        }
+    }
+
+    private static bool UsesProxy(HttpClient client)
+    {
+        var handler = typeof(HttpMessageInvoker)
+            .GetField("_handler", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?.GetValue(client);
+
+        Assert.IsNotNull(handler);
+        return handler is not HttpClientHandler { UseProxy: false };
+    }
+
     private sealed class StatusHandler : HttpMessageHandler
     {
         private readonly HttpStatusCode _status;
@@ -380,5 +537,86 @@ public sealed class EngineResolutionTests
             HttpRequestMessage request,
             CancellationToken cancellationToken) =>
             Task.FromResult(new HttpResponseMessage(_status));
+    }
+
+    private sealed class JsonStatusHandler(HttpStatusCode status, string body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(status)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json"),
+            });
+    }
+
+    private sealed class RecordingMultiSurfaceHandler : HttpMessageHandler
+    {
+        public ConcurrentQueue<(Uri Uri, string? Auth)> Recorded { get; } = new();
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            Recorded.Enqueue((request.RequestUri!, request.Headers.Authorization?.ToString()));
+            var path = request.RequestUri!.AbsolutePath;
+
+            if (path.EndsWith("/health", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"service":"rodel-inference","status":"ok"}""", Encoding.UTF8, "application/json"),
+                });
+            }
+
+            if (path.EndsWith("/v1/models", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"data":[{"id":"hf:owner/repo:Q4_0","owned_by":"rodel-inference"}]}""", Encoding.UTF8, "application/json"),
+                });
+            }
+
+            if (path.Contains("/v1/models/", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"id":"hf:owner/repo:Q4_0","owned_by":"rodel-inference"}""", Encoding.UTF8, "application/json"),
+                });
+            }
+
+            if (path.EndsWith("/v1/chat/completions", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        "data: {\"id\":\"chatcmpl-1\",\"model\":\"hf:owner/repo:Q4_0\",\"created\":1,\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n"
+                        + "data: {\"id\":\"chatcmpl-1\",\"model\":\"hf:owner/repo:Q4_0\",\"created\":1,\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n"
+                        + "data: [DONE]\n\n",
+                        Encoding.UTF8,
+                        "text/event-stream"),
+                });
+            }
+
+            if (path.EndsWith("/v1/embeddings", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"data":[{"index":0,"embedding":[0.1,0.2]}],"usage":{"prompt_tokens":2,"total_tokens":2}}""", Encoding.UTF8, "application/json"),
+                });
+            }
+
+            if (path.EndsWith("/v1/audio/speech", StringComparison.Ordinal))
+            {
+                var response = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent("RIFF\0\0\0\0WAVE"u8.ToArray()),
+                };
+                response.Content.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
+                return Task.FromResult(response);
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        }
     }
 }

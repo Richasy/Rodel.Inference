@@ -1,9 +1,16 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.AI;
-
 using Rodel.Inference.Core;
+using Rodel.Inference.Runtime.LlamaCpp;
+using Rodel.Inference.Server;
+using System.Net;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
 
 using MeaiChatMessage = Microsoft.Extensions.AI.ChatMessage;
 using MeaiChatRole = Microsoft.Extensions.AI.ChatRole;
@@ -31,6 +38,21 @@ internal sealed class ScriptedSession : IInferenceSession
 
     public ValueTask<IReadOnlyList<string>> ListModelsAsync(CancellationToken cancellationToken = default)
         => ValueTask.FromResult<IReadOnlyList<string>>(Available ? ["hf:owner/repo:Q4_0"] : []);
+
+    public ValueTask EnsureAvailableAsync(
+        string model,
+        WorkerPurpose purpose,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Available)
+        {
+            throw new ModelLoadException(new InferenceError(
+                InferenceErrorKind.ModelNotFound,
+                $"'{model}' is not available."));
+        }
+
+        return ValueTask.CompletedTask;
+    }
 
     public async IAsyncEnumerable<InferenceEvent> InferAsync(
         string model,
@@ -621,5 +643,498 @@ public sealed class InferenceChatClientTests
         Assert.AreEqual(endpoint, metadata.ProviderUri);
         Assert.AreEqual(Model, metadata.DefaultModelId);
         Assert.AreSame(generator, generator.GetService(typeof(IEmbeddingGenerator<string, Embedding<float>>)));
+    }
+
+    // ---- Embedded profile parity, O(1) lookup, non-leak, and strict embeddings ----------------
+
+    [TestMethod]
+    public async Task Embedded_ResolvesAndAppliesProfilesAndRefusesPromptProfilesOnEmbeddingsAndSpeech()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "rin-embedded-profile-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var modelsDir = Path.Combine(root, "models");
+            var store = new ModelStore(modelsDir);
+            var profiles = new ProfileStore(modelsDir);
+            var blobPath = await WriteStoredGgufModelAsync(store, "hf:owner/repo:Q4_0", [1, 2, 3, 4]);
+            await WriteStoredDirectoryModelAsync(store, "hf:owner/onnx:latest", ModelArtifactFormat.OnnxGenAiDirectory, null);
+            await WriteStoredDirectoryModelAsync(store, "hf:owner/tts:latest", ModelArtifactFormat.AudioCppDirectory, "qwen3_tts");
+
+            Directory.CreateDirectory(profiles.Root);
+            await File.WriteAllTextAsync(
+                profiles.GetPath("coder"),
+                "---\nmodel: hf:owner/repo:Q4_0\nctx: 16384\ntemperature: 0.2\ntopP: 0.9\n---\nYou are a concise coder.\n\n## user\nRule check\n\n## assistant\nUnderstood.\n");
+            await File.WriteAllTextAsync(
+                profiles.GetPath("embed-cfg"),
+                "---\nmodel: hf:owner/repo:Q4_0\nctx: 4096\n---\n");
+            await File.WriteAllTextAsync(
+                profiles.GetPath("broken"),
+                "---\nmodel: hf:owner/repo:Q4_0\nctx: not-a-number\n---\n");
+
+            var runtime = new RecordingEmbeddedRuntime();
+            runtime.Register(blobPath, SchedulerFixtures.Model(1024));
+            await using var scheduler = new ModelScheduler(runtime);
+            await using var session = new EmbeddedSession(new HttpClient(), store, profiles, scheduler);
+            await using var engine = new InferenceEngine(
+                session,
+                new ModeResolution(InferenceMode.Embedded, null, "test"));
+
+            // ListModelsAsync includes both non-draft models and valid profiles (parity with daemon).
+            var catalog = await engine.GetModelsAsync();
+            CollectionAssert.Contains(catalog.ToArray(), "hf:owner/repo:Q4_0");
+            CollectionAssert.Contains(catalog.ToArray(), "coder");
+            CollectionAssert.Contains(catalog.ToArray(), "embed-cfg");
+            CollectionAssert.DoesNotContain(catalog.ToArray(), "broken");
+
+            // Chat client resolves profile, applies system prompt + prefix + merged sampling + load options.
+            var chat = await engine.GetChatClientAsync("coder");
+            var response = await chat.GetResponseAsync(
+                [new MeaiChatMessage(MeaiChatRole.User, "hello")],
+                new ChatOptions { Temperature = 0.7f });
+            Assert.AreEqual("ok", response.Text);
+
+            var received = runtime.ReceivedChat.Single();
+            Assert.AreEqual(WorkerPurpose.Generate, runtime.LoadAttempts[^1].Purpose);
+            Assert.AreEqual(16384, runtime.LoadAttempts[^1].ContextLength);
+            Assert.AreEqual(Rodel.Inference.ChatRole.System, received.Messages[0].Role);
+            StringAssert.Contains(((ContentPart.Text)received.Messages[0].Content[0]).Value, "concise coder");
+            Assert.AreEqual(Rodel.Inference.ChatRole.User, received.Messages[1].Role);
+            Assert.AreEqual("Rule check", ((ContentPart.Text)received.Messages[1].Content[0]).Value);
+            Assert.AreEqual(Rodel.Inference.ChatRole.Assistant, received.Messages[2].Role);
+            Assert.AreEqual("Understood.", ((ContentPart.Text)received.Messages[2].Content[0]).Value);
+            Assert.AreEqual("hello", ((ContentPart.Text)received.Messages[3].Content[0]).Value);
+            Assert.AreEqual(0.7f, received.Sampling!.Temperature);
+            Assert.AreEqual(0.9f, received.Sampling.TopP);
+
+            // Explicit load options with a profile preserve profile prompt/sampling while honoring caller options.
+            var customChat = await engine.GetChatClientWithOptionsAsync(
+                "coder",
+                new ModelLoadOptions { ContextLength = 8192 });
+            await customChat.GetResponseAsync("custom");
+            Assert.AreEqual(8192, runtime.LoadAttempts[^1].ContextLength);
+            Assert.AreEqual(Rodel.Inference.ChatRole.System, runtime.ReceivedChat[^1].Messages[0].Role);
+
+            // Prompt-bearing profile refused on embeddings (at client creation and direct session call) identically to daemon.
+            var embedRefusal = await Assert.ThrowsExactlyAsync<ModelLoadException>(
+                () => engine.GetEmbeddingGeneratorAsync("coder"));
+            Assert.AreEqual(InferenceErrorKind.InvalidRequest, embedRefusal.Error.Kind);
+            StringAssert.Contains(embedRefusal.Message, "system prompt or a message prefix");
+
+            var directEmbedRefusal = await Assert.ThrowsExactlyAsync<ModelLoadException>(
+                () => session.EmbedAsync("coder", new EmbeddingRequest(["a"])).AsTask());
+            Assert.AreEqual(InferenceErrorKind.InvalidRequest, directEmbedRefusal.Error.Kind);
+
+            // Prompt-bearing profile refused on speech as well.
+#pragma warning disable MEAI001
+            var speechRefusal = await Assert.ThrowsExactlyAsync<ModelLoadException>(
+                () => engine.GetTextToSpeechClientAsync("coder"));
+            Assert.AreEqual(InferenceErrorKind.InvalidRequest, speechRefusal.Error.Kind);
+#pragma warning restore MEAI001
+
+            // Load-only profile allowed on embeddings and carries profile's load options.
+            var embedder = await engine.GetEmbeddingGeneratorAsync("embed-cfg");
+            var vectors = await embedder.GenerateAsync(["one", "two"]);
+            Assert.HasCount(2, vectors);
+            Assert.AreEqual(WorkerPurpose.Embed, runtime.LoadAttempts[^1].Purpose);
+            Assert.AreEqual(4096, runtime.LoadAttempts[^1].ContextLength);
+
+            // Broken profile surfaces InvalidRequest (parse failure), never ModelNotFound.
+            var brokenError = await Assert.ThrowsExactlyAsync<ModelLoadException>(
+                () => engine.GetChatClientAsync("broken"));
+            Assert.AreEqual(InferenceErrorKind.InvalidRequest, brokenError.Error.Kind);
+
+            // Shared TargetLocator.ValidatePurpose refuses incompatible artifact formats.
+            var onnxEmbedRefusal = await Assert.ThrowsExactlyAsync<ModelLoadException>(
+                () => engine.GetEmbeddingGeneratorAsync("hf:owner/onnx:latest"));
+            Assert.AreEqual(InferenceErrorKind.InvalidRequest, onnxEmbedRefusal.Error.Kind);
+
+            var audioChatRefusal = await Assert.ThrowsExactlyAsync<ModelLoadException>(
+                () => engine.GetChatClientAsync("hf:owner/tts:latest"));
+            Assert.AreEqual(InferenceErrorKind.InvalidRequest, audioChatRefusal.Error.Kind);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task DirectTargetLookup_AvoidsCatalogScanInBothClientAndEmbeddedModes()
+    {
+        // Client mode: verify GET /v1/models/{*id} is used and GET /v1/models is NEVER called.
+        var clientHandler = new DirectLookupRecordingHandler();
+        using var clientHttp = new HttpClient(clientHandler);
+        await using var clientSession = ClientSession.Create(new Uri("http://127.0.0.1:11922/"), null, clientHttp, ownsHttp: false);
+        await using var clientEngine = new InferenceEngine(
+            clientSession,
+            new ModeResolution(
+                InferenceMode.Client,
+                new ResolvedEndpoint(new Uri("http://127.0.0.1:11922/"), EndpointOrigin.CallerOptions, "test"),
+                "test"));
+
+        _ = await clientEngine.GetChatClientAsync("hf:owner/repo:Q4_0");
+        _ = await clientEngine.GetEmbeddingGeneratorAsync("hf:owner/repo:Q4_0");
+#pragma warning disable MEAI001
+        _ = await clientEngine.GetTextToSpeechClientAsync("hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice");
+#pragma warning restore MEAI001
+        _ = await clientEngine.GetChatClientAsync("my-profile");
+
+        Assert.IsFalse(
+            clientHandler.Paths.Any(path => string.Equals(path, "/v1/models", StringComparison.Ordinal)),
+            "Direct lookup must never fall back to scanning GET /v1/models.");
+        CollectionAssert.Contains(clientHandler.Paths, "/v1/models/hf%3Aowner/repo%3AQ4_0");
+        CollectionAssert.Contains(clientHandler.Paths, "/v1/models/hf%3AQwen/Qwen3-TTS-12Hz-1.7B-CustomVoice");
+        CollectionAssert.Contains(clientHandler.Paths, "/v1/models/my-profile");
+
+        // Path traversal inputs must fail locally with ModelNotFound without issuing any HTTP request.
+        var countBeforeTraversal = clientHandler.Paths.Count;
+        foreach (var traversal in new[] { "../../health", "../ps", "owner/../repo", @"owner\repo" })
+        {
+            var err = await Assert.ThrowsExactlyAsync<ModelLoadException>(
+                () => clientEngine.GetChatClientAsync(traversal));
+            Assert.AreEqual(InferenceErrorKind.ModelNotFound, err.Error.Kind, traversal);
+        }
+
+        Assert.AreEqual(countBeforeTraversal, clientHandler.Paths.Count);
+
+        // Client mode against real ASP.NET Core Kestrel ControlPlane.MapRoutes verifying slash-containing IDs end-to-end.
+        var root = Path.Combine(Path.GetTempPath(), "rin-direct-lookup-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var modelsDir = Path.Combine(root, "models");
+            var runtimesDir = Path.Combine(root, "runtimes");
+            using var context = await CommandContext.CreateAsync(modelsDir, runtimesDir);
+            await WriteStoredGgufModelAsync(context.Store, "hf:owner/repo:Q4_0", [1, 2, 3]);
+            await WriteStoredGgufModelAsync(context.Store, "hf:owner/repo:latest", [4, 5, 6]);
+            Directory.CreateDirectory(context.Profiles.Root);
+            await File.WriteAllTextAsync(context.Profiles.GetPath("fast"), "---\nmodel: hf:owner/repo:Q4_0\n---\n");
+
+            // Also place an unrelated corrupt manifest to prove Embedded O(1) lookup does not scan unrelated catalog entries.
+            var corruptManifestPath = Path.Combine(context.Store.Layout.ManifestsPath, "hf", "other", "corrupt", "Q4_0");
+            Directory.CreateDirectory(Path.GetDirectoryName(corruptManifestPath)!);
+            await File.WriteAllTextAsync(corruptManifestPath, "{not valid json");
+
+            var llama = new LlamaCppRuntime(
+                context.Payloads,
+                new LlamaCppRuntimeOptions { PayloadRootPath = context.Paths.LlamaCppPayloads });
+            await using var scheduler = new ModelScheduler(llama);
+            var builder = WebApplication.CreateSlimBuilder();
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
+            await using var app = builder.Build();
+            ControlPlane.MapRoutes(app, scheduler, llama, context);
+            await app.StartAsync();
+
+            try
+            {
+                var address = new Uri(app.Urls.First());
+                await using var liveEngine = await InferenceEngine.CreateAsync(new InferenceEngineOptions
+                {
+                    Endpoint = address,
+                    Mode = InferenceMode.Client,
+                });
+
+                _ = await liveEngine.GetChatClientAsync("hf:owner/repo:Q4_0");
+                _ = await liveEngine.GetChatClientAsync("hf:owner/repo");
+                _ = await liveEngine.GetChatClientAsync("fast");
+
+                var missing = await Assert.ThrowsExactlyAsync<ModelLoadException>(
+                    () => liveEngine.GetChatClientAsync("hf:owner/missing:Q4_0"));
+                Assert.AreEqual(InferenceErrorKind.ModelNotFound, missing.Error.Kind);
+            }
+            finally
+            {
+                await app.StopAsync();
+            }
+
+            // Embedded O(1) lookup succeeds for valid targets despite corrupt unrelated manifest on disk.
+            await using var embeddedSession = new EmbeddedSession(
+                new HttpClient(),
+                context.Store,
+                context.Profiles,
+                scheduler);
+            await embeddedSession.EnsureAvailableAsync("hf:owner/repo:Q4_0", WorkerPurpose.Generate);
+            await embeddedSession.EnsureAvailableAsync("hf:owner/repo", WorkerPurpose.Generate);
+            await embeddedSession.EnsureAvailableAsync("fast", WorkerPurpose.Generate);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task TransientLocalAndBoundClients_AreNotRetainedByEmbeddedSession()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "rin-nonleak-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var file = Path.Combine(root, "weights.gguf");
+            await File.WriteAllBytesAsync(file, [9, 8, 7]);
+            var store = new ModelStore(Path.Combine(root, "models"));
+            await WriteStoredGgufModelAsync(store, "hf:owner/repo:Q4_0", [1, 2, 3]);
+            await using var scheduler = new ModelScheduler(new ScriptedRuntime());
+            await using var session = new EmbeddedSession(new HttpClient(), store, scheduler);
+            await using var engine = new InferenceEngine(
+                session,
+                new ModeResolution(InferenceMode.Embedded, null, "test"));
+
+            var weakRefs = CreateTransientClientsSync(engine, file);
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+
+            foreach (var weakRef in weakRefs)
+            {
+                Assert.IsFalse(
+                    weakRef.IsAlive,
+                    "EmbeddedSession must not retain per-client bindings after transient clients are dropped.");
+            }
+
+            GC.KeepAlive(engine);
+            GC.KeepAlive(session);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task ClientSession_EmbeddingsEnforceStrictOrderCountIndexNullEmptyAndDimensionValidation()
+    {
+        // Out-of-order valid batch is reordered in O(n) by index.
+        var valid = EmbeddingWireCodec.Parse(
+            new WireEmbeddingsResponse
+            {
+                Data =
+                [
+                    new WireEmbeddingItem { Index = 1, Embedding = [3f, 4f] },
+                    new WireEmbeddingItem { Index = 0, Embedding = [1f, 2f] },
+                ],
+                Usage = new WireEmbeddingUsage { PromptTokens = 9, TotalTokens = 9 },
+            },
+            expectedCount: 2);
+
+        CollectionAssert.AreEqual(new[] { 1f, 2f }, valid.Vectors[0].ToArray());
+        CollectionAssert.AreEqual(new[] { 3f, 4f }, valid.Vectors[1].ToArray());
+        Assert.AreEqual(9, valid.Usage.PromptTokens);
+
+        // Empty batch succeeds cleanly.
+        var empty = EmbeddingWireCodec.Parse(new WireEmbeddingsResponse { Data = [] }, expectedCount: 0);
+        Assert.IsEmpty(empty.Vectors);
+
+        // Invalid payloads all fail with ModelLoadException(InferenceErrorKind.Internal).
+        var invalidBodies = new[]
+        {
+            "{not json",
+            """{"data":null}""",
+            """{"data":[{"index":0,"embedding":[1.0]}]}""",
+            """{"data":[null,{"index":1,"embedding":[1.0]}]}""",
+            """{"data":[{"index":0,"embedding":[1.0]},{"index":0,"embedding":[2.0]}]}""",
+            """{"data":[{"index":-1,"embedding":[1.0]},{"index":0,"embedding":[2.0]}]}""",
+            """{"data":[{"index":0,"embedding":[1.0]},{"index":2,"embedding":[2.0]}]}""",
+            """{"data":[{"index":0,"embedding":null},{"index":1,"embedding":[2.0]}]}""",
+            """{"data":[{"index":0,"embedding":[]},{"index":1,"embedding":[2.0]}]}""",
+            """{"data":[{"index":0,"embedding":[1.0,2.0,3.0]},{"index":1,"embedding":[4.0,5.0]}]}""",
+        };
+
+        foreach (var body in invalidBodies)
+        {
+            using var http = new HttpClient(new FixedJsonHandler(body));
+            await using var session = ClientSession.Create(new Uri("http://127.0.0.1:11922/"), null, http, ownsHttp: false);
+            var failure = await Assert.ThrowsExactlyAsync<ModelLoadException>(
+                () => session.EmbedAsync(Model, new EmbeddingRequest(["a", "b"])).AsTask());
+            Assert.AreEqual(InferenceErrorKind.Internal, failure.Error.Kind, body);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static List<WeakReference> CreateTransientClientsSync(InferenceEngine engine, string localPath) =>
+        CreateTransientClientsAsync(engine, localPath).GetAwaiter().GetResult();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task<List<WeakReference>> CreateTransientClientsAsync(InferenceEngine engine, string localPath)
+    {
+        var refs = new List<WeakReference>(20);
+        for (var i = 0; i < 10; i++)
+        {
+            var localClient = await engine.GetChatClientFromFilesWithOptionsAsync(
+                new ModelArtifacts(localPath),
+                new ModelLoadOptions { ContextLength = 2048 + i });
+            refs.Add(new WeakReference(localClient));
+
+            var storedClient = await engine.GetChatClientWithOptionsAsync(
+                "hf:owner/repo:Q4_0",
+                new ModelLoadOptions { ContextLength = 4096 + i });
+            refs.Add(new WeakReference(storedClient));
+        }
+
+        return refs;
+    }
+
+    private static async Task<string> WriteStoredGgufModelAsync(ModelStore store, string referenceText, byte[] bytes)
+    {
+        var digest = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(bytes));
+        Directory.CreateDirectory(store.Layout.BlobsPath);
+        var blobPath = store.Layout.GetBlobPath(digest);
+        await File.WriteAllBytesAsync(blobPath, bytes);
+        var reference = ModelReference.Parse(referenceText);
+        await store.WriteAsync(reference, new ModelManifest
+        {
+            Source = reference.Source,
+            Repository = reference.Name,
+            Revision = "rev1",
+            Quantization = reference.Tag,
+            PulledAt = DateTimeOffset.UtcNow,
+            Layers = [new ModelLayer(ModelLayerRole.Model, "model.gguf", digest, bytes.Length)],
+        });
+        return blobPath;
+    }
+
+    private static async Task WriteStoredDirectoryModelAsync(
+        ModelStore store,
+        string referenceText,
+        ModelArtifactFormat format,
+        string? runtimeFamily)
+    {
+        var bytes = "{}"u8.ToArray();
+        var digest = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(bytes));
+        Directory.CreateDirectory(store.Layout.BlobsPath);
+        await File.WriteAllBytesAsync(store.Layout.GetBlobPath(digest), bytes);
+        var reference = ModelReference.Parse(referenceText);
+        await store.WriteAsync(reference, new ModelManifest
+        {
+            Source = reference.Source,
+            Repository = reference.Name,
+            Revision = "rev1",
+            Quantization = reference.Tag,
+            Format = format,
+            RuntimeFamily = runtimeFamily,
+            PulledAt = DateTimeOffset.UtcNow,
+            Layers = [new ModelLayer(ModelLayerRole.Model, "config.json", digest, bytes.Length)],
+        });
+    }
+
+    private sealed class FixedJsonHandler(string body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json"),
+            });
+    }
+
+    private sealed class DirectLookupRecordingHandler : HttpMessageHandler
+    {
+        public List<string> Paths { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            Paths.Add(path);
+
+            if (path == "/v1/models/my-profile")
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"id":"my-profile","owned_by":"rodel-inference-profile"}""", Encoding.UTF8, "application/json"),
+                });
+            }
+
+            if (path.StartsWith("/v1/models/", StringComparison.Ordinal))
+            {
+                var id = Uri.UnescapeDataString(path["/v1/models/".Length..]);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent($$"""{"id":"{{id}}","owned_by":"rodel-inference"}""", Encoding.UTF8, "application/json"),
+                });
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError));
+        }
+    }
+
+    private sealed class RecordingEmbeddedRuntime : IInferenceRuntime
+    {
+        private readonly Dictionary<string, ModelInfo> _models = new(StringComparer.Ordinal);
+
+        public string Id => "recording-embedded";
+
+        public List<ModelLoadOptions> LoadAttempts { get; } = [];
+
+        public List<InferenceRequest> ReceivedChat { get; } = [];
+
+        public void Register(string path, ModelInfo info) => _models[path] = info;
+
+        public ValueTask<HardwareProfile?> ProbeHardwareAsync(CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<HardwareProfile?>(SchedulerFixtures.Gpu(24 * SchedulerFixtures.Gib));
+
+        public ValueTask<ModelInfo> InspectModelAsync(ModelArtifacts artifacts, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(_models[artifacts.ModelPath]);
+
+        public MemoryEstimate EstimateMemory(ModelInfo model, ModelLoadOptions options, HardwareProfile hardware) =>
+            new(model.FileSizeBytes, 0, 0, model.FileSizeBytes, 0, model.BlockCount);
+
+        public ValueTask<IInferenceWorker> StartWorkerAsync(
+            ModelId model,
+            ModelArtifacts artifacts,
+            ModelLoadOptions options,
+            CancellationToken cancellationToken = default)
+        {
+            LoadAttempts.Add(options);
+            return ValueTask.FromResult<IInferenceWorker>(new RecordingWorker(model, options, ReceivedChat));
+        }
+
+        private sealed class RecordingWorker(
+            ModelId model,
+            ModelLoadOptions loadOptions,
+            List<InferenceRequest> receivedChat) : IInferenceWorker
+        {
+            public ModelId Model => model;
+
+            public ModelLoadOptions LoadOptions => loadOptions;
+
+            public bool IsHealthy => true;
+
+            public async IAsyncEnumerable<InferenceEvent> InferAsync(
+                InferenceRequest request,
+                [EnumeratorCancellation] CancellationToken cancellationToken = default)
+            {
+                receivedChat.Add(request);
+                yield return new InferenceEvent.Started("chatcmpl-rec", model, DateTimeOffset.UnixEpoch);
+                yield return new InferenceEvent.TextDelta("ok");
+                yield return new InferenceEvent.Completed(InferenceFinishReason.Stop, new InferenceUsage(3, 1));
+                await Task.CompletedTask;
+            }
+
+            public ValueTask<EmbeddingResult> EmbedAsync(
+                EmbeddingRequest request,
+                CancellationToken cancellationToken = default)
+            {
+                ReadOnlyMemory<float>[] vectors = [.. request.Inputs.Select((_, i) => new ReadOnlyMemory<float>([i + 1f, 0.5f]))];
+                return ValueTask.FromResult(new EmbeddingResult(vectors, new InferenceUsage(4, 0)));
+            }
+
+            public ValueTask<RerankResult> RerankAsync(
+                RerankRequest request,
+                CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+            public ValueTask<WorkerMetrics> CollectMetricsAsync(CancellationToken cancellationToken = default) =>
+                ValueTask.FromResult(new WorkerMetrics(
+                    1024,
+                    new Dictionary<string, ulong>(StringComparer.Ordinal) { ["CUDA0"] = 1024 },
+                    0,
+                    null));
+
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
     }
 }
