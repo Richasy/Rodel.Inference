@@ -77,7 +77,9 @@ public sealed class ModelDownloader
             throw new ArgumentException($"Not a well-formed sha256 digest: '{digest}'.", nameof(digest));
         }
 
-        using var pin = BlobPinRegistry.PinOrAttach(_blobs.Layout, digest, pinScope);
+        using var pin = await BlobPinRegistry
+            .PinOrAttachAsync(_blobs.Layout, digest, pinScope, cancellationToken)
+            .ConfigureAwait(false);
         if (_blobs.Contains(digest))
         {
             // Content addressing means a present blob is already verified, so a cache hit needs no
@@ -141,7 +143,9 @@ public sealed class ModelDownloader
 
         if (knownLocalDigest is { Length: > 0 })
         {
-            using var knownPin = BlobPinRegistry.PinOrAttach(_blobs.Layout, knownLocalDigest, pinScope);
+            using var knownPin = await BlobPinRegistry
+                .PinOrAttachAsync(_blobs.Layout, knownLocalDigest, pinScope, cancellationToken)
+                .ConfigureAwait(false);
             if (_blobs.Contains(knownLocalDigest))
             {
                 return (knownLocalDigest, _blobs.GetPath(knownLocalDigest));
@@ -154,7 +158,9 @@ public sealed class ModelDownloader
 
         if (knownLocalDigest is { Length: > 0 })
         {
-            using var knownPin = BlobPinRegistry.PinOrAttach(_blobs.Layout, knownLocalDigest, pinScope);
+            using var knownPin = await BlobPinRegistry
+                .PinOrAttachAsync(_blobs.Layout, knownLocalDigest, pinScope, cancellationToken)
+                .ConfigureAwait(false);
             if (_blobs.Contains(knownLocalDigest))
             {
                 return (knownLocalDigest, _blobs.GetPath(knownLocalDigest));

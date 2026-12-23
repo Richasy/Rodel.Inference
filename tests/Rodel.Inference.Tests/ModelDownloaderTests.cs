@@ -618,6 +618,203 @@ public sealed class ModelDownloaderTests
         Assert.IsTrue(store.Blobs.Contains(freshDigest));
     }
 
+    [TestMethod]
+    public async Task FetchModelAsync_SerializesInitialPinWithStoreMutationLease_PreventingDeleteAfterCacheHit()
+    {
+        var shared1Bytes = Encoding.UTF8.GetBytes("shared-layer-1-race");
+        var shared2Bytes = Encoding.UTF8.GetBytes("shared-layer-2-race");
+        var fresh3Bytes = Encoding.UTF8.GetBytes("fresh-layer-3-race");
+        var shared1Hex = Convert.ToHexStringLower(SHA256.HashData(shared1Bytes));
+        var shared2Hex = Convert.ToHexStringLower(SHA256.HashData(shared2Bytes));
+        var fresh3Hex = Convert.ToHexStringLower(SHA256.HashData(fresh3Bytes));
+        var shared1Digest = "sha256:" + shared1Hex;
+        var shared2Digest = "sha256:" + shared2Hex;
+        var fresh3Digest = "sha256:" + fresh3Hex;
+
+        var store = new ModelStore(_root);
+        await store.Blobs.ImportAsync(new MemoryStream(shared1Bytes), shared1Digest);
+        await store.Blobs.ImportAsync(new MemoryStream(shared2Bytes), shared2Digest);
+
+        var fetchedShared1 = 0;
+        var fetchedShared2 = 0;
+        var fetchedFresh3 = 0;
+
+        using var handler = new PathRoutingHandler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("shard-00001-of-00003.gguf", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref fetchedShared1);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(shared1Bytes) });
+            }
+
+            if (path.EndsWith("shard-00002-of-00003.gguf", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref fetchedShared2);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(shared2Bytes) });
+            }
+
+            Interlocked.Increment(ref fetchedFresh3);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(fresh3Bytes) });
+        });
+
+        using var downloaderHttp = new HttpClient(handler, disposeHandler: false);
+        using var sourceHttp = new HttpClient(handler, disposeHandler: false);
+        var downloader = new ModelDownloader(downloaderHttp, store.Blobs);
+        var source = new HuggingFaceSource(sourceHttp);
+        var artifact = new ModelArtifact(
+            ModelSourceId.HuggingFace,
+            "owner/model",
+            "rev-race",
+            null,
+            ModelRelation.None,
+            null,
+            1,
+            []);
+        var newRef = ModelReference.Parse("hf:owner/model:new");
+
+        using var pinScope = new AcquisitionPinScope(store.Layout, attachAmbient: false);
+        Task<ModelManifest> fetchTask;
+
+        // Hold .mutation.lock to deterministically simulate an in-flight RemoveAsync/GC that already
+        // snapshotted active pins before FetchModelAsync registered its pin, and is about to delete
+        // shared1 before releasing the lease.
+        using (var externalLease = new FileStream(
+            Path.Combine(_root, ".mutation.lock"),
+            FileMode.OpenOrCreate,
+            FileAccess.ReadWrite,
+            FileShare.None))
+        {
+            fetchTask = downloader.FetchModelAsync(
+                source,
+                artifact,
+                [
+                    (ModelLayerRole.Model, new ModelFile("shard-00001-of-00003.gguf", shared1Bytes.Length, shared1Hex)),
+                    (ModelLayerRole.Model, new ModelFile("shard-00002-of-00003.gguf", shared2Bytes.Length, shared2Hex)),
+                    (ModelLayerRole.Model, new ModelFile("shard-00003-of-00003.gguf", fresh3Bytes.Length, fresh3Hex)),
+                ],
+                "Q4_K_M",
+                pinScope).AsTask();
+
+            await Task.Delay(80);
+            Assert.IsFalse(
+                fetchTask.IsCompleted,
+                "initial pin registration must wait for StoreMutationLease before observing cached blob presence");
+
+            Assert.IsTrue(store.Blobs.Remove(shared1Digest));
+        }
+
+        var manifest = await fetchTask;
+        _ = await store.CommitAsync(newRef, manifest);
+
+        Assert.AreEqual(1, Volatile.Read(ref fetchedShared1), "deleted blob must be re-fetched after mutation lease releases");
+        Assert.AreEqual(0, Volatile.Read(ref fetchedShared2), "surviving blob should still be a cache hit");
+        Assert.AreEqual(1, Volatile.Read(ref fetchedFresh3));
+        Assert.IsTrue(store.Blobs.Contains(shared1Digest));
+        Assert.IsTrue(store.Blobs.Contains(shared2Digest));
+        Assert.IsTrue(store.Blobs.Contains(fresh3Digest));
+        Assert.IsNotNull(await store.ReadAsync(newRef));
+    }
+
+    [TestMethod]
+    public async Task FetchModelAsync_ConcurrentMultiLayerRemoveAndCommit_NeverThrowsFileNotFoundException()
+    {
+        var store = new ModelStore(_root);
+
+        for (var i = 0; i < 20; i++)
+        {
+            var shared1Bytes = Encoding.UTF8.GetBytes($"shared-1-iter-{i}");
+            var shared2Bytes = Encoding.UTF8.GetBytes($"shared-2-iter-{i}");
+            var fresh3Bytes = Encoding.UTF8.GetBytes($"fresh-3-iter-{i}");
+            var shared1Hex = Convert.ToHexStringLower(SHA256.HashData(shared1Bytes));
+            var shared2Hex = Convert.ToHexStringLower(SHA256.HashData(shared2Bytes));
+            var fresh3Hex = Convert.ToHexStringLower(SHA256.HashData(fresh3Bytes));
+            var shared1Digest = "sha256:" + shared1Hex;
+            var shared2Digest = "sha256:" + shared2Hex;
+            var fresh3Digest = "sha256:" + fresh3Hex;
+
+            await store.Blobs.ImportAsync(new MemoryStream(shared1Bytes), shared1Digest);
+            await store.Blobs.ImportAsync(new MemoryStream(shared2Bytes), shared2Digest);
+
+            var oldRef = ModelReference.Parse($"hf:owner/model:old-{i}");
+            var newRef = ModelReference.Parse($"hf:owner/model:new-{i}");
+
+            await store.CommitAsync(
+                oldRef,
+                new ModelManifest
+                {
+                    Source = ModelSourceId.HuggingFace,
+                    Repository = "owner/model",
+                    Revision = $"rev-old-{i}",
+                    PulledAt = DateTimeOffset.UtcNow,
+                    Layers =
+                    [
+                        new ModelLayer(ModelLayerRole.Model, "m-00001-of-00002.gguf", shared1Digest, shared1Bytes.Length),
+                        new ModelLayer(ModelLayerRole.Model, "m-00002-of-00002.gguf", shared2Digest, shared2Bytes.Length),
+                    ],
+                });
+
+            using var handler = new PathRoutingHandler(request =>
+            {
+                var path = request.RequestUri!.AbsolutePath;
+                var body = path.EndsWith("00001-of-00003.gguf", StringComparison.Ordinal)
+                    ? shared1Bytes
+                    : path.EndsWith("00002-of-00003.gguf", StringComparison.Ordinal)
+                        ? shared2Bytes
+                        : fresh3Bytes;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(body) });
+            });
+
+            using var downloaderHttp = new HttpClient(handler, disposeHandler: false);
+            using var sourceHttp = new HttpClient(handler, disposeHandler: false);
+            var downloader = new ModelDownloader(downloaderHttp, store.Blobs);
+            var source = new HuggingFaceSource(sourceHttp);
+            var artifact = new ModelArtifact(
+                ModelSourceId.HuggingFace,
+                "owner/model",
+                $"rev-new-{i}",
+                null,
+                ModelRelation.None,
+                null,
+                1,
+                []);
+
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var removeTask = Task.Run(async () =>
+            {
+                await start.Task.ConfigureAwait(false);
+                _ = await store.RemoveAsync(oldRef).ConfigureAwait(false);
+            });
+
+            var acquireTask = Task.Run(async () =>
+            {
+                await start.Task.ConfigureAwait(false);
+                using var pinScope = new AcquisitionPinScope(store.Layout, attachAmbient: false);
+                var manifest = await downloader.FetchModelAsync(
+                    source,
+                    artifact,
+                    [
+                        (ModelLayerRole.Model, new ModelFile("m-00001-of-00003.gguf", shared1Bytes.Length, shared1Hex)),
+                        (ModelLayerRole.Model, new ModelFile("m-00002-of-00003.gguf", shared2Bytes.Length, shared2Hex)),
+                        (ModelLayerRole.Model, new ModelFile("m-00003-of-00003.gguf", fresh3Bytes.Length, fresh3Hex)),
+                    ],
+                    "Q4_K_M",
+                    pinScope).ConfigureAwait(false);
+                _ = await store.CommitAsync(newRef, manifest).ConfigureAwait(false);
+            });
+
+            start.TrySetResult();
+            await Task.WhenAll(removeTask, acquireTask);
+
+            Assert.IsNull(await store.ReadAsync(oldRef));
+            Assert.IsNotNull(await store.ReadAsync(newRef));
+            Assert.IsTrue(store.Blobs.Contains(shared1Digest));
+            Assert.IsTrue(store.Blobs.Contains(shared2Digest));
+            Assert.IsTrue(store.Blobs.Contains(fresh3Digest));
+        }
+    }
+
     private sealed class GatedPayloadHandler(byte[] payload, Func<Task> onRequest) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(
