@@ -1,6 +1,8 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
+using Rodel.Inference.Markdown;
+
 namespace Rodel.Inference.Server;
 
 /// <summary>
@@ -21,12 +23,22 @@ namespace Rodel.Inference.Server;
 /// </remarks>
 internal sealed class MarkdownBlockAccumulator
 {
-    private readonly System.Text.StringBuilder _pending = new();
+    private const int DefaultCapacity = 256;
+    private const int CompactionThreshold = 4096;
+    private const int ShrinkThreshold = 65536;
+    private static readonly string[] EmptyBlocks = [];
+
+    private char[] _buffer = [];
+    private int _blockStart;
+    private int _scanPos;
+    private int _writePos;
     private bool _inFence;
-    private string _fence = string.Empty;
+    private char _fenceChar;
+    private int _fenceLength;
+    private bool _hasNonBlankInBlock;
 
     /// <summary>Gets whether anything is held that has not been released.</summary>
-    public bool HasPending => _pending.Length > 0;
+    public bool HasPending => _writePos > _blockStart;
 
     /// <summary>
     /// Adds streamed text and releases every block that has become complete.
@@ -37,11 +49,87 @@ internal sealed class MarkdownBlockAccumulator
     {
         if (string.IsNullOrEmpty(text))
         {
-            return [];
+            return EmptyBlocks;
         }
 
-        _pending.Append(text);
-        return Drain();
+        EnsureCapacity(text.Length);
+        var oldWritePos = _writePos;
+        text.CopyTo(_buffer.AsSpan(_writePos));
+        _writePos += text.Length;
+
+        List<string>? blocks = null;
+
+        // Invariant: _buffer[_scanPos..oldWritePos) contains no '\n', so any newly completed line
+        // must have its terminator at or after oldWritePos. Each completed line is inspected ONCE.
+        var searchFrom = oldWritePos;
+        while (searchFrom < _writePos)
+        {
+            var rel = _buffer.AsSpan(searchFrom, _writePos - searchFrom).IndexOf('\n');
+            if (rel < 0)
+            {
+                break;
+            }
+
+            var lineEnd = searchFrom + rel;
+            var line = _buffer.AsSpan(_scanPos, lineEnd - _scanPos);
+            if (line.Length > 0 && line[^1] == '\r')
+            {
+                line = line[..^1];
+            }
+
+            var nextLineStart = lineEnd + 1;
+
+            if (_inFence)
+            {
+                if (MarkdownFence.IsClose(line, _fenceChar, _fenceLength))
+                {
+                    _inFence = false;
+                    _fenceChar = '\0';
+                    _fenceLength = 0;
+                    _hasNonBlankInBlock = false;
+
+                    var block = ExtractTrimmed(_blockStart, nextLineStart);
+                    if (block.Length > 0)
+                    {
+                        (blocks ??= []).Add(block);
+                    }
+
+                    _blockStart = nextLineStart;
+                }
+            }
+            else if (MarkdownFence.TryParseStart(line, out var fenceChar, out var fenceLength, out _, out _))
+            {
+                _inFence = true;
+                _fenceChar = fenceChar;
+                _fenceLength = fenceLength;
+                _hasNonBlankInBlock = true;
+            }
+            else if (line.IsWhiteSpace())
+            {
+                if (_hasNonBlankInBlock)
+                {
+                    var block = ExtractTrimmed(_blockStart, _scanPos);
+                    if (block.Length > 0)
+                    {
+                        (blocks ??= []).Add(block);
+                    }
+
+                    _hasNonBlankInBlock = false;
+                }
+
+                _blockStart = nextLineStart;
+            }
+            else
+            {
+                _hasNonBlankInBlock = true;
+            }
+
+            _scanPos = nextLineStart;
+            searchFrom = nextLineStart;
+        }
+
+        CompactIfNeeded();
+        return blocks is null ? EmptyBlocks : blocks;
     }
 
     /// <summary>
@@ -54,124 +142,107 @@ internal sealed class MarkdownBlockAccumulator
     /// <returns>The remaining text, or null when nothing was held.</returns>
     public string? Flush()
     {
-        if (_pending.Length == 0)
+        if (_writePos <= _blockStart)
         {
+            Reset();
             return null;
         }
 
-        var rest = _pending.ToString();
-        _pending.Clear();
+        var rest = ExtractTrimmed(_blockStart, _writePos);
+        Reset();
+        return rest.Length > 0 ? rest : null;
+    }
+
+    private void EnsureCapacity(int additional)
+    {
+        if (_buffer.Length - _writePos >= additional)
+        {
+            return;
+        }
+
+        var live = _writePos - _blockStart;
+        if (_blockStart > 0 && _buffer.Length - live >= additional)
+        {
+            if (live > 0)
+            {
+                Array.Copy(_buffer, _blockStart, _buffer, 0, live);
+            }
+
+            _scanPos -= _blockStart;
+            _writePos = live;
+            _blockStart = 0;
+            return;
+        }
+
+        var needed = checked(live + additional);
+        var doubled = _buffer.Length == 0
+            ? DefaultCapacity
+            : (int)Math.Min((long)_buffer.Length * 2, Array.MaxLength);
+        var newCapacity = Math.Max(needed, doubled);
+        var next = new char[newCapacity];
+        if (live > 0)
+        {
+            Array.Copy(_buffer, _blockStart, next, 0, live);
+        }
+
+        _buffer = next;
+        _scanPos -= _blockStart;
+        _writePos = live;
+        _blockStart = 0;
+    }
+
+    private void CompactIfNeeded()
+    {
+        if (_blockStart == _writePos)
+        {
+            _blockStart = 0;
+            _scanPos = 0;
+            _writePos = 0;
+            if (_buffer.Length > ShrinkThreshold)
+            {
+                _buffer = [];
+            }
+
+            return;
+        }
+
+        if (_blockStart >= CompactionThreshold && _blockStart >= _writePos / 2)
+        {
+            var live = _writePos - _blockStart;
+            Array.Copy(_buffer, _blockStart, _buffer, 0, live);
+            _scanPos -= _blockStart;
+            _writePos = live;
+            _blockStart = 0;
+        }
+    }
+
+    private void Reset()
+    {
+        _blockStart = 0;
+        _scanPos = 0;
+        _writePos = 0;
         _inFence = false;
-        _fence = string.Empty;
-        return rest.Trim('\n', '\r');
+        _fenceChar = '\0';
+        _fenceLength = 0;
+        _hasNonBlankInBlock = false;
+        if (_buffer.Length > ShrinkThreshold)
+        {
+            _buffer = [];
+        }
     }
 
-    /// <summary>
-    /// Cuts the buffer at every boundary that is currently provable.
-    /// </summary>
-    /// <remarks>
-    /// A blank line ends a block in CommonMark — except inside a fenced code block, where it is
-    /// ordinary content. Fence state is therefore tracked across deltas, and the closing fence must
-    /// be at least as long as the opening one (CommonMark §4.5).
-    /// </remarks>
-    private List<string> Drain()
+    private string ExtractTrimmed(int start, int end)
     {
-        var blocks = new List<string>();
-
-        while (true)
+        while (start < end && (_buffer[start] == '\n' || _buffer[start] == '\r'))
         {
-            var content = _pending.ToString();
-            var cut = FindBoundary(content);
-            if (cut < 0)
-            {
-                break;
-            }
-
-            var block = content[..cut].Trim('\n', '\r');
-            if (block.Length > 0)
-            {
-                blocks.Add(block);
-            }
-
-            _pending.Remove(0, cut);
+            start++;
         }
 
-        return blocks;
-    }
-
-    private int FindBoundary(string content)
-    {
-        var line = 0;
-
-        while (line < content.Length)
+        while (end > start && (_buffer[end - 1] == '\n' || _buffer[end - 1] == '\r'))
         {
-            var end = content.IndexOf('\n', line);
-            if (end < 0)
-            {
-                // A trailing partial line: nothing after it is known yet.
-                return -1;
-            }
-
-            var text = content[line..end].TrimEnd('\r');
-            var trimmed = text.TrimStart();
-
-            if (_inFence)
-            {
-                if (IsClosingFence(trimmed))
-                {
-                    _inFence = false;
-                    _fence = string.Empty;
-                    return end + 1;
-                }
-            }
-            else if (OpeningFence(trimmed) is { } opening)
-            {
-                _inFence = true;
-                _fence = opening;
-            }
-            else if (trimmed.Length == 0 && line > 0)
-            {
-                return end + 1;
-            }
-
-            line = end + 1;
+            end--;
         }
 
-        return -1;
-    }
-
-    private static string? OpeningFence(string line)
-    {
-        var marker = line.Length > 0 && (line[0] == '`' || line[0] == '~') ? line[0] : '\0';
-        if (marker == '\0')
-        {
-            return null;
-        }
-
-        var count = 0;
-        while (count < line.Length && line[count] == marker)
-        {
-            count++;
-        }
-
-        return count >= 3 ? line[..count] : null;
-    }
-
-    private bool IsClosingFence(string line)
-    {
-        if (_fence.Length == 0 || line.Length < _fence.Length)
-        {
-            return false;
-        }
-
-        var marker = _fence[0];
-        var count = 0;
-        while (count < line.Length && line[count] == marker)
-        {
-            count++;
-        }
-
-        // A closing fence is only marker characters, and at least as long as the opening one.
-        return count >= _fence.Length && line[count..].Trim().Length == 0;
+        return start < end ? new string(_buffer, start, end - start) : string.Empty;
     }
 }

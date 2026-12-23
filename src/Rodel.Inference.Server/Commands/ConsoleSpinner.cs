@@ -31,15 +31,12 @@ namespace Rodel.Inference.Server;
 /// frames and a console-mode error land in the user's output file.
 /// </para>
 /// </remarks>
-/// <remarks>Creates a spinner.</remarks>
-/// <param name="writer">Where frames go, or null to draw nothing at all.</param>
-/// <param name="label">The word beside the frame, describing what is being waited for.</param>
-/// <param name="unicode">Whether the terminal can draw the braille frames.</param>
-/// <param name="ansi">Whether the terminal understands an erase-to-end-of-line sequence.</param>
-internal sealed class ConsoleSpinner(TextWriter? writer, string label, bool unicode, bool ansi = false) : IDisposable
+internal sealed class ConsoleSpinner : IDisposable
 {
     /// <summary>How often a frame is drawn, matching ollama's ticker.</summary>
     public const int TickMilliseconds = 100;
+
+    private static readonly TimeSpan TickInterval = TimeSpan.FromMilliseconds(TickMilliseconds);
 
     /// <summary>The frames for a terminal that can draw them.</summary>
     private static readonly string[] UnicodeFrames =
@@ -49,17 +46,45 @@ internal sealed class ConsoleSpinner(TextWriter? writer, string label, bool unic
     private static readonly string[] AsciiFrames = ["|", "/", "-", "\\"];
 
     private readonly Lock _gate = new();
-    private readonly TextWriter? _writer = writer;
-    private readonly string[] _frames = unicode ? UnicodeFrames : AsciiFrames;
-    private readonly bool _ansi = ansi;
-    private Timer? _timer;
+    private readonly TextWriter? _writer;
+    private readonly string[] _frames;
+    private readonly bool _ansi;
+    private readonly TimeProvider _timeProvider;
+    private ITimer? _timer;
     private int _frame;
     private int _drawnWidth;
     private bool _started;
     private bool _stopped;
 
+    /// <summary>Creates a spinner backed by the system clock.</summary>
+    /// <param name="writer">Where frames go, or null to draw nothing at all.</param>
+    /// <param name="label">The word beside the frame, describing what is being waited for.</param>
+    /// <param name="unicode">Whether the terminal can draw the braille frames.</param>
+    /// <param name="ansi">Whether the terminal understands an erase-to-end-of-line sequence.</param>
+    public ConsoleSpinner(TextWriter? writer, string label, bool unicode, bool ansi = false)
+        : this(writer, label, unicode, ansi, TimeProvider.System)
+    {
+    }
+
+    /// <summary>Creates a spinner backed by an explicit <see cref="TimeProvider"/>.</summary>
+    internal ConsoleSpinner(
+        TextWriter? writer,
+        string label,
+        bool unicode,
+        bool ansi,
+        TimeProvider timeProvider)
+    {
+        ArgumentNullException.ThrowIfNull(timeProvider);
+
+        _writer = writer;
+        Label = label;
+        _frames = unicode ? UnicodeFrames : AsciiFrames;
+        _ansi = ansi;
+        _timeProvider = timeProvider;
+    }
+
     /// <summary>The word this spinner is showing, for tests and for callers that report it.</summary>
-    public string Label { get; } = label;
+    public string Label { get; }
 
     /// <summary>Begins ticking, or does nothing when there is nowhere to draw.</summary>
     public void Start()
@@ -75,13 +100,13 @@ internal sealed class ConsoleSpinner(TextWriter? writer, string label, bool unic
 
             // Drawn once before the first tick, so a fast answer still shows that something was
             // asked rather than a hundred milliseconds of nothing.
-            Draw();
+            Draw(_writer);
 
-            _timer = new Timer(
+            _timer = _timeProvider.CreateTimer(
                 static state => ((ConsoleSpinner)state!).Tick(),
                 this,
-                TickMilliseconds,
-                TickMilliseconds);
+                TickInterval,
+                TickInterval);
         }
     }
 
@@ -102,7 +127,7 @@ internal sealed class ConsoleSpinner(TextWriter? writer, string label, bool unic
     /// </remarks>
     public void Stop()
     {
-        Timer? timer;
+        ITimer? timer;
 
         lock (_gate)
         {
@@ -152,25 +177,20 @@ internal sealed class ConsoleSpinner(TextWriter? writer, string label, bool unic
             }
 
             _frame = (_frame + 1) % _frames.Length;
-            Draw();
+            Draw(_writer!);
         }
     }
 
-    private void Draw()
+    private void Draw(TextWriter writer)
     {
-        if (_writer is null)
-        {
-            return;
-        }
-
         var text = $"{_frames[_frame]} {Label}";
 
-        _writer.Write('\r');
-        _writer.Write(text);
+        writer.Write('\r');
+        writer.Write(text);
 
         // Frames are one column and the label does not change, so this is constant after the first
         // draw — but it is measured rather than assumed, because the erase depends on it.
         _drawnWidth = Math.Max(_drawnWidth, text.Length);
-        _writer.Flush();
+        writer.Flush();
     }
 }

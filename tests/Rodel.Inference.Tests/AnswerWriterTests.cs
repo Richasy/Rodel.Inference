@@ -118,10 +118,18 @@ public sealed class AnswerWriterTests
         // A spinner in a file is ollama#4686, where the frames and a console-mode error land in the
         // user's output. Asserted even under `always`, because forcing the reasoning into a file is
         // not a request for the animation that accompanied it.
-        var (writer, output) = Create(render: false, ThinkingDisplay.Always);
+        var output = new StringWriter();
+        var clock = new ConsoleSpinnerTests.SpinnerTimeProvider();
+        using var writer = new AnswerWriter(
+            output,
+            render: false,
+            ThinkingDisplayPolicy.ShouldShow(ThinkingDisplay.Always, rendering: false),
+            "generating",
+            clock);
 
         writer.Begin();
-        Thread.Sleep(ConsoleSpinner.TickMilliseconds * 3);
+        Assert.AreEqual(0, clock.CreatedTimerCount);
+        clock.Advance(TimeSpan.FromMilliseconds(ConsoleSpinner.TickMilliseconds * 3));
         writer.Complete();
 
         Assert.AreEqual(string.Empty, output.ToString());
@@ -224,5 +232,237 @@ public sealed class AnswerWriterTests
         writer.Tool("get_weather");
 
         StringAssert.Contains(output.ToString(), "get_weather");
+    }
+
+    // ---- Channel ordering ----------------------------------------------------------------------
+
+    [TestMethod]
+    public void Tool_FlushesPendingRenderedText_BeforeWritingToolNotice()
+    {
+        var (writer, output) = Create(render: true);
+
+        writer.Text("Let me check the forecast.");
+        writer.Tool("get_weather");
+        writer.Text("It is sunny.\n\n");
+        writer.Complete();
+
+        var text = output.ToString();
+        var beforeIndex = text.IndexOf("Let me check the forecast.", StringComparison.Ordinal);
+        var toolIndex = text.IndexOf("[tool: get_weather]", StringComparison.Ordinal);
+        var afterIndex = text.IndexOf("It is sunny.", StringComparison.Ordinal);
+
+        Assert.IsTrue(beforeIndex >= 0, text);
+        Assert.IsTrue(toolIndex > beforeIndex, $"Tool notice appeared before pending text:\n{text}");
+        Assert.IsTrue(afterIndex > toolIndex, $"Follow-up text appeared before tool notice:\n{text}");
+    }
+
+    [TestMethod]
+    public void Reasoning_FlushesPendingRenderedText_BeforeSwitchingToThinkingChannel()
+    {
+        var (writer, output) = Create(render: true, ThinkingDisplay.Always);
+
+        writer.Text("First answer segment.");
+        writer.Reasoning("Re-checking the calculation.");
+        writer.Text("Confirmed.\n\n");
+        writer.Complete();
+
+        var text = output.ToString();
+        var firstIndex = text.IndexOf("First answer segment.", StringComparison.Ordinal);
+        var thinkingIndex = text.IndexOf("Re-checking the calculation.", StringComparison.Ordinal);
+        var secondIndex = text.IndexOf("Confirmed.", StringComparison.Ordinal);
+
+        Assert.IsTrue(firstIndex >= 0, text);
+        Assert.IsTrue(thinkingIndex > firstIndex, $"Reasoning appeared before pending text:\n{text}");
+        Assert.IsTrue(secondIndex > thinkingIndex, $"Final text appeared before reasoning:\n{text}");
+    }
+
+    [TestMethod]
+    public void HiddenReasoning_DoesNotFlushOrSplitPendingFence()
+    {
+        var (writer, output) = Create(render: true, ThinkingDisplay.Never);
+
+        writer.Text("```csharp\nvar a = 1;\n");
+        writer.Reasoning("hidden thought");
+        writer.Text("var b = 2;\n```\n");
+        writer.Complete();
+
+        var text = output.ToString();
+        StringAssert.Contains(text, "csharp");
+        StringAssert.Contains(text, "var a = 1;");
+        StringAssert.Contains(text, "var b = 2;");
+        Assert.IsFalse(text.Contains("hidden thought", StringComparison.Ordinal), text);
+    }
+
+    [TestMethod]
+    public void Tool_StartsOnNewLine_AfterUnterminatedRawTextWhenNotRendering()
+    {
+        var (writer, output) = Create(render: false);
+
+        writer.Text("Checking");
+        writer.Tool("lookup");
+        writer.Text("Done");
+        writer.Complete();
+
+        var text = output.ToString();
+        Assert.IsFalse(text.Contains("Checking[tool:", StringComparison.Ordinal), text);
+        var beforeIndex = text.IndexOf("Checking", StringComparison.Ordinal);
+        var toolIndex = text.IndexOf("[tool: lookup]", StringComparison.Ordinal);
+        var afterIndex = text.IndexOf("Done", StringComparison.Ordinal);
+        Assert.IsTrue(beforeIndex >= 0 && toolIndex > beforeIndex && afterIndex > toolIndex, text);
+    }
+
+    // ---- Cancellation / idempotent disposal flush ----------------------------------------------
+
+    [TestMethod]
+    public void Dispose_FlushesPendingPartialText_WhenCancelledWithoutComplete()
+    {
+        var output = new StringWriter();
+        var clock = new ConsoleSpinnerTests.SpinnerTimeProvider();
+
+        using (var writer = new AnswerWriter(output, render: true, showThinking: false, "generating", clock))
+        {
+            writer.Begin();
+            writer.Text("Partial paragraph still open");
+        }
+
+        StringAssert.Contains(output.ToString(), "Partial paragraph still open");
+        Assert.AreEqual(0, clock.ActiveTimerCount);
+    }
+
+    [TestMethod]
+    public void Dispose_FlushesUnclosedFence_WhenCancelledWithoutComplete()
+    {
+        var output = new StringWriter();
+        var clock = new ConsoleSpinnerTests.SpinnerTimeProvider();
+
+        using (var writer = new AnswerWriter(output, render: true, showThinking: false, "generating", clock))
+        {
+            writer.Text("```python\nx = 42");
+        }
+
+        var text = output.ToString();
+        StringAssert.Contains(text, "python");
+        StringAssert.Contains(text, "x = 42");
+    }
+
+    [TestMethod]
+    public void CompleteAndDispose_AreIdempotent()
+    {
+        var output = new StringWriter();
+        var clock = new ConsoleSpinnerTests.SpinnerTimeProvider();
+        var writer = new AnswerWriter(output, render: true, showThinking: false, "generating", clock);
+
+        writer.Text("One paragraph.");
+        writer.Complete();
+        var afterComplete = output.ToString();
+
+        writer.Complete();
+        writer.Dispose();
+        writer.Dispose();
+
+        Assert.AreEqual(afterComplete, output.ToString());
+    }
+
+    [TestMethod]
+    public void Dispose_TerminatesRawOutputOnce_WhenNotRendering()
+    {
+        var output = new StringWriter();
+        var clock = new ConsoleSpinnerTests.SpinnerTimeProvider();
+        var writer = new AnswerWriter(output, render: false, showThinking: false, "generating", clock);
+
+        writer.Text("raw tail");
+        writer.Dispose();
+        var afterFirstDispose = output.ToString();
+
+        writer.Complete();
+        writer.Dispose();
+
+        Assert.AreEqual("raw tail" + Environment.NewLine, afterFirstDispose);
+        Assert.AreEqual(afterFirstDispose, output.ToString());
+    }
+
+    [TestMethod]
+    public void Dispose_ErasesSpinnerAndWritesNoTrailingContent_WhenCancelledBeforeFirstToken()
+    {
+        var output = new StringWriter();
+        var clock = new ConsoleSpinnerTests.SpinnerTimeProvider();
+
+        using (var writer = new AnswerWriter(output, render: true, showThinking: false, "thinking", clock))
+        {
+            writer.Begin();
+            clock.Advance(TimeSpan.FromMilliseconds(ConsoleSpinner.TickMilliseconds * 2));
+        }
+
+        Assert.AreEqual(0, clock.ActiveTimerCount);
+        Assert.IsFalse(output.ToString().Contains('\n'), output.ToString());
+    }
+
+    // ---- Cross-block link reference definitions ------------------------------------------------
+
+    [TestMethod]
+    public void Text_ResolvesReferenceLink_DefinedInAnEarlierBlock()
+    {
+        var (writer, output) = Create(render: true);
+
+        writer.Text("[docs]: https://example.com/docs\n\n");
+        writer.Text("See [the docs][docs] for details.\n\n");
+        writer.Complete();
+
+        var text = output.ToString();
+        StringAssert.Contains(text, "the docs");
+        StringAssert.Contains(text, "https://example.com/docs");
+        Assert.IsFalse(text.Contains("[the docs][docs]", StringComparison.Ordinal), text);
+    }
+
+    [TestMethod]
+    public void Text_PreservesLateReferenceDefinition_VisiblyInDocumentOrder()
+    {
+        var (writer, output) = Create(render: true);
+
+        writer.Text("See [the guide][1] first.\n\n");
+        writer.Text("[1]: https://example.com/guide \"User Guide\"\n\n");
+        writer.Text("Closing paragraph.\n\n");
+        writer.Complete();
+
+        var text = output.ToString();
+        var refIndex = text.IndexOf("See [the guide][1] first.", StringComparison.Ordinal);
+        var defIndex = text.IndexOf("https://example.com/guide", StringComparison.Ordinal);
+        var closingIndex = text.IndexOf("Closing paragraph.", StringComparison.Ordinal);
+
+        Assert.IsTrue(refIndex >= 0, text);
+        Assert.IsTrue(defIndex > refIndex, $"Late definition should appear after referencing block:\n{text}");
+        Assert.IsTrue(closingIndex > defIndex, $"Late definition should appear in document order:\n{text}");
+        StringAssert.Contains(text, "[1]:");
+        StringAssert.Contains(text, "User Guide");
+    }
+
+    [TestMethod]
+    public void Complete_PreservesUnreferencedLinkDefinition_RatherThanSilentlyDroppingIt()
+    {
+        var (writer, output) = Create(render: true);
+
+        writer.Text("[ref]: https://example.com/ref\n\n");
+        writer.Text("No link in this block.\n\n");
+        writer.Complete();
+
+        var text = output.ToString();
+        StringAssert.Contains(text, "[ref]:");
+        StringAssert.Contains(text, "https://example.com/ref");
+    }
+
+    [TestMethod]
+    public void Dispose_PreservesPendingLinkDefinition_WhenCancelledMidStream()
+    {
+        var output = new StringWriter();
+        var clock = new ConsoleSpinnerTests.SpinnerTimeProvider();
+
+        using (var writer = new AnswerWriter(output, render: true, showThinking: false, "generating", clock))
+        {
+            writer.Text("[ref]: https://example.com/cancelled\n\n");
+        }
+
+        var text = output.ToString();
+        StringAssert.Contains(text, "[ref]:");
+        StringAssert.Contains(text, "https://example.com/cancelled");
     }
 }

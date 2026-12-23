@@ -8,8 +8,7 @@ namespace Rodel.Inference.Markdown;
 /// <summary>
 /// Recognizes raw HTML — inline tags/comments (CommonMark 6.6) and the seven HTML-block start conditions
 /// (CommonMark 4.6). A terminal cannot render HTML, so raw HTML is recognized <em>only</em> so it
-/// does not corrupt the surrounding Markdown parse; the source is carried verbatim and shown as literal text. The
-/// test-only reference renderer emits it verbatim (with the GFM tagfilter applied).
+/// does not corrupt the surrounding Markdown parse; the source is carried verbatim and shown as literal text.
 /// </summary>
 internal static class HtmlScanner
 {
@@ -24,12 +23,6 @@ internal static class HtmlScanner
         "track", "ul",
     }.ToFrozenSet(StringComparer.Ordinal);
 
-    // The GFM tagfilter (spec 6.11): these tags have their leading "<" escaped so they cannot be rendered.
-    private static readonly string[] FilteredTags =
-    [
-        "title", "textarea", "style", "xmp", "iframe", "noembed", "noframes", "script", "plaintext",
-    ];
-
     // ---- Inline raw HTML (CommonMark 6.6) -----------------------------------------------------------------------
 
     /// <summary>
@@ -37,18 +30,18 @@ internal static class HtmlScanner
     /// construct — an open or closing tag, a comment, a processing instruction, a declaration, or a CDATA section —
     /// returns its length in characters; otherwise 0.
     /// </summary>
-    internal static int MatchInlineHtml(string text, int start)
+    internal static int MatchInlineHtml(string text, int start, ref byte eofMask)
     {
         if (start >= text.Length || text[start] != '<')
         {
             return 0;
         }
 
-        if (TryMatchComment(text, start, out var len)
-            || TryMatchProcessingInstruction(text, start, out len)
-            || TryMatchCData(text, start, out len)
-            || TryMatchDeclaration(text, start, out len)
-            || TryMatchOpenTag(text, start, out len)
+        if (TryMatchComment(text, start, ref eofMask, out var len)
+            || TryMatchProcessingInstruction(text, start, ref eofMask, out len)
+            || TryMatchCData(text, start, ref eofMask, out len)
+            || TryMatchDeclaration(text, start, ref eofMask, out len)
+            || TryMatchOpenTag(text, start, ref eofMask, out len)
             || TryMatchCloseTag(text, start, out len))
         {
             return len;
@@ -147,58 +140,16 @@ internal static class HtmlScanner
         _ => false,
     };
 
-    /// <summary>Applies the GFM tagfilter (spec 6.11): escapes the leading '&lt;' of a disallowed tag to "&amp;lt;".</summary>
-    internal static string ApplyTagFilter(string html)
-    {
-        if (!html.Contains('<', StringComparison.Ordinal))
-        {
-            return html;
-        }
-
-        var sb = new System.Text.StringBuilder(html.Length + 8);
-        for (var i = 0; i < html.Length; i++)
-        {
-            if (html[i] == '<' && IsFilteredTagAt(html, i))
-            {
-                sb.Append("&lt;");
-            }
-            else
-            {
-                sb.Append(html[i]);
-            }
-        }
-
-        return sb.ToString();
-    }
-
-    private static bool IsFilteredTagAt(string html, int lt)
-    {
-        // A '<' or '</' immediately followed (case-insensitively) by a filtered tag name, then a tag-name boundary.
-        var p = lt + 1;
-        if (p < html.Length && html[p] == '/')
-        {
-            p++;
-        }
-
-        foreach (var tag in FilteredTags)
-        {
-            if (p + tag.Length <= html.Length
-                && html.AsSpan(p, tag.Length).Equals(tag, StringComparison.OrdinalIgnoreCase))
-            {
-                var after = p + tag.Length;
-                if (after >= html.Length || !IsTagNameChar(html[after]))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
     // ---- Tag matchers (shared by inline HTML and block type 7) --------------------------------------------------
 
-    private static bool TryMatchComment(string s, int i, out int len)
+    private const byte NoCommentCloseBit = 1;
+    private const byte NoPiCloseBit = 2;
+    private const byte NoCDataCloseBit = 4;
+    private const byte NoAngleCloseBit = 8;
+    private const byte NoDoubleQuoteBit = 16;
+    private const byte NoSingleQuoteBit = 32;
+
+    private static bool TryMatchComment(string s, int i, ref byte eofMask, out int len)
     {
         len = 0;
         if (i + 4 > s.Length || s[i] != '<' || s[i + 1] != '!' || s[i + 2] != '-' || s[i + 3] != '-')
@@ -221,9 +172,15 @@ internal static class HtmlScanner
             return true;
         }
 
+        if ((eofMask & NoCommentCloseBit) != 0)
+        {
+            return false;
+        }
+
         var close = s.IndexOf("-->", p, StringComparison.Ordinal);
         if (close < 0)
         {
+            eofMask |= NoCommentCloseBit;
             return false;
         }
 
@@ -237,10 +194,10 @@ internal static class HtmlScanner
         return true;
     }
 
-    private static bool TryMatchProcessingInstruction(string s, int i, out int len)
+    private static bool TryMatchProcessingInstruction(string s, int i, ref byte eofMask, out int len)
     {
         len = 0;
-        if (i + 2 > s.Length || s[i] != '<' || s[i + 1] != '?')
+        if ((eofMask & NoPiCloseBit) != 0 || i + 2 > s.Length || s[i] != '<' || s[i + 1] != '?')
         {
             return false;
         }
@@ -248,6 +205,7 @@ internal static class HtmlScanner
         var close = s.IndexOf("?>", i + 2, StringComparison.Ordinal);
         if (close < 0)
         {
+            eofMask |= NoPiCloseBit;
             return false;
         }
 
@@ -255,11 +213,11 @@ internal static class HtmlScanner
         return true;
     }
 
-    private static bool TryMatchCData(string s, int i, out int len)
+    private static bool TryMatchCData(string s, int i, ref byte eofMask, out int len)
     {
         len = 0;
         const string open = "<![CDATA[";
-        if (i + open.Length > s.Length || !s.AsSpan(i, open.Length).SequenceEqual(open))
+        if ((eofMask & NoCDataCloseBit) != 0 || i + open.Length > s.Length || !s.AsSpan(i, open.Length).SequenceEqual(open))
         {
             return false;
         }
@@ -267,6 +225,7 @@ internal static class HtmlScanner
         var close = s.IndexOf("]]>", i + open.Length, StringComparison.Ordinal);
         if (close < 0)
         {
+            eofMask |= NoCDataCloseBit;
             return false;
         }
 
@@ -274,10 +233,10 @@ internal static class HtmlScanner
         return true;
     }
 
-    private static bool TryMatchDeclaration(string s, int i, out int len)
+    private static bool TryMatchDeclaration(string s, int i, ref byte eofMask, out int len)
     {
         len = 0;
-        if (i + 3 > s.Length || s[i] != '<' || s[i + 1] != '!' || !char.IsAsciiLetter(s[i + 2]))
+        if ((eofMask & NoAngleCloseBit) != 0 || i + 3 > s.Length || s[i] != '<' || s[i + 1] != '!' || !char.IsAsciiLetter(s[i + 2]))
         {
             return false;
         }
@@ -285,6 +244,7 @@ internal static class HtmlScanner
         var close = s.IndexOf('>', i + 2);
         if (close < 0)
         {
+            eofMask |= NoAngleCloseBit;
             return false;
         }
 
@@ -292,7 +252,7 @@ internal static class HtmlScanner
         return true;
     }
 
-    private static bool TryMatchOpenTag(string s, int i, out int len)
+    private static bool TryMatchOpenTag(string s, int i, ref byte eofMask, out int len)
     {
         len = 0;
         if (i + 1 >= s.Length || s[i] != '<' || !char.IsAsciiLetter(s[i + 1]))
@@ -339,9 +299,16 @@ internal static class HtmlScanner
                 var quote = s[valStart];
                 if (quote is '"' or '\'')
                 {
+                    var quoteBit = quote == '"' ? NoDoubleQuoteBit : NoSingleQuoteBit;
+                    if ((eofMask & quoteBit) != 0)
+                    {
+                        return false;
+                    }
+
                     var vEnd = s.IndexOf(quote, valStart + 1);
                     if (vEnd < 0)
                     {
+                        eofMask |= quoteBit;
                         return false;
                     }
 
@@ -443,7 +410,8 @@ internal static class HtmlScanner
     private static bool MatchType7(ReadOnlySpan<char> s)
     {
         var str = s.ToString();
-        if (!TryMatchOpenTag(str, 0, out var len) && !TryMatchCloseTag(str, 0, out len))
+        byte eofMask = 0;
+        if (!TryMatchOpenTag(str, 0, ref eofMask, out var len) && !TryMatchCloseTag(str, 0, out len))
         {
             return false;
         }
