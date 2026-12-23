@@ -27,25 +27,43 @@ internal enum ServicePresence
 
 /// <summary>What answered — or did not answer — at the endpoint a daemon would be reached on.</summary>
 /// <remarks>
-/// Three outcomes, not two. "Nothing is listening" and "something is listening but it is not ours"
-/// are different facts with different remedies, and collapsing them is how a user ends up staring at
-/// a stopped icon while a stranger holds the port. This machine has a live example: an older build
-/// answers <c>/health</c> with an empty body, which predates the identity handshake, so it is
-/// deliberately not recognised.
+/// Four outcomes, not two. "Nothing is listening", "the endpoint requires authentication", and
+/// "something is listening but it is not ours" are different facts with different remedies, and
+/// collapsing them is how a user ends up staring at a stopped or foreign icon when the real cause
+/// is a required API key or a port conflict.
 /// </remarks>
 internal enum DaemonPresence
 {
-    /// <summary>Nothing answered.</summary>
-    None,
+    /// <summary>Nothing answered (unreachable or timed out).</summary>
+    Unreachable,
 
     /// <summary>A daemon answered and identified itself as ours.</summary>
     Ours,
+
+    /// <summary>An endpoint answered with HTTP 401/403 and requires authentication.</summary>
+    AuthRequired,
 
     /// <summary>Something answered and is not ours.</summary>
     Unrecognized,
 }
 
-/// <summary>Which icon is shown.</summary>
+/// <summary>What querying <c>/ps</c> established about resident models.</summary>
+internal enum ResidencyState
+{
+    /// <summary>Residency has not been queried for the current accessible daemon yet.</summary>
+    NotQueried,
+
+    /// <summary>Residency succeeded and reported zero loaded models.</summary>
+    Empty,
+
+    /// <summary>Residency succeeded and reported one or more loaded models.</summary>
+    Loaded,
+
+    /// <summary>Residency was queried and could not be read.</summary>
+    Unavailable,
+}
+
+/// <summary>Which icon state is shown.</summary>
 /// <remarks>
 /// Derived from <see cref="DaemonPresence"/> alone. The icon answers "can this machine serve a
 /// request right now", which is a question about the daemon and not about whether a service happens
@@ -59,6 +77,9 @@ internal enum TrayCondition
     /// <summary>Nothing is answering.</summary>
     Stopped,
 
+    /// <summary>An endpoint answered and requires authentication.</summary>
+    AuthRequired,
+
     /// <summary>Something else holds the endpoint.</summary>
     Foreign,
 }
@@ -67,16 +88,18 @@ internal enum TrayCondition
 /// <param name="Service">What the Service Control Manager reports.</param>
 /// <param name="Daemon">What answered at the endpoint.</param>
 /// <param name="Endpoint">Where the daemon was looked for, or null when that could not be resolved.</param>
-/// <param name="Residents">What <c>/ps</c> reported, empty when it was not asked or did not answer.</param>
+/// <param name="Residency">Whether <c>/ps</c> succeeded with models, succeeded empty, failed, or was not queried.</param>
+/// <param name="Residents">What <c>/ps</c> reported, empty unless <paramref name="Residency"/> is <see cref="ResidencyState.Loaded"/>.</param>
 internal sealed record TrayObservation(
     ServicePresence Service,
     DaemonPresence Daemon,
     Uri? Endpoint,
+    ResidencyState Residency,
     IReadOnlyList<ResidentModelReport> Residents)
 {
     /// <summary>An observation of a machine where nothing has been found yet.</summary>
     public static TrayObservation Empty { get; } =
-        new(ServicePresence.NotInstalled, DaemonPresence.None, null, []);
+        new(ServicePresence.NotInstalled, DaemonPresence.Unreachable, null, ResidencyState.NotQueried, []);
 }
 
 /// <summary>A menu item that does something, and what it is allowed to do right now.</summary>
@@ -93,9 +116,10 @@ internal sealed record TrayObservation(
 internal sealed record TrayAction(bool Enabled, string Label, string? Reason);
 
 /// <summary>Everything the tray renders, decided in one place.</summary>
-/// <param name="Condition">Which icon to show.</param>
+/// <param name="Condition">Which icon state to show.</param>
 /// <param name="Summary">The header line, and the icon's tooltip.</param>
 /// <param name="Endpoint">The endpoint line under the header, or null when there is nothing to show.</param>
+/// <param name="Residency">The residency state to render when running.</param>
 /// <param name="Start">The start action.</param>
 /// <param name="Stop">The stop action.</param>
 /// <param name="ExitLabel">The exit item's text, which states what exiting does not do.</param>
@@ -103,6 +127,7 @@ internal sealed record TrayView(
     TrayCondition Condition,
     string Summary,
     string? Endpoint,
+    ResidencyState Residency,
     TrayAction Start,
     TrayAction Stop,
     string ExitLabel);
@@ -164,17 +189,31 @@ internal static class TrayStatePolicy
         return new TrayView(
             Condition(observation.Daemon),
             Summarize(observation, endpoint),
-            observation.Daemon is DaemonPresence.None ? null : endpoint,
+            observation.Daemon is DaemonPresence.Unreachable ? null : endpoint,
+            NormalizeResidency(observation),
             DescribeStart(observation),
             DescribeStop(observation),
-            observation.Daemon is DaemonPresence.None
+            observation.Daemon is DaemonPresence.Unreachable
                 ? "Exit tray"
                 : "Exit tray (the daemon keeps running)");
+    }
+
+    private static ResidencyState NormalizeResidency(TrayObservation observation)
+    {
+        if (observation.Daemon is not DaemonPresence.Ours)
+        {
+            return ResidencyState.NotQueried;
+        }
+
+        return observation.Residency is ResidencyState.Loaded && observation.Residents.Count == 0
+            ? ResidencyState.Empty
+            : observation.Residency;
     }
 
     private static TrayCondition Condition(DaemonPresence daemon) => daemon switch
     {
         DaemonPresence.Ours => TrayCondition.Running,
+        DaemonPresence.AuthRequired => TrayCondition.AuthRequired,
         DaemonPresence.Unrecognized => TrayCondition.Foreign,
         _ => TrayCondition.Stopped,
     };
@@ -187,20 +226,24 @@ internal static class TrayStatePolicy
             (ServicePresence.Starting, _) => "Service is starting",
             (ServicePresence.Stopping, _) => "Service is stopping",
 
-            (_, DaemonPresence.Unrecognized) => string.Create(
-                CultureInfo.InvariantCulture,
-                $"Another process is answering at {endpoint}"),
+            (_, DaemonPresence.AuthRequired) => endpoint is not null
+                ? string.Create(CultureInfo.InvariantCulture, $"Authentication required at {endpoint}")
+                : "Authentication required",
+
+            (_, DaemonPresence.Unrecognized) => endpoint is not null
+                ? string.Create(CultureInfo.InvariantCulture, $"Another process is answering at {endpoint}")
+                : "Another process is answering",
 
             // The service is registered and running, but nothing has answered yet. Saying "not
             // running" here would be a lie the user cannot act on.
-            (ServicePresence.Running, DaemonPresence.None) => "Service is running, not answering yet",
+            (ServicePresence.Running, DaemonPresence.Unreachable) => "Service is running, not answering yet",
 
             // Running, but not as the service — somebody typed `rin serve`. Worth naming, because it
             // is the case where the tray deliberately will not offer to stop it.
             (not ServicePresence.Running, DaemonPresence.Ours) => "Running, started outside the service",
 
             (ServicePresence.Running, DaemonPresence.Ours) => "Running as a service",
-            (ServicePresence.NotInstalled, DaemonPresence.None) => "Not running, no service installed",
+            (ServicePresence.NotInstalled, DaemonPresence.Unreachable) => "Not running, no service installed",
             _ => "Not running",
         };
 

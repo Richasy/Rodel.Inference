@@ -90,7 +90,7 @@ which adds no NuGet dependency of its own on net10.
 
 ### `src/Rodel.Inference.Server`
 
-The `rodel-inference` executable: ASP.NET Core control plane and CLI in one binary, published with
+The `rin` executable: ASP.NET Core control plane and CLI in one binary, published with
 NativeAOT. This is the only project that composes the object graph for a daemon.
 
 ### `src/Rodel.Inference.Tray`

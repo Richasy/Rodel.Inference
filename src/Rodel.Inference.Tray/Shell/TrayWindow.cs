@@ -8,6 +8,68 @@ using System.Runtime.Versioning;
 namespace Rodel.Inference.Tray;
 
 /// <summary>
+/// The UI message-loop host seam for <see cref="TrayApplication"/>.
+/// </summary>
+[SupportedOSPlatform("windows")]
+internal interface ITrayWindow : IDisposable
+{
+    /// <summary>Raised when Explorer restarted and the icon has to be re-added.</summary>
+    event Action? TaskbarCreated;
+
+    /// <summary>Raised for a Shell notification about the icon.</summary>
+    event Action<TrayCallback>? Notified;
+
+    /// <summary>Raised when a menu item was chosen.</summary>
+    event Action<uint>? CommandInvoked;
+
+    /// <summary>Raised on every refresh tick.</summary>
+    event Action? Tick;
+
+    /// <summary>Raised on the UI thread when a background observation completion was posted.</summary>
+    event Action? ObservationReady;
+
+    /// <summary>Raised when the window is going away, before the message loop ends.</summary>
+    event Action? Closing;
+
+    /// <summary>The window handle.</summary>
+    nint Handle { get; }
+
+    /// <summary>Starts raising <see cref="Tick"/>.</summary>
+    /// <param name="interval">How often to raise it.</param>
+    void StartTicking(TimeSpan interval);
+
+    /// <summary>Runs the message loop until the window is closed.</summary>
+    /// <returns>The exit code.</returns>
+    int Run();
+
+    /// <summary>Asks the message loop to end.</summary>
+    void Quit();
+
+    /// <summary>
+    /// Posts a <see cref="Win32.TrayObservationMessage"/> to wake the UI message thread.
+    /// </summary>
+    /// <returns><see langword="true"/> when the message was queued.</returns>
+    bool PostObservationReady();
+
+    /// <summary>Shows the context menu anchored at screen coordinates.</summary>
+    /// <param name="rows">The rows to display.</param>
+    /// <param name="x">Screen x.</param>
+    /// <param name="y">Screen y.</param>
+    /// <returns><see langword="true"/> when the menu tracked.</returns>
+    bool ShowMenu(IReadOnlyList<MenuRow> rows, int x, int y);
+
+    /// <summary>Asks the Shell where the icon currently sits on screen.</summary>
+    /// <param name="item">The icon's stable identity.</param>
+    /// <param name="rect">The screen bounds.</param>
+    /// <returns><see langword="true"/> when the Shell returned bounds.</returns>
+    bool TryGetIconRect(Guid item, out Win32.RECT rect);
+
+    /// <summary>Reads the current cursor position in screen coordinates.</summary>
+    /// <returns>The cursor position.</returns>
+    (int X, int Y) GetCursorPosition();
+}
+
+/// <summary>
 /// The hidden window that receives the Shell's callbacks, and the thread that pumps it.
 /// </summary>
 /// <remarks>
@@ -27,7 +89,7 @@ namespace Rodel.Inference.Tray;
 /// </para>
 /// </remarks>
 [SupportedOSPlatform("windows")]
-internal sealed unsafe class TrayWindow : IDisposable
+internal sealed unsafe class TrayWindow : ITrayWindow
 {
     private const string ClassName = "Rodel.Inference.Tray.Callback";
     private const nuint RefreshTimerId = 1;
@@ -56,8 +118,20 @@ internal sealed unsafe class TrayWindow : IDisposable
     /// <summary>Raised on every refresh tick.</summary>
     public event Action? Tick;
 
+    /// <summary>Raised on the UI thread when a background observation completion was posted.</summary>
+    public event Action? ObservationReady;
+
+    /// <summary>Raised when the window is going away, before the message loop ends.</summary>
+    public event Action? Closing;
+
     /// <summary>The window handle.</summary>
     public nint Handle { get; }
+
+    /// <summary>Creates a window instance without registering or creating an OS HWND, for message-routing tests.</summary>
+    /// <param name="taskbarCreated">The simulated <c>TaskbarCreated</c> message id.</param>
+    /// <returns>An unattached window instance.</returns>
+    internal static TrayWindow CreateForDispatchTests(uint taskbarCreated) =>
+        new(0, taskbarCreated);
 
     /// <summary>Registers the class and creates the window.</summary>
     /// <returns>The created window.</returns>
@@ -149,6 +223,27 @@ internal sealed unsafe class TrayWindow : IDisposable
     public void Quit() => Win32.PostMessage(Handle, Win32.WM_CLOSE, 0, 0);
 
     /// <inheritdoc/>
+    public bool PostObservationReady() =>
+        !Volatile.Read(ref _disposed)
+        && Handle != 0
+        && Win32.PostMessage(Handle, Win32.TrayObservationMessage, 0, 0);
+
+    /// <inheritdoc/>
+    public bool ShowMenu(IReadOnlyList<MenuRow> rows, int x, int y) =>
+        PopupMenu.Show(Handle, rows, x, y);
+
+    /// <inheritdoc/>
+    public bool TryGetIconRect(Guid item, out Win32.RECT rect) =>
+        ShellTrayApi.Instance.TryGetRect(Handle, item, out rect);
+
+    /// <inheritdoc/>
+    public (int X, int Y) GetCursorPosition()
+    {
+        Win32.POINT point;
+        return Win32.GetCursorPos(&point) ? (point.X, point.Y) : (0, 0);
+    }
+
+    /// <inheritdoc/>
     public void Dispose()
     {
         if (_disposed)
@@ -156,7 +251,7 @@ internal sealed unsafe class TrayWindow : IDisposable
             return;
         }
 
-        _disposed = true;
+        Volatile.Write(ref _disposed, true);
 
         if (_timer != 0)
         {
@@ -196,7 +291,24 @@ internal sealed unsafe class TrayWindow : IDisposable
         }
     }
 
-    private nint Dispatch(nint window, uint message, nuint wparam, nint lparam)
+    private nint Dispatch(nint window, uint message, nuint wparam, nint lparam) =>
+        DispatchCore(
+            window,
+            message,
+            wparam,
+            lparam,
+            static w => _ = Win32.DestroyWindow(w),
+            Win32.PostQuitMessage,
+            Win32.DefWindowProc);
+
+    internal nint DispatchCore(
+        nint window,
+        uint message,
+        nuint wparam,
+        nint lparam,
+        Action<nint> destroyWindow,
+        Action<int> postQuit,
+        Func<nint, uint, nuint, nint, nint> defWindowProc)
     {
         if (message == _taskbarCreated)
         {
@@ -210,6 +322,10 @@ internal sealed unsafe class TrayWindow : IDisposable
                 Notified?.Invoke(TrayCallbackDecoder.Decode(wparam, lparam));
                 return 0;
 
+            case Win32.TrayObservationMessage:
+                ObservationReady?.Invoke();
+                return 0;
+
             case Win32.WM_COMMAND:
                 CommandInvoked?.Invoke((uint)(wparam & 0xFFFF));
                 return 0;
@@ -219,22 +335,29 @@ internal sealed unsafe class TrayWindow : IDisposable
                 return 0;
 
             case Win32.WM_CLOSE:
-                _ = Win32.DestroyWindow(window);
+                destroyWindow(window);
                 return 0;
 
             // Logging off is a shutdown like any other: the icon has to come off, or the Shell
-            // keeps a ghost entry for a process that no longer exists.
+            // keeps a ghost entry for a process that no longer exists. When wParam is 0, shutdown
+            // or logoff was cancelled and the session is continuing, so the tray must stay alive.
             case Win32.WM_ENDSESSION:
+                if (wparam == 0)
+                {
+                    return 0;
+                }
+
+                Closing?.Invoke();
+                postQuit(0);
+                return 0;
+
             case Win32.WM_DESTROY:
                 Closing?.Invoke();
-                Win32.PostQuitMessage(0);
+                postQuit(0);
                 return 0;
 
             default:
-                return Win32.DefWindowProc(window, message, wparam, lparam);
+                return defWindowProc(window, message, wparam, lparam);
         }
     }
-
-    /// <summary>Raised when the window is going away, before the message loop ends.</summary>
-    public event Action? Closing;
 }

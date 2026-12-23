@@ -20,11 +20,11 @@ settings dialog.
 |---|---|
 | Filled, cyan | A daemon of ours answered. This machine can serve a request right now. |
 | Hollow, grey | Nothing answered. |
-| Amber, struck through | Something is listening where the daemon should be, and it is not ours. |
+| Amber, struck through | Something is listening where the daemon should be, and either requires authentication (`AuthRequired`) or is not ours (`Unrecognized`). |
 
-Three states rather than two, because "nothing is running" and "something else holds the port" are
-different problems with different fixes, and a tray that shows them the same way sends you looking
-in the wrong place.
+Distinct states rather than a binary on/off switch, because "nothing is running", "the daemon
+requires an API key", and "something else holds the port" are different problems with different
+fixes, and a tray that collapses them sends you looking in the wrong place.
 
 The icon follows the **daemon**, not the service registration. A service that is registered and
 running but has not finished starting is not a daemon you can send a prompt to, and a `rin serve`
@@ -51,8 +51,12 @@ somebody started in a terminal is — so the icon says so in both cases.
 ```
 
 The resident models come from the same `/ps` the command line reads, so the numbers are what the
-daemon measured rather than what anything predicted. They are fetched when you open the menu; the
-icon is refreshed every five seconds.
+daemon measured rather than what anything predicted. Opening the menu never blocks the notification
+area on network I/O: the menu opens immediately from cached UI-thread state while refreshing
+residency asynchronously in the background. `No model loaded` appears only when `/ps` actually
+succeeded with zero models; if `/ps` could not be read, the menu reports `Loaded models unavailable`
+instead of claiming nothing is loaded. **Open models folder** resolves your configured storage paths
+(`RODEL_INFERENCE_MODELS`, `config.json`, or the default).
 
 <Callout title="A greyed row always says why">
   Every unavailable action carries its reason on the line below it. A greyed item with no
@@ -132,6 +136,7 @@ rin-tray --status
     icon      Running
     daemon    Ours
     service   Running
+    residency Loaded
     endpoint  http://127.0.0.1:11923/
     logon     off
 
@@ -158,9 +163,11 @@ you see when you click.
 
 ## How it finds the daemon
 
-The same way everything else here does: the note a running daemon leaves in
-`C:\ProgramData\Rodel.Inference\daemon.json`, then the well-known port — and whatever it finds has
-to identify itself on `/health` before the tray calls it ours.
+The same way everything else here does: `RODEL_INFERENCE_ENDPOINT` if set, then the note a running
+daemon leaves in `C:\ProgramData\Rodel.Inference\daemon.json`, then the well-known port — and
+whatever it finds has to identify itself on `/health` before the tray calls it ours. If the daemon
+requires authentication, set `RODEL_INFERENCE_API_KEY`; without it, the tray reports
+`Authentication required` rather than mistaking the daemon for a foreign process.
 
 That is why the endpoint in the menu changes on its own. Install the service on another port and
 the tray follows it there the moment it starts:

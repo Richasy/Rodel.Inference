@@ -889,15 +889,25 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   the user's decision to promote it out of the overflow area; the pre-delete costs nothing because
   the Shell treats deleting a missing icon as a harmless failure, and it keeps the add retryable
   after an abnormal exit.
-- **DO** `NIM_DELETE` on the way out, including on `WM_ENDSESSION`. Otherwise the Shell keeps a
-  ghost entry that only disappears when the user happens to hover over it — the duplicate-icon class
-  of bug in Jan [#2305](https://github.com/janhq/jan/issues/2305).
+- **DO** `NIM_DELETE` on the way out, including on `WM_ENDSESSION` when `wParam != 0`. Otherwise the
+  Shell keeps a ghost entry that only disappears when the user happens to hover over it — the
+  duplicate-icon class of bug in Jan [#2305](https://github.com/janhq/jan/issues/2305). **DON'T**
+  exit on `WM_ENDSESSION` when `wParam == 0`: that means another application or the user cancelled
+  logoff/shutdown and the session is continuing. (`src/Rodel.Inference.Tray/Shell/TrayWindow.cs`)
+- **DO** keep the Win32 message thread as the sole owner of UI and notification-icon state, and
+  **DON'T** block menu open with `.GetAwaiter().GetResult()`. Run daemon observation off-thread under
+  a lifetime `CancellationTokenSource` with single in-flight gating and a monotonic generation
+  counter, posting completions back via `PostMessage(WM_APP + ...)` so stale or post-disposal
+  observations are discarded and a stalled daemon never freezes Shell callbacks. Separate desired
+  icon visibility from confirmed `Shell_NotifyIcon` registration and retry failed add/recovery with
+  bounded backoff independent of daemon state changes.
+  (`src/Rodel.Inference.Tray/TrayApplication.cs`, `src/Rodel.Inference.Tray/Shell/NotifyIcon.cs`)
 - **DON'T** read a version-4 callback the obvious way. The notification is the **low** word of
   `lParam` and the icon id is the **high** word of the same parameter, while `wParam` carries the
   screen point as two signed 16-bit halves. Reading the halves unsigned puts a menu anchored on a
   monitor left of the primary at roughly x = 65000, on no monitor at all, and a keyboard invocation
   arrives as `(-1, -1)`, which is a perfectly valid coordinate pair if it is not recognised for what
-  it is. (`src/Rodel.Inference.Tray/Shell/TrayCallbackDecoder.cs`)
+  it is. (`src/Rodel.Inference.Tray/Shell/TrayShell.cs`)
 - **DO** call `SetForegroundWindow` on the owner before `TrackPopupMenuEx` and post it a message
   afterwards. Without the first the menu never dismisses when the user clicks elsewhere; without the
   second it stays on screen until the next message arrives. Both are KB135788, and a menu written
@@ -1338,7 +1348,7 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   it arrives from `api.github.com` while the archive arrives from the release CDN. A checksum file
   uploaded to the same release would be same-channel and worth little; whoever could replace the
   archive could replace the sums beside it.
-  (`src/Rodel.Inference.Runtime.LlamaCpp/PayloadVerification.cs`)
+  (`src/Rodel.Inference.Payloads/PayloadVerification.cs`)
 - **DO** hash the archive **while writing it**, never by reading the file again afterwards. A CUDA
   payload is well over a hundred megabytes, and a second full pass reports one hundred per cent and
   then appears to hang — the shape of ollama
@@ -2508,7 +2518,7 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   for the worker's lifetime into a bounded ring (a few dozen lines) and keep only a failure snippet.
   The drain task is owned by the channel and awaited after the kill, so it is never an unobserved task
   and never deadlocks.
-  (`src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/Worker/OnnxGenAiStderrTail.cs`)
+  (`src/Rodel.Inference.Abstractions/DiagnosticTail.cs`, `src/Rodel.Inference.Abstractions/ProcessOutputDrain.cs`)
 - **DON'T** scan the whole generated output for a stop sequence on every token. It is quadratic, and
   worse, emitting everything up to the current end streams the leading fragments of a stop that has
   not fully arrived — `"STOP"` arriving as `"ST"` then `"OP"` leaks `"ST"`. Withhold only the longest
@@ -2570,11 +2580,11 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   reason. (`src/Rodel.Inference.Core/Store/BlobStore.cs`)
 - **DON'T** reuse `SplitModel` for an ONNX model. A split GGUF is a flat set of shards named by
   position; an ONNX model is a *tree* addressed by relative paths inside the directory the backend is
-  handed. Give it its own presentation (`OnnxDirectory`), lay each blob out under its exact relative
+  handed. Give it its own presentation (`ModelDirectory`), lay each blob out under its exact relative
   path, and derive the presented directory's identity from the **whole file set** — the sorted set of
   (relative path, local digest) — not the config alone, or two variants with an identical
   `genai_config.json` but different weights collide.
-  (`src/Rodel.Inference.Core/Store/OnnxDirectory.cs`)
+  (`src/Rodel.Inference.Core/Store/ModelDirectory.cs`)
 - **DO** validate every remote relative path against traversal, drive letters, rooted paths and empty
   segments before it touches disk, and confirm the resolved full path stays inside the presented
   directory. A registry-supplied path is attacker-influenced on a path-building code path.

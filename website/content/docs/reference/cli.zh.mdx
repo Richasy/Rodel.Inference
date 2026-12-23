@@ -19,7 +19,7 @@ rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local]
 | `--gpu-layers` | 仅 GGUF：卸载到 GPU 的层数。省略则自动探测；`0` 表示强制 CPU。 |
 | `--prompt`、`-p` | 执行单次提问后退出，不进入会话。 |
 | `--local` | 即使有服务可用，也使用私有 worker。 |
-| `--thinking` | 如何处理推理模型的思考内容。`auto`（默认）只在终端显示、重定向时不写入；`always` 无论输出到哪里都写；`never` 完全隐藏。参见[读懂输出](/docs/guide/output#waiting-and-thinking)。 |
+| `--thinking` | 如何处理推理模型的思考内容。`auto`（默认）只在终端显示、重定向时不写入；`always` 无论输出到哪里都写；`never` 完全隐藏。参见[读懂输出](/zh/docs/guide/output#等待以及思考)。 |
 | `--models-dir` | 仅本次命令覆盖模型目录。 |
 
 通常应当省略 `--ctx` 和 `--gpu-layers`：`llama-server` 是在加载模型之后做判断的，比事先的猜测更有
@@ -122,7 +122,7 @@ rin pull <model> [--draft-file <repository-relative.gguf>] [--models-dir <path>]
 
 `--draft-file` 以精确文件名获取 GGUF 草稿模型或 head，包括全部分片，保存到独立显式标签，例如
 `hf:owner/repo:eagle3-Q8_0`。正常的 digest 校验与溯源仍然生效。draft-only 条目不能作为聊天模型运行，
-应在[投机解码 Profile](/docs/guide/decoding) 中将存储引用设为 `draftModel`。
+应在[投机解码 Profile](/zh/docs/guide/decoding) 中将存储引用设为 `draftModel`。
 已有标签必须保留相同的精确文件和普通/draft-only 用途。
 
 官方 Qwen3-TTS 仓库会作为完整 audio.cpp 模型目录拉取，不转换成 GGUF。完成后不会推荐 `rin run`，
@@ -158,7 +158,7 @@ rin pull <model> [--draft-file <repository-relative.gguf>] [--models-dir <path>]
 ## `rin fit`
 
 在不加载的前提下预测加载一个已存储模型的开销；装不下时列出哪些方案可行。
-详见[显存与适配](/docs/guide/memory)。
+详见[显存与适配](/zh/docs/guide/memory)。
 
 ```powershell
 rin fit <model> [--ctx <n>] [--parallel <n>] [--models-dir <path>]
@@ -356,7 +356,8 @@ rin backend rm b10180         # 回收一个
 `--path` 在设置时就会被校验 —— 在该目录里跑一次 `llama-server --version`。目录不存在与目录里没有 server
 被报告为两种不同的失败，因为补救办法不同。
 
-构建永远不会被自动删除 —— 能退回某一个，正是多个构建并存的理由。
+构建永远不会被自动删除 —— 能退回某一个，正是多个构建并存的理由。`rin backend ls` 与 `rin doctor`
+都是只读检查，只读取已安装的 payload，绝不触发网络下载或隐式安装。
 
 ## `rin config`
 
@@ -503,7 +504,9 @@ rin service install [--host <ip>] [--port <n>] [--api-key <token>]
 rin service uninstall
 ```
 
-服务以 `NT AUTHORITY\LocalService` 运行，并被钉死在安装时解析出的路径上。没有 `start` / `stop`：
+服务以 `NT AUTHORITY\LocalService` 运行，并被钉死在安装时解析出的路径上。安装前会先校验监听地址与
+`--api-key` 约束（非 loopback 绑定必须提供 API key，且端口需在 1–65535 之间），避免校验失败前改动
+SCM 或目录 ACL。没有 `start` / `stop`：
 `Start-Service RodelInference` 与 `Stop-Service RodelInference` 已经能做这件事，安装完成时也会把它们
 打印出来。服务状态由 `rin doctor` 报告。
 
@@ -530,12 +533,18 @@ rin-tray --status
 rin ps [--host <ip>] [--port <n>] [--api-key <token>]
 ```
 
+未显式传入 `--host` 和 `--port` 时，依次采用 `RODEL_INFERENCE_ENDPOINT`、`daemon.json` 中的运行端口与默认
+端点；未传入 `--api-key` 时自动使用 `RODEL_INFERENCE_API_KEY`，并在 `/health` 与 `/ps` 上同时携带 Bearer
+凭据，清晰区分未监听、需要鉴权与非本程序占用端口。
+
 ## 环境变量
 
 | 变量 | 含义 |
 |---|---|
 | `RODEL_INFERENCE_MODELS` | 模型存储位置。 |
-| `RODEL_INFERENCE_RUNTIMES` | llama.cpp 产物安装位置。 |
+| `RODEL_INFERENCE_RUNTIMES` | 后端产物安装位置。 |
+| `RODEL_INFERENCE_ENDPOINT` | 显式连接的常驻服务地址（`rin ps`、附着模式 `rin run`、`rin-tray` 与 .NET SDK 均会读取）。 |
+| `RODEL_INFERENCE_API_KEY` | 常驻服务启用鉴权时使用的 Bearer token。 |
 
 ## 退出码
 

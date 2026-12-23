@@ -72,17 +72,27 @@ internal sealed class NotifyIcon : IDisposable
         Item = StableId(identity);
     }
 
-    /// <summary>Whether the icon is meant to be on screen.</summary>
-    public bool Visible { get; private set; }
+    /// <summary>Whether the icon is meant to be shown in the notification area.</summary>
+    /// <remarks>
+    /// Separate from <see cref="Registered"/> so a transient Shell refusal at logon or after an
+    /// Explorer restart never causes the tray to give up on showing the icon.
+    /// </remarks>
+    public bool DesiredVisible { get; private set; }
+
+    /// <summary>Whether the Shell has confirmed registration of the icon.</summary>
+    public bool Registered { get; private set; }
+
+    /// <summary>Whether the icon is currently registered and visible in the notification area.</summary>
+    public bool Visible => Registered;
 
     /// <summary>The identity the Shell knows this icon by.</summary>
     public Guid Item { get; }
 
-    /// <summary>Why the last Explorer-restart recovery failed, or null.</summary>
+    /// <summary>Why the last registration, update, or recovery attempt failed, or null.</summary>
     /// <remarks>
-    /// Recorded rather than thrown. A failed recovery leaves the icon logically visible so the next
-    /// broadcast retries it; taking the process down instead would turn a transient Shell state
-    /// into a lost tray.
+    /// Recorded rather than thrown. A failed attempt leaves <see cref="DesiredVisible"/> set so
+    /// subsequent retries or broadcasts can restore it; taking the process down instead would turn
+    /// a transient Shell state into a lost tray.
     /// </remarks>
     public string? LastRecoveryError { get; private set; }
 
@@ -110,37 +120,56 @@ internal sealed class NotifyIcon : IDisposable
         return new Guid(bytes);
     }
 
-    /// <summary>Puts the icon on screen, or updates it if it is already there.</summary>
+    /// <summary>Puts the icon on screen, or updates it if it is already registered.</summary>
     /// <param name="icon">The icon handle to display; ownership stays with the caller.</param>
     /// <param name="toolTip">The tooltip, which must already fit.</param>
     /// <returns>Whether the Shell accepted it.</returns>
     public bool Show(nint icon, string toolTip)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        ArgumentNullException.ThrowIfNull(toolTip);
-
-        if (toolTip.Length > MaxToolTipLength)
-        {
-            throw new ArgumentException(
-                $"A notification-area tooltip is at most {MaxToolTipLength} UTF-16 code units.",
-                nameof(toolTip));
-        }
+        ValidateToolTip(toolTip);
 
         _icon = icon;
         _toolTip = toolTip;
+        DesiredVisible = true;
 
-        if (Visible)
+        if (Registered)
         {
-            return Modify();
+            if (Modify())
+            {
+                LastRecoveryError = null;
+                return true;
+            }
+
+            Registered = false;
+            LastRecoveryError = "the Shell refused to update the notification-area icon";
+            return false;
         }
 
         if (!Add(deleteStale: true))
         {
+            Registered = false;
+            LastRecoveryError = "the Shell refused to register the notification-area icon";
             return false;
         }
 
-        Visible = true;
+        Registered = true;
+        LastRecoveryError = null;
         return true;
+    }
+
+    /// <summary>
+    /// Records the latest icon handle and tooltip without sending a Shell command.
+    /// </summary>
+    /// <param name="icon">The icon handle to display when registered.</param>
+    /// <param name="toolTip">The tooltip, which must already fit.</param>
+    public void SetPendingState(nint icon, string toolTip)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ValidateToolTip(toolTip);
+
+        _icon = icon;
+        _toolTip = toolTip;
     }
 
     /// <summary>Changes the icon and tooltip of an icon already on screen.</summary>
@@ -150,7 +179,7 @@ internal sealed class NotifyIcon : IDisposable
     public bool Update(nint icon, string toolTip) => Show(icon, toolTip);
 
     /// <summary>
-    /// Re-adds the icon after Explorer restarted.
+    /// Re-adds the icon after Explorer restarted or a previous registration failed.
     /// </summary>
     /// <returns>Whether the icon is on screen again.</returns>
     /// <remarks>
@@ -159,10 +188,12 @@ internal sealed class NotifyIcon : IDisposable
     /// </remarks>
     public bool Recover()
     {
-        if (_disposed || !Visible)
+        if (_disposed || !DesiredVisible)
         {
             return false;
         }
+
+        Registered = false;
 
         // The old registration is gone with the old Explorer, but deleting first keeps this the
         // same sequence as a first add, so there is one path to get wrong instead of two.
@@ -170,10 +201,12 @@ internal sealed class NotifyIcon : IDisposable
 
         if (Add(deleteStale: false))
         {
+            Registered = true;
             LastRecoveryError = null;
             return true;
         }
 
+        Registered = false;
         LastRecoveryError = "the Shell refused to restore the notification-area icon";
         return false;
     }
@@ -181,13 +214,19 @@ internal sealed class NotifyIcon : IDisposable
     /// <summary>Removes the icon from the notification area.</summary>
     public void Hide()
     {
-        if (!Visible)
+        if (!DesiredVisible && !Registered)
         {
             return;
         }
 
-        Delete();
-        Visible = false;
+        if (Registered)
+        {
+            Delete();
+        }
+
+        DesiredVisible = false;
+        Registered = false;
+        LastRecoveryError = null;
     }
 
     /// <inheritdoc/>
@@ -200,6 +239,18 @@ internal sealed class NotifyIcon : IDisposable
 
         _disposed = true;
         Hide();
+    }
+
+    private static void ValidateToolTip(string toolTip)
+    {
+        ArgumentNullException.ThrowIfNull(toolTip);
+
+        if (toolTip.Length > MaxToolTipLength)
+        {
+            throw new ArgumentException(
+                $"A notification-area tooltip is at most {MaxToolTipLength} UTF-16 code units.",
+                nameof(toolTip));
+        }
     }
 
     private bool Add(bool deleteStale)

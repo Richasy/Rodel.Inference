@@ -133,7 +133,7 @@ client.chat.completions.create(
 )
 ```
 
-同一个模型引用也可从 [.NET SDK](/docs/guide/dotnet) 在 Embedded 和 Client 两种模式下使用。在
+同一个模型引用也可从 [.NET SDK](/zh/docs/guide/dotnet) 在 Embedded 和 Client 两种模式下使用。在
 Embedded 模式下，ONNX worker 随 `Rodel.Inference` 包位于 `runtimes/win-x64/native/` 下，并从那里
 定位——绝不从 `PATH`。
 
@@ -145,7 +145,7 @@ CUDA 优先切片有意保持窄，并且它选择拒绝而非降级：
   在系统内存里跑而不作声。CPU/无 provider 的模型跑在 CPU 构建上。
 - **NPU 会被检测，但尚未提供推理。** 需要厂商 NPU provider（`dml`、`qnn`、`VitisAI`、`OpenVINO`）
   的模型会在 **任何 payload 下载之前** 被拒绝，并给出点名所需硬件仍待验证的理由。它绝不被悄悄改到
-  CUDA 或 CPU 上跑。[`rin probe`](/docs/guide/npu) 仍会报告该神经处理器。
+  CUDA 或 CPU 上跑。[`rin probe`](/zh/docs/guide/npu) 仍会报告该神经处理器。
 - **仅文本生成。** 工具调用、结构化输出、图像、音频、embedding 和 rerank 目前不由 ONNX 后端提供，
   每一项都会以精确错误被拒；这些请用 llama.cpp 后端。
 - **导出的加载形态是固定的。** `--ctx`、`--gpu-layers`、`--parallel`、自定义 batch/device 与 KV

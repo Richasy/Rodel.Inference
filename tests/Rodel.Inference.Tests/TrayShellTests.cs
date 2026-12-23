@@ -1,7 +1,9 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
+using Rodel.Inference.Core;
 using Rodel.Inference.Tray;
+using System.Collections.Concurrent;
 using System.Runtime.Versioning;
 
 namespace Rodel.Inference.Tests;
@@ -22,7 +24,7 @@ public sealed class NotifyIconTests
     [TestMethod]
     public void Show_DeletesAStaleRegistrationThenAddsAndSelectsVersionFour()
     {
-        var shell = new RecordingShell();
+        var shell = new RecordingTrayShell();
         using var icon = new NotifyIcon(shell, 1, "test");
 
         Assert.IsTrue(icon.Show(42, "Rodel.Inference"));
@@ -33,13 +35,15 @@ public sealed class NotifyIconTests
             new[] { Win32.NIM_DELETE, Win32.NIM_ADD, Win32.NIM_SETVERSION },
             shell.Commands);
 
+        Assert.IsTrue(icon.DesiredVisible);
+        Assert.IsTrue(icon.Registered);
         Assert.IsTrue(icon.Visible);
     }
 
     [TestMethod]
     public void Show_SelectsVersionFourWithTheVersionField()
     {
-        var shell = new RecordingShell();
+        var shell = new RecordingTrayShell();
         using var icon = new NotifyIcon(shell, 1, "test");
 
         _ = icon.Show(42, "Rodel.Inference");
@@ -51,7 +55,7 @@ public sealed class NotifyIconTests
     [TestMethod]
     public void Show_AsksForTheTooltipToBeShownUnderVersionFour()
     {
-        var shell = new RecordingShell();
+        var shell = new RecordingTrayShell();
         using var icon = new NotifyIcon(shell, 1, "test");
 
         _ = icon.Show(42, "Rodel.Inference");
@@ -73,8 +77,9 @@ public sealed class NotifyIconTests
     public void Show_RemovesTheIconWhenTheVersionCannotBeSelected()
     {
         // An icon whose callbacks carry neither a screen position nor an id is worse than no icon,
-        // so a failed version selection unwinds the add rather than leaving it half-configured.
-        var shell = new RecordingShell { FailCommand = Win32.NIM_SETVERSION };
+        // so a failed version selection unwinds the add rather than leaving it half-configured,
+        // while keeping DesiredVisible set so subsequent recovery retries can succeed.
+        var shell = new RecordingTrayShell { FailCommand = Win32.NIM_SETVERSION };
         using var icon = new NotifyIcon(shell, 1, "test");
 
         Assert.IsFalse(icon.Show(42, "Rodel.Inference"));
@@ -83,13 +88,43 @@ public sealed class NotifyIconTests
             new[] { Win32.NIM_DELETE, Win32.NIM_ADD, Win32.NIM_SETVERSION, Win32.NIM_DELETE },
             shell.Commands);
 
+        Assert.IsTrue(icon.DesiredVisible);
+        Assert.IsFalse(icon.Registered);
         Assert.IsFalse(icon.Visible);
+        Assert.IsNotNull(icon.LastRecoveryError);
+
+        shell.FailCommand = null;
+        Assert.IsTrue(icon.Recover());
+        Assert.IsTrue(icon.Registered);
+        Assert.IsNull(icon.LastRecoveryError);
+    }
+
+    [TestMethod]
+    public void Show_WhenAddFails_LeavesDesiredVisibleTrueAndRegisteredFalseSoRecoverSucceedsLater()
+    {
+        var shell = new RecordingTrayShell { FailCommand = Win32.NIM_ADD };
+        using var icon = new NotifyIcon(shell, 1, "test");
+
+        Assert.IsFalse(icon.Show(42, "Rodel.Inference"));
+        Assert.IsTrue(icon.DesiredVisible);
+        Assert.IsFalse(icon.Registered);
+        Assert.IsNotNull(icon.LastRecoveryError);
+
+        shell.Calls.Clear();
+        shell.FailCommand = null;
+
+        Assert.IsTrue(icon.Recover());
+        Assert.IsTrue(icon.Registered);
+        Assert.IsNull(icon.LastRecoveryError);
+        CollectionAssert.AreEqual(
+            new[] { Win32.NIM_DELETE, Win32.NIM_ADD, Win32.NIM_SETVERSION },
+            shell.Commands);
     }
 
     [TestMethod]
     public void Show_ModifiesRatherThanAddsWhenTheIconIsAlreadyUp()
     {
-        var shell = new RecordingShell();
+        var shell = new RecordingTrayShell();
         using var icon = new NotifyIcon(shell, 1, "test");
 
         _ = icon.Show(42, "first");
@@ -103,12 +138,35 @@ public sealed class NotifyIconTests
     }
 
     [TestMethod]
+    public void Update_WhenModifyFails_MarksUnregisteredSoNextUpdateReAdds()
+    {
+        var shell = new RecordingTrayShell();
+        using var icon = new NotifyIcon(shell, 1, "test");
+
+        Assert.IsTrue(icon.Show(42, "first"));
+        shell.Calls.Clear();
+
+        shell.FailCommand = Win32.NIM_MODIFY;
+        Assert.IsFalse(icon.Update(43, "second"));
+        Assert.IsTrue(icon.DesiredVisible);
+        Assert.IsFalse(icon.Registered);
+
+        shell.Calls.Clear();
+        shell.FailCommand = null;
+        Assert.IsTrue(icon.Update(43, "second"));
+        Assert.IsTrue(icon.Registered);
+        CollectionAssert.AreEqual(
+            new[] { Win32.NIM_DELETE, Win32.NIM_ADD, Win32.NIM_SETVERSION },
+            shell.Commands);
+    }
+
+    [TestMethod]
     public void Recover_ReAddsAndReselectsTheVersion()
     {
         // A new Explorer remembers no icon, so recovery is an add — and the version is not
         // persistent, so it has to be selected again. An implementation that modifies instead
         // leaves an icon that is present and mute.
-        var shell = new RecordingShell();
+        var shell = new RecordingTrayShell();
         using var icon = new NotifyIcon(shell, 1, "test");
 
         _ = icon.Show(42, "Rodel.Inference");
@@ -124,7 +182,7 @@ public sealed class NotifyIconTests
     [TestMethod]
     public void Recover_RunsTheSameSequenceForEveryBroadcast()
     {
-        var shell = new RecordingShell();
+        var shell = new RecordingTrayShell();
         using var icon = new NotifyIcon(shell, 1, "test");
 
         _ = icon.Show(42, "Rodel.Inference");
@@ -145,7 +203,7 @@ public sealed class NotifyIconTests
     [TestMethod]
     public void Recover_DoesNothingForAnIconThatWasNeverShown()
     {
-        var shell = new RecordingShell();
+        var shell = new RecordingTrayShell();
         using var icon = new NotifyIcon(shell, 1, "test");
 
         Assert.IsFalse(icon.Recover());
@@ -153,11 +211,11 @@ public sealed class NotifyIconTests
     }
 
     [TestMethod]
-    public void Recover_KeepsTheIconVisibleAndRecordsWhyWhenTheShellRefuses()
+    public void Recover_KeepsDesiredVisibleAndMarksUnregisteredWhenTheShellRefuses()
     {
-        // The desired state stays visible so the next broadcast retries. Giving up would turn a
-        // transient Shell state into a tray that is gone until the user notices and restarts it.
-        var shell = new RecordingShell();
+        // Desired visibility stays set while confirmed registration drops to false so the next
+        // retry or broadcast performs a full NIM_ADD + NIM_SETVERSION instead of NIM_MODIFY.
+        var shell = new RecordingTrayShell();
         using var icon = new NotifyIcon(shell, 1, "test");
 
         _ = icon.Show(42, "Rodel.Inference");
@@ -165,10 +223,13 @@ public sealed class NotifyIconTests
 
         Assert.IsFalse(icon.Recover());
         Assert.IsNotNull(icon.LastRecoveryError);
-        Assert.IsTrue(icon.Visible);
+        Assert.IsTrue(icon.DesiredVisible);
+        Assert.IsFalse(icon.Registered);
+        Assert.IsFalse(icon.Visible);
 
         shell.FailCommand = null;
         Assert.IsTrue(icon.Recover());
+        Assert.IsTrue(icon.Registered);
         Assert.IsNull(icon.LastRecoveryError);
     }
 
@@ -177,7 +238,7 @@ public sealed class NotifyIconTests
     {
         // A ghost entry that only disappears when the user hovers over it is the duplicate-icon
         // class of bug in Jan #2305.
-        var shell = new RecordingShell();
+        var shell = new RecordingTrayShell();
         var icon = new NotifyIcon(shell, 1, "test");
 
         _ = icon.Show(42, "Rodel.Inference");
@@ -192,7 +253,7 @@ public sealed class NotifyIconTests
     [TestMethod]
     public void Dispose_SendsNothingForAnIconThatWasNeverShown()
     {
-        var shell = new RecordingShell();
+        var shell = new RecordingTrayShell();
         var icon = new NotifyIcon(shell, 1, "test");
 
         icon.Dispose();
@@ -205,7 +266,7 @@ public sealed class NotifyIconTests
     {
         // The field holds 128 UTF-16 code units including the terminator. Truncating silently would
         // cut a path or an endpoint in half with nothing saying so.
-        var shell = new RecordingShell();
+        var shell = new RecordingTrayShell();
         using var icon = new NotifyIcon(shell, 1, "test");
 
         _ = Assert.ThrowsExactly<ArgumentException>(
@@ -215,7 +276,7 @@ public sealed class NotifyIconTests
     [TestMethod]
     public void Show_AcceptsATooltipOfExactlyTheMaximumLength()
     {
-        var shell = new RecordingShell();
+        var shell = new RecordingTrayShell();
         using var icon = new NotifyIcon(shell, 1, "test");
 
         var tip = new string('x', NotifyIcon.MaxToolTipLength);
@@ -242,35 +303,759 @@ public sealed class NotifyIconTests
         Assert.AreEqual(0x80, id.ToByteArray()[8] & 0xC0, "the variant bits must be set.");
         Assert.AreNotEqual(Guid.Empty, id);
     }
+}
 
-    private sealed class RecordingShell : ITrayShell
+/// <summary>Win32 window-procedure routing rules for <see cref="TrayWindow"/>.</summary>
+[SupportedOSPlatform("windows")]
+[TestClass]
+public sealed class TrayWindowDispatchTests
+{
+    private const uint SimulatedTaskbarCreated = 0xC123;
+
+    [TestMethod]
+    public void Dispatch_WmEndSessionWithWParamZero_DoesNotCloseOrQuit()
     {
-        public List<Call> Calls { get; } = [];
+        using var window = TrayWindow.CreateForDispatchTests(SimulatedTaskbarCreated);
+        var closingCount = 0;
+        var quitCount = 0;
+        window.Closing += () => closingCount++;
 
-        public uint? FailCommand { get; set; }
+        var result = window.DispatchCore(
+            1,
+            Win32.WM_ENDSESSION,
+            wparam: 0,
+            lparam: 0,
+            _ => { },
+            _ => quitCount++,
+            (_, _, _, _) => 99);
 
-        public uint[] Commands => [.. Calls.Select(call => call.Command)];
+        Assert.AreEqual(0, result);
+        Assert.AreEqual(0, closingCount, "a cancelled shutdown (wParam == 0) must not hide the icon.");
+        Assert.AreEqual(0, quitCount, "a cancelled shutdown (wParam == 0) must not terminate the tray.");
+    }
 
-        public unsafe bool Notify(uint command, ref Win32.NOTIFYICONDATAW data)
-        {
-            string tip;
-            fixed (char* text = data.Tip)
+    [TestMethod]
+    public void Dispatch_WmEndSessionWithWParamNonZero_ClosesAndQuits()
+    {
+        using var window = TrayWindow.CreateForDispatchTests(SimulatedTaskbarCreated);
+        var closingCount = 0;
+        var quitCodes = new List<int>();
+        window.Closing += () => closingCount++;
+
+        var result = window.DispatchCore(
+            1,
+            Win32.WM_ENDSESSION,
+            wparam: 1,
+            lparam: 0,
+            _ => { },
+            quitCodes.Add,
+            (_, _, _, _) => 99);
+
+        Assert.AreEqual(0, result);
+        Assert.AreEqual(1, closingCount);
+        CollectionAssert.AreEqual(new[] { 0 }, quitCodes);
+    }
+
+    [TestMethod]
+    public void Dispatch_TrayObservationMessage_RaisesObservationReady()
+    {
+        using var window = TrayWindow.CreateForDispatchTests(SimulatedTaskbarCreated);
+        var readyCount = 0;
+        window.ObservationReady += () => readyCount++;
+
+        var result = window.DispatchCore(
+            1,
+            Win32.TrayObservationMessage,
+            wparam: 0,
+            lparam: 0,
+            _ => { },
+            _ => { },
+            (_, _, _, _) => 99);
+
+        Assert.AreEqual(0, result);
+        Assert.AreEqual(1, readyCount);
+    }
+}
+
+/// <summary>
+/// UI-thread ownership, async observation sequencing, non-blocking menu open, icon backoff recovery,
+/// and configured store folder resolution for <see cref="TrayApplication"/>.
+/// </summary>
+[SupportedOSPlatform("windows")]
+[TestClass]
+public sealed class TrayApplicationConcurrencyTests
+{
+    private static readonly Uri DefaultEndpoint = new("http://127.0.0.1:11922/");
+
+    [TestMethod]
+    public async Task Refresh_EnforcesSingleInFlightAndMutatesUiStateOnlyOnPostedUiDispatch()
+    {
+        var shell = new RecordingTrayShell();
+        var window = new FakeTrayWindow();
+        var icon = new NotifyIcon(shell, 1, "test-concurrency");
+        var time = new TrayTestTimeProvider();
+        var calls = new ConcurrentQueue<(bool IncludeResidents, TaskCompletionSource<TrayObservation> Gate)>();
+        var started = new SemaphoreSlim(0);
+
+        using var app = CreateApp(
+            window,
+            icon,
+            (includeResidents, _) =>
             {
-                tip = new string(text);
-            }
+                var gate = new TaskCompletionSource<TrayObservation>(TaskCreationOptions.RunContinuationsAsynchronously);
+                calls.Enqueue((includeResidents, gate));
+                started.Release();
+                return gate.Task;
+            },
+            time);
 
-            Calls.Add(new Call(command, data.Flags, data.Icon, tip, data.VersionOrTimeout, data.Item));
-            return FailCommand != command;
+        Assert.IsTrue(await started.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.AreEqual(1, calls.Count, "startup starts one initial observation.");
+
+        // Additional ticks while an observation is in flight must not spawn concurrent observations.
+        window.RaiseTick();
+        window.RaiseTick();
+        Assert.AreEqual(1, calls.Count, "single in-flight observation must hold across ticks.");
+
+        var callsBeforeCompletion = shell.Calls.Count;
+        Assert.IsTrue(calls.TryDequeue(out var first));
+        Assert.IsTrue(first.IncludeResidents, "startup observation warms residency cache.");
+
+        first.Gate.SetResult(new TrayObservation(
+            ServicePresence.Running,
+            DaemonPresence.Ours,
+            DefaultEndpoint,
+            ResidencyState.Empty,
+            []));
+
+        await window.WaitForPostedObservationAsync(TimeSpan.FromSeconds(5));
+
+        // Before the UI thread processes WM_APP, neither _view nor Shell_NotifyIcon was mutated.
+        Assert.AreEqual(TrayCondition.Stopped, app.CurrentView.Condition);
+        Assert.AreEqual(callsBeforeCompletion, shell.Calls.Count);
+
+        // Dispatching the posted WM_APP message on the UI thread applies state and updates the icon.
+        window.DispatchPostedObservations();
+        Assert.AreEqual(TrayCondition.Running, app.CurrentView.Condition);
+        Assert.AreEqual(1L, app.LastAppliedGeneration);
+        Assert.AreEqual(Win32.NIM_MODIFY, shell.Calls[^1].Command);
+    }
+
+    [TestMethod]
+    public async Task OutOfOrderAndPreActionStaleObservations_AreRejected()
+    {
+        var shell = new RecordingTrayShell();
+        var window = new FakeTrayWindow();
+        var icon = new NotifyIcon(shell, 1, "test-stale");
+        var time = new TrayTestTimeProvider();
+        var gates = new ConcurrentQueue<TaskCompletionSource<TrayObservation>>();
+        var started = new SemaphoreSlim(0);
+
+        using var app = CreateApp(
+            window,
+            icon,
+            (_, _) =>
+            {
+                var gate = new TaskCompletionSource<TrayObservation>(TaskCreationOptions.RunContinuationsAsynchronously);
+                gates.Enqueue(gate);
+                started.Release();
+                return gate.Task;
+            },
+            time);
+
+        // Complete generation 1 (running as a service).
+        Assert.IsTrue(await started.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.IsTrue(gates.TryDequeue(out var gen1));
+        gen1.SetResult(new TrayObservation(
+            ServicePresence.Running,
+            DaemonPresence.Ours,
+            DefaultEndpoint,
+            ResidencyState.Empty,
+            []));
+        await window.WaitForPostedObservationAsync(TimeSpan.FromSeconds(5));
+        window.DispatchPostedObservations();
+        Assert.AreEqual(TrayCondition.Running, app.CurrentView.Condition);
+        Assert.AreEqual(1L, app.LastAppliedGeneration);
+
+        // Start generation 2 via tick, then invoke Stop service while gen 2 is still in flight.
+        window.RaiseTick();
+        Assert.IsTrue(await started.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.IsTrue(gates.TryDequeue(out var gen2));
+
+        window.RaiseCommand(TrayApplication.CommandStop);
+
+        // Gen 2 finishes with a stale Foreign snapshot from before the user command: must be rejected
+        // and immediately trigger gen 3.
+        gen2.SetResult(new TrayObservation(
+            ServicePresence.Stopped,
+            DaemonPresence.Unrecognized,
+            DefaultEndpoint,
+            ResidencyState.NotQueried,
+            []));
+        await window.WaitForPostedObservationAsync(TimeSpan.FromSeconds(5));
+        window.DispatchPostedObservations();
+
+        Assert.AreEqual(TrayCondition.Running, app.CurrentView.Condition, "stale pre-action gen 2 must be rejected.");
+        Assert.AreEqual(1L, app.LastAppliedGeneration);
+
+        // Gen 3 completes with Stopped -> applied.
+        Assert.IsTrue(await started.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.IsTrue(gates.TryDequeue(out var gen3));
+        gen3.SetResult(new TrayObservation(
+            ServicePresence.Stopped,
+            DaemonPresence.Unreachable,
+            DefaultEndpoint,
+            ResidencyState.NotQueried,
+            []));
+        await window.WaitForPostedObservationAsync(TimeSpan.FromSeconds(5));
+        window.DispatchPostedObservations();
+
+        Assert.AreEqual(TrayCondition.Stopped, app.CurrentView.Condition);
+        Assert.AreEqual(3L, app.LastAppliedGeneration);
+
+        // Out-of-order delayed gen 2 completion arriving after gen 3 applied -> rejected.
+        app.PostCompletion(
+            2,
+            new TrayObservation(
+                ServicePresence.Running,
+                DaemonPresence.Ours,
+                DefaultEndpoint,
+                ResidencyState.Empty,
+                []));
+        window.DispatchPostedObservations();
+
+        Assert.AreEqual(TrayCondition.Stopped, app.CurrentView.Condition);
+        Assert.AreEqual(3L, app.LastAppliedGeneration);
+    }
+
+    [TestMethod]
+    public async Task DisposalDuringObservation_CancelsLifetimeAndIgnoresLateCompletions()
+    {
+        var shell = new RecordingTrayShell();
+        var window = new FakeTrayWindow();
+        var icon = new NotifyIcon(shell, 1, "test-dispose");
+        var time = new TrayTestTimeProvider();
+        var gate = new TaskCompletionSource<TrayObservation>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new SemaphoreSlim(0);
+        CancellationToken observedToken = default;
+
+        var app = CreateApp(
+            window,
+            icon,
+            (_, token) =>
+            {
+                observedToken = token;
+                started.Release();
+                return gate.Task;
+            },
+            time);
+
+        Assert.IsTrue(await started.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.IsFalse(observedToken.IsCancellationRequested);
+
+        app.Dispose();
+
+        Assert.IsTrue(observedToken.IsCancellationRequested, "lifetime CTS must cancel in-flight observation on dispose.");
+        var shellCallsAtDispose = shell.Calls.Count;
+
+        // Even if the in-flight observer ignores cancellation and completes afterwards, nothing runs.
+        gate.SetResult(new TrayObservation(
+            ServicePresence.Running,
+            DaemonPresence.Ours,
+            DefaultEndpoint,
+            ResidencyState.Empty,
+            []));
+
+        app.PostCompletion(
+            1,
+            new TrayObservation(
+                ServicePresence.Running,
+                DaemonPresence.Ours,
+                DefaultEndpoint,
+                ResidencyState.Empty,
+                []));
+
+        window.DispatchPostedObservations();
+
+        Assert.AreEqual(shellCallsAtDispose, shell.Calls.Count, "no Shell_NotifyIcon call may occur after disposal.");
+        Assert.AreEqual(0L, app.LastAppliedGeneration);
+    }
+
+    [TestMethod]
+    public async Task ShowMenu_OpensImmediatelyFromCacheWithoutBlockingAndPreservesResidencyAcrossHealthTicks()
+    {
+        var shell = new RecordingTrayShell();
+        var window = new FakeTrayWindow();
+        var icon = new NotifyIcon(shell, 1, "test-menu");
+        var time = new TrayTestTimeProvider();
+        var calls = new ConcurrentQueue<(bool IncludeResidents, TaskCompletionSource<TrayObservation> Gate)>();
+        var started = new SemaphoreSlim(0);
+
+        using var app = CreateApp(
+            window,
+            icon,
+            (includeResidents, _) =>
+            {
+                var gate = new TaskCompletionSource<TrayObservation>(TaskCreationOptions.RunContinuationsAsynchronously);
+                calls.Enqueue((includeResidents, gate));
+                started.Release();
+                return gate.Task;
+            },
+            time);
+
+        // Startup observation populates cached residency.
+        Assert.IsTrue(await started.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.IsTrue(calls.TryDequeue(out var startup));
+        var model = new ResidentModelReport
+        {
+            Model = "hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0",
+            DeviceMemoryBytes = new Dictionary<string, ulong>(StringComparer.Ordinal) { ["CUDA0"] = 1_288_490_188UL },
+            KeepAliveSeconds = 300,
+        };
+        startup.Gate.SetResult(new TrayObservation(
+            ServicePresence.Running,
+            DaemonPresence.Ours,
+            DefaultEndpoint,
+            ResidencyState.Loaded,
+            [model]));
+        await window.WaitForPostedObservationAsync(TimeSpan.FromSeconds(5));
+        window.DispatchPostedObservations();
+
+        // A health-only timer tick must preserve the cached residency for the same endpoint.
+        window.RaiseTick();
+        Assert.IsTrue(await started.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.IsTrue(calls.TryDequeue(out var tick));
+        Assert.IsFalse(tick.IncludeResidents);
+        tick.Gate.SetResult(new TrayObservation(
+            ServicePresence.Running,
+            DaemonPresence.Ours,
+            DefaultEndpoint,
+            ResidencyState.NotQueried,
+            []));
+        await window.WaitForPostedObservationAsync(TimeSpan.FromSeconds(5));
+        window.DispatchPostedObservations();
+
+        // Clicking the tray icon opens the menu immediately without awaiting the new observation.
+        window.RaiseNotified(new TrayCallback(Win32.WM_CONTEXTMENU, 1, 100, 200, HasPosition: true));
+
+        Assert.AreEqual(1, window.ShownMenus.Count, "menu must open immediately without waiting for network I/O.");
+        Assert.IsTrue(
+            window.ShownMenus[0].Any(row => row.Text?.Contains("Qwen3-0.6B-GGUF", StringComparison.Ordinal) == true),
+            "cached residency must survive health-only ticks and render in the non-blocking menu.");
+
+        // Confirm the click also triggered an async residency refresh in the background.
+        Assert.IsTrue(await started.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.IsTrue(calls.TryDequeue(out var menuRefresh));
+        Assert.IsTrue(menuRefresh.IncludeResidents);
+    }
+
+    [TestMethod]
+    public async Task IconRecovery_RetriesWithBoundedBackoffIndependentOfDaemonStateChange()
+    {
+        var shell = new RecordingTrayShell { FailCommand = Win32.NIM_ADD };
+        var window = new FakeTrayWindow();
+        var icon = new NotifyIcon(shell, 1, "test-backoff");
+        var time = new TrayTestTimeProvider();
+        var started = new SemaphoreSlim(0);
+
+        using var app = CreateApp(
+            window,
+            icon,
+            (_, _) =>
+            {
+                started.Release();
+                return Task.FromResult(new TrayObservation(
+                    ServicePresence.NotInstalled,
+                    DaemonPresence.Unreachable,
+                    DefaultEndpoint,
+                    ResidencyState.NotQueried,
+                    []));
+            },
+            time);
+
+        // Initial Show failed at t = 0 -> desired visible, not registered, next retry at t = 5s.
+        Assert.IsTrue(icon.DesiredVisible);
+        Assert.IsFalse(icon.Registered);
+        var addAttempts = shell.Calls.Count(call => call.Command == Win32.NIM_ADD);
+        Assert.AreEqual(1, addAttempts);
+
+        // Complete startup observation (state unchanged: Stopped).
+        Assert.IsTrue(await started.WaitAsync(TimeSpan.FromSeconds(5)));
+        await window.WaitForPostedObservationAsync(TimeSpan.FromSeconds(5));
+        window.DispatchPostedObservations();
+        Assert.AreEqual(1, shell.Calls.Count(call => call.Command == Win32.NIM_ADD));
+
+        // At t = 4s (< 5s backoff), tick must not retry yet.
+        time.Advance(TimeSpan.FromSeconds(4));
+        window.RaiseTick();
+        Assert.AreEqual(1, shell.Calls.Count(call => call.Command == Win32.NIM_ADD));
+
+        // At t = 5s, tick retries even though daemon state never changed (attempt #2 fails -> next backoff 10s).
+        time.Advance(TimeSpan.FromSeconds(1));
+        window.RaiseTick();
+        Assert.AreEqual(2, shell.Calls.Count(call => call.Command == Win32.NIM_ADD));
+
+        // At t = 10s (only 5s after attempt #2 < 10s backoff), tick must wait.
+        time.Advance(TimeSpan.FromSeconds(5));
+        window.RaiseTick();
+        Assert.AreEqual(2, shell.Calls.Count(call => call.Command == Win32.NIM_ADD));
+
+        // At t = 15s (10s after attempt #2), Shell now succeeds -> icon recovers with zero daemon state change.
+        shell.FailCommand = null;
+        time.Advance(TimeSpan.FromSeconds(5));
+        window.RaiseTick();
+        Assert.AreEqual(3, shell.Calls.Count(call => call.Command == Win32.NIM_ADD));
+        Assert.IsTrue(icon.Registered);
+
+        // Verify bounded backoff progression caps at 60s.
+        Assert.AreEqual(TimeSpan.FromSeconds(5), TrayApplication.ComputeIconRetryDelay(1));
+        Assert.AreEqual(TimeSpan.FromSeconds(10), TrayApplication.ComputeIconRetryDelay(2));
+        Assert.AreEqual(TimeSpan.FromSeconds(20), TrayApplication.ComputeIconRetryDelay(3));
+        Assert.AreEqual(TimeSpan.FromSeconds(40), TrayApplication.ComputeIconRetryDelay(4));
+        Assert.AreEqual(TimeSpan.FromSeconds(60), TrayApplication.ComputeIconRetryDelay(5));
+        Assert.AreEqual(TimeSpan.FromSeconds(60), TrayApplication.ComputeIconRetryDelay(10));
+    }
+
+    [TestMethod]
+    public void TaskbarCreated_ResetsBackoffAndRecoversIconImmediately()
+    {
+        var shell = new RecordingTrayShell { FailCommand = Win32.NIM_ADD };
+        var window = new FakeTrayWindow();
+        var icon = new NotifyIcon(shell, 1, "test-taskbar");
+        var time = new TrayTestTimeProvider();
+
+        using var app = CreateApp(
+            window,
+            icon,
+            (_, _) => new TaskCompletionSource<TrayObservation>().Task,
+            time);
+
+        Assert.IsFalse(icon.Registered);
+
+        // Still inside the 5s backoff window (t = 1s), Explorer broadcasts TaskbarCreated.
+        time.Advance(TimeSpan.FromSeconds(1));
+        shell.FailCommand = null;
+        window.RaiseTaskbarCreated();
+
+        Assert.IsTrue(icon.Registered, "TaskbarCreated must reset backoff and recover immediately.");
+    }
+
+    [TestMethod]
+    public async Task CommandModels_ResolvesConfiguredStorePathsFromConfigFileAndEnvironment()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"rin-tray-paths-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+
+        try
+        {
+            var configPath = Path.Combine(root, "config.json");
+            var configuredModels = Path.Combine(root, "custom-models");
+            var envModels = Path.Combine(root, "env-models");
+
+            await StorePaths.SaveConfigurationAsync(
+                new StoreConfiguration { ModelsPath = configuredModels },
+                configPath);
+
+            var fromConfig = await TrayApplication.ResolveModelsFolderAsync(
+                configurationPath: configPath,
+                environment: _ => null,
+                cancellationToken: CancellationToken.None);
+            Assert.AreEqual(Path.GetFullPath(configuredModels), fromConfig);
+
+            var fromEnv = await TrayApplication.ResolveModelsFolderAsync(
+                configurationPath: configPath,
+                environment: name => string.Equals(name, "RODEL_INFERENCE_MODELS", StringComparison.Ordinal) ? envModels : null,
+                cancellationToken: CancellationToken.None);
+            Assert.AreEqual(Path.GetFullPath(envModels), fromEnv);
+
+            // End-to-end command invocation on TrayApplication opens the resolved configured folder.
+            var shell = new RecordingTrayShell();
+            var window = new FakeTrayWindow();
+            var icon = new NotifyIcon(shell, 1, "test-models-cmd");
+            var opened = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            using var app = TrayApplication.CreateForTest(
+                window,
+                icon,
+                condition => (nint)(10 + (int)condition),
+                (_, _) => new TaskCompletionSource<TrayObservation>().Task,
+                new TrayTestTimeProvider(),
+                readLogon: () => LogonState.Off,
+                resolveModelsFolderAsync: token => TrayApplication.ResolveModelsFolderAsync(
+                    configurationPath: configPath,
+                    environment: _ => null,
+                    cancellationToken: token),
+                openTarget: target => _ = opened.TrySetResult(target),
+                startService: () => ServiceRequestResult.Accepted,
+                stopService: () => ServiceRequestResult.Accepted);
+
+            window.RaiseCommand(TrayApplication.CommandModels);
+
+            var actualTarget = await opened.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.AreEqual(Path.GetFullPath(configuredModels), actualTarget);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    private static TrayApplication CreateApp(
+        ITrayWindow window,
+        NotifyIcon icon,
+        Func<bool, CancellationToken, Task<TrayObservation>> observeAsync,
+        TimeProvider timeProvider) =>
+        TrayApplication.CreateForTest(
+            window,
+            icon,
+            condition => (nint)(10 + (int)condition),
+            observeAsync,
+            timeProvider,
+            readLogon: () => LogonState.Off,
+            resolveModelsFolderAsync: token => TrayApplication.ResolveModelsFolderAsync(
+                configurationPath: null,
+                environment: null,
+                cancellationToken: token),
+            openTarget: _ => { },
+            startService: () => ServiceRequestResult.Accepted,
+            stopService: () => ServiceRequestResult.Accepted);
+
+    private sealed class FakeTrayWindow : ITrayWindow
+    {
+        private readonly SemaphoreSlim _posted = new(0);
+        private int _pendingPosts;
+
+        public event Action? TaskbarCreated;
+
+        public event Action<TrayCallback>? Notified;
+
+        public event Action<uint>? CommandInvoked;
+
+        public event Action? Tick;
+
+        public event Action? ObservationReady;
+
+        public event Action? Closing;
+
+        public nint Handle => 1;
+
+        public List<IReadOnlyList<MenuRow>> ShownMenus { get; } = [];
+
+        public void StartTicking(TimeSpan interval)
+        {
         }
 
-        public bool TryGetRect(nint window, Guid item, out Win32.RECT rect)
+        public int Run() => 0;
+
+        public void Quit() => Closing?.Invoke();
+
+        public bool PostObservationReady()
+        {
+            Interlocked.Increment(ref _pendingPosts);
+            _posted.Release();
+            return true;
+        }
+
+        public bool ShowMenu(IReadOnlyList<MenuRow> rows, int x, int y)
+        {
+            ShownMenus.Add(rows);
+            return true;
+        }
+
+        public bool TryGetIconRect(Guid item, out Win32.RECT rect)
         {
             rect = default;
             return false;
         }
 
-        public sealed record Call(uint Command, uint Flags, nint Icon, string Tip, uint VersionOrTimeout, Guid Item);
+        public (int X, int Y) GetCursorPosition() => (0, 0);
+
+        public async Task WaitForPostedObservationAsync(TimeSpan timeout)
+        {
+            Assert.IsTrue(
+                await _posted.WaitAsync(timeout),
+                "timed out waiting for background observation to post WM_APP completion.");
+        }
+
+        public void DispatchPostedObservations()
+        {
+            if (Interlocked.Exchange(ref _pendingPosts, 0) > 0)
+            {
+                ObservationReady?.Invoke();
+            }
+        }
+
+        public void RaiseTick() => Tick?.Invoke();
+
+        public void RaiseTaskbarCreated() => TaskbarCreated?.Invoke();
+
+        public void RaiseNotified(TrayCallback callback) => Notified?.Invoke(callback);
+
+        public void RaiseCommand(uint command) => CommandInvoked?.Invoke(command);
+
+        public void Dispose() => _posted.Dispose();
     }
+}
+
+/// <summary>Deterministic controllable <see cref="TimeProvider"/> for tray retry and timeout tests.</summary>
+internal sealed class TrayTestTimeProvider : TimeProvider
+{
+    private readonly object _gate = new();
+    private readonly List<ManualTimer> _timers = [];
+    private DateTimeOffset _utcNow = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    public override DateTimeOffset GetUtcNow()
+    {
+        lock (_gate)
+        {
+            return _utcNow;
+        }
+    }
+
+    public void Advance(TimeSpan delta)
+    {
+        List<ManualTimer> due = [];
+        lock (_gate)
+        {
+            _utcNow += delta;
+            for (var i = _timers.Count - 1; i >= 0; i--)
+            {
+                var timer = _timers[i];
+                if (timer.IsDue(_utcNow))
+                {
+                    due.Add(timer);
+                    _timers.RemoveAt(i);
+                }
+            }
+        }
+
+        foreach (var timer in due)
+        {
+            timer.Fire();
+        }
+    }
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        var timer = new ManualTimer(this, callback, state);
+        _ = timer.Change(dueTime, period);
+        return timer;
+    }
+
+    private void Register(ManualTimer timer, TimeSpan dueTime)
+    {
+        var fireNow = false;
+        lock (_gate)
+        {
+            _ = _timers.Remove(timer);
+            if (dueTime == Timeout.InfiniteTimeSpan)
+            {
+                timer.DueAt = null;
+                return;
+            }
+
+            if (dueTime <= TimeSpan.Zero)
+            {
+                timer.DueAt = _utcNow;
+                fireNow = true;
+            }
+            else
+            {
+                timer.DueAt = _utcNow + dueTime;
+                _timers.Add(timer);
+            }
+        }
+
+        if (fireNow)
+        {
+            timer.Fire();
+        }
+    }
+
+    private void Unregister(ManualTimer timer)
+    {
+        lock (_gate)
+        {
+            _ = _timers.Remove(timer);
+            timer.DueAt = null;
+        }
+    }
+
+    private sealed class ManualTimer(TrayTestTimeProvider owner, TimerCallback callback, object? state) : ITimer
+    {
+        private int _disposed;
+
+        public DateTimeOffset? DueAt { get; set; }
+
+        public bool IsDue(DateTimeOffset now) =>
+            Volatile.Read(ref _disposed) == 0 && DueAt is { } due && now >= due;
+
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return false;
+            }
+
+            owner.Register(this, dueTime);
+            return true;
+        }
+
+        public void Fire()
+        {
+            if (Volatile.Read(ref _disposed) == 0)
+            {
+                callback(state);
+            }
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                owner.Unregister(this);
+            }
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
+}
+
+[SupportedOSPlatform("windows")]
+internal sealed class RecordingTrayShell : ITrayShell
+{
+    public List<Call> Calls { get; } = [];
+
+    public uint? FailCommand { get; set; }
+
+    public uint[] Commands => [.. Calls.Select(call => call.Command)];
+
+    public unsafe bool Notify(uint command, ref Win32.NOTIFYICONDATAW data)
+    {
+        string tip;
+        fixed (char* text = data.Tip)
+        {
+            tip = new string(text);
+        }
+
+        Calls.Add(new Call(command, data.Flags, data.Icon, tip, data.VersionOrTimeout, data.Item));
+        return FailCommand != command;
+    }
+
+    public bool TryGetRect(nint window, Guid item, out Win32.RECT rect)
+    {
+        rect = default;
+        return false;
+    }
+
+    public sealed record Call(uint Command, uint Flags, nint Icon, string Tip, uint VersionOrTimeout, Guid Item);
 }
 
 /// <summary>Unpacking a version-4 notification-area callback.</summary>
