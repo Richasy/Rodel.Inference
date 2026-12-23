@@ -75,6 +75,41 @@ public sealed class MediaContentTests
         CollectionAssert.AreEqual(Pixel, image.Data.ToArray());
     }
 
+    [TestMethod]
+    public void TryReadImageUrl_DecodesLargeDataUriWithoutExtraBase64SubstringCopy()
+    {
+        var raw = new byte[192 * 1024];
+        for (var i = 0; i < raw.Length; i++)
+        {
+            raw[i] = (byte)(i & 0xFF);
+        }
+
+        var uri = "data:image/png;charset=utf-8;base64, " + Convert.ToBase64String(raw) + "\n";
+
+        // Warm up once before measuring thread allocations.
+        Assert.IsTrue(MediaContent.TryReadImageUrl(uri, out var warmup, out _));
+        Assert.AreEqual(raw.Length, warmup.Data.Length);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.IsTrue(MediaContent.TryReadImageUrl(uri, out var image, out var rejection));
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.IsNull(rejection);
+        Assert.AreEqual("image/png", image.MediaType);
+        CollectionAssert.AreEqual(raw, image.Data.ToArray());
+
+        // A substring copy of the 256K-char base64 payload alone would allocate > 512 KB (UTF-16).
+        // Span-based decoding allocates only the decoded output buffer (~192 KB) plus tiny record overhead.
+        Assert.IsLessThan(raw.Length + (32 * 1024), allocated, $"Allocated {allocated:N0} bytes for {raw.Length:N0}-byte payload.");
+    }
+
+    [TestMethod]
+    public void TryReadImageUrl_RefusesWhitespaceOnlyBase64Payload()
+    {
+        Assert.IsFalse(MediaContent.TryReadImageUrl("data:image/png;base64,   \r\n  ", out _, out var rejection));
+        StringAssert.Contains(rejection, "no data");
+    }
+
     // ---- What is refused ----------------------------------------------------------------------
 
     [TestMethod]

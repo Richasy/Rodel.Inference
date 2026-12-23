@@ -110,12 +110,12 @@ public static class MediaContent
     {
         part = null;
 
-        if (!TryAcceptType(mediaType, ImageTypes, "image", out var accepted, out rejection))
+        if (!TryAcceptType(mediaType.AsSpan(), ImageTypes, "image", out var accepted, out rejection))
         {
             return false;
         }
 
-        if (!TryDecode(data, out var bytes, out rejection))
+        if (!TryDecode(data.AsSpan(), out var bytes, out rejection))
         {
             return false;
         }
@@ -171,7 +171,7 @@ public static class MediaContent
             return false;
         }
 
-        if (!TryDecode(data, out var bytes, out rejection))
+        if (!TryDecode(data.AsSpan(), out var bytes, out rejection))
         {
             return false;
         }
@@ -209,8 +209,8 @@ public static class MediaContent
             return false;
         }
 
-        var header = url[5..comma];
-        if (!header.EndsWith(";base64", StringComparison.OrdinalIgnoreCase))
+        var header = url.AsSpan(5, comma - 5);
+        if (!header.EndsWith(";base64".AsSpan(), StringComparison.OrdinalIgnoreCase))
         {
             rejection = $"an {kind} data URI must be base64 encoded, as "
                 + $"'data:{accepted[0]};base64,...'.";
@@ -222,55 +222,56 @@ public static class MediaContent
             return false;
         }
 
-        return TryDecode(url[(comma + 1)..], out bytes, out rejection);
+        return TryDecode(url.AsSpan(comma + 1), out bytes, out rejection);
     }
 
     private static bool TryAcceptType(
-        string? declared,
+        ReadOnlySpan<char> declared,
         string[] accepted,
         string kind,
         out string mediaType,
         [NotNullWhen(false)] out string? rejection)
     {
         // Parameters after the media type are legal in a data URI and carry nothing this needs.
-        var value = declared is null
-            ? string.Empty
-            : declared.Split(';', 2)[0].Trim().ToLowerInvariant();
+        var semicolon = declared.IndexOf(';');
+        var value = (semicolon >= 0 ? declared[..semicolon] : declared).Trim();
 
-        var match = Array.Find(accepted, type => string.Equals(type, value, StringComparison.Ordinal));
-        if (match is null)
+        foreach (var type in accepted)
         {
-            mediaType = string.Empty;
-            rejection = value.Length == 0
-                ? $"an {kind} part needs a media type, for example '{accepted[0]}'."
-                : $"'{value}' is not an {kind} type this server accepts. Accepted: "
-                    + $"{string.Join(", ", accepted)}.";
-            return false;
+            if (value.Equals(type.AsSpan(), StringComparison.OrdinalIgnoreCase))
+            {
+                mediaType = type;
+                rejection = null;
+                return true;
+            }
         }
 
-        mediaType = match;
-        rejection = null;
-        return true;
+        mediaType = string.Empty;
+        rejection = value.Length == 0
+            ? $"an {kind} part needs a media type, for example '{accepted[0]}'."
+            : $"'{value.ToString().ToLowerInvariant()}' is not an {kind} type this server accepts. Accepted: "
+                + $"{string.Join(", ", accepted)}.";
+        return false;
     }
 
     private static bool TryDecode(
-        string? data,
+        ReadOnlySpan<char> data,
         out ReadOnlyMemory<byte> bytes,
         [NotNullWhen(false)] out string? rejection)
     {
         bytes = default;
 
-        if (data is not { Length: > 0 })
+        // Whitespace is legal in base64 as transmitted and illegal to the strict decoder, and a
+        // client that line-wrapped its payload is not sending anything wrong.
+        var cleaned = data.Trim();
+        if (cleaned.Length == 0)
         {
             rejection = "the attached media carried no data.";
             return false;
         }
 
-        // Whitespace is legal in base64 as transmitted and illegal to the strict decoder, and a
-        // client that line-wrapped its payload is not sending anything wrong.
-        var cleaned = data.AsSpan().Trim();
-
-        var buffer = new byte[((cleaned.Length + 3) / 4) * 3];
+        var maxBytes = (int)(((long)cleaned.Length + 3) / 4 * 3);
+        var buffer = new byte[maxBytes];
         if (!Convert.TryFromBase64Chars(cleaned, buffer, out var written))
         {
             rejection = "the attached media is not valid base64.";

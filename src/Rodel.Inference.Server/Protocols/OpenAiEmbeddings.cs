@@ -1,7 +1,10 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
+using System.Buffers;
 using System.Buffers.Binary;
+using System.IO.Pipelines;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -38,6 +41,22 @@ internal sealed class EmbeddingsResponseDto
     public EmbeddingUsageDto Usage { get; set; } = new();
 }
 
+internal readonly record struct EmbeddingVector(
+    ReadOnlyMemory<float> Values,
+    OpenAiEmbeddingsTranslator.Encoding Format);
+
+internal sealed class EmbeddingVectorConverter : JsonConverter<EmbeddingVector>
+{
+    public override EmbeddingVector Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        => throw new NotSupportedException("Deserializing embedding response vectors is not supported.");
+
+    public override void Write(Utf8JsonWriter writer, EmbeddingVector value, JsonSerializerOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        OpenAiEmbeddingsTranslator.WriteVector(writer, value.Values.Span, value.Format);
+    }
+}
+
 internal sealed class EmbeddingItemDto
 {
     [JsonPropertyName("object")]
@@ -48,7 +67,7 @@ internal sealed class EmbeddingItemDto
 
     /// <summary>Either an array of numbers or a base64 string, per the request.</summary>
     [JsonPropertyName("embedding")]
-    public JsonElement Embedding { get; set; }
+    public EmbeddingVector Embedding { get; set; }
 }
 
 internal sealed class EmbeddingUsageDto
@@ -60,7 +79,9 @@ internal sealed class EmbeddingUsageDto
     public int TotalTokens { get; set; }
 }
 
-[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.Never)]
+[JsonSourceGenerationOptions(
+    DefaultIgnoreCondition = JsonIgnoreCondition.Never,
+    Converters = [typeof(EmbeddingVectorConverter)])]
 [JsonSerializable(typeof(EmbeddingsRequestDto))]
 [JsonSerializable(typeof(EmbeddingsResponseDto))]
 internal sealed partial class EmbeddingsJsonContext : JsonSerializerContext;
@@ -177,9 +198,7 @@ internal static class OpenAiEmbeddingsTranslator
             response.Data.Add(new EmbeddingItemDto
             {
                 Index = index,
-                Embedding = format is Encoding.Base64
-                    ? ToBase64Element(result.Vectors[index].Span)
-                    : ToNumbers(result.Vectors[index].Span),
+                Embedding = new EmbeddingVector(result.Vectors[index], format),
             });
         }
 
@@ -187,55 +206,109 @@ internal static class OpenAiEmbeddingsTranslator
     }
 
     /// <summary>
-    /// Packs a vector as base64 of little-endian float32, which is what OpenAI returns.
+    /// Writes the embeddings response JSON directly to a <see cref="PipeWriter"/> without
+    /// intermediate <see cref="MemoryStream"/>, <see cref="JsonDocument"/>, or DTO allocations.
+    /// </summary>
+    public static async Task WriteResponseAsync(
+        PipeWriter output,
+        EmbeddingResult result,
+        string model,
+        Encoding format,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(output);
+        ArgumentNullException.ThrowIfNull(result);
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        const int FlushThreshold = 32 * 1024;
+        using var writer = new Utf8JsonWriter(output, JsonShape.RelaxedWriterOptions);
+
+        writer.WriteStartObject();
+        writer.WriteString("object"u8, "list"u8);
+        writer.WriteString("model"u8, model);
+        writer.WriteStartArray("data"u8);
+
+        for (var index = 0; index < result.Vectors.Count; index++)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("object"u8, "embedding"u8);
+            writer.WriteNumber("index"u8, index);
+            writer.WritePropertyName("embedding"u8);
+            WriteVector(writer, result.Vectors[index].Span, format);
+            writer.WriteEndObject();
+
+            if (writer.BytesPending >= FlushThreshold)
+            {
+                writer.Flush();
+                var pending = await output.FlushAsync(cancellationToken).ConfigureAwait(false);
+                if (pending.IsCanceled)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+            }
+        }
+
+        writer.WriteEndArray();
+        writer.WriteStartObject("usage"u8);
+        writer.WriteNumber("prompt_tokens"u8, result.Usage.PromptTokens);
+        writer.WriteNumber("total_tokens"u8, result.Usage.PromptTokens);
+        writer.WriteEndObject();
+        writer.WriteEndObject();
+        writer.Flush();
+
+        var finalFlush = await output.FlushAsync(cancellationToken).ConfigureAwait(false);
+        if (finalFlush.IsCanceled)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+    }
+
+    /// <summary>
+    /// Writes a single vector directly as JSON numbers or little-endian float32 base64.
     /// </summary>
     /// <remarks>
-    /// Not an optional nicety for a .NET-first project: the official <c>OpenAI</c> package's
+    /// Base64 is mandatory for .NET clients: the official <c>OpenAI</c> package's
     /// <c>EmbeddingClient</c> sets <c>encoding_format = base64</c> on <em>every</em> request, in all
-    /// three of its input overloads, and older releases threw outright on an array of numbers.
-    /// Ignoring the parameter is ollama
-    /// <see href="https://github.com/ollama/ollama/issues/6934">#6934</see>.
+    /// three of its input overloads, and older releases threw outright on an array of numbers
+    /// (ollama <see href="https://github.com/ollama/ollama/issues/6934">#6934</see>).
     /// </remarks>
-    private static JsonElement ToBase64Element(ReadOnlySpan<float> vector)
+    internal static void WriteVector(Utf8JsonWriter writer, ReadOnlySpan<float> vector, Encoding format)
     {
-        var bytes = new byte[vector.Length * sizeof(float)];
-        for (var index = 0; index < vector.Length; index++)
+        if (format is Encoding.Base64)
         {
-            BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(index * sizeof(float)), vector[index]);
-        }
-
-        return Element(writer => writer.WriteStringValue(Convert.ToBase64String(bytes)));
-    }
-
-    private static JsonElement ToNumbers(ReadOnlySpan<float> vector)
-    {
-        // Copied out because a span cannot be captured by the writer callback.
-        var values = vector.ToArray();
-
-        return Element(writer =>
-        {
-            writer.WriteStartArray();
-            foreach (var value in values)
+            if (BitConverter.IsLittleEndian)
             {
-                writer.WriteNumberValue(value);
+                writer.WriteBase64StringValue(MemoryMarshal.AsBytes(vector));
+                return;
             }
 
-            writer.WriteEndArray();
-        });
-    }
+            var byteLength = checked(vector.Length * sizeof(float));
+            var rented = ArrayPool<byte>.Shared.Rent(byteLength);
+            try
+            {
+                for (var index = 0; index < vector.Length; index++)
+                {
+                    BinaryPrimitives.WriteSingleLittleEndian(rented.AsSpan(index * sizeof(float)), vector[index]);
+                }
 
-    // Written rather than serialized: JsonSerializer.SerializeToElement is reflection-based and the
-    // executable publishes with NativeAOT, which rejects it at build time.
-    private static JsonElement Element(Action<Utf8JsonWriter> write)
-    {
-        var buffer = new System.IO.MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer))
-        {
-            write(writer);
+                writer.WriteBase64StringValue(rented.AsSpan(0, byteLength));
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+
+            return;
         }
 
-        using var document = JsonDocument.Parse(buffer.ToArray());
-        return document.RootElement.Clone();
+        writer.WriteStartArray();
+        for (var index = 0; index < vector.Length; index++)
+        {
+            writer.WriteNumberValue(vector[index]);
+        }
+
+        writer.WriteEndArray();
     }
 
     private static List<string>? ReadArray(JsonElement array)

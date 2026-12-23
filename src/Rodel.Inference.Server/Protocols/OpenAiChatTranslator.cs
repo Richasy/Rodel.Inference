@@ -1,7 +1,11 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
-using System.Globalization;
+using System.Buffers;
+using System.IO.Pipelines;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace Rodel.Inference.Server;
@@ -23,13 +27,69 @@ namespace Rodel.Inference.Server;
 /// nothing to hook into. See ADR 0001 D5.
 /// </para>
 /// </remarks>
-internal static class OpenAiChatTranslator
+internal static partial class OpenAiChatTranslator
 {
-    private const string DataPrefix = "data: ";
-    private const string FrameSuffix = "\n\n";
+    private static ReadOnlySpan<byte> DataPrefixUtf8 => "data: "u8;
+    private static ReadOnlySpan<byte> FrameSuffixUtf8 => "\n\n"u8;
+    private static ReadOnlySpan<byte> DoneFrameUtf8 => "data: [DONE]\n\n"u8;
 
     /// <summary>The terminal frame every OpenAI-compatible stream ends with.</summary>
     public const string DoneFrame = "data: [DONE]\n\n";
+
+    /// <summary>
+    /// Writes a canonical stream directly as UTF-8 SSE frames to an HTTP response <see cref="PipeWriter"/>,
+    /// flushing after every frame with zero per-token DTO or string allocations.
+    /// </summary>
+    public static async Task WriteStreamAsync(
+        IAsyncEnumerable<InferenceEvent> events,
+        PipeWriter output,
+        string responseId,
+        string model,
+        long created,
+        bool includeUsage,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(events);
+        ArgumentNullException.ThrowIfNull(output);
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var buffer = new ArrayBufferWriter<byte>(512);
+        using var jsonWriter = new Utf8JsonWriter(buffer, JsonShape.RelaxedWriterOptions);
+        var state = new StreamState(responseId, model, created);
+
+        await foreach (var evt in events.WithCancellation(cancellationToken).ConfigureAwait(false))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (evt is InferenceEvent.Failed failure)
+            {
+                WriteErrorFrame(buffer, jsonWriter, failure.Error);
+                await FlushFrameAsync(output, buffer.WrittenSpan, cancellationToken).ConfigureAwait(false);
+                await FlushFrameAsync(output, DoneFrameUtf8, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            if (TryWriteEventFrame(buffer, jsonWriter, ref state, evt))
+            {
+                await FlushFrameAsync(output, buffer.WrittenSpan, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        if (!state.Finished && state.OpenedRole)
+        {
+            WriteFinishFrame(buffer, jsonWriter, in state, "stop");
+            await FlushFrameAsync(output, buffer.WrittenSpan, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (includeUsage && state.Usage is { } counted)
+        {
+            WriteUsageFrame(buffer, jsonWriter, in state, counted);
+            await FlushFrameAsync(output, buffer.WrittenSpan, cancellationToken).ConfigureAwait(false);
+        }
+
+        await FlushFrameAsync(output, DoneFrameUtf8, cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Renders a canonical stream as the exact sequence of SSE frames a client receives.
@@ -51,15 +111,15 @@ internal static class OpenAiChatTranslator
         string model,
         long created,
         bool includeUsage,
-        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(events);
 
-        var indexes = new Dictionary<string, int>(StringComparer.Ordinal);
-        var announced = new HashSet<string>(StringComparer.Ordinal);
-        var openedRole = false;
-        var finished = false;
-        InferenceUsage? usage = null;
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var buffer = new ArrayBufferWriter<byte>(512);
+        using var jsonWriter = new Utf8JsonWriter(buffer, JsonShape.RelaxedWriterOptions);
+        var state = new StreamState(responseId, model, created);
 
         await foreach (var evt in events.WithCancellation(cancellationToken).ConfigureAwait(false))
         {
@@ -67,126 +127,42 @@ internal static class OpenAiChatTranslator
             // for a terminal frame, and rendering on would keep a worker slot producing tokens
             // nobody receives.
             cancellationToken.ThrowIfCancellationRequested();
-            switch (evt)
+
+            if (evt is InferenceEvent.Failed failure)
             {
-                case InferenceEvent.Started:
-                    // The role is announced once, in its own frame with no content, because that is
-                    // the shape clients key their "assistant is answering" state off.
-                    openedRole = true;
-                    yield return Frame(Chunk(responseId, model, created, new DeltaDto { Role = "assistant" }, null));
-                    break;
+                // An error after the headers are sent cannot become a status code, so it is
+                // delivered in the stream and the stream is still terminated properly. A client
+                // that never sees [DONE] reports a transport fault instead of the real reason.
+                WriteErrorFrame(buffer, jsonWriter, failure.Error);
+                yield return Encoding.UTF8.GetString(buffer.WrittenSpan);
+                yield return DoneFrame;
+                yield break;
+            }
 
-                case InferenceEvent.TextDelta text:
-                    yield return Frame(Chunk(responseId, model, created, new DeltaDto { Content = text.Text }, null));
-                    break;
-
-                case InferenceEvent.ReasoningDelta reasoning:
-                    yield return Frame(Chunk(
-                        responseId,
-                        model,
-                        created,
-                        new DeltaDto { ReasoningContent = reasoning.Text },
-                        null));
-                    break;
-
-                case InferenceEvent.ToolCallStarted started:
-                    indexes[started.CallId] = started.Index;
-                    announced.Add(started.CallId);
-
-                    // The opening frame carries the identity; arguments follow separately. Sending
-                    // the name and the arguments together would mean waiting for the arguments.
-                    yield return Frame(Chunk(
-                        responseId,
-                        model,
-                        created,
-                        new DeltaDto
-                        {
-                            ToolCalls =
-                            [
-                                new ResponseToolCallDto
-                                {
-                                    Index = started.Index,
-                                    Id = started.CallId,
-                                    Type = "function",
-                                    Function = new ResponseFunctionDto { Name = started.ToolName },
-                                },
-                            ],
-                        },
-                        null));
-                    break;
-
-                case InferenceEvent.ToolCallArgumentsDelta arguments:
-                    // Forwarded as it arrives. Accumulating and emitting once is what breaks
-                    // streaming for every client that renders arguments as they are produced.
-                    yield return Frame(Chunk(
-                        responseId,
-                        model,
-                        created,
-                        new DeltaDto
-                        {
-                            ToolCalls =
-                            [
-                                new ResponseToolCallDto
-                                {
-                                    Index = indexes.TryGetValue(arguments.CallId, out var index) ? index : 0,
-                                    Function = new ResponseFunctionDto { Arguments = arguments.ArgumentsJson },
-                                },
-                            ],
-                        },
-                        null));
-                    break;
-
-                case InferenceEvent.UsageReported reported:
-                    usage = reported.Usage;
-                    break;
-
-                case InferenceEvent.Completed completed:
-                    finished = true;
-                    usage = completed.Usage ?? usage;
-                    yield return Frame(Chunk(
-                        responseId,
-                        model,
-                        created,
-                        new DeltaDto(),
-                        FinishReason(completed.Reason, announced.Count > 0)));
-                    break;
-
-                case InferenceEvent.Failed failure:
-                    // An error after the headers are sent cannot become a status code, so it is
-                    // delivered in the stream and the stream is still terminated properly. A client
-                    // that never sees [DONE] reports a transport fault instead of the real reason.
-                    yield return Frame(JsonSerializer.Serialize(
-                        OpenAiError.Envelope(failure.Error),
-                        OpenAiJson.Failure));
-                    yield return DoneFrame;
-                    yield break;
+            if (TryWriteEventFrame(buffer, jsonWriter, ref state, evt))
+            {
+                yield return Encoding.UTF8.GetString(buffer.WrittenSpan);
             }
         }
 
-        if (!finished && openedRole)
+        if (!state.Finished && state.OpenedRole)
         {
-            yield return Frame(Chunk(responseId, model, created, new DeltaDto(), "stop"));
+            WriteFinishFrame(buffer, jsonWriter, in state, "stop");
+            yield return Encoding.UTF8.GetString(buffer.WrittenSpan);
         }
 
-        if (includeUsage && usage is { } counted)
+        if (includeUsage && state.Usage is { } counted)
         {
-            // Its own frame with an empty choices array, which is what the specification says and
-            // what clients that report token counts look for.
-            var chunk = new ChatCompletionChunkDto
-            {
-                Id = responseId,
-                Created = created,
-                Model = model,
-                Choices = [],
-                Usage = ToUsage(counted),
-                Timings = ToTimings(counted),
-            };
-
-            yield return Frame(JsonSerializer.Serialize(chunk, OpenAiJson.Chunk));
+            WriteUsageFrame(buffer, jsonWriter, in state, counted);
+            yield return Encoding.UTF8.GetString(buffer.WrittenSpan);
         }
 
         yield return DoneFrame;
     }
+
+    /// <summary>Creates an incremental non-streaming accumulator for one response.</summary>
+    public static CompletionAccumulator CreateAccumulator(string responseId, string model, long created)
+        => new(responseId, model, created);
 
     /// <summary>
     /// Collects a canonical stream into one complete response.
@@ -204,24 +180,40 @@ internal static class OpenAiChatTranslator
     {
         ArgumentNullException.ThrowIfNull(events);
 
-        var content = new System.Text.StringBuilder();
-        var reasoning = new System.Text.StringBuilder();
-        var calls = new List<ResponseToolCallDto>();
-        var arguments = new Dictionary<string, System.Text.StringBuilder>(StringComparer.Ordinal);
-        var slots = new Dictionary<string, ResponseToolCallDto>(StringComparer.Ordinal);
-        InferenceUsage? usage = null;
-        var reason = "stop";
-
+        var accumulator = new CompletionAccumulator(responseId, model, created);
         foreach (var evt in events)
+        {
+            if (!accumulator.Accept(evt))
+            {
+                break;
+            }
+        }
+
+        return accumulator.Complete();
+    }
+
+    /// <summary>Incremental non-streaming accumulator for OpenAI Chat Completions.</summary>
+    internal sealed class CompletionAccumulator(string responseId, string model, long created)
+    {
+        private readonly StringBuilder _content = new();
+        private readonly StringBuilder _reasoning = new();
+        private List<ResponseToolCallDto>? _calls;
+        private Dictionary<string, StringBuilder>? _arguments;
+        private Dictionary<string, ResponseToolCallDto>? _slots;
+        private InferenceUsage? _usage;
+        private string _reason = "stop";
+        private InferenceError? _failure;
+
+        public bool Accept(InferenceEvent evt)
         {
             switch (evt)
             {
                 case InferenceEvent.TextDelta text:
-                    content.Append(text.Text);
+                    _content.Append(text.Text);
                     break;
 
                 case InferenceEvent.ReasoningDelta thinking:
-                    reasoning.Append(thinking.Text);
+                    _reasoning.Append(thinking.Text);
                     break;
 
                 case InferenceEvent.ToolCallStarted started:
@@ -233,13 +225,16 @@ internal static class OpenAiChatTranslator
                         Function = new ResponseFunctionDto { Name = started.ToolName, Arguments = string.Empty },
                     };
 
-                    slots[started.CallId] = slot;
-                    arguments[started.CallId] = new System.Text.StringBuilder();
-                    calls.Add(slot);
+                    _slots ??= new Dictionary<string, ResponseToolCallDto>(StringComparer.Ordinal);
+                    _arguments ??= new Dictionary<string, StringBuilder>(StringComparer.Ordinal);
+                    _calls ??= [];
+                    _slots[started.CallId] = slot;
+                    _arguments[started.CallId] = new StringBuilder();
+                    _calls.Add(slot);
                     break;
 
                 case InferenceEvent.ToolCallArgumentsDelta delta:
-                    if (arguments.TryGetValue(delta.CallId, out var buffer))
+                    if (_arguments is not null && _arguments.TryGetValue(delta.CallId, out var buffer))
                     {
                         buffer.Append(delta.ArgumentsJson);
                     }
@@ -247,337 +242,265 @@ internal static class OpenAiChatTranslator
                     break;
 
                 case InferenceEvent.UsageReported reported:
-                    usage = reported.Usage;
+                    _usage = reported.Usage;
                     break;
 
                 case InferenceEvent.Completed completed:
-                    usage = completed.Usage ?? usage;
-                    reason = FinishReason(completed.Reason, calls.Count > 0);
+                    _usage = completed.Usage ?? _usage;
+                    _reason = FinishReason(completed.Reason, _calls is { Count: > 0 });
                     break;
 
                 case InferenceEvent.Failed failure:
-                    return (null, failure.Error);
+                    _failure = failure.Error;
+                    return false;
             }
+
+            return true;
         }
 
-        foreach (var (callId, buffer) in arguments)
+        public (ChatCompletionDto? Response, InferenceError? Error) Complete()
         {
-            slots[callId].Function.Arguments = buffer.ToString();
-        }
-
-        var message = new DeltaDto
-        {
-            Role = "assistant",
-            Content = content.ToString(),
-            ReasoningContent = reasoning.Length > 0 ? reasoning.ToString() : null,
-            ToolCalls = calls.Count > 0 ? calls : null,
-        };
-
-        return (
-            new ChatCompletionDto
+            if (_failure is not null)
             {
-                Id = responseId,
-                Created = created,
-                Model = model,
-                Choices = [new CompletionChoiceDto { Index = 0, Message = message, FinishReason = reason }],
-                Usage = usage is { } counted ? ToUsage(counted) : null,
-                Timings = usage is { } timed ? ToTimings(timed) : null,
-            },
-            null);
-    }
+                return (null, _failure);
+            }
 
-    /// <summary>
-    /// Reads an OpenAI request into the canonical request shape.
-    /// </summary>
-    /// <param name="request">The parsed request body.</param>
-    /// <returns>The canonical request, or the reason it was rejected.</returns>
-    public static (InferenceRequest? Request, string? Rejection) ToInferenceRequest(
-        ChatCompletionRequestDto request)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-
-        if (request.Messages is not { Count: > 0 })
-        {
-            return (null, "'messages' is required and must not be empty.");
-        }
-
-        if (request.ReasoningEffort is not null && string.IsNullOrWhiteSpace(request.ReasoningEffort))
-        {
-            return (null, "'reasoning_effort' must not be empty.");
-        }
-
-        if (request.ReasoningBudgetTokens is < -1)
-        {
-            return (null, "'reasoning_budget_tokens' must be at least -1.");
-        }
-
-        var messages = new List<ChatMessage>(request.Messages.Count);
-        foreach (var message in request.Messages)
-        {
-            var role = message.Role switch
+            if (_arguments is not null && _slots is not null)
             {
-                "system" or "developer" => ChatRole.System,
-                "assistant" => ChatRole.Assistant,
-                "tool" => ChatRole.Tool,
-                "user" => ChatRole.User,
-                _ => (ChatRole?)null,
+                foreach (var (callId, buffer) in _arguments)
+                {
+                    _slots[callId].Function.Arguments = buffer.ToString();
+                }
+            }
+
+            var message = new DeltaDto
+            {
+                Role = "assistant",
+                Content = _content.ToString(),
+                ReasoningContent = _reasoning.Length > 0 ? _reasoning.ToString() : null,
+                ToolCalls = _calls is { Count: > 0 } ? _calls : null,
             };
 
-            if (role is not { } parsed)
-            {
-                return (null, $"'{message.Role}' is not a supported message role.");
-            }
-
-            List<ToolCall>? calls = null;
-            if (message.ToolCalls is { Count: > 0 } history)
-            {
-                calls = [];
-                foreach (var call in history)
+            return (
+                new ChatCompletionDto
                 {
-                    calls.Add(new ToolCall(
-                        call.Id ?? string.Empty,
-                        call.Function.Name ?? string.Empty,
-                        call.Function.Arguments ?? string.Empty));
-                }
-            }
-
-            if (!TryReadContent(message.Content, out var parts, out var rejection))
-            {
-                return (null, rejection);
-            }
-
-            messages.Add(new ChatMessage(parsed, parts, message.ToolCallId, calls)
-            {
-                ReasoningContent = message.ReasoningContent,
-            });
+                    Id = responseId,
+                    Created = created,
+                    Model = model,
+                    Choices = [new CompletionChoiceDto { Index = 0, Message = message, FinishReason = _reason }],
+                    Usage = _usage is { } counted ? ToUsage(counted) : null,
+                    Timings = _usage is { } timed ? ToTimings(timed) : null,
+                },
+                null);
         }
-
-        List<ToolDefinition>? tools = null;
-        if (request.Tools is { Count: > 0 } offered)
-        {
-            tools = [];
-            var seenNames = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var tool in offered)
-            {
-                if (tool.Function is not { Name: { Length: > 0 } name })
-                {
-                    return (null, "every entry in 'tools' needs a function name.");
-                }
-
-                if (!seenNames.Add(name))
-                {
-                    return (null, $"duplicate tool name '{name}' in 'tools'.");
-                }
-
-                tools.Add(new ToolDefinition(
-                    name,
-                    tool.Function.Description ?? string.Empty,
-                    tool.Function.Parameters?.GetRawText() ?? "{}"));
-            }
-        }
-
-        var (toolChoice, toolChoiceRejection) = ToolChoicePolicy.ReadChat(request.ToolChoice, tools);
-        if (toolChoiceRejection is not null)
-        {
-            return (null, toolChoiceRejection);
-        }
-
-        var sampling = new SamplingOptions
-        {
-            Temperature = request.Temperature,
-            TopP = request.TopP,
-            TopK = request.TopK,
-            RepeatPenalty = request.RepeatPenalty,
-            FrequencyPenalty = request.FrequencyPenalty,
-
-            // A client may send either spelling; the newer one wins when both are present.
-            MaxTokens = request.MaxCompletionTokens ?? request.MaxTokens,
-            Seed = request.Seed,
-            StopSequences = ReadStop(request.Stop),
-            ReasoningEffort = request.ReasoningEffort?.Trim(),
-            ReasoningBudgetTokens = request.ReasoningBudgetTokens,
-        };
-
-        if (toolChoice is ToolChoice.None)
-        {
-            tools = null;
-        }
-
-        var (constraint, refusal) = ReadConstraint(request, tools is { Count: > 0 });
-        if (refusal is not null)
-        {
-            return (null, refusal);
-        }
-
-        return (new InferenceRequest(messages, sampling, tools, constraint) { ToolChoice = toolChoice }, null);
     }
 
-    /// <summary>
-    /// Reads the output constraint, which arrives either as OpenAI's <c>response_format</c> or as
-    /// llama.cpp's <c>grammar</c> extension to this route.
-    /// </summary>
-    /// <param name="request">The parsed request body.</param>
-    /// <param name="hasTools">Whether the caller offered any tools.</param>
-    /// <returns>The constraint, or the reason the request was rejected.</returns>
-    /// <remarks>
-    /// <para>
-    /// The two refusals mirror rules <c>llama-server</c> enforces itself, moved in front of the
-    /// worker so the caller is told which of its own fields conflict rather than being handed a
-    /// failure from a process it did not know existed.
-    /// </para>
-    /// <para>
-    /// Every other branch refuses rather than returning no constraint. A caller that asks for a
-    /// shape and silently receives prose has no way to discover why, which is the defect this
-    /// reader exists to remove.
-    /// </para>
-    /// </remarks>
-    private static (OutputConstraint? Constraint, string? Rejection) ReadConstraint(
-        ChatCompletionRequestDto request,
-        bool hasTools)
+    private struct StreamState(string responseId, string model, long created)
     {
-        var format = request.ResponseFormat;
+        public string ResponseId { get; } = responseId;
 
-        // An empty string is how a client spells "no grammar", and it is what llama-server treats
-        // as absent, so it is not a constraint and not a conflict.
-        if (request.Grammar is { Length: > 0 } grammar)
-        {
-            if (format is { Type: not null and not "text" })
-            {
-                return (null, "'grammar' and 'response_format' cannot both constrain one response: "
-                    + "send whichever one describes the output you want.");
-            }
+        public string Model { get; } = model;
 
-            if (hasTools)
-            {
-                return (null, "'grammar' cannot be combined with 'tools': a grammar fixes the shape "
-                    + "of the whole response, which leaves the model no way to emit a tool call.");
-            }
+        public JsonEncodedText EncodedId { get; } = JsonEncodedText.Encode(
+            responseId,
+            JavaScriptEncoder.UnsafeRelaxedJsonEscaping);
 
-            return (new OutputConstraint.Grammar(grammar), null);
-        }
+        public JsonEncodedText EncodedModel { get; } = JsonEncodedText.Encode(
+            model,
+            JavaScriptEncoder.UnsafeRelaxedJsonEscaping);
 
-        return format?.Type switch
-        {
-            null or "text" => (null, null),
-            "json_object" => (new OutputConstraint.Json(), null),
-            "json_schema" when format.JsonSchema?.Schema is { } schema
-                => (new OutputConstraint.JsonSchema(schema.GetRawText()), null),
-            "json_schema" => (null, "'response_format' of type 'json_schema' needs a "
-                + "'json_schema.schema'."),
-            var other => (null, $"'response_format' does not support type '{other}': "
-                + "'text', 'json_object' and 'json_schema' are served here."),
-        };
+        public long Created { get; } = created;
+
+        public Dictionary<string, int>? Indexes { get; set; }
+
+        public bool HasToolCalls { get; set; }
+
+        public bool OpenedRole { get; set; }
+
+        public bool Finished { get; set; }
+
+        public InferenceUsage? Usage { get; set; }
     }
 
-    private static IReadOnlyList<string> ReadStop(JsonElement? stop) => stop switch
+    private static bool TryWriteEventFrame(
+        ArrayBufferWriter<byte> buffer,
+        Utf8JsonWriter writer,
+        ref StreamState state,
+        InferenceEvent evt)
     {
-        { ValueKind: JsonValueKind.String } single => [single.GetString() ?? string.Empty],
-        { ValueKind: JsonValueKind.Array } many =>
-            [.. many.EnumerateArray()
-                .Where(item => item.ValueKind == JsonValueKind.String)
-                .Select(item => item.GetString() ?? string.Empty)],
-        _ => [],
-    };
-
-    /// <summary>
-    /// Reads a message's content, which is a string or an array of typed parts.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Every part is read and an unknown one is refused. The rule this replaced kept only the
-    /// parts carrying a <c>text</c> property, so an image was dropped without a word and the model
-    /// answered a question about a picture it had never been shown.
-    /// </para>
-    /// <para>
-    /// <c>detail</c> is accepted and ignored: llama.cpp has no equivalent, and refusing an
-    /// unrecognised value would reject a field OpenAI has already extended once — <c>original</c>
-    /// was added after <c>auto</c>, <c>low</c> and <c>high</c>.
-    /// </para>
-    /// </remarks>
-    private static bool TryReadContent(
-        JsonElement? content,
-        out IReadOnlyList<ContentPart> parts,
-        out string? rejection)
-    {
-        rejection = null;
-
-        switch (content)
+        switch (evt)
         {
-            case { ValueKind: JsonValueKind.String } text:
-                parts = [new ContentPart.Text(text.GetString() ?? string.Empty)];
+            case InferenceEvent.Started:
+                // The role is announced once, in its own frame with no content, because that is
+                // the shape clients key their "assistant is answering" state off.
+                state.OpenedRole = true;
+                BeginChunkFrame(buffer, writer, in state);
+                writer.WriteString("role"u8, "assistant"u8);
+                EndChunkFrame(buffer, writer, finishReason: null);
                 return true;
 
-            case { ValueKind: JsonValueKind.Array } array:
-                var read = new List<ContentPart>();
-                foreach (var part in array.EnumerateArray())
-                {
-                    var type = part.TryGetProperty("type", out var kind) ? kind.GetString() : null;
+            case InferenceEvent.TextDelta text:
+                BeginChunkFrame(buffer, writer, in state);
+                writer.WriteString("content"u8, text.Text);
+                EndChunkFrame(buffer, writer, finishReason: null);
+                return true;
 
-                    switch (type)
-                    {
-                        case "text" or "input_text":
-                            read.Add(new ContentPart.Text(
-                                part.TryGetProperty("text", out var value) ? value.GetString() ?? string.Empty : string.Empty));
-                            break;
+            case InferenceEvent.ReasoningDelta reasoning:
+                BeginChunkFrame(buffer, writer, in state);
+                writer.WriteString("reasoning_content"u8, reasoning.Text);
+                EndChunkFrame(buffer, writer, finishReason: null);
+                return true;
 
-                        case "image_url":
-                            // The nested object form. The Responses surface spells the same thing
-                            // as a flat string, which is why the two are not one reader.
-                            var url = part.TryGetProperty("image_url", out var image)
-                                && image.ValueKind is JsonValueKind.Object
-                                && image.TryGetProperty("url", out var href)
-                                    ? href.GetString()
-                                    : null;
+            case InferenceEvent.ToolCallStarted started:
+                state.Indexes ??= new Dictionary<string, int>(StringComparer.Ordinal);
+                state.Indexes[started.CallId] = started.Index;
+                state.HasToolCalls = true;
 
-                            if (!MediaContent.TryReadImageUrl(url, out var picture, out rejection))
-                            {
-                                parts = [];
-                                return false;
-                            }
+                // The opening frame carries the identity; arguments follow separately. Sending
+                // the name and the arguments together would mean waiting for the arguments.
+                BeginChunkFrame(buffer, writer, in state);
+                writer.WriteStartArray("tool_calls"u8);
+                writer.WriteStartObject();
+                writer.WriteNumber("index"u8, started.Index);
+                writer.WriteString("id"u8, started.CallId);
+                writer.WriteString("type"u8, "function"u8);
+                writer.WriteStartObject("function"u8);
+                writer.WriteString("name"u8, started.ToolName);
+                writer.WriteEndObject();
+                writer.WriteEndObject();
+                writer.WriteEndArray();
+                EndChunkFrame(buffer, writer, finishReason: null);
+                return true;
 
-                            read.Add(picture);
-                            break;
+            case InferenceEvent.ToolCallArgumentsDelta arguments:
+                // Forwarded as it arrives. Accumulating and emitting once is what breaks
+                // streaming for every client that renders arguments as they are produced.
+                var toolIndex = state.Indexes is not null
+                    && state.Indexes.TryGetValue(arguments.CallId, out var found)
+                        ? found
+                        : 0;
+                BeginChunkFrame(buffer, writer, in state);
+                writer.WriteStartArray("tool_calls"u8);
+                writer.WriteStartObject();
+                writer.WriteNumber("index"u8, toolIndex);
+                writer.WriteStartObject("function"u8);
+                writer.WriteString("arguments"u8, arguments.ArgumentsJson);
+                writer.WriteEndObject();
+                writer.WriteEndObject();
+                writer.WriteEndArray();
+                EndChunkFrame(buffer, writer, finishReason: null);
+                return true;
 
-                        case "input_audio":
-                            var audio = part.TryGetProperty("input_audio", out var sound)
-                                && sound.ValueKind is JsonValueKind.Object
-                                    ? sound
-                                    : default;
+            case InferenceEvent.UsageReported reported:
+                state.Usage = reported.Usage;
+                return false;
 
-                            if (!MediaContent.TryReadInputAudio(
-                                audio.ValueKind is JsonValueKind.Object && audio.TryGetProperty("format", out var format)
-                                    ? format.GetString()
-                                    : null,
-                                audio.ValueKind is JsonValueKind.Object && audio.TryGetProperty("data", out var data)
-                                    ? data.GetString()
-                                    : null,
-                                out var heard,
-                                out rejection))
-                            {
-                                parts = [];
-                                return false;
-                            }
-
-                            read.Add(heard);
-                            break;
-
-                        default:
-                            parts = [];
-                            rejection = type is { Length: > 0 }
-                                ? $"'{type}' content parts are not supported."
-                                : "every content part needs a 'type'.";
-                            return false;
-                    }
-                }
-
-                parts = read;
+            case InferenceEvent.Completed completed:
+                state.Finished = true;
+                state.Usage = completed.Usage ?? state.Usage;
+                WriteFinishFrame(buffer, writer, in state, FinishReason(completed.Reason, state.HasToolCalls));
                 return true;
 
             default:
-                parts = [];
-                return true;
+                return false;
         }
     }
+
+    private static void BeginChunkFrame(
+        ArrayBufferWriter<byte> buffer,
+        Utf8JsonWriter writer,
+        in StreamState state)
+    {
+        buffer.ResetWrittenCount();
+        buffer.Write(DataPrefixUtf8);
+        writer.Reset(buffer);
+        writer.WriteStartObject();
+        writer.WriteString("id"u8, state.EncodedId);
+        writer.WriteString("object"u8, "chat.completion.chunk"u8);
+        writer.WriteNumber("created"u8, state.Created);
+        writer.WriteString("model"u8, state.EncodedModel);
+        writer.WriteStartArray("choices"u8);
+        writer.WriteStartObject();
+        writer.WriteNumber("index"u8, 0);
+        writer.WriteStartObject("delta"u8);
+    }
+
+    private static void EndChunkFrame(
+        ArrayBufferWriter<byte> buffer,
+        Utf8JsonWriter writer,
+        string? finishReason)
+    {
+        writer.WriteEndObject();
+        if (finishReason is null)
+        {
+            writer.WriteNull("finish_reason"u8);
+        }
+        else
+        {
+            writer.WriteString("finish_reason"u8, finishReason);
+        }
+
+        writer.WriteEndObject();
+        writer.WriteEndArray();
+        writer.WriteEndObject();
+        writer.Flush();
+        buffer.Write(FrameSuffixUtf8);
+    }
+
+    private static void WriteFinishFrame(
+        ArrayBufferWriter<byte> buffer,
+        Utf8JsonWriter writer,
+        in StreamState state,
+        string finishReason)
+    {
+        BeginChunkFrame(buffer, writer, in state);
+        EndChunkFrame(buffer, writer, finishReason);
+    }
+
+    private static void WriteUsageFrame(
+        ArrayBufferWriter<byte> buffer,
+        Utf8JsonWriter writer,
+        in StreamState state,
+        InferenceUsage counted)
+    {
+        // Its own frame with an empty choices array, which is what the specification says and
+        // what clients that report token counts look for.
+        var chunk = new ChatCompletionChunkDto
+        {
+            Id = state.ResponseId,
+            Created = state.Created,
+            Model = state.Model,
+            Choices = [],
+            Usage = ToUsage(counted),
+            Timings = ToTimings(counted),
+        };
+
+        buffer.ResetWrittenCount();
+        buffer.Write(DataPrefixUtf8);
+        writer.Reset(buffer);
+        JsonSerializer.Serialize(writer, chunk, OpenAiJson.Chunk);
+        writer.Flush();
+        buffer.Write(FrameSuffixUtf8);
+    }
+
+    private static void WriteErrorFrame(
+        ArrayBufferWriter<byte> buffer,
+        Utf8JsonWriter writer,
+        InferenceError error)
+    {
+        buffer.ResetWrittenCount();
+        buffer.Write(DataPrefixUtf8);
+        writer.Reset(buffer);
+        JsonSerializer.Serialize(writer, OpenAiError.Envelope(error), OpenAiJson.Failure);
+        writer.Flush();
+        buffer.Write(FrameSuffixUtf8);
+    }
+
+    private static ValueTask FlushFrameAsync(
+        PipeWriter output,
+        ReadOnlySpan<byte> frame,
+        CancellationToken cancellationToken)
+        => JsonShape.FlushFrameAsync(output, frame, cancellationToken);
 
     /// <summary>
     /// Maps a canonical finish reason onto the OpenAI vocabulary.
@@ -637,25 +560,4 @@ internal static class OpenAiChatTranslator
             AcceptedDraftTokens = usage.AcceptedDraftTokens,
         };
     }
-
-    private static string Chunk(
-        string responseId,
-        string model,
-        long created,
-        DeltaDto delta,
-        string? finishReason)
-    {
-        var chunk = new ChatCompletionChunkDto
-        {
-            Id = responseId,
-            Created = created,
-            Model = model,
-            Choices = [new ChunkChoiceDto { Index = 0, Delta = delta, FinishReason = finishReason }],
-        };
-
-        return JsonSerializer.Serialize(chunk, OpenAiJson.Chunk);
-    }
-
-    private static string Frame(string payload)
-        => string.Create(CultureInfo.InvariantCulture, $"{DataPrefix}{payload}{FrameSuffix}");
 }

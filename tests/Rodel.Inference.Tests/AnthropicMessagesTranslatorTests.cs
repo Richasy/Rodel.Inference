@@ -2,6 +2,8 @@
 // Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Server;
+using System.IO.Pipelines;
+using System.Text;
 using System.Text.Json;
 
 namespace Rodel.Inference.Tests;
@@ -930,6 +932,281 @@ public sealed class AnthropicMessagesTranslatorTests
         Assert.AreEqual(20, request.Sampling.TopK);
         Assert.AreEqual(512, request.Sampling.MaxTokens);
         Assert.AreEqual("END", request.Sampling.StopSequences[0]);
+    }
+
+    // ---- Interleaved parallel tool calls, malformed shapes, UTF-8 SSE & non-retention ----------
+
+    [TestMethod]
+    public async Task ToStream_SerializesInterleavedParallelToolCallsWithoutDeltasAfterBlockStop()
+    {
+        // Active call_a streams incrementally while interleaved call_b is buffered until call_a
+        // closes, then call_b is promoted and continues streaming incrementally; stray late deltas
+        // after ToolCallCompleted are ignored in both streaming and non-streaming shapes.
+        InferenceEvent[] interleaved =
+        [
+            Started(),
+            new InferenceEvent.ToolCallStarted("call_a", 0, "first"),
+            new InferenceEvent.ToolCallStarted("call_b", 1, "second"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_a", "{\"a\":"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_b", "{\"b\":"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_a", "1}"),
+            new InferenceEvent.ToolCallCompleted("call_a"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_a", "STRAY"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_b", "2}"),
+            new InferenceEvent.ToolCallCompleted("call_b"),
+            new InferenceEvent.Completed(InferenceFinishReason.ToolCalls, null),
+        ];
+
+        await AssertSequentialAnthropicBlocksMatchNonStreamingAsync(
+            interleaved,
+            expectedCallArgs: [("call_a", "{\"a\":1}"), ("call_b", "{\"b\":2}")]).ConfigureAwait(false);
+
+        // Out-of-order completion: call_b completes while still deferred behind active call_a.
+        InferenceEvent[] outOfOrder =
+        [
+            Started(),
+            new InferenceEvent.ToolCallStarted("call_a", 0, "first"),
+            new InferenceEvent.ToolCallStarted("call_b", 1, "second"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_b", "{\"b\":2}"),
+            new InferenceEvent.ToolCallCompleted("call_b"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_b", "STRAY"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_a", "{\"a\":1}"),
+            new InferenceEvent.ToolCallCompleted("call_a"),
+            new InferenceEvent.Completed(InferenceFinishReason.ToolCalls, null),
+        ];
+
+        await AssertSequentialAnthropicBlocksMatchNonStreamingAsync(
+            outOfOrder,
+            expectedCallArgs: [("call_a", "{\"a\":1}"), ("call_b", "{\"b\":2}")]).ConfigureAwait(false);
+
+        // Interleaved without ToolCallCompleted events at all (terminal drain).
+        InferenceEvent[] noToolComplete =
+        [
+            Started(),
+            new InferenceEvent.ToolCallStarted("call_a", 0, "first"),
+            new InferenceEvent.ToolCallStarted("call_b", 1, "second"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_b", "{\"b\":"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_a", "{\"a\":"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_b", "2}"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_a", "1}"),
+            new InferenceEvent.Completed(InferenceFinishReason.ToolCalls, null),
+        ];
+
+        await AssertSequentialAnthropicBlocksMatchNonStreamingAsync(
+            noToolComplete,
+            expectedCallArgs: [("call_a", "{\"a\":1}"), ("call_b", "{\"b\":2}")]).ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    [DataRow("""{"model":"m","max_tokens":16,"messages":[null]}""")]
+    [DataRow("""{"model":"m","max_tokens":16,"messages":[{"role":"user","content":"hi"}],"tools":[null]}""")]
+    [DataRow("""{"model":"m","max_tokens":16,"messages":[{"role":"user","content":"hi"}],"stop_sequences":[null]}""")]
+    [DataRow("""{"model":"m","max_tokens":16,"system":[null],"messages":[{"role":"user","content":"hi"}]}""")]
+    [DataRow("""{"model":"m","max_tokens":16,"system":[{"type":123}],"messages":[{"role":"user","content":"hi"}]}""")]
+    [DataRow("""{"model":"m","max_tokens":16,"system":[{"type":"text","text":123}],"messages":[{"role":"user","content":"hi"}]}""")]
+    [DataRow("""{"model":"m","max_tokens":16,"messages":[{"role":"user","content":[null]}]}""")]
+    [DataRow("""{"model":"m","max_tokens":16,"messages":[{"role":"user","content":[123]}]}""")]
+    [DataRow("""{"model":"m","max_tokens":16,"messages":[{"role":"user","content":[{"type":123}]}]}""")]
+    [DataRow("""{"model":"m","max_tokens":16,"messages":[{"role":"user","content":[{"type":"text","text":123}]}]}""")]
+    [DataRow("""{"model":"m","max_tokens":16,"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":123}]}]}""")]
+    [DataRow("""{"model":"m","max_tokens":16,"messages":[{"role":"user","content":[{"type":"image","source":{"type":123}}]}]}""")]
+    [DataRow("""{"model":"m","max_tokens":16,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":123,"data":"AA=="}}]}]}""")]
+    [DataRow("""{"model":"m","max_tokens":16,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":123,"name":"f","input":{}}]}]}""")]
+    [DataRow("""{"model":"m","max_tokens":16,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":123,"content":"ok"}]}]}""")]
+    [DataRow("""{"model":"m","max_tokens":16,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[123]}]}]}""")]
+    [DataRow("""{"model":"m","max_tokens":16,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":123}]}]}]}""")]
+    public void ToInferenceRequest_RejectsWronglyTypedJsonShapesWithoutThrowing(string json)
+    {
+        var dto = JsonSerializer.Deserialize(json, AnthropicJson.Request)!;
+        var (request, rejection) = AnthropicMessagesTranslator.ToInferenceRequest(dto);
+
+        Assert.IsNull(request);
+        Assert.IsFalse(string.IsNullOrWhiteSpace(rejection));
+    }
+
+    [TestMethod]
+    public async Task WriteStreamAsync_MatchesToStreamByteForByteDoesNotRetainTextAndMeetsBudget()
+    {
+        InferenceEvent[] richScript =
+        [
+            Started(),
+            new InferenceEvent.ReasoningDelta("思考"),
+            new InferenceEvent.TextDelta("Hello 你好"),
+            new InferenceEvent.ToolCallStarted("call_a", 0, "first"),
+            new InferenceEvent.ToolCallStarted("call_b", 1, "second"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_b", "{\"b\":2}"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_a", "{\"a\":1}"),
+            new InferenceEvent.Completed(InferenceFinishReason.ToolCalls, new InferenceUsage(25, 15)),
+        ];
+
+        var expectedText = string.Concat(await StreamAsync(richScript).ConfigureAwait(false));
+        using var ms = new MemoryStream();
+        var pipeWriter = PipeWriter.Create(ms, new StreamPipeWriterOptions(leaveOpen: true));
+        await AnthropicMessagesTranslator.WriteStreamAsync(Script(richScript), pipeWriter, Id, Model)
+            .ConfigureAwait(false);
+        await pipeWriter.CompleteAsync().ConfigureAwait(false);
+        Assert.AreEqual(expectedText, Encoding.UTF8.GetString(ms.ToArray()));
+
+        // Stream 2,000 x 100-char text deltas (200 KB generated text) to verify both >=50% allocation
+        // reduction and that streaming BlockSequencer does NOT retain generated text history.
+        const int DeltaCount = 2_000;
+        var payload = new string('x', 100);
+        var deltas = new InferenceEvent[DeltaCount + 2];
+        deltas[0] = Started();
+        for (var i = 0; i < DeltaCount; i++)
+        {
+            deltas[i + 1] = new InferenceEvent.TextDelta(payload);
+        }
+
+        deltas[^1] = new InferenceEvent.Completed(InferenceFinishReason.Stop, new InferenceUsage(10, DeltaCount));
+
+        var sink = new ReusablePipeWriter();
+        await AnthropicMessagesTranslator.WriteStreamAsync(SyncScript(deltas), sink, Id, Model)
+            .ConfigureAwait(false);
+
+        var beforeUtf8 = GC.GetAllocatedBytesForCurrentThread();
+        await AnthropicMessagesTranslator.WriteStreamAsync(SyncScript(deltas), sink, Id, Model)
+            .ConfigureAwait(false);
+        var utf8BytesPerDelta = (GC.GetAllocatedBytesForCurrentThread() - beforeUtf8) / (double)DeltaCount;
+
+        // If BlockSequencer retained 100-char UTF-16 text in a StringBuilder, StringBuilder growth
+        // alone would allocate >200 B/delta; direct non-retaining UTF-8 streaming stays < 100 B/delta.
+        Assert.IsLessThan(100.0, utf8BytesPerDelta, $"Direct UTF-8 SSE allocated {utf8BytesPerDelta:F1} B/delta.");
+
+        await foreach (var _ in AnthropicMessagesTranslator.ToStream(SyncScript(deltas), Id, Model)
+            .ConfigureAwait(false))
+        {
+        }
+
+        var beforeStrings = GC.GetAllocatedBytesForCurrentThread();
+        await foreach (var _ in AnthropicMessagesTranslator.ToStream(SyncScript(deltas), Id, Model)
+            .ConfigureAwait(false))
+        {
+        }
+
+        var stringBytesPerDelta = (GC.GetAllocatedBytesForCurrentThread() - beforeStrings) / (double)DeltaCount;
+        Assert.IsLessThan(550.0, stringBytesPerDelta, $"String ToStream allocated {stringBytesPerDelta:F1} B/delta.");
+    }
+
+    private static async Task AssertSequentialAnthropicBlocksMatchNonStreamingAsync(
+        InferenceEvent[] script,
+        (string CallId, string ExpectedJson)[] expectedCallArgs)
+    {
+        var frames = await StreamAsync(script).ConfigureAwait(false);
+        var (message, error) = AnthropicMessagesTranslator.ToMessage(script, Id, Model);
+        Assert.IsNull(error);
+        Assert.IsNotNull(message);
+
+        var openIndex = -1;
+        var nextExpectedIndex = 0;
+        var closedIndices = new HashSet<int>();
+        var streamedIds = new Dictionary<int, string>();
+        var streamedArgs = new Dictionary<int, StringBuilder>();
+
+        foreach (var frame in frames)
+        {
+            var dataIndex = frame.IndexOf("data: ", StringComparison.Ordinal);
+            using var doc = JsonDocument.Parse(frame[(dataIndex + 6)..]);
+            var root = doc.RootElement;
+            var type = root.GetProperty("type").GetString();
+
+            switch (type)
+            {
+                case "content_block_start":
+                    Assert.AreEqual(-1, openIndex, "Opened a second content block before closing the active one.");
+                    var startIndex = root.GetProperty("index").GetInt32();
+                    Assert.AreEqual(nextExpectedIndex++, startIndex);
+                    openIndex = startIndex;
+                    var block = root.GetProperty("content_block");
+                    if (block.GetProperty("type").GetString() == "tool_use")
+                    {
+                        streamedIds[startIndex] = block.GetProperty("id").GetString()!;
+                        streamedArgs[startIndex] = new StringBuilder();
+                    }
+
+                    break;
+
+                case "content_block_delta":
+                    var deltaIndex = root.GetProperty("index").GetInt32();
+                    Assert.AreEqual(openIndex, deltaIndex, $"Delta for block {deltaIndex} emitted while open block is {openIndex}.");
+                    Assert.IsFalse(closedIndices.Contains(deltaIndex), $"Delta emitted after stop for block {deltaIndex}.");
+                    var delta = root.GetProperty("delta");
+                    if (delta.GetProperty("type").GetString() == "input_json_delta")
+                    {
+                        streamedArgs[deltaIndex].Append(delta.GetProperty("partial_json").GetString());
+                    }
+
+                    break;
+
+                case "content_block_stop":
+                    var stopIndex = root.GetProperty("index").GetInt32();
+                    Assert.AreEqual(openIndex, stopIndex);
+                    closedIndices.Add(stopIndex);
+                    openIndex = -1;
+                    break;
+            }
+        }
+
+        Assert.AreEqual(-1, openIndex, "Stream ended with an unclosed content block.");
+        Assert.AreEqual(expectedCallArgs.Length, message.Content.Count);
+
+        for (var i = 0; i < expectedCallArgs.Length; i++)
+        {
+            Assert.AreEqual(expectedCallArgs[i].CallId, streamedIds[i]);
+            Assert.AreEqual(expectedCallArgs[i].ExpectedJson, streamedArgs[i].ToString());
+            Assert.AreEqual(expectedCallArgs[i].CallId, message.Content[i].Id);
+            Assert.AreEqual(expectedCallArgs[i].ExpectedJson, message.Content[i].Input!.Json);
+        }
+    }
+
+#pragma warning disable CS1998
+    private static async IAsyncEnumerable<InferenceEvent> SyncScript(InferenceEvent[] events)
+    {
+        foreach (var evt in events)
+        {
+            yield return evt;
+        }
+    }
+#pragma warning restore CS1998
+
+    private sealed class ReusablePipeWriter : PipeWriter
+    {
+        private byte[] _buffer = new byte[4096];
+
+        public override void Advance(int bytes)
+        {
+        }
+
+        public override void CancelPendingFlush()
+        {
+        }
+
+        public override void Complete(Exception? exception = null)
+        {
+        }
+
+        public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(new FlushResult(isCanceled: false, isCompleted: false));
+
+        public override Memory<byte> GetMemory(int sizeHint = 0)
+        {
+            EnsureCapacity(sizeHint);
+            return _buffer;
+        }
+
+        public override Span<byte> GetSpan(int sizeHint = 0)
+        {
+            EnsureCapacity(sizeHint);
+            return _buffer;
+        }
+
+        private void EnsureCapacity(int sizeHint)
+        {
+            if (sizeHint > _buffer.Length)
+            {
+                _buffer = new byte[Math.Max(sizeHint, _buffer.Length * 2)];
+            }
+        }
     }
 
     // ---- Helpers -------------------------------------------------------------------------------
