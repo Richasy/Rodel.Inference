@@ -212,6 +212,82 @@ public sealed class ConsoleLayoutTests
         Assert.AreEqual("short", ConsoleLayout.Ellipsis("short", 50));
     }
 
+    [TestMethod]
+    public void Ellipsis_HandlesCjkPaths_ByTerminalCellWidthWithoutThrowing()
+    {
+        // Previously sliced by UTF-16 char count while measuring cell width: for 12 CJK chars
+        // (24 cells) at max=23, tail=(23-3)*2/3=13 > Length=12 threw ArgumentOutOfRangeException.
+        const string Cjk = "一二三四五六七八九十十一";
+
+        var shortened = ConsoleLayout.Ellipsis(Cjk, 23);
+
+        Assert.IsLessThanOrEqualTo(23, shortened.GetCellWidth(), shortened);
+        StringAssert.Contains(shortened, "...");
+        StringAssert.StartsWith(shortened, "一");
+        StringAssert.EndsWith(shortened, "十一");
+    }
+
+    [TestMethod]
+    public void Ellipsis_HandlesEmojiSurrogatePairs_WithoutSplitting()
+    {
+        const string Emojis = @"C:\模型\🚀🔥✨🌟💫🎉\weights-😀😁😂🤣😃😄.gguf";
+
+        for (var max = 8; max <= Emojis.GetCellWidth() + 2; max++)
+        {
+            var shortened = ConsoleLayout.Ellipsis(Emojis, max);
+
+            Assert.IsLessThanOrEqualTo(max, shortened.GetCellWidth(), $"width={max}: '{shortened}'");
+            for (var i = 0; i < shortened.Length; i++)
+            {
+                if (char.IsHighSurrogate(shortened[i]))
+                {
+                    Assert.IsTrue(
+                        i + 1 < shortened.Length && char.IsLowSurrogate(shortened[i + 1]),
+                        $"unpaired high surrogate at {i} for width={max}: '{shortened}'");
+                    i++;
+                }
+                else
+                {
+                    Assert.IsFalse(
+                        char.IsLowSurrogate(shortened[i]),
+                        $"unpaired low surrogate at {i} for width={max}: '{shortened}'");
+                }
+            }
+        }
+    }
+
+    [TestMethod]
+    public void Ellipsis_HandlesCombiningMarks_WithoutDetachingFromBase()
+    {
+        // Decomposed e + combining acute accent must stay together as one text element.
+        var combined = string.Concat(Enumerable.Repeat("e\u0301", 20));
+
+        for (var max = 8; max <= 22; max++)
+        {
+            var shortened = ConsoleLayout.Ellipsis(combined, max);
+
+            Assert.IsLessThanOrEqualTo(max, shortened.GetCellWidth(), $"width={max}: '{shortened}'");
+            Assert.IsFalse(shortened.StartsWith('\u0301'), $"detached leading combining mark for width={max}");
+            Assert.IsFalse(shortened.Contains("...\u0301", StringComparison.Ordinal), $"detached post-ellipsis combining mark for width={max}");
+        }
+    }
+
+    [TestMethod]
+    public void Ellipsis_HandlesMixedAsciiCjkAndEmojiAcrossEveryWidth()
+    {
+        const string Mixed = @"C:\Users\中文目录\🚀模型\Qwen3-推理模型-Q4_K_M.gguf";
+
+        for (var max = 8; max <= Mixed.GetCellWidth(); max++)
+        {
+            var shortened = ConsoleLayout.Ellipsis(Mixed, max);
+            Assert.IsLessThanOrEqualTo(max, shortened.GetCellWidth(), $"width={max}: '{shortened}'");
+            if (max < Mixed.GetCellWidth())
+            {
+                StringAssert.Contains(shortened, "...");
+            }
+        }
+    }
+
     // ---- Monochrome ----------------------------------------------------------------------------
 
     [TestMethod]

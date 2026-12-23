@@ -178,6 +178,8 @@ internal sealed record ServiceSettings(
 {
     /// <summary>Where a client on this machine reaches this service.</summary>
     public Uri Endpoint => DaemonEndpoint.ToConnectable(
-        System.Net.IPAddress.TryParse(Host, out var address) ? address : System.Net.IPAddress.Loopback,
+        System.Net.IPAddress.TryParse(Host.Trim().Trim('[', ']'), out var address)
+            ? address
+            : System.Net.IPAddress.Loopback,
         Port);
 }

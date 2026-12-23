@@ -3,115 +3,230 @@
 
 using Microsoft.Extensions.AI;
 using Rodel.Inference.Core;
+using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Json;
 using MeaiChatMessage = Microsoft.Extensions.AI.ChatMessage;
 using MeaiChatRole = Microsoft.Extensions.AI.ChatRole;
 
 namespace Rodel.Inference.Server;
+
+internal enum AttachedDiscoveryStatus
+{
+    Attached,
+    NoService,
+    ServiceDoesNotServeModel,
+    Failed,
+}
+
+/// <summary>
+/// Outcome of probing for a running service before local model preparation begins.
+/// </summary>
+internal sealed class AttachedDiscovery : IAsyncDisposable
+{
+    private AttachedDiscovery(
+        AttachedDiscoveryStatus status,
+        Uri? endpoint,
+        InferenceEngine? engine,
+        IChatClient? chatClient,
+        string? failureMessage,
+        string? failureDetail)
+    {
+        Status = status;
+        Endpoint = endpoint;
+        Engine = engine;
+        ChatClient = chatClient;
+        FailureMessage = failureMessage;
+        FailureDetail = failureDetail;
+    }
+
+    public AttachedDiscoveryStatus Status { get; }
+
+    public Uri? Endpoint { get; }
+
+    public InferenceEngine? Engine { get; }
+
+    public IChatClient? ChatClient { get; }
+
+    public string? FailureMessage { get; }
+
+    public string? FailureDetail { get; }
+
+    public static AttachedDiscovery Attached(InferenceEngine engine, Uri endpoint, IChatClient chatClient) =>
+        new(AttachedDiscoveryStatus.Attached, endpoint, engine, chatClient, null, null);
+
+    public static AttachedDiscovery NoService() =>
+        new(AttachedDiscoveryStatus.NoService, null, null, null, null, null);
+
+    public static AttachedDiscovery ServiceDoesNotServeModel(Uri endpoint) =>
+        new(AttachedDiscoveryStatus.ServiceDoesNotServeModel, endpoint, null, null, null, null);
+
+    public static AttachedDiscovery Failed(string message, string? detail = null) =>
+        new(AttachedDiscoveryStatus.Failed, null, null, null, message, detail);
+
+    public async ValueTask DisposeAsync()
+    {
+        ChatClient?.Dispose();
+
+        if (Engine is not null)
+        {
+            await Engine.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+}
 
 /// <summary>
 /// The half of <c>rin run</c> that talks to a service instead of owning a worker.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Built on the published package rather than on a second copy of its wire handling. The executable
-/// referencing its own NuGet package costs nothing measurable — the trimmer removes what is unused,
-/// and the published binary is the same size to two decimal places — and it means the command line
-/// and an application using the package cannot disagree about what talking to a service means.
-/// </para>
-/// <para>
-/// What the run shows does not shrink when it attaches. The hardware probe and the fit plan are
-/// computed from the model file and this machine, neither of which requires owning the worker, and
-/// the allocation is read back from the service's own residency. Only the last of those was ever in
-/// doubt, and the service reports it.
+/// Built on the published package rather than on a second copy of its wire handling. Discovery runs
+/// through <see cref="InferenceEngine.CreateAsync"/> and acquires the chat client once through
+/// <see cref="InferenceEngine.GetChatClientAsync"/> so model matching, auth handling and endpoint
+/// normalization stay in one place.
 /// </para>
 /// </remarks>
 internal static class AttachedRun
 {
     /// <summary>
-    /// Looks for a service that can serve this model.
+    /// Discovers an eligible running service and acquires a chat client for <paramref name="model"/>
+    /// in a single lookup, before any local acquisition or hardware probe occurs.
     /// </summary>
-    /// <param name="model">The model reference as the caller wrote it.</param>
-    /// <param name="cancellationToken">Cancels the handshake.</param>
-    /// <returns>An engine attached to a service that has the model, or null.</returns>
-    /// <remarks>
-    /// Discovery is the package's, not a second implementation of it: the ordered endpoint list,
-    /// the identifying handshake and the loopback rewriting all live there and are tested there.
-    /// An engine that resolved to hosting instead is disposed and discarded — the cost is a few
-    /// objects and one configuration file read, which is cheaper than a parallel implementation
-    /// that can drift.
-    /// </remarks>
-    public static async Task<InferenceEngine?> FindServiceAsync(
+    public static Task<AttachedDiscovery> DiscoverAsync(
         string model,
+        InferenceEngineOptions? options,
+        CancellationToken cancellationToken) =>
+        DiscoverCoreAsync(
+            model,
+            token => InferenceEngine.CreateAsync(options, token),
+            cancellationToken);
+
+    internal static async Task<AttachedDiscovery> DiscoverCoreAsync(
+        string model,
+        Func<CancellationToken, Task<InferenceEngine>> createEngine,
         CancellationToken cancellationToken)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
+        ArgumentNullException.ThrowIfNull(createEngine);
+
         InferenceEngine engine;
         try
         {
-            engine = await InferenceEngine.CreateAsync(cancellationToken: cancellationToken)
-                .ConfigureAwait(false);
+            engine = await createEngine(cancellationToken).ConfigureAwait(false);
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException failure)
         {
-            // A configured endpoint that does not answer. The run does not fail for it: this is a
-            // conversation the user asked for, and a private worker still delivers it.
-            return null;
+            // Auth rejection during /health, an unusable configured endpoint, an unreachable
+            // explicit endpoint, or an unexpected service error must fail loudly rather than
+            // quietly falling back to private local execution.
+            return AttachedDiscovery.Failed(failure.Message);
         }
 
         if (engine.Mode is not InferenceMode.Client)
         {
             await engine.DisposeAsync().ConfigureAwait(false);
-            return null;
+            return AttachedDiscovery.NoService();
         }
 
-        var served = await engine.GetModelsAsync(cancellationToken).ConfigureAwait(false);
-        if (served.Contains(model, StringComparer.Ordinal))
+        var endpoint = DaemonEndpoint.Normalize(engine.Endpoint!);
+        var isExplicit = engine.Resolution.Endpoint?.IsExplicit == true;
+
+        try
         {
-            return engine;
+            var chat = await engine.GetChatClientAsync(model, cancellationToken).ConfigureAwait(false);
+            return AttachedDiscovery.Attached(engine, endpoint, chat);
         }
-
-        await engine.DisposeAsync().ConfigureAwait(false);
-        return null;
+        catch (ModelLoadException failure) when (
+            failure.Error.Kind is InferenceErrorKind.ModelNotFound && !isExplicit)
+        {
+            await engine.DisposeAsync().ConfigureAwait(false);
+            return AttachedDiscovery.ServiceDoesNotServeModel(endpoint);
+        }
+        catch (ModelLoadException failure)
+        {
+            await engine.DisposeAsync().ConfigureAwait(false);
+            return AttachedDiscovery.Failed(failure.Message, failure.Error.Detail);
+        }
+        catch (Exception failure) when (failure is HttpRequestException or IOException or InvalidOperationException)
+        {
+            await engine.DisposeAsync().ConfigureAwait(false);
+            return AttachedDiscovery.Failed(failure.Message);
+        }
+        catch
+        {
+            // Dispose before propagating cancellation or unexpected errors so the engine never
+            // leaks before ownership transfers to AttachedDiscovery.
+            await engine.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
     /// <summary>
     /// Reports what the service currently holds for this model.
     /// </summary>
-    /// <param name="reporter">Where to write.</param>
-    /// <param name="endpoint">The service to ask.</param>
-    /// <param name="model">The model reference.</param>
-    /// <param name="cancellationToken">Cancels the request.</param>
-    /// <remarks>
-    /// Read from the service rather than predicted here. A run that printed a local
-    /// prediction-versus-measurement comparison for a model it did not load would be describing a
-    /// state its runtime is not in, which is the shape of Jan
-    /// <see href="https://github.com/janhq/jan/issues/8517">#8517</see> — a model shown as loaded
-    /// while device memory was empty. When the service has not loaded it yet, that is said plainly
-    /// instead.
-    /// </remarks>
-    public static async Task ShowResidencyAsync(
+    public static Task ShowResidencyAsync(
         ConsoleReporter reporter,
         Uri endpoint,
         string model,
+        string? apiKey,
+        CancellationToken cancellationToken) =>
+        ShowResidencyAsync(reporter, endpoint, model, apiKey, httpClient: null, cancellationToken);
+
+    internal static async Task ShowResidencyAsync(
+        ConsoleReporter reporter,
+        Uri endpoint,
+        string model,
+        string? apiKey,
+        HttpClient? httpClient,
         CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(reporter);
+        ArgumentNullException.ThrowIfNull(endpoint);
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
+
+        var normalized = DaemonEndpoint.Normalize(endpoint);
+
         try
         {
-            using var client = LoopbackHttp.For(endpoint, TimeSpan.FromSeconds(10));
-            var stream = await client
-                .GetStreamAsync(new Uri(endpoint, "ps"), cancellationToken)
+            using var owned = httpClient is null
+                ? LoopbackHttp.For(normalized, TimeSpan.FromSeconds(10))
+                : null;
+            var client = httpClient ?? owned!;
+
+            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(normalized, "ps"));
+            if (apiKey is { Length: > 0 } token)
+            {
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            }
+
+            using var response = await client
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
                 .ConfigureAwait(false);
+
+            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            {
+                reporter.Detail("the service rejected authentication when reporting its residency");
+                return;
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                reporter.Detail("the service did not report its residency");
+                return;
+            }
+
+            var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
 
             DaemonResidency? residency;
             await using (stream.ConfigureAwait(false))
             {
-                residency = await System.Text.Json.JsonSerializer
+                residency = await JsonSerializer
                     .DeserializeAsync(stream, DaemonJson.Residency, cancellationToken)
                     .ConfigureAwait(false);
             }
 
-            var resident = residency?.Models
-                .Find(entry => string.Equals(entry.Model, model, StringComparison.Ordinal));
+            var resident = residency?.Models.Find(entry => MatchesResidentModel(model, entry.Model));
 
             if (resident is null)
             {
@@ -125,7 +240,7 @@ internal static class AttachedRun
             }
         }
         catch (Exception failure) when (failure is HttpRequestException
-            or System.Text.Json.JsonException
+            or JsonException
             or IOException
             or TaskCanceledException)
         {
@@ -136,22 +251,18 @@ internal static class AttachedRun
     /// <summary>
     /// Builds the exchange that sends one turn to a service.
     /// </summary>
-    /// <param name="chat">The client the engine handed out.</param>
-    /// <param name="thinking">What to do with the model's reasoning.</param>
-    /// <param name="spinnerLabel">What the spinner says while nothing has arrived.</param>
-    /// <returns>An exchange the shared chat loop can drive.</returns>
-    /// <remarks>
-    /// The display settings are threaded through here rather than defaulted, because a run that
-    /// attached to a service and a run that owns its worker are the same conversation to the person
-    /// having it. Letting this path fall back to its own defaults is how the two placements grow
-    /// different behaviour, which is the reason the chat loop is shared in the first place.
-    /// </remarks>
     public static ChatExchange Exchange(
         IChatClient chat,
         ThinkingDisplay thinking,
-        string spinnerLabel) => async (history, capture, cancellationToken) =>
+        string spinnerLabel,
+        TextWriter output,
+        bool interactive) => async (history, capture, cancellationToken) =>
     {
-        using var writer = AnswerWriter.ForConsole(thinking, spinnerLabel);
+        using var writer = new AnswerWriter(
+            output,
+            interactive,
+            ThinkingDisplayPolicy.ShouldShow(thinking, interactive),
+            spinnerLabel);
         writer.Begin();
 
         InferenceUsage? usage = null;
@@ -196,13 +307,13 @@ internal static class AttachedRun
         catch (ModelLoadException failure)
         {
             writer.Complete();
-            Console.WriteLine($"  x {failure.Error.Kind}: {failure.Error.Message}");
+            output.WriteLine($"  x {failure.Error.Kind}: {failure.Error.Message}");
 
             // Same rule as the private path in RunCommand: the service's reason for refusing a
             // load is the whole diagnostic, and it is the only one an attached run ever gets.
             if (failure.Error.Detail is { Length: > 0 } detail)
             {
-                Console.WriteLine($"    {detail}");
+                output.WriteLine($"    {detail}");
             }
 
             return TurnOutcome.Broken;
@@ -214,10 +325,31 @@ internal static class AttachedRun
             // upgraded or uninstalled mid-conversation — so it ends the turn rather than the
             // session, and the history stays consistent with what the model actually saw.
             writer.Complete();
-            Console.WriteLine($"  x the service stopped answering: {failure.Message}");
+            output.WriteLine($"  x the service stopped answering: {failure.Message}");
             return TurnOutcome.Broken;
         }
     };
+
+    private static bool MatchesResidentModel(string requested, string candidate)
+    {
+        if (string.Equals(requested, candidate, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (!ModelReference.TryParse(requested, out var requestedReference)
+            || !ModelReference.TryParse(candidate, out var candidateReference))
+        {
+            return false;
+        }
+
+        return requestedReference.Source == candidateReference.Source
+            && string.Equals(requestedReference.Name, candidateReference.Name, StringComparison.Ordinal)
+            && string.Equals(
+                requestedReference.Tag ?? "latest",
+                candidateReference.Tag ?? "latest",
+                StringComparison.Ordinal);
+    }
 
     private static List<MeaiChatMessage> Translate(IReadOnlyList<ChatMessage> history)
     {

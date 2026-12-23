@@ -215,7 +215,7 @@ internal static class ModelAcquisition
             }
         }
 
-        var progress = new Progress<DownloadProgress>(reporter.Report);
+        var progress = reporter.DownloadProgress();
 
         // Hold acquisition pins across the entire fetch -> commit window so concurrent GC or
         // RemoveAsync cannot reclaim freshly downloaded or cache-hit blobs before manifest commit.
@@ -366,7 +366,7 @@ internal static class ModelAcquisition
     /// <param name="context">Store access.</param>
     /// <param name="manifest">The stored model.</param>
     /// <returns><see langword="true"/> when the model is complete.</returns>
-    private static bool HasEveryLayer(CommandContext context, ModelManifest manifest) =>
+    internal static bool HasEveryLayer(CommandContext context, ModelManifest manifest) =>
         manifest.Layers.All(layer => context.Store.Blobs.Contains(layer.Digest));
 
     /// <summary>

@@ -248,6 +248,22 @@ internal sealed class ConsoleReporter
     /// arrive after the transfer had finished.
     /// </para>
     /// </remarks>
+    /// <summary>
+    /// A synchronous sink that draws a model download directly on the caller's thread.
+    /// </summary>
+    /// <returns>Something to hand to <see cref="ModelDownloader"/>.</returns>
+    /// <remarks>
+    /// Synchronous, not <see cref="Progress{T}"/>, for the same reason as
+    /// <see cref="PayloadProgress"/>: thread-pool marshalling can interleave progress lines with
+    /// later output or deliver a late tick after <see cref="EndProgress"/> has already run.
+    /// </remarks>
+    public IProgress<DownloadProgress> DownloadProgress() => new DownloadProgressSink(this);
+
+    private sealed class DownloadProgressSink(ConsoleReporter reporter) : IProgress<DownloadProgress>
+    {
+        public void Report(DownloadProgress value) => reporter.Report(value);
+    }
+
     public IProgress<PayloadProgress> PayloadProgress() => new PayloadProgressSink(this);
 
     private sealed class PayloadProgressSink(ConsoleReporter reporter) : IProgress<PayloadProgress>

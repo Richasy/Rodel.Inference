@@ -496,11 +496,55 @@ internal static partial class ConsoleLayout
             return value;
         }
 
+        // Measure and slice by Unicode text element and terminal cell width rather than UTF-16 char
+        // index so CJK paths, emoji surrogate pairs and combining marks never split or throw.
+        var elements = new List<(string Text, int Width)>();
+        var enumerator = System.Globalization.StringInfo.GetTextElementEnumerator(value);
+        while (enumerator.MoveNext())
+        {
+            var element = (string)enumerator.Current;
+            elements.Add((element, element.GetCellWidth()));
+        }
+
+        const int ellipsisWidth = 3;
+        var budget = max - ellipsisWidth;
+
         // Two thirds to the tail: the file name is what identifies the thing, and the host or drive
         // only has to be recognisable.
-        var tail = (max - 3) * 2 / 3;
-        var head = max - 3 - tail;
-        return string.Concat(value.AsSpan(0, head), "...", value.AsSpan(value.Length - tail));
+        var tailBudget = budget * 2 / 3;
+        var headBudget = budget - tailBudget;
+
+        var headCount = 0;
+        var headWidth = 0;
+        while (headCount < elements.Count && headWidth + elements[headCount].Width <= headBudget)
+        {
+            headWidth += elements[headCount].Width;
+            headCount++;
+        }
+
+        var tailLimit = budget - headWidth;
+        var tailStart = elements.Count;
+        var tailWidth = 0;
+        while (tailStart > headCount && tailWidth + elements[tailStart - 1].Width <= tailLimit)
+        {
+            tailStart--;
+            tailWidth += elements[tailStart].Width;
+        }
+
+        var result = new StringBuilder(value.Length);
+        for (var i = 0; i < headCount; i++)
+        {
+            result.Append(elements[i].Text);
+        }
+
+        result.Append("...");
+
+        for (var i = tailStart; i < elements.Count; i++)
+        {
+            result.Append(elements[i].Text);
+        }
+
+        return result.ToString();
     }
 }
 

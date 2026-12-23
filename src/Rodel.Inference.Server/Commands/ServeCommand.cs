@@ -2,9 +2,6 @@
 // Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Core;
-using Spectre.Console;
-using System.Globalization;
-using System.Net;
 
 namespace Rodel.Inference.Server;
 
@@ -34,33 +31,47 @@ internal static class ServeCommand
         "GET  /health                who is listening, and readiness",
     ];
 
-    public static async Task<int> ExecuteAsync(
+    public static Task<int> ExecuteAsync(
         string? host,
         int port,
         string? apiKey,
         string? modelsDirectory,
         string? runtimesDirectory,
+        CancellationToken cancellationToken) =>
+        ExecuteCoreAsync(
+            host,
+            port,
+            apiKey,
+            modelsDirectory,
+            runtimesDirectory,
+            new ConsoleReporter(Console.Out, !Console.IsOutputRedirected),
+            cancellationToken);
+
+    internal static async Task<int> ExecuteCoreAsync(
+        string? host,
+        int port,
+        string? apiKey,
+        string? modelsDirectory,
+        string? runtimesDirectory,
+        ConsoleReporter reporter,
         CancellationToken cancellationToken)
     {
-        var reporter = new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
+        ArgumentNullException.ThrowIfNull(reporter);
 
-        if (!TryParseAddress(host, out var address))
+        if (!ControlPlane.TryValidateBinding(
+            host,
+            port,
+            apiKey,
+            allowDynamicPort: true,
+            out var options,
+            out var bindingFailure))
         {
-            reporter.Failure($"'{host}' is not an IP address to bind.");
-            reporter.Detail("use 127.0.0.1 for this machine only, or 0.0.0.0 for every interface");
-            return 2;
-        }
+            reporter.Failure(bindingFailure.Summary);
+            foreach (var detail in bindingFailure.Details)
+            {
+                reporter.Detail(detail);
+            }
 
-        var options = new ControlPlaneOptions(address, port, apiKey);
-
-        // A daemon reachable from the network with no token is an open inference endpoint on
-        // whatever the machine can see. Refusing is the only answer that cannot be missed; a
-        // warning in a log scrolls past.
-        if (options.IsExposed && options.ApiKey is not { Length: > 0 })
-        {
-            reporter.Failure("refusing to listen beyond this machine without an API key.");
-            reporter.Detail($"binding {address} exposes every stored model to the network");
-            reporter.Detail("pass --api-key <token>, or bind 127.0.0.1 instead");
             return 2;
         }
 
@@ -113,104 +124,4 @@ internal static class ServeCommand
             return 1;
         }
     }
-
-    private static bool TryParseAddress(string? host, out IPAddress address)
-    {
-        if (host is not { Length: > 0 })
-        {
-            address = IPAddress.Loopback;
-            return true;
-        }
-
-        return IPAddress.TryParse(host, out address!);
-    }
-}
-
-/// <summary>Shows what the running daemon currently holds in memory.</summary>
-internal static class PsCommand
-{
-    public static async Task<int> ExecuteAsync(string? host, int port, string? apiKey, CancellationToken cancellationToken)
-    {
-        var reporter = new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
-        var baseAddress = host is { Length: > 0 } ? host : "127.0.0.1";
-        var url = string.Create(CultureInfo.InvariantCulture, $"http://{baseAddress}:{port}/ps");
-
-        using var client = LoopbackHttp.For(new Uri(url), TimeSpan.FromSeconds(10));
-        if (apiKey is { Length: > 0 })
-        {
-            client.DefaultRequestHeaders.Authorization =
-                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
-        }
-
-        DaemonResidency? residency;
-        try
-        {
-            using var response = await client.GetAsync(new Uri(url), cancellationToken).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                reporter.Failure($"the daemon answered {(int)response.StatusCode}.");
-                return 1;
-            }
-
-            var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-            await using (stream.ConfigureAwait(false))
-            {
-                residency = await System.Text.Json.JsonSerializer
-                    .DeserializeAsync(stream, DaemonJson.Residency, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-        }
-        catch (HttpRequestException)
-        {
-            reporter.Failure($"no daemon is listening on {baseAddress}:{port}.");
-            reporter.Rich("start one with  [blue]rin serve[/]");
-            return 1;
-        }
-
-        reporter.Blank();
-        if (residency is not { Models.Count: > 0 })
-        {
-            reporter.Section("Loaded", "nothing");
-            reporter.Blank();
-            return 0;
-        }
-
-        var held = residency.Models.Sum(m => (long)m.DeviceMemoryBytes.Values.Aggregate(0UL, (s, b) => s + b));
-        reporter.Section("Loaded", $"{residency.Models.Count} model(s) {reporter.Glyphs.Separator} "
-            + $"{ConsoleReporter.Format(held)} on device");
-
-        var rows = new List<ConsoleRow>();
-        foreach (var model in residency.Models)
-        {
-            var device = model.DeviceMemoryBytes.Values.Aggregate(0UL, (sum, bytes) => sum + bytes);
-
-            // A model that is answering right now is the one thing a reader is scanning for, so it
-            // is the only row that carries a colour of its own.
-            var state = model.ActiveRequests > 0
-                ? $"[green]{model.ActiveRequests} request(s) in flight[/]"
-                : $"[grey]idle since {model.LastUsed.ToLocalTime():HH:mm:ss}[/]";
-
-            rows.Add(ConsoleRow.Of(
-                ConsoleCell.Left(Markup.Escape(model.Model)),
-                ConsoleCell.Right(ConsoleReporter.Format((long)device)),
-                ConsoleCell.Left(state)));
-
-            rows.Add(ConsoleRow.Of(
-                ConsoleCell.Left($"[grey]ctx {model.ContextLength?.ToString(CultureInfo.InvariantCulture) ?? "backend default"}"
-                    + $" {reporter.Glyphs.Separator} keep-alive {Describe(model.KeepAliveSeconds)}[/]"),
-                ConsoleCell.Right(string.Empty),
-                ConsoleCell.Left(string.Empty)));
-        }
-
-        reporter.Columns(rows);
-        reporter.Blank();
-        return 0;
-    }
-
-    private static string Describe(double seconds) => seconds switch
-    {
-        < 0 => "until evicted",
-        0 => "none",
-        _ => TimeSpan.FromSeconds(seconds).ToString("g", CultureInfo.InvariantCulture),
-    };
 }
