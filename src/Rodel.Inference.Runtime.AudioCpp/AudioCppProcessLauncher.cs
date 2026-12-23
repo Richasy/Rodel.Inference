@@ -12,8 +12,11 @@ namespace Rodel.Inference.Runtime.AudioCpp;
 
 internal sealed class AudioCppProcessLauncher(
     TimeSpan readyTimeout,
-    ILogger logger) : IAudioCppWorkerLauncher
+    ILogger logger,
+    TimeProvider timeProvider) : IAudioCppWorkerLauncher
 {
+    private readonly TimeProvider _time = timeProvider;
+
     public async ValueTask<IInferenceWorker> LaunchAsync(
         AudioCppPayload payload,
         AudioCppModelDescriptor descriptor,
@@ -27,80 +30,73 @@ internal sealed class AudioCppProcessLauncher(
         var workingDirectory = Path.Combine(
             Path.GetTempPath(),
             "rin-audio-worker-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(workingDirectory);
 
-        var configPath = Path.Combine(workingDirectory, "server.json");
-        var config = new AudioCppServerConfig
-        {
-            Port = port,
-            Backend = payload.Variant is AudioCppVariant.Cuda ? "cuda" : "cpu",
-            Threads = payload.Variant is AudioCppVariant.Cpu ? Math.Max(1, Environment.ProcessorCount) : 1,
-            Models =
-            [
-                new AudioCppServerModelConfig
-                {
-                    Id = workerModelId,
-                    Family = descriptor.Family,
-                    Path = descriptor.LoadPath,
-                    Task = descriptor.Task,
-                },
-            ],
-        };
-
-        await using (var file = new FileStream(configPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-        {
-            await JsonSerializer
-                .SerializeAsync(file, config, AudioCppJsonContext.Default.AudioCppServerConfig, cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        var startInfo = new ProcessStartInfo
-        {
-            FileName = payload.ServerPath,
-            WorkingDirectory = payload.Directory,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
-        startInfo.ArgumentList.Add("--config");
-        startInfo.ArgumentList.Add(configPath);
-
-        var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
-        ProcessJob? job = null;
+        SupervisedChildProcess? process = null;
         HttpClient? http = null;
-        AudioCppLogTail? stderr = null;
-        Task? stdoutDrain = null;
-        Task? stderrDrain = null;
         var transferred = false;
 
+        // Establish temp-dir ownership BEFORE the first filesystem operation so any failure or
+        // cancellation during directory creation, server.json writing, spawn, or readiness always
+        // removes the directory.
         try
         {
-            if (!process.Start())
+            Directory.CreateDirectory(workingDirectory);
+
+            var configPath = Path.Combine(workingDirectory, "server.json");
+            var config = new AudioCppServerConfig
             {
-                throw new InvalidOperationException("Could not start audiocpp_server.");
+                Port = port,
+                Backend = payload.Variant is AudioCppVariant.Cuda ? "cuda" : "cpu",
+                Threads = payload.Variant is AudioCppVariant.Cpu ? Math.Max(1, Environment.ProcessorCount) : 1,
+                Models =
+                [
+                    new AudioCppServerModelConfig
+                    {
+                        Id = workerModelId,
+                        Family = descriptor.Family,
+                        Path = descriptor.LoadPath,
+                        Task = descriptor.Task,
+                    },
+                ],
+            };
+
+            await using (var file = new FileStream(configPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                await JsonSerializer
+                    .SerializeAsync(file, config, AudioCppJsonContext.Default.AudioCppServerConfig, cancellationToken)
+                    .ConfigureAwait(false);
             }
 
-            var stdout = new AudioCppLogTail();
-            stderr = new AudioCppLogTail();
-            stdoutDrain = stdout.DrainAsync(process.StandardOutput);
-            stderrDrain = stderr.DrainAsync(process.StandardError);
-
-            var (createdJob, jobFailure) = ProcessJob.Create();
-            job = createdJob;
-            jobFailure ??= job?.Assign(process.Handle);
-            if (jobFailure is { Length: > 0 })
+            var startInfo = new ProcessStartInfo
             {
-                AudioCppRuntimeLog.JobAssignmentFailed(logger, process.Id, jobFailure);
-            }
+                FileName = payload.ServerPath,
+                WorkingDirectory = payload.Directory,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            startInfo.ArgumentList.Add("--config");
+            startInfo.ArgumentList.Add(configPath);
 
-            http = CreateHttpClient(port);
+            process = SupervisedChildProcess.Start(
+                startInfo,
+                new SupervisedChildProcessOptions
+                {
+                    DrainStandardOutput = true,
+                    DrainStandardError = true,
+                    StdoutTail = new DiagnosticTail(),
+                    StderrTail = new DiagnosticTail(),
+                });
+
+            http = WorkerLoopbackHttp.Create(port);
             await WaitForReadyAsync(
                     http,
                     process,
                     config.Backend,
                     workerModelId,
                     readyTimeout,
+                    _time,
                     cancellationToken)
                 .ConfigureAwait(false);
 
@@ -110,15 +106,12 @@ internal sealed class AudioCppProcessLauncher(
                 options,
                 descriptor,
                 workerModelId,
-                process,
-                job,
+                new SupervisedAudioCppWorkerProcess(process),
                 http,
                 workingDirectory,
-                stdout,
-                stderr,
-                stdoutDrain,
-                stderrDrain,
-                logger);
+                logger,
+                AudioCppWorker.DefaultMaxResponseBytes,
+                _time);
         }
         catch (Exception failure) when (failure is InvalidOperationException
             or IOException
@@ -127,7 +120,12 @@ internal sealed class AudioCppProcessLauncher(
             or TimeoutException
             or Win32Exception)
         {
-            var detail = stderr?.Snapshot();
+            var detail = process?.StderrTail?.Snapshot();
+            if (string.IsNullOrWhiteSpace(detail))
+            {
+                detail = process?.StdoutTail?.Snapshot();
+            }
+
             throw new InvalidOperationException(
                 string.IsNullOrWhiteSpace(detail)
                     ? failure.Message
@@ -138,122 +136,86 @@ internal sealed class AudioCppProcessLauncher(
         {
             if (!transferred)
             {
-                await DiscardAsync(process, job, http, stdoutDrain, stderrDrain, workingDirectory)
-                    .ConfigureAwait(false);
+                await DiscardAsync(process, http, workingDirectory, logger).ConfigureAwait(false);
             }
         }
     }
 
-    private static HttpClient CreateHttpClient(int port)
-    {
-        var handler = new SocketsHttpHandler { UseProxy = false };
-        return new HttpClient(handler)
-        {
-            BaseAddress = new Uri($"http://127.0.0.1:{port}/"),
-            Timeout = Timeout.InfiniteTimeSpan,
-        };
-    }
-
-    private static async Task WaitForReadyAsync(
+    internal static ValueTask WaitForReadyAsync(
         HttpClient http,
-        Process process,
+        SupervisedChildProcess process,
         string backend,
         string workerModelId,
         TimeSpan readyTimeout,
+        TimeProvider timeProvider,
+        CancellationToken cancellationToken) =>
+        WorkerReadiness.WaitAsync(
+            process,
+            "audiocpp_server",
+            readyTimeout,
+            token => ProbeReadyAsync(http, backend, workerModelId, token),
+            timeProvider,
+            cancellationToken);
+
+    internal static async ValueTask<bool> ProbeReadyAsync(
+        HttpClient http,
+        string backend,
+        string workerModelId,
         CancellationToken cancellationToken)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(readyTimeout);
-
         try
         {
-            while (true)
+            using var response = await http.GetAsync("health", cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
             {
-                timeout.Token.ThrowIfCancellationRequested();
-                if (process.HasExited)
-                {
-                    throw new InvalidOperationException(
-                        $"audiocpp_server exited with code {process.ExitCode} before becoming ready.");
-                }
-
-                try
-                {
-                    using var response = await http.GetAsync("health", timeout.Token).ConfigureAwait(false);
-                    if (response.IsSuccessStatusCode)
-                    {
-                        var health = await response.Content
-                            .ReadFromJsonAsync(AudioCppJsonContext.Default.AudioCppHealthDto, timeout.Token)
-                            .ConfigureAwait(false);
-                        if (health is { Status: "ok", Models: 1 }
-                            && string.Equals(health.Backend, backend, StringComparison.Ordinal))
-                        {
-                            using var modelsResponse = await http
-                                .GetAsync("v1/models", timeout.Token)
-                                .ConfigureAwait(false);
-                            if (modelsResponse.IsSuccessStatusCode)
-                            {
-                                var models = await modelsResponse.Content
-                                    .ReadFromJsonAsync(AudioCppJsonContext.Default.AudioCppModelsDto, timeout.Token)
-                                    .ConfigureAwait(false);
-                                if (models?.Data is [{ Id: { } id }]
-                                    && string.Equals(id, workerModelId, StringComparison.Ordinal))
-                                {
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                }
-                catch (HttpRequestException)
-                {
-                }
-
-                await Task.Delay(TimeSpan.FromMilliseconds(100), timeout.Token).ConfigureAwait(false);
+                return false;
             }
+
+            var health = await response.Content
+                .ReadFromJsonAsync(AudioCppJsonContext.Default.AudioCppHealthDto, cancellationToken)
+                .ConfigureAwait(false);
+            if (health is not { Status: "ok", Models: 1 }
+                || !string.Equals(health.Backend, backend, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            using var modelsResponse = await http
+                .GetAsync("v1/models", cancellationToken)
+                .ConfigureAwait(false);
+            if (!modelsResponse.IsSuccessStatusCode)
+            {
+                return false;
+            }
+
+            var models = await modelsResponse.Content
+                .ReadFromJsonAsync(AudioCppJsonContext.Default.AudioCppModelsDto, cancellationToken)
+                .ConfigureAwait(false);
+            return models?.Data is [{ Id: { } id }]
+                && string.Equals(id, workerModelId, StringComparison.Ordinal);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (HttpRequestException)
         {
-            throw new TimeoutException($"audio.cpp worker did not become ready within {readyTimeout}.");
+            return false;
         }
     }
 
     private static async Task DiscardAsync(
-        Process process,
-        ProcessJob? job,
+        SupervisedChildProcess? process,
         HttpClient? http,
-        Task? stdoutDrain,
-        Task? stderrDrain,
-        string workingDirectory)
+        string workingDirectory,
+        ILogger logger)
     {
-        try
+        if (process is not null)
         {
-            if (process.Id != 0 && !process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync().ConfigureAwait(false);
-            }
-        }
-        catch (InvalidOperationException)
-        {
-        }
-
-        if (stdoutDrain is not null)
-        {
-            await stdoutDrain.ConfigureAwait(false);
-        }
-
-        if (stderrDrain is not null)
-        {
-            await stderrDrain.ConfigureAwait(false);
+            await process.DisposeAsync().ConfigureAwait(false);
         }
 
         http?.Dispose();
-        job?.Dispose();
-        process.Dispose();
-        TryDelete(workingDirectory);
+        TryDelete(workingDirectory, logger);
     }
 
-    internal static void TryDelete(string directory)
+    internal static void TryDelete(string directory, ILogger logger)
     {
         try
         {
@@ -264,38 +226,8 @@ internal sealed class AudioCppProcessLauncher(
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
         {
-        }
-    }
-}
-
-internal sealed class AudioCppLogTail
-{
-    private const int Capacity = 32;
-    private readonly Queue<string> _lines = new(Capacity);
-    private readonly Lock _sync = new();
-
-    internal async Task DrainAsync(StreamReader reader)
-    {
-        string? line;
-        while ((line = await reader.ReadLineAsync().ConfigureAwait(false)) is not null)
-        {
-            lock (_sync)
-            {
-                if (_lines.Count == Capacity)
-                {
-                    _lines.Dequeue();
-                }
-
-                _lines.Enqueue(line);
-            }
-        }
-    }
-
-    internal string Snapshot()
-    {
-        lock (_sync)
-        {
-            return string.Join(" | ", _lines);
+            // Log structured failure type/HResult without path or audio content.
+            AudioCppRuntimeLog.WorkingDirectoryCleanupFailed(logger, failure.GetType().Name, failure.HResult);
         }
     }
 }

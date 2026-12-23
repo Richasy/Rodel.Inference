@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Runtime.Onnx;
+using System.Text;
 
 namespace Rodel.Inference.Tests;
 
@@ -98,6 +99,29 @@ public sealed class OnnxGenAiStopSequenceScannerTests
         Assert.AreEqual("ABZ", next.Emit);
         Assert.IsFalse(next.Stopped);
     }
+
+    [TestMethod]
+    public void Add_NonMatchingPieceWithEmptyPendingReturnsOriginalInstanceWithoutReallocating()
+    {
+        var scanner = new StopSequenceScanner(["<STOP>"]);
+        var piece = "ordinary token ";
+
+        var scan = scanner.Add(piece);
+        Assert.IsFalse(scan.Stopped);
+        Assert.IsTrue(ReferenceEquals(piece, scan.Emit));
+    }
+
+    [TestMethod]
+    public void Add_HandlesPiecesLargerThanInitialBuffer()
+    {
+        var scanner = new StopSequenceScanner(["END"]);
+        Assert.AreEqual(string.Empty, scanner.Add("E").Emit);
+
+        var large = new string('a', 512) + "ENDtrailing";
+        var scan = scanner.Add(large);
+        Assert.IsTrue(scan.Stopped);
+        Assert.AreEqual("E" + new string('a', 512), scan.Emit);
+    }
 }
 
 /// <summary>
@@ -117,6 +141,7 @@ public sealed class OnnxGenAiHandshakeTests
             "win-x64-cpu",
             _ => new ValueTask<OnnxGenAiResponseFrame?>(new OnnxGenAiResponseFrame
             {
+                ProtocolVersion = OnnxGenAiFrames.ProtocolVersion,
                 Type = OnnxGenAiFrames.Ready,
                 DeviceMemory = new Dictionary<string, ulong> { ["CUDA0"] = 4096 },
                 DeviceMemoryKnown = true,
@@ -139,6 +164,64 @@ public sealed class OnnxGenAiHandshakeTests
         Assert.AreEqual(1, built);
         Assert.AreEqual(0, discarded, "a ready worker's handles must not be discarded.");
         Assert.IsTrue(handshake.DeviceMemoryKnown);
+    }
+
+    [TestMethod]
+    public async Task CompleteAsync_RejectsIncompatibleStandaloneWorkerBeforeInference()
+    {
+        foreach (var version in new int?[] { null, 1, 99 })
+        {
+            var discarded = 0;
+            var built = 0;
+
+            var handshake = await OnnxGenAiHandshake.CompleteAsync(
+                "win-x64-cpu",
+                _ => new ValueTask<OnnxGenAiResponseFrame?>(new OnnxGenAiResponseFrame
+                {
+                    ProtocolVersion = version,
+                    Type = OnnxGenAiFrames.Ready,
+                }),
+                () =>
+                {
+                    built++;
+                    return new NoopChannel();
+                },
+                () => new ValueTask<string?>((string?)null),
+                () =>
+                {
+                    discarded++;
+                    return ValueTask.CompletedTask;
+                },
+                CancellationToken.None).ConfigureAwait(false);
+
+            Assert.IsFalse(handshake.Ready);
+            Assert.IsNull(handshake.Channel);
+            Assert.AreEqual(0, built);
+            Assert.AreEqual(1, discarded, "an incompatible worker must be discarded immediately.");
+            StringAssert.Contains(handshake.Failure!.Message, "protocol", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [TestMethod]
+    public async Task CompleteAsync_OnProtocolException_DiscardsAndReportsMalformedFrame()
+    {
+        var discarded = 0;
+
+        var handshake = await OnnxGenAiHandshake.CompleteAsync(
+            "win-x64-cpu",
+            _ => ValueTask.FromException<OnnxGenAiResponseFrame?>(new OnnxGenAiProtocolException("frame too large")),
+            () => new NoopChannel(),
+            () => new ValueTask<string?>((string?)null),
+            () =>
+            {
+                discarded++;
+                return ValueTask.CompletedTask;
+            },
+            CancellationToken.None).ConfigureAwait(false);
+
+        Assert.IsFalse(handshake.Ready);
+        Assert.AreEqual(1, discarded);
+        StringAssert.Contains(handshake.Failure!.Detail!, "frame too large", StringComparison.Ordinal);
     }
 
     /// <summary>The real process pipe framing settings.</summary>
@@ -237,10 +320,463 @@ public sealed class OnnxGenAiHandshakeTests
 
         public ValueTask<string?> ReadFrameAsync(CancellationToken cancellationToken) => ValueTask.FromResult<string?>(null);
 
-        public void KillTree()
+        public Task TerminateAndWaitAsync() => Task.CompletedTask;
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>
+/// Worker child argument parsing, pre-generator cancellation, correlation isolation, and token
+/// coalescing, all asserted headlessly without loading native ONNX libraries.
+/// </summary>
+[TestClass]
+public sealed class OnnxGenAiWorkerSessionTests
+{
+    [TestMethod]
+    public void WorkerArguments_RejectsNonNumericAndOverflowingNumericFlagsAsArgumentException()
+    {
+        string[][] invalid =
+        [
+            ["--onnx-genai-worker", "--model", "m", "--device", "abc"],
+            ["--onnx-genai-worker", "--model", "m", "--device", "99999999999999999999"],
+            ["--onnx-genai-worker", "--model", "m", "--device", "-1"],
+            ["--onnx-genai-worker", "--model", "m", "--ctx", "nope"],
+            ["--onnx-genai-worker", "--model", "m", "--ctx", "99999999999999999999"],
+            ["--onnx-genai-worker", "--model", "m", "--ctx", "0"],
+            ["--onnx-genai-worker", "--model", "m", "--ctx", "-10"],
+        ];
+
+        foreach (var args in invalid)
+        {
+            Assert.ThrowsExactly<ArgumentException>(() => OnnxGenAiWorkerArguments.Parse(args));
+        }
+    }
+
+    [TestMethod]
+    public void TokenCoalescer_FlushesFirstTokenImmediatelyCoalescesBurstsAndFlushesBeforeTerminal()
+    {
+        var clock = new SteppingTimeProvider();
+        var emitted = new List<string>();
+        var coalescer = new OnnxGenAiTokenCoalescer(
+            clock,
+            TimeSpan.FromMilliseconds(16),
+            OnnxGenAiTokenCoalescer.DefaultMaxBufferedChars,
+            emitted.Add);
+
+        // First token flushes immediately for minimal TTFT.
+        coalescer.Add("First");
+        CollectionAssert.AreEqual(new[] { "First" }, emitted);
+
+        // Burst within 16 ms coalesces in the buffer.
+        clock.Advance(TimeSpan.FromMilliseconds(4));
+        coalescer.Add(" A");
+        clock.Advance(TimeSpan.FromMilliseconds(4));
+        coalescer.Add(" B");
+        Assert.AreEqual(1, emitted.Count);
+
+        // Reaching the 16 ms window flushes the coalesced burst as one delta.
+        clock.Advance(TimeSpan.FromMilliseconds(8));
+        coalescer.Add(" C");
+        CollectionAssert.AreEqual(new[] { "First", " A B C" }, emitted);
+
+        // Trailing token buffered inside window flushes explicitly before usage/stop/cancel/terminal.
+        clock.Advance(TimeSpan.FromMilliseconds(2));
+        coalescer.Add(" tail");
+        Assert.AreEqual(2, emitted.Count);
+        coalescer.Flush();
+        CollectionAssert.AreEqual(new[] { "First", " A B C", " tail" }, emitted);
+    }
+
+    [TestMethod]
+    public async Task WorkerSession_HandlesPreGeneratorCancellationWithoutConstructingGenerator()
+    {
+        var prepareEntered = new ManualResetEventSlim(false);
+        var releasePrepare = new ManualResetEventSlim(false);
+        var generatorConstructed = 0;
+
+        var engine = new ScriptedEngine(
+            onPrepare: _ =>
+            {
+                prepareEntered.Set();
+                releasePrepare.Wait();
+                return new ScriptedPreparedPrompt(
+                    promptTokens: 5,
+                    onCreateGenerator: () =>
+                    {
+                        Interlocked.Increment(ref generatorConstructed);
+                        return new ScriptedGenerator(["should-not-run"]);
+                    });
+            });
+
+        using var input = new BlockingLineQueueReader();
+        using var output = new NotifyingResponseWriter();
+        var session = new OnnxGenAiWorkerSession(
+            engine,
+            input,
+            output,
+            new SteppingTimeProvider(),
+            TimeSpan.FromMilliseconds(16),
+            OnnxGenAiFrames.MaxFrameLength);
+
+        var serveTask = Task.Run(session.Serve);
+
+        input.Enqueue(InferJson("req-pre-cancel", "hello"));
+        Assert.IsTrue(prepareEntered.Wait(TimeSpan.FromSeconds(5)));
+
+        // Cancel arrives while Prepare/Encode is still running, BEFORE CreateGenerator is called.
+        // Wait until the reader thread finishes processing Cancel and returns to Read for the next
+        // command so releasePrepare deterministically observes the pre-generator cancel.
+        var cancelProcessed = input.ArmNextWaitSignal();
+        input.Enqueue(CancelJson("req-pre-cancel"));
+        Assert.IsTrue(cancelProcessed.Wait(TimeSpan.FromSeconds(5)));
+
+        releasePrepare.Set();
+        await output.WaitForTerminalAsync("req-pre-cancel", TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+        input.Enqueue(ShutdownJson());
+
+        Assert.AreEqual(0, await serveTask.ConfigureAwait(false));
+        Assert.AreEqual(0, Volatile.Read(ref generatorConstructed), "pre-generator cancel must skip generator creation.");
+
+        var frames = output.SnapshotFrames();
+        var completed = frames.Single(f => f.Type == OnnxGenAiFrames.Completed);
+        Assert.AreEqual("req-pre-cancel", completed.RequestId);
+        Assert.AreEqual(nameof(InferenceFinishReason.Cancelled), completed.FinishReason);
+    }
+
+    [TestMethod]
+    public async Task WorkerSession_StaleCancelForRequestADoesNotKillRequestB()
+    {
+        var reqBFirstToken = new ManualResetEventSlim(false);
+        var releaseReqB = new ManualResetEventSlim(false);
+        var call = 0;
+
+        var engine = new ScriptedEngine(
+            onPrepare: _ =>
+            {
+                var current = Interlocked.Increment(ref call);
+                return new ScriptedPreparedPrompt(
+                    promptTokens: 4,
+                    onCreateGenerator: () => current == 1
+                        ? new ScriptedGenerator(["A1"])
+                        : new ScriptedGenerator(
+                            ["B1", "B2"],
+                            onBeforeNext: index =>
+                            {
+                                if (index == 1)
+                                {
+                                    reqBFirstToken.Set();
+                                    releaseReqB.Wait();
+                                }
+                            }));
+            });
+
+        using var input = new BlockingLineQueueReader();
+        using var output = new NotifyingResponseWriter();
+        var session = new OnnxGenAiWorkerSession(
+            engine,
+            input,
+            output,
+            new SteppingTimeProvider(),
+            TimeSpan.Zero,
+            OnnxGenAiFrames.MaxFrameLength);
+
+        var serveTask = Task.Run(session.Serve);
+
+        input.Enqueue(InferJson("req-A", "first"));
+        input.Enqueue(InferJson("req-B", "second"));
+
+        Assert.IsTrue(reqBFirstToken.Wait(TimeSpan.FromSeconds(5)));
+
+        // Stale cancel targeting req-A arrives while req-B is actively generating; wait until the
+        // reader thread has consumed and processed it before releasing req-B's next token.
+        var cancelProcessed = input.ArmNextWaitSignal();
+        input.Enqueue(CancelJson("req-A"));
+        Assert.IsTrue(cancelProcessed.Wait(TimeSpan.FromSeconds(5)));
+
+        releaseReqB.Set();
+        await output.WaitForTerminalAsync("req-B", TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+        input.Enqueue(ShutdownJson());
+
+        Assert.AreEqual(0, await serveTask.ConfigureAwait(false));
+
+        var frames = output.SnapshotFrames();
+        var reqBCompleted = frames.Single(f => f.Type == OnnxGenAiFrames.Completed && f.RequestId == "req-B");
+        Assert.AreEqual(nameof(InferenceFinishReason.Stop), reqBCompleted.FinishReason);
+        var reqBText = string.Concat(frames.Where(f => f.Type == OnnxGenAiFrames.TextDelta && f.RequestId == "req-B").Select(f => f.Text));
+        Assert.AreEqual("B1B2", reqBText);
+    }
+
+    private static string InferJson(string requestId, string content) =>
+        OnnxGenAiProtocol.WriteCommand(new OnnxGenAiCommandFrame
+        {
+            ProtocolVersion = OnnxGenAiFrames.ProtocolVersion,
+            Type = OnnxGenAiFrames.Infer,
+            RequestId = requestId,
+            Messages = [new OnnxGenAiChatMessageDto("user", content)],
+        });
+
+    private static string CancelJson(string requestId) =>
+        OnnxGenAiProtocol.WriteCommand(new OnnxGenAiCommandFrame
+        {
+            ProtocolVersion = OnnxGenAiFrames.ProtocolVersion,
+            Type = OnnxGenAiFrames.Cancel,
+            RequestId = requestId,
+        });
+
+    private static string ShutdownJson() =>
+        OnnxGenAiProtocol.WriteCommand(new OnnxGenAiCommandFrame
+        {
+            ProtocolVersion = OnnxGenAiFrames.ProtocolVersion,
+            Type = OnnxGenAiFrames.Shutdown,
+        });
+
+    private sealed class SteppingTimeProvider : TimeProvider
+    {
+        private long _ticks = TimeSpan.TicksPerSecond;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+
+        public void Advance(TimeSpan delta) => Interlocked.Add(ref _ticks, delta.Ticks);
+    }
+
+    private sealed class ScriptedEngine(Func<IReadOnlyList<OnnxGenAiChatMessageDto>, IOnnxGenAiPreparedPrompt> onPrepare)
+        : IOnnxGenAiSessionEngine
+    {
+        public IOnnxGenAiPreparedPrompt Prepare(
+            IReadOnlyList<OnnxGenAiChatMessageDto> messages,
+            OnnxGenAiSamplingDto? sampling) => onPrepare(messages);
+    }
+
+    private sealed class ScriptedPreparedPrompt(int promptTokens, Func<IOnnxGenAiActiveGenerator> onCreateGenerator)
+        : IOnnxGenAiPreparedPrompt
+    {
+        public int PromptTokens { get; } = promptTokens;
+
+        public IOnnxGenAiActiveGenerator CreateGenerator() => onCreateGenerator();
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class ScriptedGenerator(string[] pieces, Action<int>? onBeforeNext = null)
+        : IOnnxGenAiActiveGenerator
+    {
+        private int _index;
+        private volatile bool _terminated;
+
+        public bool IsDone => _terminated || _index >= pieces.Length;
+
+        public void AppendPrompt()
         {
         }
 
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public string? NextPiece()
+        {
+            onBeforeNext?.Invoke(_index);
+            return _terminated || _index >= pieces.Length ? null : pieces[_index++];
+        }
+
+        public void TerminateSession() => _terminated = true;
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class BlockingLineQueueReader : TextReader
+    {
+        private readonly System.Collections.Concurrent.BlockingCollection<string> _lines = [];
+        private readonly Lock _signalLock = new();
+        private ManualResetEventSlim? _nextWaitSignal;
+        private bool _hasReadSinceArmed;
+        private string? _current;
+        private int _pos;
+
+        public ManualResetEventSlim ArmNextWaitSignal()
+        {
+            lock (_signalLock)
+            {
+                _nextWaitSignal = new ManualResetEventSlim(false);
+                _hasReadSinceArmed = false;
+                return _nextWaitSignal;
+            }
+        }
+
+        public void Enqueue(string line) => _lines.Add(line + "\n");
+
+        public override int Read(char[] buffer, int index, int count)
+        {
+            while (_current is null || _pos >= _current.Length)
+            {
+                if (_lines.Count == 0)
+                {
+                    lock (_signalLock)
+                    {
+                        if (_hasReadSinceArmed)
+                        {
+                            _nextWaitSignal?.Set();
+                        }
+                    }
+                }
+
+                if (!_lines.TryTake(out _current, Timeout.Infinite))
+                {
+                    return 0;
+                }
+
+                lock (_signalLock)
+                {
+                    _hasReadSinceArmed = true;
+                }
+
+                _pos = 0;
+            }
+
+            var toCopy = Math.Min(count, _current.Length - _pos);
+            _current.CopyTo(_pos, buffer, index, toCopy);
+            _pos += toCopy;
+            return toCopy;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _lines.CompleteAdding();
+                _lines.Dispose();
+                lock (_signalLock)
+                {
+                    _nextWaitSignal?.Dispose();
+                    _nextWaitSignal = null;
+                }
+            }
+
+            base.Dispose(disposing);
+        }
+    }
+
+    private sealed class NotifyingResponseWriter : TextWriter
+    {
+        private readonly Lock _lock = new();
+        private readonly StringBuilder _line = new();
+        private readonly List<OnnxGenAiResponseFrame> _frames = [];
+        private readonly List<(Func<OnnxGenAiResponseFrame, bool> Predicate, TaskCompletionSource<OnnxGenAiResponseFrame> Tcs)> _waiters = [];
+
+        public override Encoding Encoding => Encoding.UTF8;
+
+        public IReadOnlyList<OnnxGenAiResponseFrame> SnapshotFrames()
+        {
+            lock (_lock)
+            {
+                return [.. _frames];
+            }
+        }
+
+        public Task<OnnxGenAiResponseFrame> WaitForTerminalAsync(string requestId, TimeSpan timeout) =>
+            WaitForFrameAsync(
+                f => string.Equals(f.RequestId, requestId, StringComparison.Ordinal)
+                    && (string.Equals(f.Type, OnnxGenAiFrames.Completed, StringComparison.Ordinal)
+                        || string.Equals(f.Type, OnnxGenAiFrames.Failed, StringComparison.Ordinal)),
+                timeout);
+
+        public override void Write(char value)
+        {
+            lock (_lock)
+            {
+                AppendCharLocked(value);
+            }
+        }
+
+        public override void Write(string? value)
+        {
+            if (string.IsNullOrEmpty(value))
+            {
+                return;
+            }
+
+            lock (_lock)
+            {
+                if (!value.AsSpan().ContainsAny('\r', '\n'))
+                {
+                    _line.Append(value);
+                    return;
+                }
+
+                foreach (var ch in value)
+                {
+                    AppendCharLocked(ch);
+                }
+            }
+        }
+
+        public override void Write(char[] buffer, int index, int count)
+        {
+            ArgumentNullException.ThrowIfNull(buffer);
+            lock (_lock)
+            {
+                for (var i = index; i < index + count; i++)
+                {
+                    AppendCharLocked(buffer[i]);
+                }
+            }
+        }
+
+        private Task<OnnxGenAiResponseFrame> WaitForFrameAsync(
+            Func<OnnxGenAiResponseFrame, bool> predicate,
+            TimeSpan timeout)
+        {
+            TaskCompletionSource<OnnxGenAiResponseFrame> tcs;
+            lock (_lock)
+            {
+                foreach (var existing in _frames)
+                {
+                    if (predicate(existing))
+                    {
+                        return Task.FromResult(existing);
+                    }
+                }
+
+                tcs = new TaskCompletionSource<OnnxGenAiResponseFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _waiters.Add((predicate, tcs));
+            }
+
+            return tcs.Task.WaitAsync(timeout);
+        }
+
+        private void AppendCharLocked(char ch)
+        {
+            if (ch == '\r')
+            {
+                return;
+            }
+
+            if (ch != '\n')
+            {
+                _line.Append(ch);
+                return;
+            }
+
+            if (_line.Length == 0)
+            {
+                return;
+            }
+
+            var frame = OnnxGenAiProtocol.ReadResponse(_line.ToString());
+            _line.Clear();
+            _frames.Add(frame);
+
+            for (var i = _waiters.Count - 1; i >= 0; i--)
+            {
+                if (_waiters[i].Predicate(frame))
+                {
+                    _waiters[i].Tcs.TrySetResult(frame);
+                    _waiters.RemoveAt(i);
+                }
+            }
+        }
     }
 }

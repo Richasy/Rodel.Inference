@@ -91,9 +91,11 @@ public sealed class OnnxGenAiPayloadStore
     /// </summary>
     /// <param name="tuple">Which tuple.</param>
     /// <returns>The payload, or null when it is not installed.</returns>
-    public OnnxGenAiPayload? Find(OnnxGenAiPayloadTuple tuple)
+    public OnnxGenAiPayload? Find(OnnxGenAiPayloadTuple tuple) =>
+        FindAtDirectory(tuple, GetInstallDirectory(tuple));
+
+    private static OnnxGenAiPayload? FindAtDirectory(OnnxGenAiPayloadTuple tuple, string directory)
     {
-        var directory = GetInstallDirectory(tuple);
         var natives = FindComplete(directory, tuple);
         return natives is null ? null : new OnnxGenAiPayload(tuple, directory, natives);
     }
@@ -107,86 +109,64 @@ public sealed class OnnxGenAiPayloadStore
     /// <returns>The installed payload.</returns>
     /// <exception cref="InvalidOperationException">A release publishes no matching asset.</exception>
     /// <exception cref="InvalidDataException">An archive is not what the release published.</exception>
-    public async ValueTask<OnnxGenAiPayload> InstallAsync(
+    public ValueTask<OnnxGenAiPayload> InstallAsync(
         OnnxGenAiPayloadTuple tuple,
         IProgress<PayloadProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        if (Find(tuple) is { } existing)
-        {
-            return existing;
-        }
-
-        // Both releases are resolved by their locked tags rather than "latest", because the two
-        // versions are one decision - see OnnxGenAiPayloadTuple.
-        var onnxRuntime = await _onnxRuntimeReleases
-            .GetByTagAsync("v" + OnnxGenAiPayloadTuple.OnnxRuntimeVersion, cancellationToken)
-            .ConfigureAwait(false);
-        var genAi = await _genAiReleases
-            .GetByTagAsync("v" + OnnxGenAiPayloadTuple.GenAiVersion, cancellationToken)
-            .ConfigureAwait(false);
-
-        var runtimeAsset = onnxRuntime.Find(tuple.OnnxRuntimeAsset)
-            ?? throw new InvalidOperationException(
-                $"ONNX Runtime {OnnxGenAiPayloadTuple.OnnxRuntimeVersion} publishes no asset named "
-                + $"'{tuple.OnnxRuntimeAsset}'. Available: {onnxRuntime.DescribeAssets()}");
-
-        var genAiAsset = genAi.Find(tuple.GenAiAsset)
-            ?? throw new InvalidOperationException(
-                $"ONNX Runtime GenAI {OnnxGenAiPayloadTuple.GenAiVersion} publishes no asset named "
-                + $"'{tuple.GenAiAsset}'. Available: {genAi.DescribeAssets()}");
-
         var directory = GetInstallDirectory(tuple);
-        var staging = directory + ".partial";
 
-        await PayloadStaging.PrepareAsync(staging, cancellationToken).ConfigureAwait(false);
+        return PayloadInstallTransaction.ExecuteAsync(
+            directory,
+            destination => FindAtDirectory(tuple, destination),
+            async (context, token) =>
+            {
+                // Both releases are resolved by their locked tags rather than "latest", because the two
+                // versions are one decision - see OnnxGenAiPayloadTuple.
+                var onnxRuntime = await _onnxRuntimeReleases
+                    .GetByTagAsync("v" + OnnxGenAiPayloadTuple.OnnxRuntimeVersion, token)
+                    .ConfigureAwait(false);
+                var genAi = await _genAiReleases
+                    .GetByTagAsync("v" + OnnxGenAiPayloadTuple.GenAiVersion, token)
+                    .ConfigureAwait(false);
 
-        List<PayloadAssetRecord> installed;
-        try
-        {
-            // Both archives extract into the same staging directory. Each archive nests everything
-            // under its own versioned folder, so their contents do not collide, and the native
-            // directories are found afterwards by their contents.
-            installed =
-            [
-                await _fetcher.InstallAsync(runtimeAsset, staging, progress, cancellationToken).ConfigureAwait(false),
-                await _fetcher.InstallAsync(genAiAsset, staging, progress, cancellationToken).ConfigureAwait(false),
-            ];
-        }
-        catch
-        {
-            PayloadStaging.Discard(staging);
-            throw;
-        }
+                var runtimeAsset = onnxRuntime.Find(tuple.OnnxRuntimeAsset)
+                    ?? throw new InvalidOperationException(
+                        $"ONNX Runtime {OnnxGenAiPayloadTuple.OnnxRuntimeVersion} publishes no asset named "
+                        + $"'{tuple.OnnxRuntimeAsset}'. Available: {onnxRuntime.DescribeAssets()}");
 
-        // Validate completeness in the staging directory, before publishing. A composite payload is
-        // only usable when every native library the tuple needs is present - both generic libraries,
-        // and for an accelerated tuple the CUDA provider and GenAI CUDA libraries too. A rejected
-        // extraction is discarded and never published, so an incomplete payload leaves no install
-        // directory for the next run to mistake for a working one.
-        var stagedNatives = FindComplete(staging, tuple);
-        if (stagedNatives is null)
-        {
-            PayloadStaging.Discard(staging);
-            throw new InvalidOperationException(
-                $"Payload tuple '{tuple.Id}' verified and extracted, but is missing one or more of the "
-                + $"native libraries it requires ({string.Join(", ", RequiredLibraries(tuple))}). "
-                + "Anti-virus software quarantining an extracted library is the usual cause; check its "
-                + "quarantine before re-downloading.");
-        }
+                var genAiAsset = genAi.Find(tuple.GenAiAsset)
+                    ?? throw new InvalidOperationException(
+                        $"ONNX Runtime GenAI {OnnxGenAiPayloadTuple.GenAiVersion} publishes no asset named "
+                        + $"'{tuple.GenAiAsset}'. Available: {genAi.DescribeAssets()}");
 
-        // Write the install record into staging so the published directory is complete the instant it
-        // appears, rather than existing briefly without its record.
-        await PayloadRecord.WriteAsync(staging, installed, cancellationToken).ConfigureAwait(false);
+                // Both archives extract into the same staging directory. Each archive nests everything
+                // under its own versioned folder, so their contents do not collide, and the native
+                // directories are found afterwards by their contents.
+                var installed = new PayloadAssetRecord[]
+                {
+                    await context.FetchAndVerifyAsync(_fetcher, runtimeAsset, progress, token).ConfigureAwait(false),
+                    await context.FetchAndVerifyAsync(_fetcher, genAiAsset, progress, token).ConfigureAwait(false),
+                };
 
-        await PayloadStaging.PublishAsync(staging, directory, cancellationToken).ConfigureAwait(false);
+                // Validate completeness in staging before PayloadInstallTransaction writes provenance
+                // and commits, so an incomplete extraction is discarded and never published.
+                if (FindComplete(context.StagingDirectory, tuple) is null)
+                {
+                    throw new InvalidOperationException(
+                        $"Payload tuple '{tuple.Id}' verified and extracted, but is missing one or more of the "
+                        + $"native libraries it requires ({string.Join(", ", RequiredLibraries(tuple))}). "
+                        + "Anti-virus software quarantining an extracted library is the usual cause; check its "
+                        + "quarantine before re-downloading.");
+                }
 
-        var natives = FindComplete(directory, tuple)
-            ?? throw new InvalidOperationException(
-                $"Payload tuple '{tuple.Id}' was published but no longer reports as complete, which "
-                + "indicates a native library was removed between validation and publish.");
-
-        return new OnnxGenAiPayload(tuple, directory, natives);
+                return installed;
+            },
+            destination => FindAtDirectory(tuple, destination)
+                ?? throw new InvalidOperationException(
+                    $"Payload tuple '{tuple.Id}' was published but no longer reports as complete, which "
+                    + "indicates a native library was removed between validation and publish."),
+            cancellationToken);
     }
 
     /// <summary>

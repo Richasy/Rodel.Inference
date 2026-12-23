@@ -1,8 +1,13 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
+using Rodel.Inference.Payloads;
 using Rodel.Inference.Runtime.Onnx;
+using System.IO.Compression;
+using System.Net;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace Rodel.Inference.Tests;
 
@@ -190,5 +195,124 @@ public sealed class OnnxPayloadTests
         // The default encoder escapes every non-ASCII character to \uXXXX, which turns a capture a
         // person is meant to eyeball and paste into an unreadable one.
         StringAssert.Contains(json, "神经处理器", StringComparison.Ordinal);
+    }
+
+    [TestMethod]
+    public async Task OnnxPayloadStore_DoesNotPublishIncompleteArchiveMissingRuntimeDll()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "rin-onnx-store-bad-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var archive = BuildZip(("onnxruntime-win-x64-1.28.0/lib/README.txt", "no dll here"));
+            var digest = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(archive));
+            const string assetName = "onnxruntime-win-x64-1.28.0.zip";
+            const string assetUrl = "https://example.test/" + assetName;
+            var release = $$"""
+                {
+                  "tag_name":"v1.28.0",
+                  "assets":[{
+                    "name":"{{assetName}}",
+                    "browser_download_url":"{{assetUrl}}",
+                    "size":{{archive.Length}},
+                    "digest":"{{digest}}"
+                  }]
+                }
+                """;
+
+            using var http = new HttpClient(new StaticPayloadHandler(release, assetUrl, archive));
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("rin-test");
+            var store = new OnnxPayloadStore(http, root);
+            var id = OnnxPayloadId.Plain("x64");
+
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+                async () => await store.InstallAsync(id, "1.28.0").ConfigureAwait(false)).ConfigureAwait(false);
+
+            // Must NOT have published the incomplete payload directory or left staging dirs behind.
+            Assert.IsFalse(Directory.Exists(store.GetInstallDirectory(id, "1.28.0")));
+            Assert.AreEqual(0, Directory.GetDirectories(root, "*.stage-*").Length);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task OnnxPayloadStore_WritesProvenanceBeforePublishingValidPayload()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "rin-onnx-store-ok-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var archive = BuildZip(("onnxruntime-win-x64-1.28.0/lib/onnxruntime.dll", "dll-bytes"));
+            var digest = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(archive));
+            const string assetName = "onnxruntime-win-x64-1.28.0.zip";
+            const string assetUrl = "https://example.test/" + assetName;
+            var release = $$"""
+                {
+                  "tag_name":"v1.28.0",
+                  "assets":[{
+                    "name":"{{assetName}}",
+                    "browser_download_url":"{{assetUrl}}",
+                    "size":{{archive.Length}},
+                    "digest":"{{digest}}"
+                  }]
+                }
+                """;
+
+            using var http = new HttpClient(new StaticPayloadHandler(release, assetUrl, archive));
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("rin-test");
+            var store = new OnnxPayloadStore(http, root);
+            var id = OnnxPayloadId.Plain("x64");
+
+            var payload = await store.InstallAsync(id, "1.28.0").ConfigureAwait(false);
+
+            Assert.IsTrue(File.Exists(Path.Combine(payload.NativeDirectory, OnnxPayloadStore.RuntimeLibraryName)));
+            var record = PayloadRecord.Read(payload.Directory);
+            Assert.IsNotNull(record);
+            Assert.AreEqual(digest, record.Assets.Single().Digest);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static byte[] BuildZip(params (string Name, string Content)[] entries)
+    {
+        using var stream = new MemoryStream();
+        using (var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var (name, content) in entries)
+            {
+                var entry = archive.CreateEntry(name);
+                using var writer = new StreamWriter(entry.Open(), Encoding.UTF8);
+                writer.Write(content);
+            }
+        }
+
+        return stream.ToArray();
+    }
+
+    private sealed class StaticPayloadHandler(string releaseJson, string assetUrl, byte[] archive) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            if (request.RequestUri?.ToString() == assetUrl)
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(archive),
+                });
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(releaseJson, Encoding.UTF8, "application/json"),
+            });
+        }
     }
 }

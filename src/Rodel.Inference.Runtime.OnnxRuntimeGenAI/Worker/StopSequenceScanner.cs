@@ -1,8 +1,6 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
-using System.Text;
-
 namespace Rodel.Inference.Runtime.Onnx;
 
 /// <summary>
@@ -11,25 +9,19 @@ namespace Rodel.Inference.Runtime.Onnx;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>Bounded, and never a scan of the whole output.</b> The naive approach appends every token to
-/// the full generated string and searches all of it for a stop on each token — quadratic in the
-/// output length, and worse, it emits everything up to the current end, so the leading fragments of
-/// a stop that has not fully arrived yet are streamed to the client before the match completes. A
-/// stop of <c>"STOP"</c> arriving as <c>"ST"</c> then <c>"OP"</c> leaks <c>"ST"</c>.
-/// </para>
-/// <para>
-/// Instead only a small pending suffix is held back: the longest suffix of what has arrived that is
-/// a prefix of some stop. Everything before it is safe to emit, because it cannot be part of a stop.
-/// When a full stop appears the text before it is emitted and the match is reported; the pending
-/// buffer is therefore never longer than the longest stop, so both the memory and the per-token work
-/// are bounded by the stops, not by the output.
+/// Only a small pending suffix is held back in a reusable <see cref="char"/> buffer: the longest
+/// suffix of what has arrived that is a prefix of some stop. Everything before it is safe to emit,
+/// because it cannot be part of a stop. Scanning works directly over spans without calling
+/// <c>StringBuilder.ToString()</c> per token, and ordinary non-matching tokens with an empty pending
+/// buffer return the original fragment without allocating.
 /// </para>
 /// </remarks>
 internal sealed class StopSequenceScanner
 {
-    private readonly List<string> _stops;
+    private readonly string[] _stops;
     private readonly int _maxStopLength;
-    private readonly StringBuilder _pending = new();
+    private char[] _buffer;
+    private int _length;
 
     /// <summary>Builds a scanner over the caller's stop sequences.</summary>
     /// <param name="stops">The stop sequences; empty and null entries are ignored.</param>
@@ -47,12 +39,13 @@ internal sealed class StopSequenceScanner
             }
         }
 
-        _stops = filtered;
+        _stops = [.. filtered];
         _maxStopLength = max;
+        _buffer = _stops.Length > 0 ? new char[Math.Max(64, max * 2)] : [];
     }
 
     /// <summary>Whether any stop sequence is in effect.</summary>
-    public bool HasStops => _stops.Count > 0;
+    public bool HasStops => _stops.Length > 0;
 
     /// <summary>The result of feeding one token fragment.</summary>
     /// <param name="Emit">Text safe to stream now, possibly empty.</param>
@@ -62,57 +55,98 @@ internal sealed class StopSequenceScanner
     /// <summary>
     /// Adds a token fragment and reports what may be emitted and whether a stop was hit.
     /// </summary>
-    /// <param name="piece">The newly decoded fragment.</param>
-    /// <returns>The safe-to-emit text and whether generation should stop.</returns>
     public StopScan Add(string piece)
     {
         ArgumentNullException.ThrowIfNull(piece);
 
-        if (_stops.Count == 0)
+        if (_stops.Length == 0 || piece.Length == 0)
         {
             return new StopScan(piece, false);
         }
 
-        _pending.Append(piece);
-        var text = _pending.ToString();
-
-        var earliest = EarliestStop(text);
-        if (earliest >= 0)
+        // Fast path: nothing previously held back. Scan the incoming piece span directly so ordinary
+        // non-matching tokens do not touch the buffer or allocate a new string.
+        if (_length == 0)
         {
-            // Emit up to the match and discard the rest: text at or after the stop is not part of the
-            // answer.
-            _pending.Clear();
-            return new StopScan(text[..earliest], true);
+            var pieceSpan = piece.AsSpan();
+            var pieceStop = EarliestStop(pieceSpan);
+            if (pieceStop >= 0)
+            {
+                return new StopScan(pieceStop > 0 ? piece[..pieceStop] : string.Empty, true);
+            }
+
+            var pieceHold = LongestStopPrefixSuffix(pieceSpan);
+            if (pieceHold == 0)
+            {
+                return new StopScan(piece, false);
+            }
+
+            var pieceEmitLength = piece.Length - pieceHold;
+            EnsureCapacity(pieceHold);
+            pieceSpan.Slice(pieceEmitLength, pieceHold).CopyTo(_buffer);
+            _length = pieceHold;
+            return new StopScan(pieceEmitLength > 0 ? piece[..pieceEmitLength] : string.Empty, false);
         }
 
-        // Hold back the longest suffix that could still become a stop; emit everything before it.
-        var hold = LongestStopPrefixSuffix(text);
-        var emitLength = text.Length - hold;
+        EnsureCapacity(_length + piece.Length);
+        piece.AsSpan().CopyTo(_buffer.AsSpan(_length));
+        _length += piece.Length;
 
-        _pending.Clear();
-        _pending.Append(text, emitLength, hold);
+        var span = _buffer.AsSpan(0, _length);
+        var earliest = EarliestStop(span);
+        if (earliest >= 0)
+        {
+            var emitBeforeStop = earliest > 0 ? new string(span[..earliest]) : string.Empty;
+            _length = 0;
+            return new StopScan(emitBeforeStop, true);
+        }
 
-        return new StopScan(emitLength > 0 ? text[..emitLength] : string.Empty, false);
+        var hold = LongestStopPrefixSuffix(span);
+        var emitLength = _length - hold;
+        var emit = emitLength > 0 ? new string(span[..emitLength]) : string.Empty;
+
+        if (hold > 0 && emitLength > 0)
+        {
+            span.Slice(emitLength, hold).CopyTo(_buffer);
+        }
+
+        _length = hold;
+        return new StopScan(emit, false);
     }
 
     /// <summary>
     /// Returns any text still withheld, for when generation ended without a stop matching.
     /// </summary>
-    /// <returns>The remaining pending text, possibly empty.</returns>
     public string Flush()
     {
-        var rest = _pending.ToString();
-        _pending.Clear();
+        if (_length == 0)
+        {
+            return string.Empty;
+        }
+
+        var rest = new string(_buffer, 0, _length);
+        _length = 0;
         return rest;
     }
 
-    private int EarliestStop(string text)
+    private void EnsureCapacity(int required)
+    {
+        if (_buffer.Length >= required)
+        {
+            return;
+        }
+
+        var next = Math.Max(required, _buffer.Length * 2);
+        Array.Resize(ref _buffer, next);
+    }
+
+    private int EarliestStop(ReadOnlySpan<char> text)
     {
         var earliest = -1;
 
         foreach (var stop in _stops)
         {
-            var index = text.IndexOf(stop, StringComparison.Ordinal);
+            var index = text.IndexOf(stop.AsSpan(), StringComparison.Ordinal);
             if (index >= 0 && (earliest < 0 || index < earliest))
             {
                 earliest = index;
@@ -122,7 +156,7 @@ internal sealed class StopSequenceScanner
         return earliest;
     }
 
-    private int LongestStopPrefixSuffix(string text)
+    private int LongestStopPrefixSuffix(ReadOnlySpan<char> text)
     {
         // The longest k for which text's last k characters are the first k of some stop. A full match
         // was already ruled out above, so k is at most one below the longest stop.
@@ -130,7 +164,7 @@ internal sealed class StopSequenceScanner
 
         for (var k = max; k > 0; k--)
         {
-            var suffix = text.AsSpan(text.Length - k, k);
+            var suffix = text.Slice(text.Length - k, k);
             foreach (var stop in _stops)
             {
                 if (stop.Length >= k && suffix.SequenceEqual(stop.AsSpan(0, k)))

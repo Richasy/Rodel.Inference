@@ -80,12 +80,9 @@ internal static class AudioCppSpeechRequestPolicy
                 return $"Speech voice references require audio/wav, not '{reference.MediaType}'.";
             }
 
-            var data = reference.Audio.Span;
-            if (data.Length < 12
-                || !data[..4].SequenceEqual("RIFF"u8)
-                || !data.Slice(8, 4).SequenceEqual("WAVE"u8))
+            if (!AudioCppWaveValidator.TryValidate(reference.Audio.Span, out var waveError))
             {
-                return "Speech voice reference data is not a valid WAV file.";
+                return $"Speech voice reference data is not a valid WAV file: {waveError}";
             }
         }
 

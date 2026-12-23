@@ -62,6 +62,7 @@ internal interface IOnnxGenAiWorkerLauncher
 internal sealed class OnnxGenAiProcessLauncher : IOnnxGenAiWorkerLauncher
 {
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan StderrFlushTimeout = TimeSpan.FromSeconds(2);
 
     /// <summary>The pipe encoding. A BOM would become the first byte of the first JSON frame.</summary>
     internal static Encoding ProtocolEncoding { get; } =
@@ -118,40 +119,32 @@ internal sealed class OnnxGenAiProcessLauncher : IOnnxGenAiWorkerLauncher
             dependencies.Directories,
             modelDirectory,
             options.ContextLength);
-        var process = Start(arguments);
+        var (process, startFailure) = Start(arguments);
         if (process is null)
         {
             return new OnnxGenAiWorkerHandshake(
                 null,
                 EmptyMemory,
                 false,
-                new InferenceError(InferenceErrorKind.ModelLoadFailed, "The worker process could not be started."));
+                new InferenceError(
+                    InferenceErrorKind.ModelLoadFailed,
+                    "The worker process could not be started.",
+                    startFailure));
         }
 
-        var (job, jobFailure) = ProcessJob.Create();
-        jobFailure ??= job?.Assign(process.Handle);
-        if (jobFailure is { Length: > 0 })
-        {
-            OnnxRuntimeLog.WorkerNotSupervised(_logger, process.Id, jobFailure);
-        }
+        // Single bounded reader shared between the handshake read and the resulting channel so no
+        // buffered bytes are lost across the handshake boundary.
+        var stdoutReader = new BoundedLineReader(process.StandardOutput!, OnnxGenAiFrames.MaxFrameLength);
 
-        var stderr = new OnnxGenAiStderrTail(process.StandardError);
-
-        // Ownership transfers to the channel only on a ready frame; every other path - caller
-        // cancellation, a protocol exception, an early exit - runs the discard, which kills the tree
-        // and disposes the process, job and drain, so nothing is leaked.
+        // Ownership transfers to the channel only on a compatible ready frame; every other path -
+        // caller cancellation, version mismatch, protocol exception, early exit - terminates the
+        // job/process tree and disposes handles via SupervisedChildProcess.DisposeAsync().
         return await OnnxGenAiHandshake.CompleteAsync(
             payload.Tuple.Id,
-            token => new ValueTask<OnnxGenAiResponseFrame?>(ReadFirstFrameAsync(process, _readyTimeout, token)),
-            () => new OnnxGenAiProcessChannel(process, job, stderr),
-            () => stderr.SnapshotAsync(),
-            async () =>
-            {
-                Kill(process);
-                await stderr.DisposeAsync().ConfigureAwait(false);
-                process.Dispose();
-                job?.Dispose();
-            },
+            token => new ValueTask<OnnxGenAiResponseFrame?>(ReadFirstFrameAsync(stdoutReader, _readyTimeout, token)),
+            () => new OnnxGenAiProcessChannel(process, stdoutReader),
+            () => process.StderrDrain!.SnapshotAsync(StderrFlushTimeout, timeProvider: null, CancellationToken.None),
+            () => process.DisposeAsync(),
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -168,27 +161,36 @@ internal sealed class OnnxGenAiProcessLauncher : IOnnxGenAiWorkerLauncher
         }
 
         var arguments = OnnxGenAiWorkerHost.BuildProbeArguments(payload, dependencies.Directories);
-        var process = Start(arguments);
+        var (process, startFailure) = Start(arguments);
         if (process is null)
         {
-            return new OnnxGenAiProbeOutcome(false, null, null, "The probe process could not be started.");
+            return new OnnxGenAiProbeOutcome(
+                false,
+                null,
+                null,
+                startFailure ?? "The probe process could not be started.");
         }
 
-        var (job, jobFailure) = ProcessJob.Create();
-        using var scopedJob = job;
-        jobFailure ??= scopedJob?.Assign(process.Handle);
-        if (jobFailure is { Length: > 0 })
+        await using (process.ConfigureAwait(false))
         {
-            OnnxRuntimeLog.WorkerNotSupervised(_logger, process.Id, jobFailure);
-        }
-
-        var stderr = new OnnxGenAiStderrTail(process.StandardError);
-        try
-        {
-            var frame = await ReadFirstFrameAsync(process, ProbeTimeout, cancellationToken).ConfigureAwait(false);
+            var stdoutReader = new BoundedLineReader(process.StandardOutput!, OnnxGenAiFrames.MaxFrameLength);
+            OnnxGenAiResponseFrame? frame;
+            try
+            {
+                frame = await ReadFirstFrameAsync(stdoutReader, ProbeTimeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OnnxGenAiProtocolException failure)
+            {
+                return new OnnxGenAiProbeOutcome(false, null, null, failure.Message);
+            }
 
             if (frame is { Type: OnnxGenAiFrames.Ready })
             {
+                if (OnnxGenAiProtocol.DescribeProtocolMismatch(frame.ProtocolVersion) is { } mismatch)
+                {
+                    return new OnnxGenAiProbeOutcome(false, null, null, mismatch);
+                }
+
                 return new OnnxGenAiProbeOutcome(
                     true,
                     frame.DeviceTotalBytes,
@@ -199,18 +201,14 @@ internal sealed class OnnxGenAiProcessLauncher : IOnnxGenAiWorkerLauncher
 
             var detail = frame?.Error?.Detail
                 ?? frame?.Error?.Message
-                ?? await stderr.SnapshotAsync(cancellationToken).ConfigureAwait(false);
+                ?? await process.StderrDrain!
+                    .SnapshotAsync(StderrFlushTimeout, timeProvider: null, cancellationToken)
+                    .ConfigureAwait(false);
             return new OnnxGenAiProbeOutcome(false, null, null, detail);
-        }
-        finally
-        {
-            Kill(process);
-            await stderr.DisposeAsync().ConfigureAwait(false);
-            process.Dispose();
         }
     }
 
-    private Process? Start(IReadOnlyList<string> workerArguments)
+    private (SupervisedChildProcess? Process, string? Failure) Start(IReadOnlyList<string> workerArguments)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -220,6 +218,7 @@ internal sealed class OnnxGenAiProcessLauncher : IOnnxGenAiWorkerLauncher
             RedirectStandardError = true,
             StandardOutputEncoding = ProtocolEncoding,
             StandardInputEncoding = ProtocolEncoding,
+            StandardErrorEncoding = ProtocolEncoding,
             UseShellExecute = false,
             CreateNoWindow = true,
         };
@@ -236,17 +235,27 @@ internal sealed class OnnxGenAiProcessLauncher : IOnnxGenAiWorkerLauncher
 
         try
         {
-            return Process.Start(startInfo);
+            // Stdout stays undrained because it carries the line-delimited JSON protocol; stderr is
+            // drained concurrently into a bounded DiagnosticTail.
+            var supervised = SupervisedChildProcess.Start(
+                startInfo,
+                new SupervisedChildProcessOptions
+                {
+                    DrainStandardOutput = false,
+                    DrainStandardError = true,
+                    StderrTail = new DiagnosticTail(),
+                });
+            return (supervised, null);
         }
         catch (Exception failure) when (failure is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
         {
             OnnxRuntimeLog.WorkerLaunchFailed(_logger, _launch.FileName, failure);
-            return null;
+            return (null, failure.Message);
         }
     }
 
     private static async Task<OnnxGenAiResponseFrame?> ReadFirstFrameAsync(
-        Process process,
+        BoundedLineReader stdoutReader,
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
@@ -255,32 +264,12 @@ internal sealed class OnnxGenAiProcessLauncher : IOnnxGenAiWorkerLauncher
 
         try
         {
-            var line = await process.StandardOutput.ReadLineAsync(deadline.Token).ConfigureAwait(false);
+            var line = await stdoutReader.ReadLineAsync(deadline.Token).ConfigureAwait(false);
             return line is null ? null : OnnxGenAiProtocol.ReadResponse(line);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return null;
-        }
-        catch (OnnxGenAiProtocolException)
-        {
-            return null;
-        }
-    }
-
-    private static void Kill(Process process)
-    {
-        try
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-            }
-        }
-        catch (Exception failure) when (failure is InvalidOperationException
-            or NotSupportedException
-            or System.ComponentModel.Win32Exception)
-        {
         }
     }
 
