@@ -2,25 +2,168 @@
 // Licensed under the MIT License. See LICENSE in the repository root.
 
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Rodel.Inference.Core;
 using Rodel.Inference.Runtime.LlamaCpp;
-using System.Globalization;
+using System.Diagnostics.CodeAnalysis;
 using System.Net;
-using System.Text;
-using System.Text.Json;
 
 namespace Rodel.Inference.Server;
+
+/// <summary>Explains why a requested daemon listener binding cannot be used.</summary>
+/// <param name="Summary">Short user-facing reason.</param>
+/// <param name="Details">Actionable follow-up hints.</param>
+internal sealed record ControlPlaneBindingFailure(string Summary, IReadOnlyList<string> Details);
 
 /// <summary>Bringing the daemon up: the host, its middleware, the accelerator probe and the discovery note.</summary>
 internal static partial class ControlPlane
 {
+    /// <summary>
+    /// Validates listener binding inputs for both foreground <c>rin serve</c> and Windows service
+    /// installation, returning normalized <see cref="ControlPlaneOptions"/> or an actionable failure.
+    /// </summary>
+    internal static bool TryValidateBinding(
+        string? host,
+        int port,
+        string? apiKey,
+        bool allowDynamicPort,
+        [NotNullWhen(true)] out ControlPlaneOptions? options,
+        [NotNullWhen(false)] out ControlPlaneBindingFailure? failure)
+    {
+        options = null;
+
+        if (!TryParseBindAddress(host, out var address))
+        {
+            failure = new ControlPlaneBindingFailure(
+                $"'{host}' is not an IP address to bind.",
+                ["use 127.0.0.1 for this machine only, or 0.0.0.0 for every interface"]);
+            return false;
+        }
+
+        var minPort = allowDynamicPort ? 0 : 1;
+        if (port < minPort || port > 65535)
+        {
+            failure = new ControlPlaneBindingFailure(
+                $"port {port} is out of range.",
+                [allowDynamicPort
+                    ? "choose a TCP port between 0 and 65535 (0 lets the OS pick an ephemeral port)"
+                    : "choose a TCP port between 1 and 65535"]);
+            return false;
+        }
+
+        if (apiKey is { Length: > 0 } && string.IsNullOrWhiteSpace(apiKey))
+        {
+            failure = new ControlPlaneBindingFailure(
+                "API key must not be blank whitespace.",
+                ["pass a non-empty token with --api-key, or omit it when binding loopback"]);
+            return false;
+        }
+
+        var normalizedKey = apiKey is { Length: > 0 } ? apiKey : null;
+        var candidate = new ControlPlaneOptions(address, port, normalizedKey);
+
+        // A daemon reachable from the network with no token is an open inference endpoint on
+        // whatever the machine can see. Refusing is the only answer that cannot be missed; a
+        // warning in a log scrolls past.
+        if (candidate.IsExposed && candidate.ApiKey is null)
+        {
+            failure = new ControlPlaneBindingFailure(
+                "refusing to listen beyond this machine without an API key.",
+                [
+                    $"binding {address} exposes every stored model to the network",
+                    "pass --api-key <token>, or bind 127.0.0.1 instead",
+                ]);
+            return false;
+        }
+
+        options = candidate;
+        failure = null;
+        return true;
+    }
+
+    /// <summary>Validates an already constructed <see cref="ControlPlaneOptions"/>.</summary>
+    internal static ControlPlaneBindingFailure? ValidateOptions(
+        ControlPlaneOptions options,
+        bool allowDynamicPort)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+
+        return TryValidateBinding(
+            options.Address.ToString(),
+            options.Port,
+            options.ApiKey,
+            allowDynamicPort,
+            out _,
+            out var failure)
+            ? null
+            : failure;
+    }
+
+    /// <summary>
+    /// Resolves the effective bound port after Kestrel starts so <c>port == 0</c> registers the
+    /// actual OS-assigned TCP port rather than <c>:0</c>.
+    /// </summary>
+    internal static ControlPlaneOptions ResolveBoundOptions(
+        ControlPlaneOptions requested,
+        IEnumerable<string> boundAddresses)
+    {
+        ArgumentNullException.ThrowIfNull(requested);
+        ArgumentNullException.ThrowIfNull(boundAddresses);
+
+        if (requested.Port > 0)
+        {
+            return requested;
+        }
+
+        foreach (var raw in boundAddresses)
+        {
+            if (Uri.TryCreate(raw, UriKind.Absolute, out var uri) && uri.Port is > 0 and <= 65535)
+            {
+                return requested with { Port = uri.Port };
+            }
+        }
+
+        throw new InvalidOperationException(
+            $"Kestrel started for '{requested.Url}' without reporting a bound TCP port.");
+    }
+
+    private static bool TryParseBindAddress(string? host, out IPAddress address)
+    {
+        if (host is not { Length: > 0 })
+        {
+            address = IPAddress.Loopback;
+            return true;
+        }
+
+        var candidate = host.Trim();
+        if (candidate.Length == 0)
+        {
+            address = IPAddress.None;
+            return false;
+        }
+
+        if (candidate.StartsWith('[') && candidate.EndsWith(']'))
+        {
+            candidate = candidate[1..^1];
+        }
+
+        // Reject stray brackets so forms like "[::1]:11922" (which IPAddress.TryParse silently
+        // strips the port from) are refused cleanly instead of binding an unintended address.
+        if (candidate.Contains('[', StringComparison.Ordinal) || candidate.Contains(']', StringComparison.Ordinal))
+        {
+            address = IPAddress.None;
+            return false;
+        }
+
+        return IPAddress.TryParse(candidate, out address!);
+    }
+
     /// <summary>
     /// Builds and runs the control plane until cancelled.
     /// </summary>
@@ -33,6 +176,14 @@ internal static partial class ControlPlane
         CommandContext context,
         CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(context);
+
+        if (ValidateOptions(options, allowDynamicPort: true) is { } bindingFailure)
+        {
+            throw new ArgumentException(bindingFailure.Summary, nameof(options));
+        }
+
         // Slim rather than the default builder: the daemon needs Kestrel, routing and logging and
         // none of the MVC, Razor or configuration providers the default host wires up, which cost
         // startup time and drag reflection into a NativeAOT publish.
@@ -85,12 +236,6 @@ internal static partial class ControlPlane
             ServerLog.LogFileUnavailable(log, fileLog.Path, logFailure);
         }
 
-        ServerLog.Starting(
-            log,
-            Version ?? "unknown",
-            isService ? "a Windows service" : "a foreground process",
-            options.Url);
-
         var models = context.Paths.Models.ToString();
         var runtimes = context.Paths.Runtimes.ToString();
         ServerLog.Paths(log, models, runtimes, fileLog.Path);
@@ -109,26 +254,38 @@ internal static partial class ControlPlane
         // and probing devices launches a child process.
         await app.StartAsync(cancellationToken).ConfigureAwait(false);
 
-        var probe = ProbeAcceleratorsAsync(runtime, log, cancellationToken);
+        var addresses = app.Services
+            .GetRequiredService<IServer>()
+            .Features
+            .Get<IServerAddressesFeature>()?.Addresses ?? app.Urls;
+        var boundOptions = ResolveBoundOptions(options, addresses);
 
-        // The note is written after the routes exist and removed on the way out, so a client that
-        // finds it is looking at something that was at least intended to answer. Liveness is still
-        // the handshake's job, which is why nothing here tries to detect a stale file.
-        //
-        // The result is reported. Writing it can legitimately fail — an unprivileged foreground run
-        // on a machine where %ProgramData% has not been prepared — and the daemon serves perfectly
-        // well without it, but a client on a non-default port then finds nothing, concludes nothing
-        // is running, and loads a second copy of the same weights. Silence here costs device memory
-        // somewhere else.
-        if (!await DaemonRegistration
-            .WriteAsync(options.ConnectableEndpoint, cancellationToken: cancellationToken)
-            .ConfigureAwait(false))
-        {
-            ServerLog.DiscoveryNoteUnavailable(log, DaemonRegistration.DefaultPath);
-        }
+        ServerLog.Starting(
+            log,
+            Version ?? "unknown",
+            isService ? "a Windows service" : "a foreground process",
+            boundOptions.Url);
+
+        var probe = ProbeAcceleratorsAsync(runtime, log, cancellationToken);
 
         try
         {
+            // The note is written after the routes exist and removed on the way out, so a client that
+            // finds it is looking at something that was at least intended to answer. Liveness is still
+            // the handshake's job, which is why nothing here tries to detect a stale file.
+            //
+            // The result is reported. Writing it can legitimately fail — an unprivileged foreground run
+            // on a machine where %ProgramData% has not been prepared — and the daemon serves perfectly
+            // well without it, but a client on a non-default port then finds nothing, concludes nothing
+            // is running, and loads a second copy of the same weights. Silence here costs device memory
+            // somewhere else.
+            if (!await DaemonRegistration
+                .WriteAsync(boundOptions.ConnectableEndpoint, cancellationToken: cancellationToken)
+                .ConfigureAwait(false))
+            {
+                ServerLog.DiscoveryNoteUnavailable(log, DaemonRegistration.DefaultPath);
+            }
+
             await app.WaitForShutdownAsync(cancellationToken).ConfigureAwait(false);
         }
         finally

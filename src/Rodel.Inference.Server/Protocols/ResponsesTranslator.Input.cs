@@ -111,9 +111,9 @@ internal static partial class ResponsesTranslator
             MaxOutputTokens = request.MaxOutputTokens,
             Temperature = request.Temperature,
             TopP = request.TopP,
-            Text = Verbatim(request.Text) ?? ResponsesJsonValues.DefaultTextConfig,
-            ToolChoice = Verbatim(request.ToolChoice) ?? ResponsesJsonValues.AutoToolChoice,
-            Tools = Verbatim(request.Tools) ?? RawJson.EmptyArray,
+            Text = Canonicalize(request.Text) ?? ResponsesJsonValues.DefaultTextConfig,
+            ToolChoice = Canonicalize(request.ToolChoice) ?? ResponsesJsonValues.AutoToolChoice,
+            Tools = Canonicalize(request.Tools) ?? RawJson.EmptyArray,
         };
 
         // `tool_choice: "none"` is honoured exactly, by not offering the tools at all, rather than
@@ -128,23 +128,39 @@ internal static partial class ResponsesTranslator
             null);
     }
 
-    private static RawJson? Verbatim(JsonElement? element)
+    private static RawJson? Canonicalize(JsonElement? element)
         => element is { ValueKind: not JsonValueKind.Undefined and not JsonValueKind.Null } value
-            ? new RawJson(value.GetRawText())
+            ? JsonShape.ToCompactRawJson(value)
             : null;
 
     private static (OutputConstraint? Constraint, string? Rejection) ReadConstraint(JsonElement? text)
     {
-        if (text is not { ValueKind: JsonValueKind.Object } configuration
-            || !configuration.TryGetProperty("format", out var format)
-            || format.ValueKind is not JsonValueKind.Object)
+        if (text is null or { ValueKind: JsonValueKind.Undefined or JsonValueKind.Null })
         {
             return (null, null);
         }
 
-        var kind = format.TryGetProperty("type", out var type) && type.ValueKind is JsonValueKind.String
-            ? type.GetString()
-            : null;
+        if (text.Value.ValueKind is not JsonValueKind.Object)
+        {
+            return (null, "'text' must be an object.");
+        }
+
+        var configuration = text.Value;
+        if (!configuration.TryGetProperty("format", out var format)
+            || format.ValueKind is JsonValueKind.Null)
+        {
+            return (null, null);
+        }
+
+        if (format.ValueKind is not JsonValueKind.Object)
+        {
+            return (null, "'text.format' must be an object.");
+        }
+
+        if (!JsonShape.TryReadOptionalString(format, "type", out var kind))
+        {
+            return (null, "'text.format.type' must be a string.");
+        }
 
         return kind switch
         {
@@ -159,11 +175,17 @@ internal static partial class ResponsesTranslator
 
     private static (List<ToolDefinition>? Tools, string? Rejection) ReadTools(JsonElement? tools)
     {
-        if (tools is not { ValueKind: JsonValueKind.Array } offered)
+        if (tools is null or { ValueKind: JsonValueKind.Undefined or JsonValueKind.Null })
         {
             return (null, null);
         }
 
+        if (tools.Value.ValueKind is not JsonValueKind.Array)
+        {
+            return (null, "'tools' must be an array.");
+        }
+
+        var offered = tools.Value;
         List<ToolDefinition>? definitions = null;
         var seenNames = new HashSet<string>(StringComparer.Ordinal);
 
@@ -174,9 +196,10 @@ internal static partial class ResponsesTranslator
                 return (null, "every entry in 'tools' must be an object.");
             }
 
-            var type = tool.TryGetProperty("type", out var kind) && kind.ValueKind is JsonValueKind.String
-                ? kind.GetString()
-                : null;
+            if (!JsonShape.TryReadOptionalString(tool, "type", out var type))
+            {
+                return (null, "every entry in 'tools' must have a string 'type'.");
+            }
 
             if (type is not null and not "function")
             {
@@ -187,9 +210,8 @@ internal static partial class ResponsesTranslator
             // tool itself; reading it the Chat way finds nothing and reports
             // "Missing required parameter: 'tools[0].name'" — the second defect in
             // BerriAI/litellm#14846.
-            if (!tool.TryGetProperty("name", out var name)
-                || name.ValueKind is not JsonValueKind.String
-                || name.GetString() is not { Length: > 0 } toolName)
+            if (!JsonShape.TryReadRequiredString(tool, "name", out var toolName)
+                || toolName is not { Length: > 0 })
             {
                 return (null, "every entry in 'tools' needs a 'name'.");
             }
@@ -199,10 +221,10 @@ internal static partial class ResponsesTranslator
                 return (null, $"duplicate tool name '{toolName}' in 'tools'.");
             }
 
-            var description = tool.TryGetProperty("description", out var text)
-                && text.ValueKind is JsonValueKind.String
-                    ? text.GetString() ?? string.Empty
-                    : string.Empty;
+            if (!JsonShape.TryReadOptionalString(tool, "description", out var description))
+            {
+                return (null, $"tool '{toolName}' must have a string 'description'.");
+            }
 
             var parameters = tool.TryGetProperty("parameters", out var schema)
                 && schema.ValueKind is JsonValueKind.Object
@@ -210,7 +232,7 @@ internal static partial class ResponsesTranslator
                     : "{}";
 
             definitions ??= [];
-            definitions.Add(new ToolDefinition(toolName, description, parameters));
+            definitions.Add(new ToolDefinition(toolName, description ?? string.Empty, parameters));
         }
 
         return (definitions, null);
@@ -233,6 +255,8 @@ internal static partial class ResponsesTranslator
             return "'input' must be a string or an array of items.";
         }
 
+        var pendingAssistant = new AssistantTurnBuilder();
+
         foreach (var item in input.EnumerateArray())
         {
             if (item.ValueKind is not JsonValueKind.Object)
@@ -240,14 +264,17 @@ internal static partial class ResponsesTranslator
                 return "every entry in 'input' must be an object.";
             }
 
-            var type = item.TryGetProperty("type", out var kind) && kind.ValueKind is JsonValueKind.String
-                ? kind.GetString()
-                : "message";
+            if (!JsonShape.TryReadOptionalString(item, "type", out var declaredType))
+            {
+                return "'input' item 'type' must be a string.";
+            }
+
+            var type = declaredType ?? "message";
 
             switch (type)
             {
                 case "message":
-                    if (ReadInputMessage(item, messages) is { } rejection)
+                    if (ReadInputMessage(item, messages, ref pendingAssistant) is { } rejection)
                     {
                         return rejection;
                     }
@@ -255,7 +282,7 @@ internal static partial class ResponsesTranslator
                     break;
 
                 case "function_call":
-                    if (ReadFunctionCall(item, messages) is { } callRejection)
+                    if (ReadFunctionCall(item, ref pendingAssistant) is { } callRejection)
                     {
                         return callRejection;
                     }
@@ -263,6 +290,7 @@ internal static partial class ResponsesTranslator
                     break;
 
                 case "function_call_output":
+                    pendingAssistant.Flush(messages);
                     if (ReadFunctionCallOutput(item, messages) is { } outputRejection)
                     {
                         return outputRejection;
@@ -271,7 +299,7 @@ internal static partial class ResponsesTranslator
                     break;
 
                 case "reasoning":
-                    ReadReasoning(item, messages);
+                    ReadReasoning(item, ref pendingAssistant);
                     break;
 
                 default:
@@ -279,13 +307,17 @@ internal static partial class ResponsesTranslator
             }
         }
 
+        pendingAssistant.Flush(messages);
         return null;
     }
 
-    private static string? ReadInputMessage(JsonElement item, List<ChatMessage> messages)
+    private static string? ReadInputMessage(
+        JsonElement item,
+        List<ChatMessage> messages,
+        ref AssistantTurnBuilder pendingAssistant)
     {
-        var role = item.TryGetProperty("role", out var value) && value.ValueKind is JsonValueKind.String
-            ? value.GetString()
+        var role = JsonShape.TryReadRequiredString(item, "role", out var roleText)
+            ? roleText
             : null;
 
         var parsed = role switch
@@ -306,31 +338,47 @@ internal static partial class ResponsesTranslator
 
         if (item.TryGetProperty("content", out var content))
         {
-            if (TryReadContent(content, out var parts, out var rejection))
+            if (!TryReadContent(content, out var parts, out var rejection))
+            {
+                return rejection;
+            }
+
+            if (chatRole is ChatRole.Assistant)
             {
                 // A reasoning item and the visible answer are separate wire items in one turn.
-                if (chatRole is ChatRole.Assistant && messages.Count > 0
-                    && messages[^1] is { Role: ChatRole.Assistant, Content.Count: 0, ToolCalls: null, ReasoningContent: not null } prior)
+                if (pendingAssistant.CanAttachAssistantContent)
                 {
-                    messages[^1] = prior with { Content = parts };
+                    pendingAssistant.SetContent(parts);
                 }
                 else
                 {
-                    messages.Add(new ChatMessage(chatRole, parts));
+                    pendingAssistant.Flush(messages);
+                    pendingAssistant.StartContent(parts);
                 }
-
-                return null;
+            }
+            else
+            {
+                pendingAssistant.Flush(messages);
+                messages.Add(new ChatMessage(chatRole, parts));
             }
 
-            return rejection;
+            return null;
         }
 
-        messages.Add(new ChatMessage(chatRole, []));
+        pendingAssistant.Flush(messages);
+        if (chatRole is ChatRole.Assistant)
+        {
+            pendingAssistant.StartContent([]);
+        }
+        else
+        {
+            messages.Add(new ChatMessage(chatRole, []));
+        }
 
         return null;
     }
 
-    private static void ReadReasoning(JsonElement item, List<ChatMessage> messages)
+    private static void ReadReasoning(JsonElement item, ref AssistantTurnBuilder pendingAssistant)
     {
         // Replay only raw reasoning this server emits. Summaries and encrypted provider state are
         // not interchangeable with it; an empty/opaque reasoning item still remains compatible.
@@ -339,69 +387,48 @@ internal static partial class ResponsesTranslator
             return;
         }
 
-        var reasoning = new StringBuilder();
         foreach (var part in content.EnumerateArray())
         {
             if (part.ValueKind is JsonValueKind.Object
-                && part.TryGetProperty("type", out var type) && type.ValueKind is JsonValueKind.String
-                && type.GetString() is "reasoning_text"
-                && part.TryGetProperty("text", out var text) && text.ValueKind is JsonValueKind.String)
+                && JsonShape.TryReadRequiredString(part, "type", out var type)
+                && type is "reasoning_text"
+                && JsonShape.TryReadRequiredString(part, "text", out var text)
+                && text is { Length: > 0 })
             {
-                reasoning.Append(text.GetString());
+                pendingAssistant.AppendReasoning(text);
             }
-        }
-
-        if (reasoning.Length == 0)
-        {
-            return;
-        }
-
-        if (messages.Count > 0 && messages[^1] is { Role: ChatRole.Assistant } previous)
-        {
-            messages[^1] = previous with { ReasoningContent = previous.ReasoningContent + reasoning };
-        }
-        else
-        {
-            messages.Add(new ChatMessage(ChatRole.Assistant, []) { ReasoningContent = reasoning.ToString() });
         }
     }
 
-    private static string? ReadFunctionCall(JsonElement item, List<ChatMessage> messages)
+    private static string? ReadFunctionCall(JsonElement item, ref AssistantTurnBuilder pendingAssistant)
     {
-        if (!item.TryGetProperty("call_id", out var callId) || callId.ValueKind is not JsonValueKind.String)
+        if (!JsonShape.TryReadRequiredString(item, "call_id", out var callId))
         {
             return "a 'function_call' item needs a 'call_id'.";
         }
 
-        if (!item.TryGetProperty("name", out var name) || name.ValueKind is not JsonValueKind.String)
+        if (!JsonShape.TryReadRequiredString(item, "name", out var name))
         {
             return "a 'function_call' item needs a 'name'.";
         }
 
-        var arguments = item.TryGetProperty("arguments", out var value)
-            && value.ValueKind is JsonValueKind.String
-                ? value.GetString() ?? "{}"
-                : "{}";
-
-        var call = new ToolCall(callId.GetString() ?? string.Empty, name.GetString() ?? string.Empty, arguments);
-
-        // Parallel calls arrive as separate items and belong to one assistant turn. Appending to
-        // the assistant message already being built keeps them together, which is what the chat
-        // template expects; a message per call would present one turn as several.
-        if (messages.Count > 0
-            && messages[^1] is { Role: ChatRole.Assistant } previous)
+        if (!JsonShape.TryReadOptionalString(item, "arguments", out var arguments))
         {
-            messages[^1] = previous with { ToolCalls = [.. previous.ToolCalls ?? [], call] };
-            return null;
+            return "'function_call.arguments' must be a string.";
         }
 
-        messages.Add(new ChatMessage(ChatRole.Assistant, [], null, [call]));
+        // Parallel calls arrive as separate items and belong to one assistant turn. Accumulating
+        // into a mutable per-turn builder keeps parallel turns linear rather than O(N^2).
+        pendingAssistant.AddToolCall(new ToolCall(
+            callId ?? string.Empty,
+            name ?? string.Empty,
+            arguments ?? "{}"));
         return null;
     }
 
     private static string? ReadFunctionCallOutput(JsonElement item, List<ChatMessage> messages)
     {
-        if (!item.TryGetProperty("call_id", out var callId) || callId.ValueKind is not JsonValueKind.String)
+        if (!JsonShape.TryReadRequiredString(item, "call_id", out var callId))
         {
             return "a 'function_call_output' item needs a 'call_id'.";
         }
@@ -423,7 +450,7 @@ internal static partial class ResponsesTranslator
         messages.Add(new ChatMessage(
             ChatRole.Tool,
             [new ContentPart.Text(text)],
-            callId.GetString()));
+            callId));
 
         return null;
     }
@@ -447,6 +474,10 @@ internal static partial class ResponsesTranslator
 
         switch (content.ValueKind)
         {
+            case JsonValueKind.Null or JsonValueKind.Undefined:
+                parts = [];
+                return true;
+
             case JsonValueKind.String:
                 parts = [new ContentPart.Text(content.GetString() ?? string.Empty)];
                 return true;
@@ -455,22 +486,40 @@ internal static partial class ResponsesTranslator
                 var read = new List<ContentPart>();
                 foreach (var part in content.EnumerateArray())
                 {
-                    var type = part.TryGetProperty("type", out var kind) ? kind.GetString() : null;
+                    if (part.ValueKind is not JsonValueKind.Object)
+                    {
+                        parts = [];
+                        rejection = "every content part must be an object.";
+                        return false;
+                    }
+
+                    if (!JsonShape.TryReadRequiredString(part, "type", out var type) || type is not { Length: > 0 })
+                    {
+                        parts = [];
+                        rejection = "every content part needs a 'type'.";
+                        return false;
+                    }
 
                     switch (type)
                     {
                         case "input_text" or "output_text" or "text":
-                            read.Add(new ContentPart.Text(
-                                part.TryGetProperty("text", out var text) && text.ValueKind is JsonValueKind.String
-                                    ? text.GetString() ?? string.Empty
-                                    : string.Empty));
+                            if (!JsonShape.TryReadOptionalString(part, "text", out var text))
+                            {
+                                parts = [];
+                                rejection = $"'{type}' content part requires a string 'text' field.";
+                                return false;
+                            }
+
+                            read.Add(new ContentPart.Text(text ?? string.Empty));
                             break;
 
                         case "input_image":
-                            var url = part.TryGetProperty("image_url", out var image)
-                                && image.ValueKind is JsonValueKind.String
-                                    ? image.GetString()
-                                    : null;
+                            if (!JsonShape.TryReadOptionalString(part, "image_url", out var url))
+                            {
+                                parts = [];
+                                rejection = "'input_image.image_url' must be a string.";
+                                return false;
+                            }
 
                             if (url is null && part.TryGetProperty("file_id", out _))
                             {
@@ -491,9 +540,7 @@ internal static partial class ResponsesTranslator
 
                         default:
                             parts = [];
-                            rejection = type is { Length: > 0 }
-                                ? $"'{type}' content parts are not supported."
-                                : "every content part needs a 'type'.";
+                            rejection = $"'{type}' content parts are not supported.";
                             return false;
                     }
                 }
@@ -503,7 +550,58 @@ internal static partial class ResponsesTranslator
 
             default:
                 parts = [];
-                return true;
+                rejection = "a message's 'content' must be a string or an array of content parts.";
+                return false;
+        }
+    }
+
+    private struct AssistantTurnBuilder
+    {
+        private IReadOnlyList<ContentPart>? _content;
+        private List<ToolCall>? _toolCalls;
+        private StringBuilder? _reasoning;
+
+        public readonly bool HasPending
+            => _content is not null || _toolCalls is not null || _reasoning is not null;
+
+        public readonly bool CanAttachAssistantContent
+            => _reasoning is not null && _content is null && _toolCalls is null;
+
+        public void SetContent(IReadOnlyList<ContentPart> parts) => _content = parts;
+
+        public void StartContent(IReadOnlyList<ContentPart> parts) => _content = parts;
+
+        public void AppendReasoning(string text)
+        {
+            _reasoning ??= new StringBuilder();
+            _reasoning.Append(text);
+        }
+
+        public void AddToolCall(ToolCall call)
+        {
+            _toolCalls ??= [];
+            _toolCalls.Add(call);
+        }
+
+        public void Flush(List<ChatMessage> messages)
+        {
+            if (!HasPending)
+            {
+                return;
+            }
+
+            messages.Add(new ChatMessage(
+                ChatRole.Assistant,
+                _content ?? [],
+                null,
+                _toolCalls)
+            {
+                ReasoningContent = _reasoning is { Length: > 0 } ? _reasoning.ToString() : null,
+            });
+
+            _content = null;
+            _toolCalls = null;
+            _reasoning = null;
         }
     }
 }

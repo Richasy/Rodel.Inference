@@ -1,7 +1,9 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
-using System.Globalization;
+using System.Buffers;
+using System.IO.Pipelines;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 
@@ -13,7 +15,7 @@ namespace Rodel.Inference.Server;
 /// <remarks>
 /// Carried separately from <see cref="InferenceRequest"/> because none of it reaches the model: the
 /// <c>Response</c> object is required to restate the configuration it ran under, and the request
-/// fields are echoed as the raw JSON they arrived as so an echo cannot drift from what was sent.
+/// fields are canonicalized to single-line JSON once on input so an echo cannot drift or split SSE.
 /// </remarks>
 internal sealed record ResponsesEnvelope
 {
@@ -38,13 +40,13 @@ internal sealed record ResponsesEnvelope
     /// <summary>The nucleus threshold the caller set, or null.</summary>
     public float? TopP { get; init; }
 
-    /// <summary>The <c>text</c> configuration, verbatim.</summary>
+    /// <summary>The <c>text</c> configuration, canonicalized to compact JSON.</summary>
     public RawJson Text { get; init; } = ResponsesJsonValues.DefaultTextConfig;
 
-    /// <summary>The <c>tool_choice</c> value, verbatim.</summary>
+    /// <summary>The <c>tool_choice</c> value, canonicalized to compact JSON.</summary>
     public RawJson ToolChoice { get; init; } = ResponsesJsonValues.AutoToolChoice;
 
-    /// <summary>The <c>tools</c> array, verbatim.</summary>
+    /// <summary>The <c>tools</c> array, canonicalized to compact JSON.</summary>
     public RawJson Tools { get; init; } = RawJson.EmptyArray;
 }
 
@@ -68,6 +70,107 @@ internal sealed record ResponsesEnvelope
 /// </remarks>
 internal static partial class ResponsesTranslator
 {
+    private static ReadOnlySpan<byte> FrameSuffixUtf8 => "\n\n"u8;
+
+    /// <summary>
+    /// Writes a canonical stream directly as UTF-8 SSE frames to an HTTP response <see cref="PipeWriter"/>,
+    /// flushing after every frame without intermediate string or DTO allocations on hot deltas.
+    /// </summary>
+    public static async Task WriteStreamAsync(
+        IAsyncEnumerable<InferenceEvent> events,
+        PipeWriter output,
+        ResponsesEnvelope envelope,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(events);
+        ArgumentNullException.ThrowIfNull(output);
+        ArgumentNullException.ThrowIfNull(envelope);
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var buffer = new ArrayBufferWriter<byte>(512);
+        using var jsonWriter = new Utf8JsonWriter(buffer, JsonShape.RelaxedWriterOptions);
+        var pending = new List<ItemEvent>(4);
+        var items = new ItemSequencer(envelope.Id);
+        var sequence = 0;
+        var finished = false;
+        InferenceUsage? usage = null;
+
+        WriteLifecycleFrame(buffer, jsonWriter, "response.created", "in_progress", envelope, [], null, null, null, sequence++);
+        await FlushFrameAsync(output, buffer.WrittenSpan, cancellationToken).ConfigureAwait(false);
+
+        WriteLifecycleFrame(buffer, jsonWriter, "response.in_progress", "in_progress", envelope, [], null, null, null, sequence++);
+        await FlushFrameAsync(output, buffer.WrittenSpan, cancellationToken).ConfigureAwait(false);
+
+        await foreach (var evt in events.WithCancellation(cancellationToken).ConfigureAwait(false))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            switch (evt)
+            {
+                case InferenceEvent.Completed completed:
+                    finished = true;
+                    usage = completed.Usage ?? usage;
+                    sequence = await FlushCloseAsync(
+                        buffer,
+                        jsonWriter,
+                        items,
+                        pending,
+                        envelope,
+                        completed.Reason,
+                        usage,
+                        sequence,
+                        output,
+                        cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case InferenceEvent.Failed failure:
+                    items.CloseOpen(pending);
+                    sequence = await FlushItemEventsAsync(buffer, jsonWriter, pending, sequence, output, cancellationToken)
+                        .ConfigureAwait(false);
+
+                    WriteLifecycleFrame(
+                        buffer,
+                        jsonWriter,
+                        "response.failed",
+                        "failed",
+                        envelope,
+                        items.Materialize(),
+                        null,
+                        ToError(failure.Error),
+                        ToUsage(usage),
+                        sequence++);
+                    await FlushFrameAsync(output, buffer.WrittenSpan, cancellationToken).ConfigureAwait(false);
+                    return;
+
+                default:
+                    ApplyNonTerminalEvent(evt, items, pending, ref usage);
+                    if (pending.Count > 0)
+                    {
+                        sequence = await FlushItemEventsAsync(buffer, jsonWriter, pending, sequence, output, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+
+                    break;
+            }
+        }
+
+        if (!finished)
+        {
+            await FlushCloseAsync(
+                buffer,
+                jsonWriter,
+                items,
+                pending,
+                envelope,
+                InferenceFinishReason.Stop,
+                usage,
+                sequence,
+                output,
+                cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     /// <summary>
     /// Renders a canonical stream as the exact sequence of SSE frames a client receives.
     /// </summary>
@@ -84,11 +187,16 @@ internal static partial class ResponsesTranslator
     public static async IAsyncEnumerable<string> ToStream(
         IAsyncEnumerable<InferenceEvent> events,
         ResponsesEnvelope envelope,
-        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(events);
         ArgumentNullException.ThrowIfNull(envelope);
 
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var buffer = new ArrayBufferWriter<byte>(512);
+        using var jsonWriter = new Utf8JsonWriter(buffer, JsonShape.RelaxedWriterOptions);
+        var pending = new List<ItemEvent>(4);
         var items = new ItemSequencer(envelope.Id);
         var sequence = 0;
         var finished = false;
@@ -99,8 +207,11 @@ internal static partial class ResponsesTranslator
         // raises RuntimeError("Expected to have received 'response.created' ...") and the Node SDK
         // throws OpenAIError. A worker that fails before it starts would otherwise open the stream
         // with a failure event and take the client's SDK down with it.
-        yield return Lifecycle("response.created", "in_progress", envelope, [], null, null, null, ref sequence);
-        yield return Lifecycle("response.in_progress", "in_progress", envelope, [], null, null, null, ref sequence);
+        WriteLifecycleFrame(buffer, jsonWriter, "response.created", "in_progress", envelope, [], null, null, null, sequence++);
+        yield return Encoding.UTF8.GetString(buffer.WrittenSpan);
+
+        WriteLifecycleFrame(buffer, jsonWriter, "response.in_progress", "in_progress", envelope, [], null, null, null, sequence++);
+        yield return Encoding.UTF8.GetString(buffer.WrittenSpan);
 
         await foreach (var evt in events.WithCancellation(cancellationToken).ConfigureAwait(false))
         {
@@ -112,56 +223,20 @@ internal static partial class ResponsesTranslator
 
             switch (evt)
             {
-                case InferenceEvent.Started:
-                    break;
-
-                case InferenceEvent.TextDelta text:
-                    foreach (var frame in Render(items.Text(text.Text), ref sequence))
-                    {
-                        yield return frame;
-                    }
-
-                    break;
-
-                case InferenceEvent.ReasoningDelta reasoning:
-                    foreach (var frame in Render(items.Reasoning(reasoning.Text), ref sequence))
-                    {
-                        yield return frame;
-                    }
-
-                    break;
-
-                case InferenceEvent.ToolCallStarted call:
-                    foreach (var frame in Render(items.StartTool(call.CallId, call.ToolName), ref sequence))
-                    {
-                        yield return frame;
-                    }
-
-                    break;
-
-                case InferenceEvent.ToolCallArgumentsDelta arguments:
-                    foreach (var frame in Render(
-                        items.ToolArguments(arguments.CallId, arguments.ArgumentsJson),
-                        ref sequence))
-                    {
-                        yield return frame;
-                    }
-
-                    break;
-
-                case InferenceEvent.UsageReported reported:
-                    usage = reported.Usage;
-                    break;
-
                 case InferenceEvent.Completed completed:
                     finished = true;
                     usage = completed.Usage ?? usage;
 
-                    foreach (var frame in Close(items, envelope, completed.Reason, usage, ref sequence))
+                    items.CloseOpen(pending);
+                    for (var i = 0; i < pending.Count; i++)
                     {
-                        yield return frame;
+                        WriteItemEventFrame(buffer, jsonWriter, pending[i], sequence++);
+                        yield return Encoding.UTF8.GetString(buffer.WrittenSpan);
                     }
 
+                    pending.Clear();
+                    WriteTerminalLifecycleFrame(buffer, jsonWriter, items, envelope, completed.Reason, usage, sequence++);
+                    yield return Encoding.UTF8.GetString(buffer.WrittenSpan);
                     break;
 
                 case InferenceEvent.Failed failure:
@@ -169,12 +244,17 @@ internal static partial class ResponsesTranslator
                     // terminal lifecycle event, carrying the whole response with `error` populated,
                     // rather than the bare `error` event: the accumulators settle their snapshot on
                     // a lifecycle event, and a bare error carries no response to settle.
-                    foreach (var frame in Render(items.CloseOpen(), ref sequence))
+                    items.CloseOpen(pending);
+                    for (var i = 0; i < pending.Count; i++)
                     {
-                        yield return frame;
+                        WriteItemEventFrame(buffer, jsonWriter, pending[i], sequence++);
+                        yield return Encoding.UTF8.GetString(buffer.WrittenSpan);
                     }
 
-                    yield return Lifecycle(
+                    pending.Clear();
+                    WriteLifecycleFrame(
+                        buffer,
+                        jsonWriter,
                         "response.failed",
                         "failed",
                         envelope,
@@ -182,8 +262,20 @@ internal static partial class ResponsesTranslator
                         null,
                         ToError(failure.Error),
                         ToUsage(usage),
-                        ref sequence);
+                        sequence++);
+                    yield return Encoding.UTF8.GetString(buffer.WrittenSpan);
                     yield break;
+
+                default:
+                    ApplyNonTerminalEvent(evt, items, pending, ref usage);
+                    for (var i = 0; i < pending.Count; i++)
+                    {
+                        WriteItemEventFrame(buffer, jsonWriter, pending[i], sequence++);
+                        yield return Encoding.UTF8.GetString(buffer.WrittenSpan);
+                    }
+
+                    pending.Clear();
+                    break;
             }
         }
 
@@ -192,12 +284,22 @@ internal static partial class ResponsesTranslator
         // lifecycle event.
         if (!finished)
         {
-            foreach (var frame in Close(items, envelope, InferenceFinishReason.Stop, usage, ref sequence))
+            items.CloseOpen(pending);
+            for (var i = 0; i < pending.Count; i++)
             {
-                yield return frame;
+                WriteItemEventFrame(buffer, jsonWriter, pending[i], sequence++);
+                yield return Encoding.UTF8.GetString(buffer.WrittenSpan);
             }
+
+            pending.Clear();
+            WriteTerminalLifecycleFrame(buffer, jsonWriter, items, envelope, InferenceFinishReason.Stop, usage, sequence++);
+            yield return Encoding.UTF8.GetString(buffer.WrittenSpan);
         }
     }
+
+    /// <summary>Creates an incremental non-streaming accumulator for one response.</summary>
+    public static ResponseAccumulator CreateAccumulator(ResponsesEnvelope envelope)
+        => new(envelope);
 
     /// <summary>
     /// Collects a canonical stream into one complete response.
@@ -212,71 +314,184 @@ internal static partial class ResponsesTranslator
         ArgumentNullException.ThrowIfNull(events);
         ArgumentNullException.ThrowIfNull(envelope);
 
-        var items = new ItemSequencer(envelope.Id);
-        InferenceUsage? usage = null;
-        var reason = InferenceFinishReason.Stop;
-
+        var accumulator = new ResponseAccumulator(envelope);
         foreach (var evt in events)
+        {
+            if (!accumulator.Accept(evt))
+            {
+                break;
+            }
+        }
+
+        return accumulator.Complete();
+    }
+
+    /// <summary>Incremental non-streaming accumulator for OpenAI Responses.</summary>
+    internal sealed class ResponseAccumulator
+    {
+        private readonly ResponsesEnvelope _envelope;
+        private readonly ItemSequencer _items;
+        private InferenceUsage? _usage;
+        private InferenceFinishReason _reason = InferenceFinishReason.Stop;
+        private InferenceError? _failure;
+
+        public ResponseAccumulator(ResponsesEnvelope envelope)
+        {
+            ArgumentNullException.ThrowIfNull(envelope);
+            _envelope = envelope;
+            _items = new ItemSequencer(envelope.Id);
+        }
+
+        public bool Accept(InferenceEvent evt)
         {
             switch (evt)
             {
                 case InferenceEvent.TextDelta text:
-                    Drain(items.Text(text.Text));
+                    _items.Text(text.Text, emit: null);
                     break;
 
                 case InferenceEvent.ReasoningDelta reasoning:
-                    Drain(items.Reasoning(reasoning.Text));
+                    _items.Reasoning(reasoning.Text, emit: null);
                     break;
 
                 case InferenceEvent.ToolCallStarted call:
-                    Drain(items.StartTool(call.CallId, call.ToolName));
+                    _items.StartTool(call.CallId, call.ToolName, emit: null);
                     break;
 
                 case InferenceEvent.ToolCallArgumentsDelta arguments:
-                    Drain(items.ToolArguments(arguments.CallId, arguments.ArgumentsJson));
+                    _items.ToolArguments(arguments.CallId, arguments.ArgumentsJson, emit: null);
+                    break;
+
+                case InferenceEvent.ToolCallCompleted completedTool:
+                    _items.CompleteTool(completedTool.CallId, emit: null);
                     break;
 
                 case InferenceEvent.UsageReported reported:
-                    usage = reported.Usage;
+                    _usage = reported.Usage;
                     break;
 
                 case InferenceEvent.Completed completed:
-                    usage = completed.Usage ?? usage;
-                    reason = completed.Reason;
+                    _usage = completed.Usage ?? _usage;
+                    _reason = completed.Reason;
                     break;
 
                 case InferenceEvent.Failed failure:
-                    return (null, failure.Error);
+                    _failure = failure.Error;
+                    return false;
             }
+
+            return true;
         }
 
-        Drain(items.CloseOpen());
+        public (ResponsesResponseDto? Response, InferenceError? Error) Complete()
+        {
+            if (_failure is not null)
+            {
+                return (null, _failure);
+            }
 
-        return (
-            Build(
-                StatusOf(reason),
-                envelope,
-                items.Materialize(),
-                IncompleteDetails(reason),
-                null,
-                ToUsage(usage)),
-            null);
+            _items.CloseOpen(emit: null);
+
+            return (
+                Build(
+                    StatusOf(_reason),
+                    _envelope,
+                    _items.Materialize(),
+                    IncompleteDetails(_reason),
+                    null,
+                    ToUsage(_usage)),
+                null);
+        }
     }
 
-    private static List<string> Close(
+    private static void ApplyNonTerminalEvent(
+        InferenceEvent evt,
+        ItemSequencer items,
+        List<ItemEvent> pending,
+        ref InferenceUsage? usage)
+    {
+        switch (evt)
+        {
+            case InferenceEvent.TextDelta text:
+                items.Text(text.Text, pending);
+                break;
+
+            case InferenceEvent.ReasoningDelta reasoning:
+                items.Reasoning(reasoning.Text, pending);
+                break;
+
+            case InferenceEvent.ToolCallStarted call:
+                items.StartTool(call.CallId, call.ToolName, pending);
+                break;
+
+            case InferenceEvent.ToolCallArgumentsDelta arguments:
+                items.ToolArguments(arguments.CallId, arguments.ArgumentsJson, pending);
+                break;
+
+            case InferenceEvent.ToolCallCompleted completedTool:
+                items.CompleteTool(completedTool.CallId, pending);
+                break;
+
+            case InferenceEvent.UsageReported reported:
+                usage = reported.Usage;
+                break;
+        }
+    }
+
+    private static async ValueTask<int> FlushItemEventsAsync(
+        ArrayBufferWriter<byte> buffer,
+        Utf8JsonWriter writer,
+        List<ItemEvent> pending,
+        int sequence,
+        PipeWriter output,
+        CancellationToken cancellationToken)
+    {
+        for (var i = 0; i < pending.Count; i++)
+        {
+            WriteItemEventFrame(buffer, writer, pending[i], sequence++);
+            await FlushFrameAsync(output, buffer.WrittenSpan, cancellationToken).ConfigureAwait(false);
+        }
+
+        pending.Clear();
+        return sequence;
+    }
+
+    private static async ValueTask<int> FlushCloseAsync(
+        ArrayBufferWriter<byte> buffer,
+        Utf8JsonWriter writer,
+        ItemSequencer items,
+        List<ItemEvent> pending,
+        ResponsesEnvelope envelope,
+        InferenceFinishReason reason,
+        InferenceUsage? usage,
+        int sequence,
+        PipeWriter output,
+        CancellationToken cancellationToken)
+    {
+        items.CloseOpen(pending);
+        sequence = await FlushItemEventsAsync(buffer, writer, pending, sequence, output, cancellationToken)
+            .ConfigureAwait(false);
+
+        WriteTerminalLifecycleFrame(buffer, writer, items, envelope, reason, usage, sequence++);
+        await FlushFrameAsync(output, buffer.WrittenSpan, cancellationToken).ConfigureAwait(false);
+        return sequence;
+    }
+
+    private static ValueTask FlushFrameAsync(
+        PipeWriter output,
+        ReadOnlySpan<byte> frame,
+        CancellationToken cancellationToken)
+        => JsonShape.FlushFrameAsync(output, frame, cancellationToken);
+
+    private static void WriteTerminalLifecycleFrame(
+        ArrayBufferWriter<byte> buffer,
+        Utf8JsonWriter writer,
         ItemSequencer items,
         ResponsesEnvelope envelope,
         InferenceFinishReason reason,
         InferenceUsage? usage,
-        ref int sequence)
+        int sequence)
     {
-        var frames = new List<string>();
-
-        foreach (var frame in Render(items.CloseOpen(), ref sequence))
-        {
-            frames.Add(frame);
-        }
-
         var status = StatusOf(reason);
 
         // The event name follows the status rather than the reason. There is no `response.cancelled`
@@ -285,7 +500,9 @@ internal static partial class ResponsesTranslator
         // client. Sending nothing is worse still: a client that is still connected waits for a
         // terminal event forever. `response.incomplete` is the one event whose name does not claim
         // the response finished.
-        frames.Add(Lifecycle(
+        WriteLifecycleFrame(
+            buffer,
+            writer,
             status is "completed" ? "response.completed" : "response.incomplete",
             status,
             envelope,
@@ -293,9 +510,7 @@ internal static partial class ResponsesTranslator
             IncompleteDetails(reason),
             null,
             ToUsage(usage),
-            ref sequence));
-
-        return frames;
+            sequence);
     }
 
     /// <summary>
@@ -375,7 +590,9 @@ internal static partial class ResponsesTranslator
             Usage = usage,
         };
 
-    private static string Lifecycle(
+    private static void WriteLifecycleFrame(
+        ArrayBufferWriter<byte> buffer,
+        Utf8JsonWriter writer,
         string type,
         string status,
         ResponsesEnvelope envelope,
@@ -383,122 +600,189 @@ internal static partial class ResponsesTranslator
         ResponsesIncompleteDetailsDto? incomplete,
         ResponsesErrorDto? error,
         ResponsesUsageDto? usage,
-        ref int sequence) => Frame(type, JsonSerializer.Serialize(
+        int sequence)
+    {
+        buffer.ResetWrittenCount();
+        buffer.Write("event: "u8);
+        buffer.Write(type switch
+        {
+            "response.created" => "response.created"u8,
+            "response.in_progress" => "response.in_progress"u8,
+            "response.completed" => "response.completed"u8,
+            "response.incomplete" => "response.incomplete"u8,
+            _ => "response.failed"u8,
+        });
+        buffer.Write("\ndata: "u8);
+        writer.Reset(buffer);
+        JsonSerializer.Serialize(
+            writer,
             new ResponsesLifecycleEventDto
             {
                 Type = type,
-                SequenceNumber = sequence++,
+                SequenceNumber = sequence,
                 Response = Build(status, envelope, output, incomplete, error, usage),
             },
-            ResponsesJson.Lifecycle));
-
-    private static List<string> Render(IEnumerable<ItemEvent> events, ref int sequence)
-    {
-        var frames = new List<string>();
-
-        foreach (var evt in events)
-        {
-            frames.Add(Render(evt, sequence++));
-        }
-
-        return frames;
+            ResponsesJson.Lifecycle);
+        writer.Flush();
+        buffer.Write(FrameSuffixUtf8);
     }
 
-    private static string Render(ItemEvent evt, int sequence) => evt.Kind switch
+    private static void WriteItemEventFrame(
+        ArrayBufferWriter<byte> buffer,
+        Utf8JsonWriter writer,
+        ItemEvent evt,
+        int sequence)
     {
-        ItemEventKind.ItemAdded or ItemEventKind.ItemDone => Frame(
-            evt.Kind is ItemEventKind.ItemAdded ? "response.output_item.added" : "response.output_item.done",
-            JsonSerializer.Serialize(
-                new ResponsesOutputItemEventDto
-                {
-                    Type = evt.Kind is ItemEventKind.ItemAdded
-                        ? "response.output_item.added"
-                        : "response.output_item.done",
-                    SequenceNumber = sequence,
-                    OutputIndex = evt.OutputIndex,
-                    Item = evt.Item!,
-                },
-                ResponsesJson.OutputItem)),
+        buffer.ResetWrittenCount();
+        switch (evt.Kind)
+        {
+            case ItemEventKind.ItemAdded:
+            case ItemEventKind.ItemDone:
+                var itemAdded = evt.Kind is ItemEventKind.ItemAdded;
+                buffer.Write(itemAdded
+                    ? "event: response.output_item.added\ndata: "u8
+                    : "event: response.output_item.done\ndata: "u8);
+                writer.Reset(buffer);
+                JsonSerializer.Serialize(
+                    writer,
+                    new ResponsesOutputItemEventDto
+                    {
+                        Type = itemAdded ? "response.output_item.added" : "response.output_item.done",
+                        SequenceNumber = sequence,
+                        OutputIndex = evt.OutputIndex,
+                        Item = evt.Item!,
+                    },
+                    ResponsesJson.OutputItem);
+                break;
 
-        ItemEventKind.PartAdded or ItemEventKind.PartDone => Frame(
-            evt.Kind is ItemEventKind.PartAdded ? "response.content_part.added" : "response.content_part.done",
-            JsonSerializer.Serialize(
-                new ResponsesContentPartEventDto
-                {
-                    Type = evt.Kind is ItemEventKind.PartAdded
-                        ? "response.content_part.added"
-                        : "response.content_part.done",
-                    SequenceNumber = sequence,
-                    ItemId = evt.ItemId,
-                    OutputIndex = evt.OutputIndex,
-                    ContentIndex = evt.ContentIndex,
-                    Part = evt.Part!,
-                },
-                ResponsesJson.ContentPart)),
+            case ItemEventKind.PartAdded:
+            case ItemEventKind.PartDone:
+                var partAdded = evt.Kind is ItemEventKind.PartAdded;
+                buffer.Write(partAdded
+                    ? "event: response.content_part.added\ndata: "u8
+                    : "event: response.content_part.done\ndata: "u8);
+                writer.Reset(buffer);
+                JsonSerializer.Serialize(
+                    writer,
+                    new ResponsesContentPartEventDto
+                    {
+                        Type = partAdded ? "response.content_part.added" : "response.content_part.done",
+                        SequenceNumber = sequence,
+                        ItemId = evt.ItemId,
+                        OutputIndex = evt.OutputIndex,
+                        ContentIndex = evt.ContentIndex,
+                        Part = evt.Part!,
+                    },
+                    ResponsesJson.ContentPart);
+                break;
 
-        ItemEventKind.TextDelta or ItemEventKind.TextDone => RenderText(evt, sequence),
+            case ItemEventKind.TextDelta:
+            case ItemEventKind.TextDone:
+                WriteTextEvent(buffer, writer, evt, sequence);
+                break;
 
-        _ => RenderArguments(evt, sequence),
-    };
+            default:
+                WriteArgumentsEvent(buffer, writer, evt, sequence);
+                break;
+        }
 
-    private static string RenderText(ItemEvent evt, int sequence)
+        writer.Flush();
+        buffer.Write(FrameSuffixUtf8);
+    }
+
+    private static void WriteTextEvent(
+        ArrayBufferWriter<byte> buffer,
+        Utf8JsonWriter writer,
+        ItemEvent evt,
+        int sequence)
     {
         var delta = evt.Kind is ItemEventKind.TextDelta;
-        var type = (evt.IsReasoning, delta) switch
+        ReadOnlySpan<byte> prefix;
+        ReadOnlySpan<byte> typeUtf8;
+
+        if (evt.IsReasoning)
         {
-            (true, true) => "response.reasoning_text.delta",
-            (true, false) => "response.reasoning_text.done",
-            (false, true) => "response.output_text.delta",
-            (false, false) => "response.output_text.done",
-        };
-
-        return Frame(type, JsonSerializer.Serialize(
-            new ResponsesContentTextEventDto
+            if (delta)
             {
-                Type = type,
-                SequenceNumber = sequence,
-                ItemId = evt.ItemId,
-                OutputIndex = evt.OutputIndex,
-                ContentIndex = evt.ContentIndex,
-                Delta = delta ? evt.Text : null,
-                Text = delta ? null : evt.Text,
+                prefix = "event: response.reasoning_text.delta\ndata: "u8;
+                typeUtf8 = "response.reasoning_text.delta"u8;
+            }
+            else
+            {
+                prefix = "event: response.reasoning_text.done\ndata: "u8;
+                typeUtf8 = "response.reasoning_text.done"u8;
+            }
+        }
+        else if (delta)
+        {
+            prefix = "event: response.output_text.delta\ndata: "u8;
+            typeUtf8 = "response.output_text.delta"u8;
+        }
+        else
+        {
+            prefix = "event: response.output_text.done\ndata: "u8;
+            typeUtf8 = "response.output_text.done"u8;
+        }
 
-                // Required on a text event even when no logprobs were asked for, and absent from a
-                // reasoning event. Omitting it is what broke every third-party server against SDK
-                // 1.97.1 — openai/openai-python#2489.
-                Logprobs = evt.IsReasoning ? null : RawJson.EmptyArray,
-            },
-            ResponsesJson.ContentText));
+        buffer.Write(prefix);
+        writer.Reset(buffer);
+        writer.WriteStartObject();
+        writer.WriteString("type"u8, typeUtf8);
+        writer.WriteNumber("sequence_number"u8, sequence);
+        writer.WriteString("item_id"u8, evt.ItemId);
+        writer.WriteNumber("output_index"u8, evt.OutputIndex);
+        writer.WriteNumber("content_index"u8, evt.ContentIndex);
+        if (delta)
+        {
+            writer.WriteString("delta"u8, evt.Text);
+        }
+        else
+        {
+            writer.WriteString("text"u8, evt.Text);
+        }
+
+        // Required on a text event even when no logprobs were asked for, and absent from a
+        // reasoning event. Omitting it is what broke every third-party server against SDK
+        // 1.97.1 — openai/openai-python#2489.
+        if (!evt.IsReasoning)
+        {
+            writer.WriteStartArray("logprobs"u8);
+            writer.WriteEndArray();
+        }
+
+        writer.WriteEndObject();
     }
 
-    private static string RenderArguments(ItemEvent evt, int sequence)
+    private static void WriteArgumentsEvent(
+        ArrayBufferWriter<byte> buffer,
+        Utf8JsonWriter writer,
+        ItemEvent evt,
+        int sequence)
     {
         var delta = evt.Kind is ItemEventKind.ArgumentsDelta;
-        var type = delta
-            ? "response.function_call_arguments.delta"
-            : "response.function_call_arguments.done";
-
-        return Frame(type, JsonSerializer.Serialize(
-            new ResponsesFunctionArgumentsEventDto
-            {
-                Type = type,
-                SequenceNumber = sequence,
-                ItemId = evt.ItemId,
-                OutputIndex = evt.OutputIndex,
-                Delta = delta ? evt.Text : null,
-                Arguments = delta ? null : evt.Text,
-                Name = delta ? null : evt.Name,
-            },
-            ResponsesJson.FunctionArguments));
-    }
-
-    private static void Drain(IEnumerable<ItemEvent> events)
-    {
-        foreach (var _ in events)
+        buffer.Write(delta
+            ? "event: response.function_call_arguments.delta\ndata: "u8
+            : "event: response.function_call_arguments.done\ndata: "u8);
+        writer.Reset(buffer);
+        writer.WriteStartObject();
+        writer.WriteString(
+            "type"u8,
+            delta
+                ? "response.function_call_arguments.delta"u8
+                : "response.function_call_arguments.done"u8);
+        writer.WriteNumber("sequence_number"u8, sequence);
+        writer.WriteString("item_id"u8, evt.ItemId);
+        writer.WriteNumber("output_index"u8, evt.OutputIndex);
+        if (delta)
         {
+            writer.WriteString("delta"u8, evt.Text);
         }
-    }
+        else
+        {
+            writer.WriteString("arguments"u8, evt.Text);
+            writer.WriteString("name"u8, evt.Name);
+        }
 
-    private static string Frame(string name, string payload)
-        => string.Create(CultureInfo.InvariantCulture, $"event: {name}\ndata: {payload}\n\n");
+        writer.WriteEndObject();
+    }
 }

@@ -2,6 +2,8 @@
 // Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Server;
+using System.IO.Pipelines;
+using System.Text;
 using System.Text.Json;
 
 namespace Rodel.Inference.Tests;
@@ -897,8 +899,8 @@ public sealed class ResponsesTranslatorTests
             body.Text = Json("""{"format": {"type": "json_object"}}""");
         }));
 
-        Assert.AreEqual("""[{"type": "function", "name": "t", "parameters": {"a": 1}}]""", envelope!.Tools.Json);
-        Assert.AreEqual("""{"format": {"type": "json_object"}}""", envelope.Text.Json);
+        Assert.AreEqual("""[{"type":"function","name":"t","parameters":{"a":1}}]""", envelope!.Tools.Json);
+        Assert.AreEqual("""{"format":{"type":"json_object"}}""", envelope.Text.Json);
     }
 
     [TestMethod]
@@ -909,6 +911,367 @@ public sealed class ResponsesTranslatorTests
         Assert.AreEqual("{\"format\":{\"type\":\"text\"}}", envelope!.Text.Json);
         Assert.AreEqual("\"auto\"", envelope.ToolChoice.Json);
         Assert.AreEqual("[]", envelope.Tools.Json);
+    }
+
+    // ---- Multiline RawJson, interleaved parallel tools, pre-cancellation, linear input & SSE ----
+
+    [TestMethod]
+    public async Task ToStream_CanonicalizesMultilinePrettyPrintedEchoJsonIntoSingleLineSseFrames()
+    {
+        const string PrettyRequest = """
+            {
+              "model": "qwen3:0.6b",
+              "input": "hello",
+              "text": {
+                "format": {
+                  "type": "json_object"
+                }
+              },
+              "tool_choice": {
+                "type": "function",
+                "name": "get_weather"
+              },
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "get_weather",
+                  "description": "查询天气",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "city": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+            """;
+
+        var body = JsonSerializer.Deserialize(PrettyRequest, ResponsesJson.Request)!;
+        var (request, envelope, rejection) = ResponsesTranslator.ToInferenceRequest(body, Id, Created);
+
+        Assert.IsNull(rejection);
+        Assert.IsNotNull(request);
+        Assert.IsNotNull(envelope);
+
+        Assert.DoesNotContain('\n', envelope.Text.Json);
+        Assert.DoesNotContain('\r', envelope.Text.Json);
+        Assert.DoesNotContain('\n', envelope.ToolChoice.Json);
+        Assert.DoesNotContain('\r', envelope.ToolChoice.Json);
+        Assert.DoesNotContain('\n', envelope.Tools.Json);
+        Assert.DoesNotContain('\r', envelope.Tools.Json);
+        StringAssert.Contains(envelope.Tools.Json, "查询天气");
+
+        var frames = new List<string>();
+        await foreach (var frame in ResponsesTranslator.ToStream(
+            Script([new InferenceEvent.TextDelta("ok"), new InferenceEvent.Completed(InferenceFinishReason.Stop, null)]),
+            envelope).ConfigureAwait(false))
+        {
+            frames.Add(frame);
+            var lines = frame.Split('\n');
+            Assert.AreEqual(4, lines.Length, $"SSE frame split across multiple lines: {frame}");
+            Assert.StartsWith("event: ", lines[0]);
+            Assert.StartsWith("data: ", lines[1]);
+            Assert.AreEqual(string.Empty, lines[2]);
+            Assert.AreEqual(string.Empty, lines[3]);
+            Assert.DoesNotContain('\r', lines[1]);
+
+            using var parsed = JsonDocument.Parse(lines[1]["data: ".Length..]);
+            Assert.IsTrue(parsed.RootElement.TryGetProperty("type", out _));
+        }
+
+        Assert.IsTrue(frames.Count >= 3);
+    }
+
+    [TestMethod]
+    public async Task ToStream_MaintainsIndependentlyOpenInterleavedToolCallsWithoutDeltasAfterDone()
+    {
+        InferenceEvent[] withToolCompleted =
+        [
+            new InferenceEvent.ToolCallStarted("call_1", 0, "first"),
+            new InferenceEvent.ToolCallStarted("call_2", 1, "second"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_1", "{\"a\":"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_2", "{\"b\":"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_1", "1}"),
+            new InferenceEvent.ToolCallCompleted("call_1"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_1", "STRAY"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_2", "2}"),
+            new InferenceEvent.ToolCallCompleted("call_2"),
+            new InferenceEvent.Completed(InferenceFinishReason.ToolCalls, null),
+        ];
+
+        await AssertInterleavedResponsesToolCallsAsync(
+            withToolCompleted,
+            expectedArgs: [("call_1", "{\"a\":1}"), ("call_2", "{\"b\":2}")]).ConfigureAwait(false);
+
+        InferenceEvent[] withoutToolCompleted =
+        [
+            new InferenceEvent.ToolCallStarted("call_1", 0, "first"),
+            new InferenceEvent.ToolCallStarted("call_2", 1, "second"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_2", "{\"b\":"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_1", "{\"a\":"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_2", "2}"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_1", "1}"),
+            new InferenceEvent.Completed(InferenceFinishReason.ToolCalls, null),
+        ];
+
+        await AssertInterleavedResponsesToolCallsAsync(
+            withoutToolCompleted,
+            expectedArgs: [("call_1", "{\"a\":1}"), ("call_2", "{\"b\":2}")]).ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    public async Task ToStream_AndWriteStreamAsync_EmitNoLifecycleFramesWhenPreCancelled()
+    {
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync().ConfigureAwait(false);
+
+        var frames = new List<string>();
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var frame in ResponsesTranslator.ToStream(
+                Script([new InferenceEvent.TextDelta("hi")]),
+                Envelope(),
+                cts.Token).ConfigureAwait(false))
+            {
+                frames.Add(frame);
+            }
+        }).ConfigureAwait(false);
+        Assert.AreEqual(0, frames.Count, "Pre-cancelled stream must not emit response.created or response.in_progress.");
+
+        using var ms = new MemoryStream();
+        var writer = PipeWriter.Create(ms, new StreamPipeWriterOptions(leaveOpen: true));
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(async () =>
+            await ResponsesTranslator.WriteStreamAsync(
+                Script([new InferenceEvent.TextDelta("hi")]),
+                writer,
+                Envelope(),
+                cts.Token).ConfigureAwait(false)).ConfigureAwait(false);
+        await writer.CompleteAsync().ConfigureAwait(false);
+        Assert.AreEqual(0, ms.Length);
+    }
+
+    [TestMethod]
+    [DataRow("""{"model":"m","input":[{"role":"user","content":[null]}]}""")]
+    [DataRow("""{"model":"m","input":[{"role":"user","content":[123]}]}""")]
+    [DataRow("""{"model":"m","input":[{"role":"user","content":[{"type":123}]}]}""")]
+    [DataRow("""{"model":"m","input":[{"role":"user","content":[{"type":"input_text","text":123}]}]}""")]
+    [DataRow("""{"model":"m","input":[{"role":"user","content":[{"type":"input_image","image_url":123}]}]}""")]
+    [DataRow("""{"model":"m","input":[{"role":"user","content":123}]}""")]
+    [DataRow("""{"model":"m","input":[{"type":123}]}""")]
+    [DataRow("""{"model":"m","input":[{"type":"function_call","call_id":"c1","name":"f","arguments":123}]}""")]
+    [DataRow("""{"model":"m","input":"hi","tools":"not-array"}""")]
+    [DataRow("""{"model":"m","input":"hi","tools":[{"type":123,"name":"f"}]}""")]
+    [DataRow("""{"model":"m","input":"hi","text":"not-object"}""")]
+    [DataRow("""{"model":"m","input":"hi","text":{"format":123}}""")]
+    public void ToInferenceRequest_RejectsWronglyTypedJsonShapesWithoutThrowing(string json)
+    {
+        var dto = JsonSerializer.Deserialize(json, ResponsesJson.Request)!;
+        var (request, envelope, rejection) = ResponsesTranslator.ToInferenceRequest(dto, Id, Created);
+
+        Assert.IsNull(request);
+        Assert.IsNull(envelope);
+        Assert.IsFalse(string.IsNullOrWhiteSpace(rejection));
+    }
+
+    [TestMethod]
+    public void ToInferenceRequest_Handles2048ParallelFunctionCallsWithLinearAllocations()
+    {
+        const int CallCount = 2_048;
+        var sb = new StringBuilder(CallCount * 80);
+        sb.Append("""{"model":"m","input":[{"role":"user","content":"go"}""");
+        for (var i = 0; i < CallCount; i++)
+        {
+            sb.Append(",{\"type\":\"function_call\",\"call_id\":\"c");
+            sb.Append(i);
+            sb.Append("\",\"name\":\"tool\",\"arguments\":\"{}\"}");
+        }
+
+        sb.Append("]}");
+        var dto = JsonSerializer.Deserialize(sb.ToString(), ResponsesJson.Request)!;
+
+        // Warm up once before measuring.
+        _ = ResponsesTranslator.ToInferenceRequest(dto, Id, Created);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var (request, _, rejection) = ResponsesTranslator.ToInferenceRequest(dto, Id, Created);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.IsNull(rejection);
+        Assert.AreEqual(2, request!.Messages.Count);
+        Assert.AreEqual(CallCount, request.Messages[1].ToolCalls!.Count);
+
+        // Quadratic collection-spread copying previously allocated ~17.45 MB; linear builder stays << 2 MB.
+        Assert.IsLessThan(2 * 1024 * 1024, allocated, $"2,048 function calls allocated {allocated:N0} bytes.");
+    }
+
+    [TestMethod]
+    public async Task WriteStreamAsync_MatchesToStreamByteForByteAndMeetsAllocationBudget()
+    {
+        InferenceEvent[] richScript =
+        [
+            new InferenceEvent.ReasoningDelta("推理"),
+            new InferenceEvent.TextDelta("Hello 你好"),
+            new InferenceEvent.ToolCallStarted("call_1", 0, "first"),
+            new InferenceEvent.ToolCallStarted("call_2", 1, "second"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_1", "{\"a\":1}"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_2", "{\"b\":2}"),
+            new InferenceEvent.ToolCallCompleted("call_1"),
+            new InferenceEvent.ToolCallCompleted("call_2"),
+            new InferenceEvent.Completed(InferenceFinishReason.ToolCalls, new InferenceUsage(25, 15, 8)),
+        ];
+
+        var expectedText = string.Concat(await StreamAsync(richScript).ConfigureAwait(false));
+        using var ms = new MemoryStream();
+        var pipeWriter = PipeWriter.Create(ms, new StreamPipeWriterOptions(leaveOpen: true));
+        await ResponsesTranslator.WriteStreamAsync(Script(richScript), pipeWriter, Envelope())
+            .ConfigureAwait(false);
+        await pipeWriter.CompleteAsync().ConfigureAwait(false);
+        Assert.AreEqual(expectedText, Encoding.UTF8.GetString(ms.ToArray()));
+
+        const int DeltaCount = 2_000;
+        var deltas = new InferenceEvent[DeltaCount + 1];
+        for (var i = 0; i < DeltaCount; i++)
+        {
+            deltas[i] = new InferenceEvent.TextDelta("token ");
+        }
+
+        deltas[^1] = new InferenceEvent.Completed(InferenceFinishReason.Stop, new InferenceUsage(10, DeltaCount));
+
+        var sink = new ReusablePipeWriter();
+        await ResponsesTranslator.WriteStreamAsync(SyncScript(deltas), sink, Envelope())
+            .ConfigureAwait(false);
+
+        var beforeUtf8 = GC.GetAllocatedBytesForCurrentThread();
+        await ResponsesTranslator.WriteStreamAsync(SyncScript(deltas), sink, Envelope())
+            .ConfigureAwait(false);
+        var utf8BytesPerDelta = (GC.GetAllocatedBytesForCurrentThread() - beforeUtf8) / (double)DeltaCount;
+
+        Assert.IsLessThan(200.0, utf8BytesPerDelta, $"Direct UTF-8 SSE allocated {utf8BytesPerDelta:F1} B/delta.");
+
+        await foreach (var _ in ResponsesTranslator.ToStream(SyncScript(deltas), Envelope())
+            .ConfigureAwait(false))
+        {
+        }
+
+        var beforeStrings = GC.GetAllocatedBytesForCurrentThread();
+        await foreach (var _ in ResponsesTranslator.ToStream(SyncScript(deltas), Envelope())
+            .ConfigureAwait(false))
+        {
+        }
+
+        var stringBytesPerDelta = (GC.GetAllocatedBytesForCurrentThread() - beforeStrings) / (double)DeltaCount;
+        Assert.IsLessThan(550.0, stringBytesPerDelta, $"String ToStream allocated {stringBytesPerDelta:F1} B/delta.");
+    }
+
+    private static async Task AssertInterleavedResponsesToolCallsAsync(
+        InferenceEvent[] script,
+        (string CallId, string ExpectedArgs)[] expectedArgs)
+    {
+        var frames = await StreamAsync(script).ConfigureAwait(false);
+        var (response, error) = ResponsesTranslator.ToResponse(script, Envelope());
+        Assert.IsNull(error);
+        Assert.IsNotNull(response);
+
+        var closedIndices = new HashSet<int>();
+        var streamedDeltas = new Dictionary<int, StringBuilder>();
+        var doneArgs = new Dictionary<int, string>();
+
+        foreach (var frame in frames)
+        {
+            var data = Data(frame);
+            var type = data.GetProperty("type").GetString();
+            switch (type)
+            {
+                case "response.output_item.added":
+                    streamedDeltas[data.GetProperty("output_index").GetInt32()] = new StringBuilder();
+                    break;
+
+                case "response.function_call_arguments.delta":
+                    var deltaIndex = data.GetProperty("output_index").GetInt32();
+                    Assert.IsFalse(closedIndices.Contains(deltaIndex), $"Arguments delta emitted after close for output_index {deltaIndex}.");
+                    streamedDeltas[deltaIndex].Append(data.GetProperty("delta").GetString());
+                    break;
+
+                case "response.function_call_arguments.done":
+                    var doneIndex = data.GetProperty("output_index").GetInt32();
+                    Assert.IsFalse(closedIndices.Contains(doneIndex), $"Duplicate arguments.done for output_index {doneIndex}.");
+                    doneArgs[doneIndex] = data.GetProperty("arguments").GetString()!;
+                    closedIndices.Add(doneIndex);
+                    break;
+
+                case "response.output_item.done":
+                    var itemDoneIndex = data.GetProperty("output_index").GetInt32();
+                    Assert.AreEqual(doneArgs[itemDoneIndex], data.GetProperty("item").GetProperty("arguments").GetString());
+                    break;
+            }
+        }
+
+        var finalOutput = Data(frames[^1]).GetProperty("response").GetProperty("output");
+        Assert.AreEqual(expectedArgs.Length, finalOutput.GetArrayLength());
+        Assert.AreEqual(expectedArgs.Length, response.Output.Count);
+
+        for (var i = 0; i < expectedArgs.Length; i++)
+        {
+            Assert.AreEqual(expectedArgs[i].ExpectedArgs, streamedDeltas[i].ToString());
+            Assert.AreEqual(expectedArgs[i].ExpectedArgs, doneArgs[i]);
+            Assert.AreEqual(expectedArgs[i].CallId, finalOutput[i].GetProperty("call_id").GetString());
+            Assert.AreEqual(expectedArgs[i].ExpectedArgs, finalOutput[i].GetProperty("arguments").GetString());
+            Assert.AreEqual(expectedArgs[i].CallId, response.Output[i].CallId);
+            Assert.AreEqual(expectedArgs[i].ExpectedArgs, response.Output[i].Arguments);
+        }
+    }
+
+#pragma warning disable CS1998
+    private static async IAsyncEnumerable<InferenceEvent> SyncScript(InferenceEvent[] events)
+    {
+        foreach (var evt in events)
+        {
+            yield return evt;
+        }
+    }
+#pragma warning restore CS1998
+
+    private sealed class ReusablePipeWriter : PipeWriter
+    {
+        private byte[] _buffer = new byte[4096];
+
+        public override void Advance(int bytes)
+        {
+        }
+
+        public override void CancelPendingFlush()
+        {
+        }
+
+        public override void Complete(Exception? exception = null)
+        {
+        }
+
+        public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(new FlushResult(isCanceled: false, isCompleted: false));
+
+        public override Memory<byte> GetMemory(int sizeHint = 0)
+        {
+            EnsureCapacity(sizeHint);
+            return _buffer;
+        }
+
+        public override Span<byte> GetSpan(int sizeHint = 0)
+        {
+            EnsureCapacity(sizeHint);
+            return _buffer;
+        }
+
+        private void EnsureCapacity(int sizeHint)
+        {
+            if (sizeHint > _buffer.Length)
+            {
+                _buffer = new byte[Math.Max(sizeHint, _buffer.Length * 2)];
+            }
+        }
     }
 
     // ---- Helpers ---------------------------------------------------------------------------------

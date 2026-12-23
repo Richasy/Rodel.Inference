@@ -2,6 +2,9 @@
 // Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Server;
+using System.IO.Pipelines;
+using System.Text;
+using System.Text.Json;
 
 namespace Rodel.Inference.Tests;
 
@@ -818,6 +821,178 @@ public sealed class OpenAiChatTranslatorTests
         // It stopped where the cancellation happened rather than draining the source first.
         Assert.IsLessThan(6, frames.Count);
         Assert.DoesNotContain("data: [DONE]\n\n", frames);
+    }
+
+    // ---- Malformed JSON shapes, UTF-8 SSE parity & allocation budget -------------------------
+
+    [TestMethod]
+    [DataRow("""{"model":"m","messages":[null]}""")]
+    [DataRow("""{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[null]}""")]
+    [DataRow("""{"model":"m","messages":[{"role":"assistant","tool_calls":[null]}]}""")]
+    [DataRow("""{"model":"m","messages":[{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":null}]}]}""")]
+    [DataRow("""{"model":"m","messages":[{"role":"user","content":[null]}]}""")]
+    [DataRow("""{"model":"m","messages":[{"role":"user","content":[123]}]}""")]
+    [DataRow("""{"model":"m","messages":[{"role":"user","content":[{"type":123}]}]}""")]
+    [DataRow("""{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":123}]}]}""")]
+    [DataRow("""{"model":"m","messages":[{"role":"user","content":[{"type":"image_url","image_url":"flat"}]}]}""")]
+    [DataRow("""{"model":"m","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":123}}]}]}""")]
+    [DataRow("""{"model":"m","messages":[{"role":"user","content":[{"type":"input_audio","input_audio":123}]}]}""")]
+    [DataRow("""{"model":"m","messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"format":123,"data":"AA=="}}]}]}""")]
+    [DataRow("""{"model":"m","messages":[{"role":"user","content":123}]}""")]
+    public void ToInferenceRequest_RejectsWronglyTypedJsonShapesWithoutThrowing(string json)
+    {
+        var dto = JsonSerializer.Deserialize(json, OpenAiJson.Request)!;
+        var (request, rejection) = OpenAiChatTranslator.ToInferenceRequest(dto);
+
+        Assert.IsNull(request);
+        Assert.IsFalse(string.IsNullOrWhiteSpace(rejection));
+    }
+
+    [TestMethod]
+    public async Task WriteStreamAsync_MatchesToStreamByteForByteAndMeetsAllocationBudget()
+    {
+        InferenceEvent[] richScript =
+        [
+            Started(),
+            new InferenceEvent.ReasoningDelta("考虑中"),
+            new InferenceEvent.TextDelta("Hello \"world\" 你好"),
+            new InferenceEvent.ToolCallStarted("call_a", 0, "first"),
+            new InferenceEvent.ToolCallStarted("call_b", 1, "second"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_b", "{\"b\":2}"),
+            new InferenceEvent.ToolCallArgumentsDelta("call_a", "{\"a\":1}"),
+            new InferenceEvent.Completed(
+                InferenceFinishReason.ToolCalls,
+                new InferenceUsage(421, 100, 412, 9, 90, 5_000)),
+        ];
+
+        var expectedText = string.Concat(await StreamAsync(richScript, includeUsage: true).ConfigureAwait(false));
+        using var ms = new MemoryStream();
+        var pipeWriter = PipeWriter.Create(ms, new StreamPipeWriterOptions(leaveOpen: true));
+        await OpenAiChatTranslator.WriteStreamAsync(
+            Script(richScript),
+            pipeWriter,
+            Id,
+            Model,
+            Created,
+            includeUsage: true).ConfigureAwait(false);
+        await pipeWriter.CompleteAsync().ConfigureAwait(false);
+
+        Assert.AreEqual(expectedText, Encoding.UTF8.GetString(ms.ToArray()));
+
+        InferenceEvent[] errorScript =
+        [
+            Started(),
+            new InferenceEvent.Failed(new InferenceError(InferenceErrorKind.WorkerCrashed, "died")),
+        ];
+        var expectedErr = string.Concat(await StreamAsync(errorScript, includeUsage: false).ConfigureAwait(false));
+        using var errMs = new MemoryStream();
+        var errWriter = PipeWriter.Create(errMs, new StreamPipeWriterOptions(leaveOpen: true));
+        await OpenAiChatTranslator.WriteStreamAsync(
+            Script(errorScript),
+            errWriter,
+            Id,
+            Model,
+            Created,
+            includeUsage: false).ConfigureAwait(false);
+        await errWriter.CompleteAsync().ConfigureAwait(false);
+        Assert.AreEqual(expectedErr, Encoding.UTF8.GetString(errMs.ToArray()));
+
+        const int DeltaCount = 2_000;
+        var deltas = new InferenceEvent[DeltaCount + 2];
+        deltas[0] = Started();
+        for (var i = 0; i < DeltaCount; i++)
+        {
+            deltas[i + 1] = new InferenceEvent.TextDelta("token ");
+        }
+
+        deltas[^1] = new InferenceEvent.Completed(InferenceFinishReason.Stop, new InferenceUsage(10, DeltaCount));
+
+        // Warm up JIT and static initializers.
+        var sink = new ReusablePipeWriter();
+        await OpenAiChatTranslator.WriteStreamAsync(
+            SyncScript(deltas),
+            sink,
+            Id,
+            Model,
+            Created,
+            includeUsage: false).ConfigureAwait(false);
+
+        var beforeUtf8 = GC.GetAllocatedBytesForCurrentThread();
+        await OpenAiChatTranslator.WriteStreamAsync(
+            SyncScript(deltas),
+            sink,
+            Id,
+            Model,
+            Created,
+            includeUsage: false).ConfigureAwait(false);
+        var utf8BytesPerDelta = (GC.GetAllocatedBytesForCurrentThread() - beforeUtf8) / (double)DeltaCount;
+
+        // Direct UTF-8 SSE writes into a single request-scoped buffer with near-zero per-delta allocations.
+        Assert.IsLessThan(128.0, utf8BytesPerDelta, $"Direct UTF-8 SSE allocated {utf8BytesPerDelta:F1} B/delta.");
+
+        await foreach (var _ in OpenAiChatTranslator.ToStream(
+            SyncScript(deltas), Id, Model, Created, includeUsage: false).ConfigureAwait(false))
+        {
+        }
+
+        var beforeStrings = GC.GetAllocatedBytesForCurrentThread();
+        await foreach (var _ in OpenAiChatTranslator.ToStream(
+            SyncScript(deltas), Id, Model, Created, includeUsage: false).ConfigureAwait(false))
+        {
+        }
+
+        var stringBytesPerDelta = (GC.GetAllocatedBytesForCurrentThread() - beforeStrings) / (double)DeltaCount;
+        Assert.IsLessThan(420.0, stringBytesPerDelta, $"String ToStream allocated {stringBytesPerDelta:F1} B/delta.");
+    }
+
+#pragma warning disable CS1998 // Synchronous IAsyncEnumerable avoids Task.Yield scheduling allocations in budget assertions.
+    private static async IAsyncEnumerable<InferenceEvent> SyncScript(InferenceEvent[] events)
+    {
+        foreach (var evt in events)
+        {
+            yield return evt;
+        }
+    }
+#pragma warning restore CS1998
+
+    private sealed class ReusablePipeWriter : PipeWriter
+    {
+        private byte[] _buffer = new byte[4096];
+
+        public override void Advance(int bytes)
+        {
+        }
+
+        public override void CancelPendingFlush()
+        {
+        }
+
+        public override void Complete(Exception? exception = null)
+        {
+        }
+
+        public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(new FlushResult(isCanceled: false, isCompleted: false));
+
+        public override Memory<byte> GetMemory(int sizeHint = 0)
+        {
+            EnsureCapacity(sizeHint);
+            return _buffer;
+        }
+
+        public override Span<byte> GetSpan(int sizeHint = 0)
+        {
+            EnsureCapacity(sizeHint);
+            return _buffer;
+        }
+
+        private void EnsureCapacity(int sizeHint)
+        {
+            if (sizeHint > _buffer.Length)
+            {
+                _buffer = new byte[Math.Max(sizeHint, _buffer.Length * 2)];
+            }
+        }
     }
 
     private static async IAsyncEnumerable<InferenceEvent> Endless(CancellationTokenSource cancellation)

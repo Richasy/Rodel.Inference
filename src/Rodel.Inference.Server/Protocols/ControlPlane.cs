@@ -25,7 +25,13 @@ namespace Rodel.Inference.Server;
 internal sealed record ControlPlaneOptions(IPAddress Address, int Port, string? ApiKey)
 {
     /// <summary>Whether this binding is reachable from outside the machine.</summary>
-    public bool IsExposed => !IPAddress.IsLoopback(Address);
+    public bool IsExposed => !IsLoopbackAddress(Address);
+
+    internal static bool IsLoopbackAddress(IPAddress address)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        return IPAddress.IsLoopback(address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address);
+    }
 
     /// <summary>The address as a URL the host binds and the CLI prints.</summary>
     public string Url => Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6

@@ -67,7 +67,8 @@ internal static partial class ControlPlane
         await JsonSerializer.SerializeAsync(
             http.Response.Body,
             AnthropicError.Envelope(error),
-            AnthropicJson.Failure).ConfigureAwait(false);
+            AnthropicJson.Failure,
+            http.RequestAborted).ConfigureAwait(false);
     }
 
     private static async Task WriteErrorAsync(HttpContext http, InferenceErrorKind kind, string message)
@@ -88,7 +89,8 @@ internal static partial class ControlPlane
         await JsonSerializer.SerializeAsync(
             http.Response.Body,
             OpenAiError.Envelope(error),
-            OpenAiJson.Failure).ConfigureAwait(false);
+            OpenAiJson.Failure,
+            http.RequestAborted).ConfigureAwait(false);
     }
 
     private static async Task WriteJsonAsync<T>(
@@ -97,6 +99,10 @@ internal static partial class ControlPlane
         System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo)
     {
         http.Response.ContentType = "application/json";
-        await JsonSerializer.SerializeAsync(http.Response.Body, value, typeInfo).ConfigureAwait(false);
+        await JsonSerializer.SerializeAsync(
+            http.Response.Body,
+            value,
+            typeInfo,
+            http.RequestAborted).ConfigureAwait(false);
     }
 }

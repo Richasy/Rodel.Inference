@@ -4,6 +4,8 @@
 using Rodel.Inference.Runtime.LlamaCpp;
 using Rodel.Inference.Server;
 using System.Buffers.Binary;
+using System.IO.Pipelines;
+using System.Text;
 using System.Text.Json;
 
 namespace Rodel.Inference.Tests;
@@ -106,9 +108,12 @@ public sealed class OpenAiEmbeddingsTests
 
         Assert.AreEqual("list", response.Object);
         Assert.AreEqual(Model, response.Model);
-        Assert.AreEqual(JsonValueKind.Array, response.Data[0].Embedding.ValueKind);
-        Assert.AreEqual(0.5f, response.Data[0].Embedding[0].GetSingle());
-        Assert.AreEqual(-0.25f, response.Data[0].Embedding[1].GetSingle());
+
+        using var document = JsonDocument.Parse(JsonSerializer.Serialize(response, EmbeddingsJson.Response));
+        var embedding = document.RootElement.GetProperty("data")[0].GetProperty("embedding");
+        Assert.AreEqual(JsonValueKind.Array, embedding.ValueKind);
+        Assert.AreEqual(0.5f, embedding[0].GetSingle());
+        Assert.AreEqual(-0.25f, embedding[1].GetSingle());
     }
 
     [TestMethod]
@@ -122,9 +127,11 @@ public sealed class OpenAiEmbeddingsTests
             Model,
             OpenAiEmbeddingsTranslator.Encoding.Base64);
 
-        Assert.AreEqual(JsonValueKind.String, response.Data[0].Embedding.ValueKind);
+        using var document = JsonDocument.Parse(JsonSerializer.Serialize(response, EmbeddingsJson.Response));
+        var embedding = document.RootElement.GetProperty("data")[0].GetProperty("embedding");
+        Assert.AreEqual(JsonValueKind.String, embedding.ValueKind);
 
-        var bytes = Convert.FromBase64String(response.Data[0].Embedding.GetString()!);
+        var bytes = Convert.FromBase64String(embedding.GetString()!);
         Assert.HasCount(12, bytes);
         Assert.AreEqual(1.0f, BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(0)));
         Assert.AreEqual(-2.0f, BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(4)));
@@ -156,6 +163,41 @@ public sealed class OpenAiEmbeddingsTests
 
         Assert.AreEqual(7, response.Usage.PromptTokens);
         Assert.AreEqual(7, response.Usage.TotalTokens);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task WriteResponseAsync_MatchesDtoSerializationByteForByteWithoutRoundTrips(
+        bool useBase64)
+    {
+        var format = useBase64
+            ? OpenAiEmbeddingsTranslator.Encoding.Base64
+            : OpenAiEmbeddingsTranslator.Encoding.Float;
+        var v1 = new float[256];
+        var v2 = new float[256];
+        for (var i = 0; i < v1.Length; i++)
+        {
+            v1[i] = (i - 128) * 0.25f;
+            v2[i] = (128 - i) * 0.125f;
+        }
+
+        var result = Result(v1, v2);
+        var dtoBytes = JsonSerializer.SerializeToUtf8Bytes(
+            OpenAiEmbeddingsTranslator.Write(result, Model, format),
+            EmbeddingsJson.Response);
+
+        using var ms = new MemoryStream();
+        var pipeWriter = PipeWriter.Create(ms, new StreamPipeWriterOptions(leaveOpen: true));
+        await OpenAiEmbeddingsTranslator.WriteResponseAsync(
+            pipeWriter,
+            result,
+            Model,
+            format,
+            CancellationToken.None).ConfigureAwait(false);
+        await pipeWriter.CompleteAsync().ConfigureAwait(false);
+
+        Assert.AreEqual(Encoding.UTF8.GetString(dtoBytes), Encoding.UTF8.GetString(ms.ToArray()));
     }
 
     // ---- Worker configuration ----------------------------------------------------------------
