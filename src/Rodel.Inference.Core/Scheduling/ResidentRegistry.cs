@@ -35,7 +35,7 @@ internal sealed class ResidentEntry(
 
     public ModelId Model => Key.Model;
 
-    public ModelLoadOptions LoadOptions { get; } = loadOptions;
+    public ModelLoadOptions LoadOptions { get; } = WorkerConfiguration.Freeze(loadOptions);
 
     public IReadOnlyDictionary<string, ulong> DeviceMemoryBytes { get; } = deviceMemoryBytes;
 
@@ -152,7 +152,7 @@ internal sealed class ResidentRegistry
         var removed = new List<ResidentEntry>();
         foreach (var entry in _entries.Values)
         {
-            if (entry.Model.Equals(model))
+            if (MatchesForUnload(entry.Model, model))
             {
                 removed.Add(entry);
             }
@@ -164,6 +164,32 @@ internal sealed class ResidentRegistry
         }
 
         return removed;
+    }
+
+    private static bool MatchesForUnload(ModelId resident, ModelId target)
+    {
+        if (!ArtifactIdentity.ModelNamesMatch(resident.Name, target.Name))
+        {
+            return false;
+        }
+
+        if (target.Digest is null)
+        {
+            return true;
+        }
+
+        if (resident.Digest is null)
+        {
+            return false;
+        }
+
+        if (ArtifactIdentity.TryCanonicalizeDigest(resident.Digest, out var residentDigest)
+            && ArtifactIdentity.TryCanonicalizeDigest(target.Digest, out var targetDigest))
+        {
+            return string.Equals(residentDigest, targetDigest, StringComparison.Ordinal);
+        }
+
+        return string.Equals(resident.Digest, target.Digest, StringComparison.Ordinal);
     }
 
     public List<ResidentEntry> RemoveIdleUnhealthy()

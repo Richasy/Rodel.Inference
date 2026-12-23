@@ -539,6 +539,85 @@ public sealed class ModelDownloaderTests
         Assert.IsNotNull(await store.ReadAsync(reference));
     }
 
+    [TestMethod]
+    public async Task FetchModelAsync_WithExplicitPinScope_ProtectsFreshlyDownloadedBlobsFromConcurrentRemoveUntilCommit()
+    {
+        var sharedBytes = Encoding.UTF8.GetBytes("shared-model-weights-for-pin-scope");
+        var sharedHex = Convert.ToHexStringLower(SHA256.HashData(sharedBytes));
+        var sharedDigest = "sha256:" + sharedHex;
+
+        var store = new ModelStore(_root);
+        var existingRef = ModelReference.Parse("hf:owner/model:old");
+        await store.Blobs.ImportAsync(new MemoryStream(sharedBytes), sharedDigest);
+        await store.CommitAsync(
+            existingRef,
+            new ModelManifest
+            {
+                Source = ModelSourceId.HuggingFace,
+                Repository = "owner/model",
+                Revision = "rev-old",
+                PulledAt = DateTimeOffset.UtcNow,
+                Layers = [new ModelLayer(ModelLayerRole.Model, "m.gguf", sharedDigest, sharedBytes.Length)],
+            });
+
+        var freshBytes = Encoding.UTF8.GetBytes("freshly-downloaded-layer");
+        var freshHex = Convert.ToHexStringLower(SHA256.HashData(freshBytes));
+        var freshDigest = "sha256:" + freshHex;
+
+        using var handler = new PathRoutingHandler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            var body = path.EndsWith("fresh.gguf", StringComparison.Ordinal) ? freshBytes : sharedBytes;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(body) });
+        });
+
+        var downloader = new ModelDownloader(new HttpClient(handler), store.Blobs);
+        var source = new HuggingFaceSource(new HttpClient(handler));
+        var artifact = new ModelArtifact(
+            ModelSourceId.HuggingFace,
+            "owner/model",
+            "rev-new",
+            null,
+            ModelRelation.None,
+            null,
+            1,
+            []);
+
+        var newRef = ModelReference.Parse("hf:owner/model:new");
+
+        // Explicit non-ambient pin scope models production fetch -> commit where pin stays held
+        // after FetchModelAsync returns until CommitAsync finishes.
+        using (var pinScope = new AcquisitionPinScope(store.Layout, attachAmbient: false))
+        {
+            var manifest = await downloader.FetchModelAsync(
+                source,
+                artifact,
+                [
+                    (ModelLayerRole.Model, new ModelFile("m-00001-of-00002.gguf", sharedBytes.Length, sharedHex)),
+                    (ModelLayerRole.Model, new ModelFile("fresh.gguf", freshBytes.Length, freshHex)),
+                ],
+                "Q4_K_M",
+                pinScope);
+
+            // Concurrent RemoveAsync on the old tag and full GC run AFTER FetchModelAsync returns
+            // and BEFORE CommitAsync starts. Both cache-hit and freshly downloaded blobs must survive.
+            var removed = await store.RemoveAsync(existingRef);
+            Assert.IsEmpty(removed, "concurrent RemoveAsync must not delete a blob pinned for an uncommitted acquisition");
+
+            var gc = await store.CollectGarbageAsync();
+            Assert.IsTrue(gc.ScanComplete);
+            Assert.IsEmpty(gc.RemovedBlobs);
+            Assert.IsTrue(store.Blobs.Contains(sharedDigest));
+            Assert.IsTrue(store.Blobs.Contains(freshDigest));
+
+            _ = await store.CommitAsync(newRef, manifest);
+        }
+
+        Assert.IsNotNull(await store.ReadAsync(newRef));
+        Assert.IsTrue(store.Blobs.Contains(sharedDigest));
+        Assert.IsTrue(store.Blobs.Contains(freshDigest));
+    }
+
     private sealed class GatedPayloadHandler(byte[] payload, Func<Task> onRequest) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(

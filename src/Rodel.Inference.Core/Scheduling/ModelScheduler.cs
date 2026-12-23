@@ -173,8 +173,9 @@ public sealed class ModelScheduler : IAsyncDisposable
             // takes a lease on an already-resident worker.
             cancellationToken.ThrowIfCancellationRequested();
 
+            var frozenOptions = WorkerConfiguration.Freeze(options);
             var runtime = Runtime(artifacts.Format);
-            var requestedKey = WorkerKey.Create(runtime.Id, model, options);
+            var requestedKey = WorkerKey.Create(runtime.Id, model, frozenOptions);
 
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, shutdownToken);
             var linkedToken = linkedCts.Token;
@@ -186,7 +187,7 @@ public sealed class ModelScheduler : IAsyncDisposable
 
                 // A request for something already loaded never queues behind a load. Making it wait
                 // would put the latency of the largest model on every caller of the smallest.
-                if (TryLease(requestedKey, options.KeepAlive) is { } reused)
+                if (TryLease(requestedKey, frozenOptions.KeepAlive) is { } reused)
                 {
                     return reused;
                 }
@@ -202,7 +203,7 @@ public sealed class ModelScheduler : IAsyncDisposable
                     cancellationToken.ThrowIfCancellationRequested();
                     ThrowIfStopping();
 
-                    if (TryLease(requestedKey, options.KeepAlive) is { } loaded)
+                    if (TryLease(requestedKey, frozenOptions.KeepAlive) is { } loaded)
                     {
                         return loaded;
                     }
@@ -250,7 +251,7 @@ public sealed class ModelScheduler : IAsyncDisposable
                             new SchedulerSnapshot(hardware, residents),
                             model,
                             info,
-                            options);
+                            frozenOptions);
                     }
 
                     if (plan.Outcome == AdmissionOutcome.Wait)
@@ -259,7 +260,7 @@ public sealed class ModelScheduler : IAsyncDisposable
                     }
                     else if (plan.Outcome == AdmissionOutcome.Reuse)
                     {
-                        if (TryLease(requestedKey, options.KeepAlive) is { } matched)
+                        if (TryLease(requestedKey, frozenOptions.KeepAlive) is { } matched)
                         {
                             return matched;
                         }
@@ -287,7 +288,7 @@ public sealed class ModelScheduler : IAsyncDisposable
                                 requestedKey,
                                 model,
                                 artifacts,
-                                options,
+                                frozenOptions,
                                 info,
                                 hardware,
                                 plan,

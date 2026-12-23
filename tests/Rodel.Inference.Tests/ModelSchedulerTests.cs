@@ -854,4 +854,48 @@ public sealed class ModelSchedulerTests
         using var largeLease = await largePending.WaitAsync(Patience);
         Assert.AreEqual(AdmissionOutcome.Evict, largeLease.Plan.Outcome);
     }
+
+    [TestMethod]
+    public async Task AcquireAsync_FreezesCallerDeviceIdsSoPostCallMutationCannotTriggerInfiniteLoop()
+    {
+        var runtime = Runtime();
+        await using var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
+        var model = SchedulerFixtures.Id("device-pinned");
+
+        var callerDevices = new[] { "CUDA0" };
+        var options = new ModelLoadOptions { DeviceIds = callerDevices };
+
+        using (var first = await scheduler.AcquireAsync(model, Small, options))
+        {
+            Assert.AreEqual(1, runtime.Launched.Count);
+        }
+
+        // Mutate the caller's array after AcquireAsync has already published the resident entry.
+        callerDevices[0] = "CUDA1";
+
+        // Resident snapshot must retain the frozen admission-time DeviceIds ("CUDA0").
+        CollectionAssert.AreEqual(new[] { "CUDA0" }, scheduler.Residents[0].LoadOptions.DeviceIds.ToArray());
+
+        // Acquiring for ["CUDA1"] must cleanly launch a second worker instead of disagreeing
+        // between SchedulerPolicy.Decide and ResidentRegistry.FindHealthyReusable in an infinite loop.
+        var probesBefore = runtime.ProbeCalls;
+        using (var second = await scheduler
+            .AcquireAsync(model, Small, new ModelLoadOptions { DeviceIds = ["CUDA1"] })
+            .WaitAsync(Patience))
+        {
+            Assert.AreEqual(AdmissionOutcome.Load, second.Plan.Outcome);
+            Assert.AreEqual(2, runtime.Launched.Count);
+            Assert.IsLessThanOrEqualTo(
+                2,
+                runtime.ProbeCalls - probesBefore,
+                "mutating caller DeviceIds must not cause retry loops");
+        }
+
+        // Acquiring with the original ["CUDA0"] must still hit fast reuse on the first worker.
+        using (var reused = await scheduler.AcquireAsync(model, Small, new ModelLoadOptions { DeviceIds = ["CUDA0"] }))
+        {
+            Assert.AreEqual(AdmissionOutcome.Reuse, reused.Plan.Outcome);
+            Assert.AreSame(runtime.Launched[0], reused.Worker);
+        }
+    }
 }

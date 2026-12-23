@@ -196,6 +196,44 @@ public sealed class OnnxGenAiProtocolTests
             StringComparison.Ordinal);
     }
 
+    [TestMethod]
+    public void WriteCommand_ValidatesSemanticallyBeforeSerializing()
+    {
+        var invalidMaxTokens = new OnnxGenAiCommandFrame
+        {
+            ProtocolVersion = OnnxGenAiFrames.ProtocolVersion,
+            Type = OnnxGenAiFrames.Infer,
+            RequestId = "req-1",
+            Messages = [new OnnxGenAiChatMessageDto("user", "hi")],
+            Sampling = new OnnxGenAiSamplingDto { MaxTokens = 0 },
+        };
+
+        var ex = Assert.ThrowsExactly<OnnxGenAiProtocolException>(() => OnnxGenAiProtocol.WriteCommand(invalidMaxTokens));
+        StringAssert.Contains(ex.Message, "max_tokens");
+
+        var nanTemperature = invalidMaxTokens with
+        {
+            Sampling = new OnnxGenAiSamplingDto { Temperature = float.NaN },
+        };
+        Assert.ThrowsExactly<OnnxGenAiProtocolException>(() => OnnxGenAiProtocol.WriteCommand(nanTemperature));
+    }
+
+    [TestMethod]
+    public void TryReadCommand_PreservesRequestIdOnSemanticAndTypeFailures()
+    {
+        const string zeroMaxTokens =
+            """{"protocol_version":2,"type":"infer","request_id":"req-zero","messages":[{"role":"user","content":"hi"}],"sampling":{"max_tokens":0}}""";
+        Assert.IsFalse(OnnxGenAiProtocol.TryReadCommand(zeroMaxTokens, out var frame, out var requestId, out var error));
+        Assert.IsNull(frame);
+        Assert.AreEqual("req-zero", requestId);
+        StringAssert.Contains(error!, "max_tokens");
+
+        const string wrongType =
+            """{"protocol_version":2,"type":"infer","request_id":"req-type","messages":[{"role":"user","content":"hi"}],"sampling":{"max_tokens":"bad"}}""";
+        Assert.IsFalse(OnnxGenAiProtocol.TryReadCommand(wrongType, out _, out var typeRequestId, out _));
+        Assert.AreEqual("req-type", typeRequestId);
+    }
+
     private sealed class EndlessCharReader(char fill) : TextReader
     {
         public long TotalCharsRead { get; private set; }

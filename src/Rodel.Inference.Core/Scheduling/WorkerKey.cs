@@ -56,6 +56,19 @@ internal sealed class WorkerConfiguration : IEquatable<WorkerConfiguration>
 
     public IReadOnlyList<string> DeviceIds => _deviceIds;
 
+    public static ModelLoadOptions Freeze(ModelLoadOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+
+        // Always copy into a fresh private array so caller mutations to an array, List<T>, or a
+        // ReadOnlyCollection<T> wrapping a mutable list can never drift ResidentEntry from WorkerKey.
+        IReadOnlyList<string> frozenDevices = options.DeviceIds is { Count: > 0 }
+            ? Array.AsReadOnly([.. options.DeviceIds])
+            : Array.Empty<string>();
+
+        return options with { DeviceIds = frozenDevices };
+    }
+
     public static WorkerConfiguration From(ModelLoadOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);

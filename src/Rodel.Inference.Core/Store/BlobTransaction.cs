@@ -280,8 +280,17 @@ internal static class BlobPinRegistry
 
     private static readonly Dictionary<string, Dictionary<string, int>> InProcessPins = new(PathComparer);
 
-    internal static IDisposable PinOrAttach(ModelStoreLayout layout, string digest)
+    internal static IDisposable PinOrAttach(
+        ModelStoreLayout layout,
+        string digest,
+        AcquisitionPinScope? explicitScope = null)
     {
+        if (explicitScope is not null)
+        {
+            explicitScope.Pin(digest);
+            return NoOpDisposable.Instance;
+        }
+
         if (AcquisitionPinScope.TryGetAmbient(layout) is { } ambient)
         {
             ambient.Pin(digest);
@@ -321,7 +330,7 @@ internal static class BlobPinRegistry
     internal static HashSet<string> CollectActivePinnedDigests(ModelStoreLayout layout, out bool scanComplete)
     {
         scanComplete = true;
-        var pinned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pinned = new HashSet<string>(StringComparer.Ordinal);
         var pinsDirectory = Path.GetFullPath(layout.PinsPath);
 
         lock (Sync)
@@ -330,7 +339,10 @@ internal static class BlobPinRegistry
             {
                 foreach (var key in active.Keys)
                 {
-                    pinned.Add(key.Replace('-', ':'));
+                    if (ArtifactIdentity.TryCanonicalizeDigest(key, out var canonical))
+                    {
+                        pinned.Add(canonical);
+                    }
                 }
             }
         }
@@ -438,13 +450,7 @@ internal static class BlobPinRegistry
         }
 
         var prefix = fileName[..firstDot];
-        if (!ModelStoreLayout.TryNormalizeDigest(prefix, out var normalized))
-        {
-            return false;
-        }
-
-        canonicalDigest = normalized.ToLowerInvariant().Replace('-', ':');
-        return true;
+        return ArtifactIdentity.TryCanonicalizeDigest(prefix, out canonicalDigest);
     }
 
     private static bool TryDeleteFile(string path)

@@ -437,6 +437,45 @@ public sealed class LlamaServerStreamReaderTests
     }
 
     [TestMethod]
+    [DataRow("""{"id":"a","choices":[{"delta":{"content":123}}]}""")]
+    [DataRow("""{"id":"a","choices":[{"delta":{"content":["x"]}}]}""")]
+    [DataRow("""{"id":"a","choices":[{"delta":{"content":{"text":"x"}}}]}""")]
+    [DataRow("""{"id":"a","choices":[{"delta":{"content":true}}]}""")]
+    [DataRow("""{"id":"a","choices":[{"delta":{"reasoning_content":42}}]}""")]
+    public async Task FailsExplicitlyOnMistypedContentOrReasoningContent(string badChunk)
+    {
+        var sse = $"data: {badChunk}\n\ndata: [DONE]\n\n";
+
+        foreach (var events in new[] { await ReadAsync(sse), await ReadUtf8Async(sse) })
+        {
+            var failure = events.OfType<InferenceEvent.Failed>().Single();
+            Assert.AreEqual(InferenceErrorKind.Internal, failure.Error.Kind);
+            Assert.AreEqual(0, events.OfType<InferenceEvent.Completed>().Count());
+            Assert.AreEqual(0, events.OfType<InferenceEvent.TextDelta>().Count());
+        }
+    }
+
+    [TestMethod]
+    public async Task AcceptsJsonNullContentAndReasoningContent()
+    {
+        const string sse =
+            """
+            data: {"id":"a","choices":[{"delta":{"content":null,"reasoning_content":null}}]}
+
+            data: {"id":"a","choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}
+
+            data: [DONE]
+            """;
+
+        foreach (var events in new[] { await ReadAsync(sse), await ReadUtf8Async(sse) })
+        {
+            Assert.AreEqual(0, events.OfType<InferenceEvent.Failed>().Count());
+            Assert.AreEqual("ok", events.OfType<InferenceEvent.TextDelta>().Single().Text);
+            Assert.AreEqual(InferenceFinishReason.Stop, events.OfType<InferenceEvent.Completed>().Single().Reason);
+        }
+    }
+
+    [TestMethod]
     public async Task AllocationBudget_StaysUnder800BytesPerDeltaAcrossTenThousandDeltas()
     {
         const int DeltaCount = 10_000;

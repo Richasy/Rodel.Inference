@@ -132,22 +132,17 @@ internal sealed class OnnxGenAiWorkerSession
                 break;
             }
 
-            OnnxGenAiCommandFrame frame;
-            try
-            {
-                frame = OnnxGenAiProtocol.ReadCommand(line);
-            }
-            catch (OnnxGenAiProtocolException failure)
+            if (!OnnxGenAiProtocol.TryReadCommand(line, out var frame, out var requestId, out var parseError))
             {
                 EmitFailed(
-                    requestId: null,
+                    requestId,
                     InferenceErrorKind.InvalidRequest,
                     "A worker command frame was malformed.",
-                    failure.Message);
+                    parseError);
                 continue;
             }
 
-            if (OnnxGenAiProtocol.DescribeProtocolMismatch(frame.ProtocolVersion) is { } mismatch)
+            if (OnnxGenAiProtocol.DescribeProtocolMismatch(frame!.ProtocolVersion) is { } mismatch)
             {
                 EmitFailed(frame.RequestId, InferenceErrorKind.InvalidRequest, mismatch, detail: null);
                 continue;

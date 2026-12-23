@@ -4,6 +4,8 @@
 using Microsoft.Win32.SafeHandles;
 using System.Buffers;
 using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Rodel.Inference.Core;
 
@@ -14,7 +16,30 @@ internal enum MaterializedPresentation
     Copied = 2,
 }
 
-internal readonly record struct PresentationFile(string TargetPath, string BlobPath);
+internal readonly record struct PresentationFile(string TargetPath, string BlobPath, string CanonicalDigest);
+
+internal sealed record PresentationStamp
+{
+    [JsonPropertyName("schemaVersion")]
+    public int SchemaVersion { get; init; } = 1;
+
+    [JsonPropertyName("identity")]
+    public required string Identity { get; init; }
+
+    [JsonPropertyName("files")]
+    public required IReadOnlyList<PresentationFileStamp> Files { get; init; }
+}
+
+internal sealed record PresentationFileStamp(
+    [property: JsonPropertyName("relativePath")] string RelativePath,
+    [property: JsonPropertyName("blobDigest")] string BlobDigest,
+    [property: JsonPropertyName("length")] long Length,
+    [property: JsonPropertyName("lastWriteUtcTicks")] long LastWriteUtcTicks,
+    [property: JsonPropertyName("blobLength")] long BlobLength,
+    [property: JsonPropertyName("blobLastWriteUtcTicks")] long BlobLastWriteUtcTicks);
+
+[JsonSerializable(typeof(PresentationStamp))]
+internal sealed partial class PresentationStampJsonContext : JsonSerializerContext;
 
 /// <summary>
 /// Shared hard-link / copy presentation engine unifying <see cref="ModelDirectory"/> and
@@ -24,6 +49,15 @@ internal readonly record struct PresentationFile(string TargetPath, string BlobP
 internal static partial class ArtifactMaterializer
 {
     private const int CompareBufferSize = 64 * 1024;
+    private const int MaxCachedStamps = 256;
+    private const string StampSuffix = ".verified.json";
+
+    private static readonly Lock StampCacheSync = new();
+    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
+        ? StringComparer.OrdinalIgnoreCase
+        : StringComparer.Ordinal;
+
+    private static readonly Dictionary<string, PresentationStamp> VerifiedStampCache = new(PathComparer);
 
     internal static IReadOnlyList<MaterializedPresentation> MaterializeDirectory(
         ModelStoreLayout layout,
@@ -42,7 +76,8 @@ internal static partial class ArtifactMaterializer
 
         var directory = ModelDirectory.GetDirectory(layout, manifest);
         var entries = BuildDirectoryEntries(directory, blobs, manifest);
-        return Materialize(directory, entries, "in the model directory", tryLink);
+        var identity = ComputePresentationIdentity(manifest);
+        return Materialize(directory, identity, entries, "in the model directory", tryLink);
     }
 
     internal static IReadOnlyList<MaterializedPresentation> MaterializeSplit(
@@ -62,7 +97,8 @@ internal static partial class ArtifactMaterializer
 
         var directory = SplitModel.GetDirectory(layout, manifest);
         var entries = BuildSplitEntries(directory, blobs, manifest);
-        return Materialize(directory, entries, "beside its sibling shards", tryLink);
+        var identity = ComputePresentationIdentity(manifest);
+        return Materialize(directory, identity, entries, "beside its sibling shards", tryLink);
     }
 
     internal static string ResolveForLoad(
@@ -75,6 +111,7 @@ internal static partial class ArtifactMaterializer
         ArgumentNullException.ThrowIfNull(blobs);
         ArgumentNullException.ThrowIfNull(manifest);
 
+        var expectedIdentity = ComputePresentationIdentity(manifest);
         string canonicalDirectory;
         string? legacyDirectory;
         IReadOnlyList<PresentationFile> canonicalEntries;
@@ -107,7 +144,8 @@ internal static partial class ArtifactMaterializer
             contextPhrase = "beside its sibling shards";
         }
 
-        if (Directory.Exists(canonicalDirectory) && VerifyPresentation(canonicalEntries))
+        if (Directory.Exists(canonicalDirectory)
+            && VerifyOrMigratePresentation(canonicalDirectory, expectedIdentity, canonicalEntries))
         {
             return canonicalDirectory;
         }
@@ -115,14 +153,14 @@ internal static partial class ArtifactMaterializer
         if (legacyDirectory is not null
             && legacyEntries is not null
             && Directory.Exists(legacyDirectory)
-            && VerifyPresentation(legacyEntries))
+            && VerifyOrMigratePresentation(legacyDirectory, expectedIdentity, legacyEntries))
         {
             return legacyDirectory;
         }
 
         try
         {
-            _ = Materialize(canonicalDirectory, canonicalEntries, contextPhrase, tryLink);
+            _ = Materialize(canonicalDirectory, expectedIdentity, canonicalEntries, contextPhrase, tryLink);
             return canonicalDirectory;
         }
         catch (Exception error) when (error is UnauthorizedAccessException or IOException)
@@ -137,6 +175,52 @@ internal static partial class ArtifactMaterializer
         }
     }
 
+    internal static string GetStampPath(string directory) =>
+        Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)) + StampSuffix;
+
+    internal static void DeletePresentation(string directory)
+    {
+        var fullDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        InvalidateCachedStamp(fullDirectory);
+
+        var stampPath = fullDirectory + StampSuffix;
+        if (File.Exists(stampPath))
+        {
+            File.Delete(stampPath);
+        }
+
+        if (Directory.Exists(fullDirectory))
+        {
+            Directory.Delete(fullDirectory, recursive: true);
+        }
+    }
+
+    internal static void SweepOrphanedStamps(string root, HashSet<string> livePresentations)
+    {
+        if (!Directory.Exists(root))
+        {
+            return;
+        }
+
+        foreach (var stampPath in Directory.EnumerateFiles(root, "*" + StampSuffix))
+        {
+            var fullStamp = Path.GetFullPath(stampPath);
+            var correspondingDirectory = fullStamp[..^StampSuffix.Length];
+            if (!livePresentations.Contains(correspondingDirectory))
+            {
+                InvalidateCachedStamp(correspondingDirectory);
+                try
+                {
+                    File.Delete(fullStamp);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    // Best-effort cleanup of orphaned verification metadata.
+                }
+            }
+        }
+    }
+
     internal static IReadOnlyList<PresentationFile> BuildDirectoryEntries(
         string directory,
         BlobStore blobs,
@@ -148,7 +232,7 @@ internal static partial class ArtifactMaterializer
             var relative = ModelDirectory.RelativePath(manifest.PresentationRoot, layer.Path);
             var target = ResolveTarget(directory, relative);
             var blob = blobs.GetPath(layer.Digest);
-            entries.Add(new PresentationFile(target, blob));
+            entries.Add(new PresentationFile(target, blob, ArtifactIdentity.NormalizeDigest(layer.Digest)));
         }
 
         return entries;
@@ -166,7 +250,7 @@ internal static partial class ArtifactMaterializer
             var fileName = Path.GetFileName(layer.Path);
             var target = ResolveTarget(directory, fileName);
             var blob = blobs.GetPath(layer.Digest);
-            entries.Add(new PresentationFile(target, blob));
+            entries.Add(new PresentationFile(target, blob, ArtifactIdentity.NormalizeDigest(layer.Digest)));
         }
 
         return entries;
@@ -174,10 +258,18 @@ internal static partial class ArtifactMaterializer
 
     internal static IReadOnlyList<MaterializedPresentation> Materialize(
         string directory,
+        string expectedIdentity,
         IReadOnlyList<PresentationFile> files,
         string contextPhrase,
         Func<string, string, bool>? tryLink = null)
     {
+        if (Directory.Exists(directory) && VerifyPresentationFast(directory, expectedIdentity, files))
+        {
+            var unchanged = new MaterializedPresentation[files.Count];
+            Array.Fill(unchanged, MaterializedPresentation.AlreadyPresent);
+            return unchanged;
+        }
+
         Directory.CreateDirectory(directory);
 
         var linker = tryLink ?? TryCreateHardLink;
@@ -201,6 +293,7 @@ internal static partial class ArtifactMaterializer
             results.Add(Present(entry.BlobPath, entry.TargetPath, contextPhrase, linker));
         }
 
+        RecordVerifiedStamp(directory, expectedIdentity, files);
         return results;
     }
 
@@ -246,6 +339,244 @@ internal static partial class ArtifactMaterializer
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             return false;
+        }
+    }
+
+    private static string ComputePresentationIdentity(ModelManifest manifest) =>
+        manifest.IsDirectory
+            ? "dir:" + manifest.ModelDigest
+            : "split:" + ArtifactIdentity.ComputeSplitPresentationIdentity(manifest);
+
+    private static bool VerifyOrMigratePresentation(
+        string directory,
+        string expectedIdentity,
+        IReadOnlyList<PresentationFile> entries)
+    {
+        if (VerifyPresentationFast(directory, expectedIdentity, entries))
+        {
+            return true;
+        }
+
+        if (!VerifyPresentation(entries))
+        {
+            return false;
+        }
+
+        RecordVerifiedStamp(directory, expectedIdentity, entries);
+        return true;
+    }
+
+    private static bool VerifyPresentationFast(
+        string directory,
+        string expectedIdentity,
+        IReadOnlyList<PresentationFile> entries)
+    {
+        var fullDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+
+        if (TryReadStamp(fullDirectory) is { } diskStamp
+            && MatchesStamp(fullDirectory, diskStamp, expectedIdentity, entries))
+        {
+            CacheStamp(fullDirectory, diskStamp);
+            return true;
+        }
+
+        if (TryGetCachedStamp(fullDirectory) is { } cachedStamp
+            && MatchesStamp(fullDirectory, cachedStamp, expectedIdentity, entries))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool MatchesStamp(
+        string fullDirectory,
+        PresentationStamp stamp,
+        string expectedIdentity,
+        IReadOnlyList<PresentationFile> entries)
+    {
+        if (stamp.SchemaVersion != 1
+            || !string.Equals(stamp.Identity, expectedIdentity, StringComparison.Ordinal)
+            || stamp.Files is null
+            || stamp.Files.Count != entries.Count)
+        {
+            return false;
+        }
+
+        var byRelative = new Dictionary<string, PresentationFileStamp>(stamp.Files.Count, StringComparer.Ordinal);
+        foreach (var file in stamp.Files)
+        {
+            if (file is null || string.IsNullOrEmpty(file.RelativePath))
+            {
+                return false;
+            }
+
+            if (!byRelative.TryAdd(file.RelativePath, file))
+            {
+                return false;
+            }
+        }
+
+        foreach (var entry in entries)
+        {
+            var relative = Path.GetRelativePath(fullDirectory, entry.TargetPath).Replace('\\', '/');
+            if (!byRelative.TryGetValue(relative, out var recorded)
+                || !string.Equals(recorded.BlobDigest, entry.CanonicalDigest, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            try
+            {
+                var targetInfo = new FileInfo(entry.TargetPath);
+                var blobInfo = new FileInfo(entry.BlobPath);
+                if (!targetInfo.Exists || !blobInfo.Exists)
+                {
+                    return false;
+                }
+
+                if (targetInfo.Length != recorded.Length
+                    || targetInfo.LastWriteTimeUtc.Ticks != recorded.LastWriteUtcTicks
+                    || blobInfo.Length != recorded.BlobLength
+                    || blobInfo.LastWriteTimeUtc.Ticks != recorded.BlobLastWriteUtcTicks
+                    || targetInfo.Length != blobInfo.Length)
+                {
+                    return false;
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static void RecordVerifiedStamp(
+        string directory,
+        string expectedIdentity,
+        IReadOnlyList<PresentationFile> entries)
+    {
+        var fullDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        var files = new List<PresentationFileStamp>(entries.Count);
+        foreach (var entry in entries)
+        {
+            var targetInfo = new FileInfo(entry.TargetPath);
+            var blobInfo = new FileInfo(entry.BlobPath);
+            if (!targetInfo.Exists || !blobInfo.Exists)
+            {
+                return;
+            }
+
+            var relative = Path.GetRelativePath(fullDirectory, entry.TargetPath).Replace('\\', '/');
+            files.Add(new PresentationFileStamp(
+                relative,
+                entry.CanonicalDigest,
+                targetInfo.Length,
+                targetInfo.LastWriteTimeUtc.Ticks,
+                blobInfo.Length,
+                blobInfo.LastWriteTimeUtc.Ticks));
+        }
+
+        var stamp = new PresentationStamp
+        {
+            Identity = expectedIdentity,
+            Files = files,
+        };
+
+        CacheStamp(fullDirectory, stamp);
+        TryWriteStamp(fullDirectory, stamp);
+    }
+
+    private static PresentationStamp? TryReadStamp(string fullDirectory)
+    {
+        var stampPath = fullDirectory + StampSuffix;
+        if (!File.Exists(stampPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var stream = new FileStream(stampPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            return JsonSerializer.Deserialize(stream, PresentationStampJsonContext.Default.PresentationStamp);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static void TryWriteStamp(string fullDirectory, PresentationStamp stamp)
+    {
+        var stampPath = fullDirectory + StampSuffix;
+        var temporary = stampPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(stream, stamp, PresentationStampJsonContext.Default.PresentationStamp);
+            }
+
+            File.Move(temporary, stampPath, overwrite: true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // Read-only accounts (e.g. LocalService) can still serve verified legacy presentations
+            // using the in-process stamp cache without requiring write access.
+            TryDeleteQuietly(temporary);
+        }
+    }
+
+    private static void TryDeleteQuietly(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static void CacheStamp(string fullDirectory, PresentationStamp stamp)
+    {
+        lock (StampCacheSync)
+        {
+            if (VerifiedStampCache.Count >= MaxCachedStamps && !VerifiedStampCache.ContainsKey(fullDirectory))
+            {
+                VerifiedStampCache.Clear();
+            }
+
+            VerifiedStampCache[fullDirectory] = stamp;
+        }
+    }
+
+    private static PresentationStamp? TryGetCachedStamp(string fullDirectory)
+    {
+        lock (StampCacheSync)
+        {
+            return VerifiedStampCache.GetValueOrDefault(fullDirectory);
+        }
+    }
+
+    private static void InvalidateCachedStamp(string fullDirectory)
+    {
+        lock (StampCacheSync)
+        {
+            VerifiedStampCache.Remove(fullDirectory);
+        }
+    }
+
+    internal static void ClearStampCache()
+    {
+        lock (StampCacheSync)
+        {
+            VerifiedStampCache.Clear();
         }
     }
 
@@ -370,12 +701,19 @@ internal static partial class ArtifactMaterializer
         && leftInfo.FileIndexLow == rightInfo.FileIndexLow;
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct ByHandleFileInformation
+    internal struct FileTime
+    {
+        public uint Low;
+        public uint High;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct ByHandleFileInformation
     {
         public uint FileAttributes;
-        public long CreationTime;
-        public long LastAccessTime;
-        public long LastWriteTime;
+        public FileTime CreationTime;
+        public FileTime LastAccessTime;
+        public FileTime LastWriteTime;
         public uint VolumeSerialNumber;
         public uint FileSizeHigh;
         public uint FileSizeLow;

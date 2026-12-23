@@ -560,6 +560,33 @@ public sealed class OnnxGenAiWorkerTests
     }
 
     [TestMethod]
+    public async Task InferAsync_ZeroMaxTokensFailsAsInvalidRequestWithoutSendingOrRetiringWorker()
+    {
+        var channel = new ScriptedChannel();
+        var worker = Worker(channel);
+        var invalid = new InferenceRequest(
+            [ChatMessage.FromText(ChatRole.User, "hi")],
+            new SamplingOptions { MaxTokens = 0 });
+
+        var events = await Collect(worker, invalid).ConfigureAwait(false);
+
+        var failed = events.OfType<InferenceEvent.Failed>().Single();
+        Assert.AreEqual(InferenceErrorKind.InvalidRequest, failed.Error.Kind);
+        Assert.AreEqual(0, channel.Sent.Count, "semantically invalid commands must fail before sending");
+        Assert.IsTrue(worker.IsHealthy, "rejecting an invalid request must keep a healthy worker alive");
+        Assert.AreEqual(OnnxGenAiWorkerState.Idle, worker.State);
+
+        // Subsequent valid request on the exact same worker succeeds normally.
+        channel.Enqueue(new OnnxGenAiResponseFrame { Type = OnnxGenAiFrames.TextDelta, Text = "ok" });
+        channel.Enqueue(new OnnxGenAiResponseFrame { Type = OnnxGenAiFrames.Completed, FinishReason = "Stop" });
+
+        var followUp = await Collect(worker, TextRequest("after")).ConfigureAwait(false);
+        Assert.AreEqual("ok", string.Concat(followUp.OfType<InferenceEvent.TextDelta>().Select(d => d.Text)));
+        Assert.AreEqual(InferenceFinishReason.Stop, followUp.OfType<InferenceEvent.Completed>().Single().Reason);
+        Assert.IsTrue(worker.IsHealthy);
+    }
+
+    [TestMethod]
     public async Task InferAsync_RefusesFrequencyPenaltyAndHistoricalToolMessagesLocally()
     {
         var channel = new ScriptedChannel();

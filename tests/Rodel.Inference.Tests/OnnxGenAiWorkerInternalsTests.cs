@@ -507,6 +507,46 @@ public sealed class OnnxGenAiWorkerSessionTests
         Assert.AreEqual("B1B2", reqBText);
     }
 
+    [TestMethod]
+    public async Task WorkerSession_PreservesRequestIdWhenRejectingInvalidCommandAndKeepsServing()
+    {
+        var engine = new ScriptedEngine(
+            onPrepare: _ => new ScriptedPreparedPrompt(
+                promptTokens: 3,
+                onCreateGenerator: () => new ScriptedGenerator(["healthy"])));
+
+        using var input = new BlockingLineQueueReader();
+        using var output = new NotifyingResponseWriter();
+        var session = new OnnxGenAiWorkerSession(
+            engine,
+            input,
+            output,
+            new SteppingTimeProvider(),
+            TimeSpan.Zero,
+            OnnxGenAiFrames.MaxFrameLength);
+
+        var serveTask = Task.Run(session.Serve);
+
+        // Send a raw invalid command (max_tokens: 0) with a valid request_id, followed by a valid request.
+        input.Enqueue("""{"protocol_version":2,"type":"infer","request_id":"req-bad-max","messages":[{"role":"user","content":"hi"}],"sampling":{"max_tokens":0}}""");
+        await output.WaitForTerminalAsync("req-bad-max", TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+
+        input.Enqueue(InferJson("req-good", "hello"));
+        await output.WaitForTerminalAsync("req-good", TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+
+        input.Enqueue(ShutdownJson());
+        Assert.AreEqual(0, await serveTask.ConfigureAwait(false));
+
+        var frames = output.SnapshotFrames();
+        var failed = frames.Single(f => f.Type == OnnxGenAiFrames.Failed && f.RequestId == "req-bad-max");
+        Assert.AreEqual(nameof(InferenceErrorKind.InvalidRequest), failed.Error!.Kind);
+
+        var completed = frames.Single(f => f.Type == OnnxGenAiFrames.Completed && f.RequestId == "req-good");
+        Assert.AreEqual(nameof(InferenceFinishReason.Stop), completed.FinishReason);
+        var text = string.Concat(frames.Where(f => f.Type == OnnxGenAiFrames.TextDelta && f.RequestId == "req-good").Select(f => f.Text));
+        Assert.AreEqual("healthy", text);
+    }
+
     private static string InferJson(string requestId, string content) =>
         OnnxGenAiProtocol.WriteCommand(new OnnxGenAiCommandFrame
         {

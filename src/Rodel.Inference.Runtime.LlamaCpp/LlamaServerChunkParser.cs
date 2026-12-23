@@ -138,13 +138,17 @@ internal static class LlamaServerChunkParser
                         return;
                     }
 
-                    if (captureStartMetadata && reader.TokenType == JsonTokenType.String)
+                    if (reader.TokenType == JsonTokenType.String)
                     {
-                        scratch.Id = reader.GetString();
+                        if (captureStartMetadata)
+                        {
+                            scratch.Id = reader.GetString();
+                        }
                     }
-                    else
+                    else if (reader.TokenType != JsonTokenType.Null)
                     {
-                        reader.Skip();
+                        scratch.Error = MalformedChunk(payload);
+                        return;
                     }
                 }
                 else if (reader.ValueTextEquals("created"u8))
@@ -155,13 +159,17 @@ internal static class LlamaServerChunkParser
                         return;
                     }
 
-                    if (captureStartMetadata && reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out var created))
+                    if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out var created))
                     {
-                        scratch.Created = created;
+                        if (captureStartMetadata)
+                        {
+                            scratch.Created = created;
+                        }
                     }
-                    else
+                    else if (reader.TokenType != JsonTokenType.Null)
                     {
-                        reader.Skip();
+                        scratch.Error = MalformedChunk(payload);
+                        return;
                     }
                 }
                 else if (reader.ValueTextEquals("usage"u8))
@@ -176,9 +184,10 @@ internal static class LlamaServerChunkParser
                     {
                         ReadUsage(ref reader, scratch);
                     }
-                    else
+                    else if (reader.TokenType != JsonTokenType.Null)
                     {
-                        reader.Skip();
+                        scratch.Error = MalformedChunk(payload);
+                        return;
                     }
                 }
                 else if (reader.ValueTextEquals("timings"u8))
@@ -193,9 +202,10 @@ internal static class LlamaServerChunkParser
                     {
                         ReadTimings(ref reader, scratch);
                     }
-                    else
+                    else if (reader.TokenType != JsonTokenType.Null)
                     {
-                        reader.Skip();
+                        scratch.Error = MalformedChunk(payload);
+                        return;
                     }
                 }
                 else if (reader.ValueTextEquals("choices"u8))
@@ -210,9 +220,10 @@ internal static class LlamaServerChunkParser
                     {
                         ReadChoices(ref reader, scratch);
                     }
-                    else
+                    else if (reader.TokenType != JsonTokenType.Null)
                     {
-                        reader.Skip();
+                        scratch.Error = MalformedChunk(payload);
+                        return;
                     }
                 }
                 else
@@ -351,15 +362,15 @@ internal static class LlamaServerChunkParser
 
             if (reader.ValueTextEquals("code"u8))
             {
-                code = ReadInt32OrDefault(ref reader, code);
+                code = ReadTolerantInt32OrDefault(ref reader, code);
             }
             else if (reader.ValueTextEquals("message"u8))
             {
-                message = ReadStringOrNull(ref reader);
+                message = ReadTolerantStringOrNull(ref reader);
             }
             else if (reader.ValueTextEquals("type"u8))
             {
-                type = ReadStringOrNull(ref reader);
+                type = ReadTolerantStringOrNull(ref reader);
             }
             else
             {
@@ -449,10 +460,14 @@ internal static class LlamaServerChunkParser
 
         while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
         {
+            if (reader.TokenType == JsonTokenType.Null)
+            {
+                continue;
+            }
+
             if (reader.TokenType != JsonTokenType.StartObject)
             {
-                reader.Skip();
-                continue;
+                throw new JsonException($"Expected choice object or null, got {reader.TokenType}.");
             }
 
             string? reasoning = null;
@@ -470,7 +485,11 @@ internal static class LlamaServerChunkParser
 
                 if (reader.ValueTextEquals("delta"u8))
                 {
-                    reader.Read();
+                    if (!reader.Read())
+                    {
+                        throw new JsonException("Unexpected end of JSON while reading delta.");
+                    }
+
                     if (reader.TokenType == JsonTokenType.StartObject)
                     {
                         ReadDelta(
@@ -480,22 +499,29 @@ internal static class LlamaServerChunkParser
                             ref content,
                             ref toolCalls);
                     }
-                    else
+                    else if (reader.TokenType != JsonTokenType.Null)
                     {
-                        reader.Skip();
+                        throw new JsonException($"Expected delta object or null, got {reader.TokenType}.");
                     }
                 }
                 else if (reader.ValueTextEquals("finish_reason"u8))
                 {
-                    reader.Read();
-                    if (reader.TokenType == JsonTokenType.String && !reader.ValueTextEquals(""u8))
+                    if (!reader.Read())
                     {
-                        hasFinishReason = true;
-                        finishReason = ParseFinishReason(ref reader);
+                        throw new JsonException("Unexpected end of JSON while reading finish_reason.");
                     }
-                    else
+
+                    if (reader.TokenType == JsonTokenType.String)
                     {
-                        reader.Skip();
+                        if (!reader.ValueTextEquals(""u8))
+                        {
+                            hasFinishReason = true;
+                            finishReason = ParseFinishReason(ref reader);
+                        }
+                    }
+                    else if (reader.TokenType != JsonTokenType.Null)
+                    {
+                        throw new JsonException($"Expected finish_reason string or null, got {reader.TokenType}.");
                     }
                 }
                 else
@@ -551,7 +577,11 @@ internal static class LlamaServerChunkParser
             }
             else if (reader.ValueTextEquals("tool_calls"u8))
             {
-                reader.Read();
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON while reading tool_calls.");
+                }
+
                 if (reader.TokenType == JsonTokenType.StartArray)
                 {
                     List<ToolCallDelta> target;
@@ -568,9 +598,9 @@ internal static class LlamaServerChunkParser
 
                     ReadToolCalls(ref reader, target);
                 }
-                else
+                else if (reader.TokenType != JsonTokenType.Null)
                 {
-                    reader.Skip();
+                    throw new JsonException($"Expected tool_calls array or null, got {reader.TokenType}.");
                 }
             }
             else
@@ -585,10 +615,14 @@ internal static class LlamaServerChunkParser
     {
         while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
         {
+            if (reader.TokenType == JsonTokenType.Null)
+            {
+                continue;
+            }
+
             if (reader.TokenType != JsonTokenType.StartObject)
             {
-                reader.Skip();
-                continue;
+                throw new JsonException($"Expected tool_call object or null, got {reader.TokenType}.");
             }
 
             var index = 0;
@@ -613,14 +647,18 @@ internal static class LlamaServerChunkParser
                 }
                 else if (reader.ValueTextEquals("function"u8))
                 {
-                    reader.Read();
+                    if (!reader.Read())
+                    {
+                        throw new JsonException("Unexpected end of JSON while reading function.");
+                    }
+
                     if (reader.TokenType == JsonTokenType.StartObject)
                     {
                         ReadFunction(ref reader, out name, out arguments);
                     }
-                    else
+                    else if (reader.TokenType != JsonTokenType.Null)
                     {
-                        reader.Skip();
+                        throw new JsonException($"Expected function object or null, got {reader.TokenType}.");
                     }
                 }
                 else
@@ -662,9 +700,13 @@ internal static class LlamaServerChunkParser
         }
     }
 
-    private static int ReadInt32OrDefault(ref Utf8JsonReader reader, int fallback)
+    private static int ReadTolerantInt32OrDefault(ref Utf8JsonReader reader, int fallback)
     {
-        reader.Read();
+        if (!reader.Read())
+        {
+            throw new JsonException("Unexpected end of JSON while reading integer.");
+        }
+
         if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var value))
         {
             return value;
@@ -674,33 +716,13 @@ internal static class LlamaServerChunkParser
         return fallback;
     }
 
-    private static int? ReadNullableInt32(ref Utf8JsonReader reader)
+    private static string? ReadTolerantStringOrNull(ref Utf8JsonReader reader)
     {
-        reader.Read();
-        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var value))
+        if (!reader.Read())
         {
-            return value;
+            throw new JsonException("Unexpected end of JSON while reading string.");
         }
 
-        reader.Skip();
-        return null;
-    }
-
-    private static double? ReadNullableDouble(ref Utf8JsonReader reader)
-    {
-        reader.Read();
-        if (reader.TokenType == JsonTokenType.Number && reader.TryGetDouble(out var value))
-        {
-            return value;
-        }
-
-        reader.Skip();
-        return null;
-    }
-
-    private static string? ReadStringOrNull(ref Utf8JsonReader reader)
-    {
-        reader.Read();
         if (reader.TokenType == JsonTokenType.String)
         {
             return reader.GetString();
@@ -710,16 +732,104 @@ internal static class LlamaServerChunkParser
         return null;
     }
 
-    private static string? ReadNonEmptyStringOrNull(ref Utf8JsonReader reader)
+    private static int ReadInt32OrDefault(ref Utf8JsonReader reader, int fallback)
     {
-        reader.Read();
-        if (reader.TokenType == JsonTokenType.String && !reader.ValueTextEquals(""u8))
+        if (!reader.Read())
+        {
+            throw new JsonException("Unexpected end of JSON while reading integer.");
+        }
+
+        if (reader.TokenType == JsonTokenType.Null)
+        {
+            return fallback;
+        }
+
+        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var value))
+        {
+            return value;
+        }
+
+        throw new JsonException($"Expected integer or null, got {reader.TokenType}.");
+    }
+
+    private static int? ReadNullableInt32(ref Utf8JsonReader reader)
+    {
+        if (!reader.Read())
+        {
+            throw new JsonException("Unexpected end of JSON while reading nullable integer.");
+        }
+
+        if (reader.TokenType == JsonTokenType.Null)
+        {
+            return null;
+        }
+
+        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var value))
+        {
+            return value;
+        }
+
+        throw new JsonException($"Expected integer or null, got {reader.TokenType}.");
+    }
+
+    private static double? ReadNullableDouble(ref Utf8JsonReader reader)
+    {
+        if (!reader.Read())
+        {
+            throw new JsonException("Unexpected end of JSON while reading nullable number.");
+        }
+
+        if (reader.TokenType == JsonTokenType.Null)
+        {
+            return null;
+        }
+
+        if (reader.TokenType == JsonTokenType.Number && reader.TryGetDouble(out var value))
+        {
+            return value;
+        }
+
+        throw new JsonException($"Expected number or null, got {reader.TokenType}.");
+    }
+
+    private static string? ReadStringOrNull(ref Utf8JsonReader reader)
+    {
+        if (!reader.Read())
+        {
+            throw new JsonException("Unexpected end of JSON while reading string.");
+        }
+
+        if (reader.TokenType == JsonTokenType.Null)
+        {
+            return null;
+        }
+
+        if (reader.TokenType == JsonTokenType.String)
         {
             return reader.GetString();
         }
 
-        reader.Skip();
-        return null;
+        throw new JsonException($"Expected string or null, got {reader.TokenType}.");
+    }
+
+    private static string? ReadNonEmptyStringOrNull(ref Utf8JsonReader reader)
+    {
+        if (!reader.Read())
+        {
+            throw new JsonException("Unexpected end of JSON while reading string.");
+        }
+
+        if (reader.TokenType == JsonTokenType.Null)
+        {
+            return null;
+        }
+
+        if (reader.TokenType == JsonTokenType.String)
+        {
+            return reader.ValueTextEquals(""u8) ? null : reader.GetString();
+        }
+
+        throw new JsonException($"Expected string or null, got {reader.TokenType}.");
     }
 
     private static InferenceFinishReason ParseFinishReason(ref Utf8JsonReader reader)

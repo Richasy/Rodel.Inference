@@ -262,7 +262,12 @@ public sealed class ModelStore
         var removedBlobs = new List<string>();
         foreach (var digest in Blobs.List())
         {
-            if (!scan.ReachableDigests.Contains(digest) && Blobs.Remove(digest))
+            if (!ArtifactIdentity.TryCanonicalizeDigest(digest, out var canonical))
+            {
+                continue;
+            }
+
+            if (!scan.ReachableDigests.Contains(canonical) && Blobs.Remove(digest))
             {
                 removedBlobs.Add(digest);
             }
@@ -282,6 +287,11 @@ public sealed class ModelStore
         ModelManifest candidate,
         CancellationToken cancellationToken)
     {
+        if (candidate.Layers is null)
+        {
+            return [];
+        }
+
         var scan = await ScanReachabilityLockedAsync(cancellationToken).ConfigureAwait(false);
         if (!scan.ScanComplete)
         {
@@ -291,12 +301,12 @@ public sealed class ModelStore
         var removed = new List<string>();
         foreach (var layer in candidate.Layers)
         {
-            if (!ModelStoreLayout.TryNormalizeDigest(layer.Digest, out _))
+            if (layer is null || !ArtifactIdentity.TryCanonicalizeDigest(layer.Digest, out var canonical))
             {
                 continue;
             }
 
-            if (!scan.ReachableDigests.Contains(layer.Digest) && Blobs.Remove(layer.Digest))
+            if (!scan.ReachableDigests.Contains(canonical) && Blobs.Remove(layer.Digest))
             {
                 removed.Add(layer.Digest);
             }
@@ -317,7 +327,7 @@ public sealed class ModelStore
 
     private async ValueTask<ReachabilityScan> ScanReachabilityLockedAsync(CancellationToken cancellationToken)
     {
-        var reachable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var reachable = new HashSet<string>(StringComparer.Ordinal);
         var remaining = new List<ModelManifest>();
 
         if (Directory.Exists(Layout.ManifestsPath))
@@ -355,16 +365,22 @@ public sealed class ModelStore
                         return ReachabilityScan.Incomplete;
                     }
 
-                    if (otherManifest is null)
+                    if (otherManifest is null || otherManifest.Layers is null)
                     {
                         return ReachabilityScan.Incomplete;
                     }
 
-                    remaining.Add(otherManifest);
                     foreach (var layer in otherManifest.Layers)
                     {
-                        reachable.Add(layer.Digest);
+                        if (layer is null || !ArtifactIdentity.TryCanonicalizeDigest(layer.Digest, out var canonical))
+                        {
+                            return ReachabilityScan.Incomplete;
+                        }
+
+                        reachable.Add(canonical);
                     }
+
+                    remaining.Add(otherManifest);
                 }
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -423,10 +439,12 @@ public sealed class ModelStore
             var full = Path.GetFullPath(directory);
             if (!livePresentations.Contains(full))
             {
-                Directory.Delete(full, recursive: true);
+                ArtifactMaterializer.DeletePresentation(full);
                 removedPresentations.Add(full);
             }
         }
+
+        ArtifactMaterializer.SweepOrphanedStamps(root, livePresentations);
     }
 
     private void SweepOrphanedStagingManifests()

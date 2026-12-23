@@ -135,7 +135,8 @@ public sealed class BlobStore
     internal async ValueTask<string> PublishLockedAsync(
         string stagingPath,
         string expectedDigest,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AcquisitionPinScope? pinScope = null)
     {
         var actual = await ComputeDigestAsync(stagingPath, cancellationToken).ConfigureAwait(false);
         if (!DigestsEqual(actual, expectedDigest))
@@ -147,7 +148,7 @@ public sealed class BlobStore
                 $"Content digest mismatch: expected {expectedDigest}, got {actual}.");
         }
 
-        using var pin = BlobPinRegistry.PinOrAttach(_layout, expectedDigest);
+        using var pin = BlobPinRegistry.PinOrAttach(_layout, expectedDigest, pinScope);
         return MoveVerifiedIntoBlobs(stagingPath, expectedDigest);
     }
 
@@ -181,7 +182,8 @@ public sealed class BlobStore
     internal async ValueTask<(string LocalDigest, string Path)> PublishFromGitBlobLockedAsync(
         string stagingPath,
         string expectedSha1,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AcquisitionPinScope? pinScope = null)
     {
         var (actualSha1, localDigest) = await ComputeGitBlobAndSha256Async(stagingPath, cancellationToken)
             .ConfigureAwait(false);
@@ -199,7 +201,7 @@ public sealed class BlobStore
             .AcquireAsync(_layout, normalizedLocal.ToLowerInvariant(), cancellationToken)
             .ConfigureAwait(false);
 
-        using var pin = BlobPinRegistry.PinOrAttach(_layout, localDigest);
+        using var pin = BlobPinRegistry.PinOrAttach(_layout, localDigest, pinScope);
         var path = MoveVerifiedIntoBlobs(stagingPath, localDigest);
         return (localDigest, path);
     }
