@@ -9,4 +9,5 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("Rodel.Inference.Runtime.LlamaCpp")]
 [assembly: InternalsVisibleTo("Rodel.Inference.Runtime.AudioCpp")]
 [assembly: InternalsVisibleTo("Rodel.Inference.Runtime.OnnxRuntimeGenAI")]
+[assembly: InternalsVisibleTo("rin")]
 [assembly: InternalsVisibleTo("Rodel.Inference.Tests")]

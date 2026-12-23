@@ -1,6 +1,7 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
+using System.Buffers;
 using System.IO.Compression;
 using System.Security.Cryptography;
 
@@ -16,6 +17,8 @@ namespace Rodel.Inference.Payloads;
 /// </remarks>
 public sealed class PayloadFetcher
 {
+    private const int DownloadBufferSize = 256 * 1024;
+
     private readonly HttpClient _http;
 
     /// <summary>Creates a fetcher.</summary>
@@ -45,26 +48,32 @@ public sealed class PayloadFetcher
         ArgumentException.ThrowIfNullOrWhiteSpace(destination);
 
         var archive = Path.Combine(destination, asset.Name);
-        var (digest, size) = await DownloadAsync(asset, archive, progress, cancellationToken)
-            .ConfigureAwait(false);
-
-        var check = PayloadVerification.Check(asset.Digest, asset.SizeBytes, digest, size);
-        if (!check.Verified)
+        try
         {
-            throw new InvalidDataException(
-                $"Refusing to install '{asset.Name}': {check.Explanation}. "
-                + PayloadVerification.Remedy(check.Outcome));
+            var (digest, size) = await DownloadAsync(asset, archive, progress, cancellationToken)
+                .ConfigureAwait(false);
+
+            var check = PayloadVerification.Check(asset.Digest, asset.SizeBytes, digest, size);
+            if (!check.Verified)
+            {
+                throw new InvalidDataException(
+                    $"Refusing to install '{asset.Name}': {check.Explanation}. "
+                    + PayloadVerification.Remedy(check.Outcome));
+            }
+
+            Extract(archive, destination);
+
+            return new PayloadAssetRecord
+            {
+                Asset = asset.Name,
+                Digest = PayloadVerification.Normalize(digest),
+                SizeBytes = asset.SizeBytes,
+            };
         }
-
-        Extract(archive, destination);
-        File.Delete(archive);
-
-        return new PayloadAssetRecord
+        finally
         {
-            Asset = asset.Name,
-            Digest = PayloadVerification.Normalize(digest),
-            SizeBytes = asset.SizeBytes,
-        };
+            TryDeleteArchive(archive);
+        }
     }
 
     /// <summary>
@@ -99,27 +108,48 @@ public sealed class PayloadFetcher
         await using var source = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         await using var file = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None);
 
-        var buffer = new byte[1024 * 1024];
+        var buffer = ArrayPool<byte>.Shared.Rent(DownloadBufferSize);
         long completed = 0;
 
-        // Reported once before the first read, so a bar appears when the transfer starts rather
-        // than after the first megabyte — which on a slow link is several seconds of nothing.
-        progress?.Report(new PayloadProgress(asset.Name, 0, asset.SizeBytes));
-
-        int read;
-        while ((read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+        try
         {
-            await file.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-            hash.AppendData(buffer, 0, read);
-            completed += read;
+            // Reported once before the first read, so a bar appears when the transfer starts rather
+            // than after the first chunk — which on a slow link is several seconds of nothing.
+            progress?.Report(new PayloadProgress(asset.Name, 0, asset.SizeBytes));
 
-            // The release API's declared size, not the response's. It is the value verification
-            // compares against, so a bar drawn from it cannot reach 100% on a transfer that is
-            // about to be rejected as short.
-            progress?.Report(new PayloadProgress(asset.Name, completed, asset.SizeBytes));
+            int read;
+            while ((read = await source.ReadAsync(buffer.AsMemory(0, DownloadBufferSize), cancellationToken).ConfigureAwait(false)) > 0)
+            {
+                await file.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                hash.AppendData(buffer, 0, read);
+                completed += read;
+
+                // The release API's declared size, not the response's. It is the value verification
+                // compares against, so a bar drawn from it cannot reach 100% on a transfer that is
+                // about to be rejected as short.
+                progress?.Report(new PayloadProgress(asset.Name, completed, asset.SizeBytes));
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
 
         return ("sha256:" + Convert.ToHexStringLower(hash.GetCurrentHash()), completed);
+    }
+
+    private static void TryDeleteArchive(string archivePath)
+    {
+        try
+        {
+            if (File.Exists(archivePath))
+            {
+                File.Delete(archivePath);
+            }
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     private static void Extract(string archivePath, string destination)

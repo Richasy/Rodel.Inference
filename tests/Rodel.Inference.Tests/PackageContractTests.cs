@@ -70,6 +70,152 @@ public sealed class PackageContractTests
             string.Join(", ", actual));
     }
 
+    [TestMethod]
+    public void ProjectDependencyGraphRespectsLayerBoundaries()
+    {
+        var graph = LoadSourceProjectGraph();
+        var violations = FindProjectGraphViolations(graph);
+
+        CollectionAssert.AreEqual(
+            Array.Empty<string>(),
+            violations.ToArray(),
+            string.Join(Environment.NewLine, violations));
+    }
+
+    [TestMethod]
+    public void ProjectDependencyGraphValidatorRejectsForbiddenReferences()
+    {
+        var graph = new Dictionary<string, ProjectGraphNode>(StringComparer.Ordinal)
+        {
+            ["Rodel.Inference.Abstractions"] = new("Rodel.Inference.Abstractions", IsPackable: true, []),
+            ["Rodel.Inference.Payloads"] = new("Rodel.Inference.Payloads", IsPackable: true, ["Rodel.Inference.Abstractions"]),
+            ["Rodel.Inference.Core"] = new("Rodel.Inference.Core", IsPackable: true, ["Rodel.Inference.Abstractions", "Rodel.Inference.Runtime.AudioCpp"]),
+            ["Rodel.Inference.Runtime.LlamaCpp"] = new("Rodel.Inference.Runtime.LlamaCpp", IsPackable: true, ["Rodel.Inference.Abstractions", "Rodel.Inference.Payloads", "Rodel.Inference.Core"]),
+            ["Rodel.Inference.Runtime.OnnxRuntimeGenAI"] = new("Rodel.Inference.Runtime.OnnxRuntimeGenAI", IsPackable: true, ["Rodel.Inference.Abstractions", "Rodel.Inference.Payloads", "Rodel.Inference.Runtime.LlamaCpp"]),
+            ["Rodel.Inference.Runtime.AudioCpp"] = new("Rodel.Inference.Runtime.AudioCpp", IsPackable: true, ["Rodel.Inference.Abstractions", "Rodel.Inference.Payloads"]),
+            ["Rodel.Inference.Markdown"] = new("Rodel.Inference.Markdown", IsPackable: false, []),
+            ["Rodel.Inference"] = new("Rodel.Inference", IsPackable: true, ["Rodel.Inference.Abstractions", "Rodel.Inference.Core", "Rodel.Inference.Markdown"]),
+        };
+
+        var violations = FindProjectGraphViolations(graph);
+
+        AssertViolationNamingBoth(violations, "Rodel.Inference.Runtime.LlamaCpp", "Rodel.Inference.Core");
+        AssertViolationNamingBoth(violations, "Rodel.Inference.Runtime.OnnxRuntimeGenAI", "Rodel.Inference.Runtime.LlamaCpp");
+        AssertViolationNamingBoth(violations, "Rodel.Inference", "Rodel.Inference.Markdown");
+        AssertViolationNamingBoth(violations, "Rodel.Inference.Payloads", "Rodel.Inference.Abstractions");
+        AssertViolationNamingBoth(violations, "Rodel.Inference.Core", "Rodel.Inference.Runtime.AudioCpp");
+    }
+
+    internal sealed record ProjectGraphNode(
+        string Name,
+        bool IsPackable,
+        IReadOnlyList<string> ProjectReferences);
+
+    internal static IReadOnlyList<string> FindProjectGraphViolations(
+        IReadOnlyDictionary<string, ProjectGraphNode> graph)
+    {
+        const string runtimePrefix = "Rodel.Inference.Runtime.";
+        var violations = new List<string>();
+
+        foreach (var node in graph.Values.OrderBy(item => item.Name, StringComparer.Ordinal))
+        {
+            foreach (var targetName in node.ProjectReferences)
+            {
+                if (graph.TryGetValue(targetName, out var target)
+                    && node.IsPackable
+                    && !target.IsPackable)
+                {
+                    violations.Add(
+                        $"Packable project '{node.Name}' must not reference non-packable project '{target.Name}'.");
+                }
+
+                if (string.Equals(node.Name, "Rodel.Inference.Abstractions", StringComparison.Ordinal))
+                {
+                    violations.Add(
+                        $"BCL-only project '{node.Name}' must not reference '{targetName}'.");
+                }
+
+                if (string.Equals(node.Name, "Rodel.Inference.Payloads", StringComparison.Ordinal))
+                {
+                    violations.Add(
+                        $"BCL-only project '{node.Name}' must not reference '{targetName}'.");
+                }
+
+                if (string.Equals(node.Name, "Rodel.Inference.Core", StringComparison.Ordinal)
+                    && (targetName.StartsWith(runtimePrefix, StringComparison.Ordinal)
+                        || string.Equals(targetName, "Rodel.Inference", StringComparison.Ordinal)))
+                {
+                    violations.Add(
+                        $"Core project '{node.Name}' must not reference concrete backend or facade '{targetName}'.");
+                }
+
+                if (node.Name.StartsWith(runtimePrefix, StringComparison.Ordinal))
+                {
+                    if (string.Equals(targetName, "Rodel.Inference.Core", StringComparison.Ordinal))
+                    {
+                        violations.Add(
+                            $"Runtime project '{node.Name}' must not reference '{targetName}'.");
+                    }
+                    else if (targetName.StartsWith(runtimePrefix, StringComparison.Ordinal))
+                    {
+                        violations.Add(
+                            $"Runtime project '{node.Name}' must not reference sibling runtime '{targetName}'.");
+                    }
+                    else if (!string.Equals(targetName, "Rodel.Inference.Abstractions", StringComparison.Ordinal)
+                        && !string.Equals(targetName, "Rodel.Inference.Payloads", StringComparison.Ordinal))
+                    {
+                        violations.Add(
+                            $"Runtime project '{node.Name}' may reference only Abstractions and Payloads, not '{targetName}'.");
+                    }
+                }
+            }
+        }
+
+        return violations;
+    }
+
+    private static void AssertViolationNamingBoth(
+        IReadOnlyList<string> violations,
+        string sourceProject,
+        string targetProject)
+    {
+        var matched = violations.Any(message =>
+            message.Contains(sourceProject, StringComparison.Ordinal)
+            && message.Contains(targetProject, StringComparison.Ordinal));
+
+        Assert.IsTrue(
+            matched,
+            $"Expected a violation naming both '{sourceProject}' and '{targetProject}'. Actual:{Environment.NewLine}"
+            + string.Join(Environment.NewLine, violations));
+    }
+
+    private static Dictionary<string, ProjectGraphNode> LoadSourceProjectGraph()
+    {
+        var source = Path.Combine(RepositoryRoot(), "src");
+        var nodes = new Dictionary<string, ProjectGraphNode>(StringComparer.Ordinal);
+
+        foreach (var projectPath in Directory.GetFiles(source, "*.csproj", SearchOption.AllDirectories))
+        {
+            var document = XDocument.Load(projectPath);
+            var name = Path.GetFileNameWithoutExtension(projectPath);
+            var isPackable = string.Equals(
+                document.Descendants("IsPackable").Select(e => e.Value).FirstOrDefault(),
+                "true",
+                StringComparison.OrdinalIgnoreCase);
+
+            var references = document
+                .Descendants("ProjectReference")
+                .Select(e => e.Attribute("Include")?.Value)
+                .Where(include => !string.IsNullOrWhiteSpace(include))
+                .Select(include => Path.GetFileNameWithoutExtension(include!.Replace('\\', Path.DirectorySeparatorChar)))
+                .ToList();
+
+            nodes[name] = new ProjectGraphNode(name, isPackable, references);
+        }
+
+        return nodes;
+    }
+
     private static IEnumerable<string> PackableProjects()
     {
         var source = Path.Combine(RepositoryRoot(), "src");

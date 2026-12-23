@@ -52,26 +52,47 @@ public static class PayloadStaging
     /// archive is not kept either way, so leaving it would save no download and would guarantee
     /// that the next run's first act is the delete that just failed.
     /// </remarks>
-    public static async ValueTask PublishAsync(
+    public static ValueTask PublishAsync(
         string staging,
         string directory,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        PublishAsync(
+            staging,
+            directory,
+            RetryBudget,
+            TimeProvider.System,
+            onRetry: null,
+            moveDirectory: null,
+            cancellationToken);
+
+    internal static async ValueTask PublishAsync(
+        string staging,
+        string directory,
+        TimeSpan retryBudget,
+        TimeProvider timeProvider,
+        Action<int>? onRetry,
+        Action<string, string>? moveDirectory,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(staging);
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(retryBudget, TimeSpan.Zero);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+
+        var fullDirectory = Path.GetFullPath(directory)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var parentDirectory = Path.GetDirectoryName(fullDirectory)
+            ?? throw new ArgumentException($"Destination '{directory}' has no parent directory.", nameof(directory));
+        var directoryName = Path.GetFileName(fullDirectory);
+        var move = moveDirectory ?? Directory.Move;
 
         try
         {
             await RetryAsync(
-                () =>
-                {
-                    if (Directory.Exists(directory))
-                    {
-                        Directory.Delete(directory, recursive: true);
-                    }
-
-                    Directory.Move(staging, directory);
-                },
+                () => SwapIntoPlace(staging, fullDirectory, parentDirectory, directoryName, move),
+                retryBudget,
+                timeProvider,
+                onRetry,
                 cancellationToken).ConfigureAwait(false);
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
@@ -80,7 +101,7 @@ public static class PayloadStaging
 
             throw new IOException(
                 $"The payload was downloaded, verified and extracted, but could not be published as "
-                + $"'{Path.GetFileName(directory)}' within {RetryBudget.TotalSeconds:0} seconds: "
+                + $"'{directoryName}' within {retryBudget.TotalSeconds:0} seconds: "
                 + $"{failure.Message} Anti-virus software holding the freshly extracted binaries "
                 + "open is the usual cause; the same install normally succeeds on a second attempt.",
                 failure);
@@ -124,11 +145,21 @@ public static class PayloadStaging
     /// populated staging directory, and the scan that stopped it publishing is what stops this
     /// deleting it.
     /// </remarks>
-    public static async ValueTask PrepareAsync(
+    public static ValueTask PrepareAsync(
         string staging,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        PrepareAsync(staging, RetryBudget, TimeProvider.System, onRetry: null, cancellationToken);
+
+    internal static async ValueTask PrepareAsync(
+        string staging,
+        TimeSpan retryBudget,
+        TimeProvider timeProvider,
+        Action<int>? onRetry,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(staging);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(retryBudget, TimeSpan.Zero);
+        ArgumentNullException.ThrowIfNull(timeProvider);
 
         await RetryAsync(
             () =>
@@ -140,13 +171,76 @@ public static class PayloadStaging
 
                 Directory.CreateDirectory(staging);
             },
+            retryBudget,
+            timeProvider,
+            onRetry,
             cancellationToken).ConfigureAwait(false);
+    }
+
+    private static void SwapIntoPlace(
+        string staging,
+        string fullDirectory,
+        string parentDirectory,
+        string directoryName,
+        Action<string, string> move)
+    {
+        string? backup = null;
+        if (Directory.Exists(fullDirectory))
+        {
+            backup = Path.Combine(parentDirectory, $".{directoryName}.backup-{Guid.NewGuid():N}");
+            move(fullDirectory, backup);
+        }
+
+        try
+        {
+            move(staging, fullDirectory);
+        }
+        catch
+        {
+            if (backup is not null && Directory.Exists(backup) && !Directory.Exists(fullDirectory))
+            {
+                RestoreBackup(backup, fullDirectory, move);
+            }
+
+            throw;
+        }
+
+        if (backup is not null)
+        {
+            Discard(backup);
+        }
+    }
+
+    private static void RestoreBackup(string backup, string fullDirectory, Action<string, string> move)
+    {
+        try
+        {
+            move(backup, fullDirectory);
+            return;
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        try
+        {
+            if (Directory.Exists(backup) && !Directory.Exists(fullDirectory))
+            {
+                Directory.Move(backup, fullDirectory);
+            }
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     /// <summary>
     /// Runs a filesystem operation until it succeeds or the budget runs out.
     /// </summary>
     /// <param name="operation">The operation.</param>
+    /// <param name="retryBudget">Maximum retry window.</param>
+    /// <param name="timeProvider">Clock and timer source.</param>
+    /// <param name="onRetry">Optional signal invoked once the retry delay timer is armed.</param>
     /// <param name="cancellationToken">Cancels the retries.</param>
     /// <returns>A task that completes when the operation does.</returns>
     /// <remarks>
@@ -154,10 +248,16 @@ public static class PayloadStaging
     /// those are what Windows raises for a handle held elsewhere. Anything else is not a race and
     /// waiting would only delay reporting it.
     /// </remarks>
-    private static async ValueTask RetryAsync(Action operation, CancellationToken cancellationToken)
+    private static async ValueTask RetryAsync(
+        Action operation,
+        TimeSpan retryBudget,
+        TimeProvider timeProvider,
+        Action<int>? onRetry,
+        CancellationToken cancellationToken)
     {
-        var deadline = DateTimeOffset.UtcNow + RetryBudget;
+        var deadline = timeProvider.GetUtcNow() + retryBudget;
         var delay = FirstDelay;
+        var attempt = 0;
 
         while (true)
         {
@@ -170,13 +270,16 @@ public static class PayloadStaging
             }
             catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
             {
-                if (DateTimeOffset.UtcNow + delay >= deadline)
+                if (timeProvider.GetUtcNow() + delay >= deadline)
                 {
                     throw;
                 }
             }
 
-            await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+            attempt++;
+            var waitTask = Task.Delay(delay, timeProvider, cancellationToken);
+            onRetry?.Invoke(attempt);
+            await waitTask.ConfigureAwait(false);
 
             var next = delay + delay;
             delay = next > MaximumDelay ? MaximumDelay : next;
