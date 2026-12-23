@@ -61,7 +61,7 @@ internal sealed class CommandContext : IDisposable
     public IProgress<PayloadProgress>? PayloadProgress { get; }
 
     /// <summary>Reads a configured value, treating blank as absent.</summary>
-    private static string? Trimmed(string? value) =>
+    internal static string? Trimmed(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     public StorePaths Paths { get; }

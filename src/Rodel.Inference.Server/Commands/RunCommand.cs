@@ -2,61 +2,68 @@
 // Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Core;
-using Rodel.Inference.Runtime.LlamaCpp;
 using Rodel.Inference.Runtime.Onnx;
 
 using Spectre.Console;
 
 namespace Rodel.Inference.Server;
 
-/// <summary>Streams one turn, printing it, and reports how it ended.</summary>
-/// <param name="history">The conversation so far, ending with the user's turn.</param>
-/// <param name="capture">Collects the answer text so it can be added to the history.</param>
-/// <param name="cancellationToken">Cancels generation.</param>
-/// <returns>What the turn cost, and whether it should be dropped from the history.</returns>
-internal delegate Task<TurnOutcome> ChatExchange(
-    IReadOnlyList<ChatMessage> history,
-    System.Text.StringBuilder? capture,
-    CancellationToken cancellationToken);
-
-/// <summary>How one turn ended, and what it cost.</summary>
-/// <param name="Failed">True when the turn should be dropped from the history.</param>
-/// <param name="Usage">
-/// What the backend reported, or null when the turn ended before saying. A turn that failed
-/// mid-stream and a turn stopped with Ctrl+C are the same statement here — both may have produced
-/// tokens nobody can now count — which is why they are one case rather than two.
-/// </param>
-internal readonly record struct TurnOutcome(bool Failed, InferenceUsage? Usage)
+/// <summary>
+/// Injectable seams allowing headless tests to verify <see cref="RunCommand"/> placement ordering
+/// without live downloads, global environment mutation, or native worker launches.
+/// </summary>
+internal sealed class RunCommandEnvironment
 {
-    /// <summary>A turn that ended without an answer and without counts.</summary>
-    public static TurnOutcome Broken => new(Failed: true, Usage: null);
+    public required TextWriter Output { get; init; }
 
-    /// <summary>A turn that answered.</summary>
-    /// <param name="usage">What it reported, if anything.</param>
-    /// <returns>The outcome.</returns>
-    public static TurnOutcome Answered(InferenceUsage? usage) => new(Failed: false, Usage: usage);
+    public required bool Interactive { get; init; }
+
+    public required Func<string, CancellationToken, Task<AttachedDiscovery>> DiscoverServiceAsync { get; init; }
+
+    public required Func<ConsoleReporter, Uri, string, string?, CancellationToken, Task> ShowResidencyAsync { get; init; }
+
+    public required Func<string, string?> CheckWritable { get; init; }
+
+    public required Func<CommandContext, ConsoleReporter, ModelReference, CancellationToken, Task<AcquiredModel?>> AcquireModelAsync { get; init; }
+
+    public required Func<CommandContext, IReadOnlyDictionary<ModelArtifactFormat, IInferenceRuntime>> CreateRuntimes { get; init; }
+
+    public required Func<string?> GetApiKey { get; init; }
+
+    public static RunCommandEnvironment CreateDefault() => new()
+    {
+        Output = Console.Out,
+        Interactive = !Console.IsOutputRedirected,
+        DiscoverServiceAsync = (servedAs, token) =>
+            AttachedRun.DiscoverAsync(servedAs, options: null, token),
+        ShowResidencyAsync = (reporter, endpoint, model, apiKey, token) =>
+            AttachedRun.ShowResidencyAsync(reporter, endpoint, model, apiKey, token),
+        CheckWritable = StorePaths.CheckWritable,
+        AcquireModelAsync = (context, reporter, reference, token) =>
+            ModelAcquisition.AcquireAsync(
+                context,
+                reporter,
+                reference,
+                "run",
+                acceptLicense: false,
+                token),
+        CreateRuntimes = context => context.CreateRuntimes(),
+        GetApiKey = () => CommandContext.Trimmed(
+            Environment.GetEnvironmentVariable(InferenceEngineOptions.ApiKeyVariable)),
+    };
 }
-
-/// <summary>What inspecting the model told the run.</summary>
-/// <param name="Estimate">The predicted footprint, or null when the model could not be described.</param>
-/// <param name="Capabilities">
-/// What the model declares. Carried out of the plan because the spinner's label depends on it and
-/// the plan is the only place the header is read — inspecting a second time would be a second
-/// answer to one question.
-/// </param>
-internal readonly record struct RunPlan(MemoryEstimate? Estimate, ModelCapabilities Capabilities);
 
 /// <summary>
 /// Prepares a model and holds a conversation with it.
 /// </summary>
 /// <remarks>
-/// One command carries the whole first-run path: probe, fetch a backend, resolve and download the
-/// model, show the plan, launch a worker, and start a session. Splitting it would make the first
-/// conversation a multi-step ritual, which is exactly the friction this project exists to remove.
+/// Explicit placement constraints and service discovery run before any local acquisition,
+/// writable-store check or hardware probe so attaching to a running service performs zero local
+/// downloads and creates zero local workers.
 /// </remarks>
-internal static class RunCommand
+internal static partial class RunCommand
 {
-    public static async Task<int> ExecuteAsync(
+    public static Task<int> ExecuteAsync(
         string modelReference,
         int? contextLength,
         int? gpuLayers,
@@ -64,9 +71,32 @@ internal static class RunCommand
         bool local,
         ThinkingDisplay thinking,
         string? modelsDirectory,
+        CancellationToken cancellationToken) =>
+        ExecuteCoreAsync(
+            modelReference,
+            contextLength,
+            gpuLayers,
+            prompt,
+            local,
+            thinking,
+            modelsDirectory,
+            RunCommandEnvironment.CreateDefault(),
+            cancellationToken);
+
+    internal static async Task<int> ExecuteCoreAsync(
+        string modelReference,
+        int? contextLength,
+        int? gpuLayers,
+        string? prompt,
+        bool local,
+        ThinkingDisplay thinking,
+        string? modelsDirectory,
+        RunCommandEnvironment environment,
         CancellationToken cancellationToken)
     {
-        var reporter = new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
+        ArgumentNullException.ThrowIfNull(environment);
+
+        var reporter = new ConsoleReporter(environment.Output, environment.Interactive);
 
         using var context = await CommandContext
             .CreateAsync(
@@ -103,9 +133,57 @@ internal static class RunCommand
             return 2;
         }
 
+        // What the service is asked for, and what it echoes back. A profile is served under its own
+        // name, because that name is what carries the settings.
+        var servedAs = profile?.Name ?? reference.ToString();
+
+        // Resolve explicit placement constraints and discover an eligible service BEFORE any local
+        // writable-store check, download or hardware probe. An attached run performs zero local
+        // downloads and needs neither a writable store nor a local backend.
+        Uri? discoveredEndpoint = null;
+        var canAttach = !local && contextLength is null && gpuLayers is null;
+
+        if (canAttach)
+        {
+            await using var discovery = await environment
+                .DiscoverServiceAsync(servedAs, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (discovery.Status is AttachedDiscoveryStatus.Failed)
+            {
+                reporter.Failure(discovery.FailureMessage ?? "Could not attach to the configured service.");
+                if (discovery.FailureDetail is { Length: > 0 } detail)
+                {
+                    reporter.Detail(detail);
+                }
+
+                return 1;
+            }
+
+            if (discovery.Status is AttachedDiscoveryStatus.Attached)
+            {
+                return await RunAttachedAsync(
+                    context,
+                    reporter,
+                    environment,
+                    reference,
+                    servedAs,
+                    profile,
+                    discovery,
+                    prompt,
+                    thinking,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            if (discovery.Status is AttachedDiscoveryStatus.ServiceDoesNotServeModel)
+            {
+                discoveredEndpoint = discovery.Endpoint;
+            }
+        }
+
         // A path the account cannot write to is reported before anything is fetched. Discovering it
         // after a multi-gigabyte download, or as a crash loop, is the failure ollama #2147 records.
-        if (StorePaths.CheckWritable(context.Paths.Models.Path) is { } problem)
+        if (environment.CheckWritable(context.Paths.Models.Path) is { } problem)
         {
             reporter.Failure($"models directory is not usable: {problem}");
             reporter.Detail(context.Paths.Models.ToString());
@@ -118,16 +196,10 @@ internal static class RunCommand
             reporter.Warning($"models path {risk}");
         }
 
-        Console.WriteLine();
+        environment.Output.WriteLine();
 
-        var prepared = await ModelAcquisition
-            .AcquireAsync(
-                context,
-                reporter,
-                reference,
-                "run",
-                acceptLicense: false,
-                cancellationToken)
+        var prepared = await environment
+            .AcquireModelAsync(context, reporter, reference, cancellationToken)
             .ConfigureAwait(false);
 
         if (prepared is null)
@@ -156,7 +228,9 @@ internal static class RunCommand
             gpuLayers);
         try
         {
-            (artifacts, options) = await DraftModelResolver.ResolveAsync(context.Store, artifacts, options, cancellationToken).ConfigureAwait(false);
+            (artifacts, options) = await DraftModelResolver
+                .ResolveAsync(context.Store, artifacts, options, cancellationToken)
+                .ConfigureAwait(false);
         }
         catch (Exception error) when (error is ArgumentException or ModelLoadException)
         {
@@ -172,27 +246,18 @@ internal static class RunCommand
         }
 
         var model = new ModelId { Name = reference.ToString(), Digest = manifest.ModelDigest };
-
-        // What the service is asked for, and what it echoes back. A profile is served under its own
-        // name, because that name is what carries the settings.
-        var servedAs = profile?.Name ?? model.Name;
-
-        var runtimes = context.CreateRuntimes();
+        var runtimes = environment.CreateRuntimes(context);
 
         RunPlan plan;
         try
         {
-            plan = artifacts.Format == ModelArtifactFormat.OnnxGenAiDirectory
-            ? await ShowOnnxPlanAsync(runtimes[artifacts.Format], reporter, artifacts, options, cancellationToken)
-                .ConfigureAwait(false)
-            : await ShowPlanAsync(
-                    (LlamaCppRuntime)runtimes[ModelArtifactFormat.Gguf],
-                    reporter,
-                    manifest,
-                    artifacts,
-                    options,
-                    cancellationToken)
-                .ConfigureAwait(false);
+            plan = await ShowFormatPlanAsync(
+                runtimes,
+                reporter,
+                manifest,
+                artifacts,
+                options,
+                cancellationToken).ConfigureAwait(false);
         }
         catch (ArgumentException invalid)
         {
@@ -212,72 +277,97 @@ internal static class RunCommand
         // be applied after there was nothing left to label.
         var spinnerLabel = ThinkingDisplayPolicy.SpinnerLabel(plan.Capabilities);
 
-        // Looked for only when it could be used. A run that pinned a load option is going to own its
-        // worker whatever the answer, so asking would be a round trip whose result is discarded.
-        var attachable = local || contextLength is not null || gpuLayers is not null
-            ? null
-            : await AttachedRun.FindServiceAsync(servedAs, cancellationToken).ConfigureAwait(false);
+        var placement = RunPlacementPolicy.Decide(
+            local,
+            contextLength,
+            gpuLayers,
+            discoveredEndpoint,
+            serviceHasModel: false);
 
-        try
+        reporter.Blank();
+        reporter.Section("Worker", "private");
+        reporter.Note(Markup.Escape(placement.Explanation));
+
+        return await RunPrivatelyAsync(
+            runtimes,
+            reporter,
+            environment.Output,
+            environment.Interactive,
+            model,
+            artifacts,
+            options,
+            profile,
+            prompt,
+            plan.Estimate,
+            thinking,
+            spinnerLabel,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<int> RunAttachedAsync(
+        CommandContext context,
+        ConsoleReporter reporter,
+        RunCommandEnvironment environment,
+        ModelReference reference,
+        string servedAs,
+        InferenceProfile? profile,
+        AttachedDiscovery discovery,
+        string? prompt,
+        ThinkingDisplay thinking,
+        CancellationToken cancellationToken)
+    {
+        environment.Output.WriteLine();
+
+        // Still show local fit info when matching artifacts are already present locally, while
+        // keeping attached execution free of mandatory local downloads or hardware probes.
+        var plan = await TryShowLocalAttachedPlanAsync(
+            context,
+            reporter,
+            reference,
+            profile,
+            environment.CreateRuntimes,
+            cancellationToken).ConfigureAwait(false);
+
+        if (profile is { } selected)
         {
-            var placement = RunPlacementPolicy.Decide(
-                local,
-                contextLength,
-                gpuLayers,
-                attachable?.Endpoint,
-                serviceHasModel: attachable is not null);
-
             reporter.Blank();
-            reporter.Section("Worker", placement.Target is RunTarget.Attached ? "attached" : "private");
-            reporter.Note(Markup.Escape(placement.Explanation));
-
-            if (placement.Target is RunTarget.Attached && attachable is not null)
-            {
-                await AttachedRun
-                    .ShowResidencyAsync(reporter, attachable.Endpoint!, servedAs, cancellationToken)
-                    .ConfigureAwait(false);
-
-                Console.WriteLine();
-
-                var chat = await attachable.GetChatClientAsync(servedAs, cancellationToken)
-                    .ConfigureAwait(false);
-
-                var attached = AttachedRun.Exchange(chat, thinking, spinnerLabel);
-                return prompt is null
-                    ? await ChatLoopAsync(attached, cancellationToken).ConfigureAwait(false)
-                    : await SinglePromptAsync(attached, prompt, cancellationToken).ConfigureAwait(false);
-            }
-
-            return await RunPrivatelyAsync(
-                runtimes,
-                reporter,
-                model,
-                artifacts,
-                options,
-                profile,
-                prompt,
-                plan.Estimate,
-                thinking,
-                spinnerLabel,
-                cancellationToken)
-                .ConfigureAwait(false);
+            reporter.Section("Profile", Markup.Escape(selected.Name));
+            reporter.Note(Markup.Escape(Summarise(selected)));
         }
-        finally
-        {
-            if (attachable is not null)
-            {
-                await attachable.DisposeAsync().ConfigureAwait(false);
-            }
-        }
+
+        var spinnerLabel = ThinkingDisplayPolicy.SpinnerLabel(plan.Capabilities);
+        var placement = RunPlacementPolicy.Decide(
+            local: false,
+            contextLength: null,
+            gpuLayers: null,
+            discovery.Endpoint,
+            serviceHasModel: true);
+
+        reporter.Blank();
+        reporter.Section("Worker", "attached");
+        reporter.Note(Markup.Escape(placement.Explanation));
+
+        await environment
+            .ShowResidencyAsync(reporter, discovery.Endpoint!, servedAs, environment.GetApiKey(), cancellationToken)
+            .ConfigureAwait(false);
+
+        environment.Output.WriteLine();
+
+        var attached = AttachedRun.Exchange(
+            discovery.ChatClient!,
+            thinking,
+            spinnerLabel,
+            environment.Output,
+            environment.Interactive);
+
+        return prompt is null
+            ? await ChatLoopAsync(attached, environment.Output, environment.Interactive, cancellationToken).ConfigureAwait(false)
+            : await SinglePromptAsync(attached, prompt, environment.Output, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
     /// Says in one line what a profile brings to the run.
     /// </summary>
-    /// <remarks>
-    /// Printed because the alternative is a conversation shaped by instructions the person having
-    /// it cannot see. The prompt itself is not shown — it can be pages — but its presence is.
-    /// </remarks>
     private static string Summarise(InferenceProfile profile)
     {
         var parts = new List<string> { profile.Model };
@@ -308,14 +398,11 @@ internal static class RunCommand
     /// <summary>
     /// Holds the conversation in a worker this process owns and stops.
     /// </summary>
-    /// <remarks>
-    /// Unchanged from before a service could be attached to, and deliberately so: this is the path
-    /// that loads a model for the first time, and the plan, the admission decision and the measured
-    /// allocation are most worth showing exactly then.
-    /// </remarks>
     private static async Task<int> RunPrivatelyAsync(
         IReadOnlyDictionary<ModelArtifactFormat, IInferenceRuntime> runtimes,
         ConsoleReporter reporter,
+        TextWriter output,
+        bool interactive,
         ModelId model,
         ModelArtifacts artifacts,
         ModelLoadOptions options,
@@ -326,10 +413,6 @@ internal static class RunCommand
         string spinnerLabel,
         CancellationToken cancellationToken)
     {
-        // The scheduler owns the worker's lifetime, and the run holds a lease on it. Even with one
-        // model on the command line this is the path that runs: it is what applies the keep-alive,
-        // and what retries with one setting reduced when a pinned load does not start. It spans both
-        // backends, so an ONNX model routes to the ONNX runtime by its format.
         await using var scheduler = new ModelScheduler(runtimes);
 
         ModelLease lease;
@@ -373,493 +456,27 @@ internal static class RunCommand
             var metrics = await worker.CollectMetricsAsync(cancellationToken).ConfigureAwait(false);
             ShowMeasured(reporter, metrics, predicted);
 
-            Console.WriteLine();
+            output.WriteLine();
 
-            Task<TurnOutcome> exchange(IReadOnlyList<ChatMessage> history, System.Text.StringBuilder? capture, CancellationToken token) =>
-                StreamAsync(
+            Task<TurnOutcome> Exchange(
+                IReadOnlyList<ChatMessage> history,
+                System.Text.StringBuilder? capture,
+                CancellationToken token) =>
+                StreamCoreAsync(
                     worker,
                     profile is null
                         ? new InferenceRequest(history)
                         : ProfileApplication.Apply(profile, new InferenceRequest(history)),
                     thinking,
                     spinnerLabel,
-                    token,
-                    capture);
+                    output,
+                    interactive,
+                    capture,
+                    token);
 
             return prompt is null
-                ? await ChatLoopAsync(exchange, cancellationToken).ConfigureAwait(false)
-                : await SinglePromptAsync(exchange, prompt, cancellationToken).ConfigureAwait(false);
+                ? await ChatLoopAsync(Exchange, output, interactive, cancellationToken).ConfigureAwait(false)
+                : await SinglePromptAsync(Exchange, prompt, output, cancellationToken).ConfigureAwait(false);
         }
-    }
-
-    /// <summary>
-    /// Reports what the worker actually allocated, against what was predicted.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The difference is printed rather than hidden. An estimator that is quietly wrong is what
-    /// spilled a tenth of a model to the CPU in ollama #17099, and the only way that is ever noticed
-    /// is if the two numbers are shown next to each other.
-    /// </para>
-    /// <para>
-    /// <b>Both predicted quantities are named.</b> The measurement is device memory, so the
-    /// like-for-like comparison is against the predicted device share — but the plan above printed
-    /// the <em>total</em>, and reporting only the share under one unqualified word "predicted" put
-    /// two different numbers on screen with nothing to tell them apart. They differ exactly when the
-    /// plan predicted a spill, which is also when the share is clamped to the device budget and can
-    /// therefore never report more error than the budget is worth: the total is what shows how far
-    /// out the estimate really was.
-    /// </para>
-    /// </remarks>
-    private static void ShowMeasured(ConsoleReporter reporter, WorkerMetrics metrics, MemoryEstimate? predicted)
-    {
-        if (metrics.DeviceMemoryBytes.Count == 0)
-        {
-            return;
-        }
-
-        var measured = metrics.DeviceMemoryBytes.Values.Aggregate(0UL, (sum, bytes) => sum + bytes);
-
-        reporter.Blank();
-        reporter.Section("Measured", Predictions(predicted));
-
-        var rows = new List<ConsoleRow>();
-        foreach (var (device, bytes) in metrics.DeviceMemoryBytes.OrderBy(p => p.Key, StringComparer.Ordinal))
-        {
-            rows.Add(ConsoleRow.Of(
-                ConsoleCell.Left(Markup.Escape(device)),
-                ConsoleCell.Right(ConsoleReporter.Format((long)bytes)),
-                ConsoleCell.Left("[grey]held[/]")));
-        }
-
-        if (predicted is { DeviceBytes: > 0, IsComplete: true, IsPlacementKnown: true } estimate)
-        {
-            // Stated as a signed difference rather than as two numbers to subtract. An estimator
-            // that is quietly wrong is what spilled a tenth of a model to the CPU in ollama #17099,
-            // and it is only ever noticed if the gap is put in front of the reader.
-            var over = measured > estimate.DeviceBytes;
-            var difference = over ? measured - estimate.DeviceBytes : estimate.DeviceBytes - measured;
-            var share = difference * 100.0 / estimate.DeviceBytes;
-
-            // A prediction within a tenth is agreement; naming it as a discrepancy would train the
-            // reader to ignore the line that matters when it is genuinely wrong.
-            var colour = share < 10 ? "grey" : "yellow";
-            var against = estimate.FitsFullyOnDevices ? "predicted" : "predicted on device";
-            rows.Add(ConsoleRow.Of(
-                ConsoleCell.Left("[bold]difference[/]"),
-                ConsoleCell.Right($"[{colour}]{(over ? "+" : "-")}{ConsoleReporter.Format((long)difference)}[/]"),
-                ConsoleCell.Left($"[grey]{share:F0}% {(over ? "more" : "less")} than {against}[/]")));
-        }
-
-        reporter.Columns(rows);
-    }
-
-    /// <summary>
-    /// Names what was predicted, distinguishing the total from the share expected on device.
-    /// </summary>
-    /// <param name="predicted">The prediction, or null when none could be made.</param>
-    /// <returns>The heading's metadata, or null when there is nothing to report.</returns>
-    private static string? Predictions(MemoryEstimate? predicted) => predicted switch
-    {
-        null or { DeviceBytes: 0 } or { IsPlacementKnown: false } => null,
-        { IsComplete: false } floor => $"lower bound {ConsoleReporter.Format((long)floor.TotalBytes)}",
-        { FitsFullyOnDevices: true, HostProjectorBytes: 0 } fits => $"predicted {ConsoleReporter.Format((long)fits.TotalBytes)}",
-        var split => $"predicted {ConsoleReporter.Format((long)split.TotalBytes)} total, "
-            + $"{ConsoleReporter.Format((long)split.DeviceBytes)} of it on device",
-    };
-
-    /// <summary>
-    /// Shows what the load is predicted to cost, and what would fit when it does not.
-    /// </summary>
-    /// <remarks>
-    /// The plan is shown but never enforced. `llama-server` fits unset parameters itself and its
-    /// view is better informed than ours, so refusing to launch on our own prediction would block a
-    /// load that would have worked. Advice, not a gate.
-    /// </remarks>
-    /// <returns>The prediction and the model's declared capabilities.</returns>
-    /// <summary>
-    /// Shows an ONNX Runtime GenAI model's plan as a documented lower bound.
-    /// </summary>
-    /// <remarks>
-    /// The ONNX estimate is incomplete (the compute working set is not priced), so this prints a
-    /// floor and no fits / does-not-fit verdict — the run proceeds and the worker places what it can.
-    /// The failure colour is never spent on a prediction the run does not enforce.
-    /// </remarks>
-    private static async Task<RunPlan> ShowOnnxPlanAsync(
-        IInferenceRuntime runtime,
-        ConsoleReporter reporter,
-        ModelArtifacts artifacts,
-        ModelLoadOptions options,
-        CancellationToken cancellationToken)
-    {
-        var glyphs = reporter.Glyphs;
-
-        ModelInfo info;
-        try
-        {
-            info = await runtime.InspectModelAsync(artifacts, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
-        {
-            reporter.Blank();
-            reporter.Section("Plan", null);
-            reporter.Rich($"[yellow]{glyphs.Warn}[/] [grey]not predictable: {Markup.Escape(ex.Message)}[/]");
-            return new RunPlan(null, ModelCapabilities.None);
-        }
-
-        var hardware = await runtime.ProbeModelHardwareAsync(artifacts, cancellationToken).ConfigureAwait(false)
-            ?? new HardwareProfile([], 0, 0, "unknown");
-        var estimate = runtime.EstimateMemory(info, options, hardware);
-
-        var device = hardware.Devices.Count > 0 ? hardware.Devices[0] : null;
-        var capacity = device?.FreeMemoryBytes ?? hardware.FreeSystemMemoryBytes;
-        var context = options.ContextLength is > 0 ? options.ContextLength.Value : info.TrainedContextLength;
-
-        reporter.Blank();
-        reporter.Section("Plan (lower bound)", $"onnx runtime genai {glyphs.Separator} "
-            + $"{Markup.Escape(info.Architecture)} {glyphs.Separator} {MemoryView.Layers(info)} "
-            + $"{glyphs.Separator} ctx {context}");
-        MemoryView.Write(reporter, estimate, capacity, device is null ? "host memory" : $"free on {device.Id}");
-
-        reporter.Blank();
-        reporter.Rich($"[grey]{glyphs.Warn} lower bound only: the ONNX compute working set is not "
-            + "priced, so no fit verdict is claimed; the worker places what it can.[/]");
-        return new RunPlan(estimate, info.Capabilities);
-    }
-
-    private static async Task<RunPlan> ShowPlanAsync(
-        LlamaCppRuntime runtime,
-        ConsoleReporter reporter,
-        ModelManifest manifest,
-        ModelArtifacts artifacts,
-        ModelLoadOptions options,
-        CancellationToken cancellationToken)
-    {
-        var glyphs = reporter.Glyphs;
-
-        ModelInfo info;
-        try
-        {
-            info = await runtime.InspectModelAsync(artifacts, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is GgufFormatException or IOException)
-        {
-            // A model this reader cannot describe can still be one the worker loads, so this
-            // degrades to the size we do know rather than failing the run. No capabilities either,
-            // which the spinner reads as "generating" — the honest word for a model nothing here
-            // could ask about.
-            reporter.Blank();
-            reporter.Section("Plan", ConsoleReporter.Format(manifest.TotalSizeBytes));
-            reporter.Rich($"[yellow]{glyphs.Warn}[/] [grey]not predictable: {Markup.Escape(ex.Message)}[/]");
-            return new RunPlan(null, ModelCapabilities.None);
-        }
-
-        var hardware = await runtime.ProbeHardwareAsync(cancellationToken).ConfigureAwait(false)
-            ?? new HardwareProfile([], 0, 0, "unknown");
-
-        // An accelerator that is present and about to go unused costs an order of magnitude and is
-        // otherwise indistinguishable from the machine being slow — ollama #14258 and #15918. The
-        // daemon logs it; an interactive run has no log the reader is watching, and this is exactly
-        // the person who needs to know.
-        if (hardware.Devices.Count == 0
-            && Runtime.LlamaCpp.AcceleratorProbe.Detect() is { Count: > 0 } accelerators)
-        {
-            reporter.Detail($"{string.Join(", ", accelerators)} detected but unusable by this "
-                + "backend · rin backend ls");
-        }
-
-        var plan = ModelFitPlanner.Plan(runtime, info, options, hardware);
-        var device = hardware.Devices.Count > 0 ? hardware.Devices[0] : null;
-        var capacity = device?.FreeMemoryBytes ?? hardware.FreeSystemMemoryBytes;
-        if (!plan.Estimate.IsComplete || !plan.Estimate.IsPlacementKnown)
-        {
-            reporter.Blank();
-            reporter.Section("Memory lower bound", Markup.Escape(info.Architecture));
-            reporter.Note("The backend cannot predict the full footprint of these options. No fit verdict or eviction is based on this estimate.");
-            if (options.MoeExpertCache is { } cache)
-            {
-                var budget = cache.AutoFit
-                    ? (cache.CacheMiB is { } fitMiB ? $"auto-fit ({fitMiB} MiB)" : "auto-fit")
-                    : $"{cache.CacheMiB} MiB";
-                reporter.Note($"MoE GPU cache budget: {budget}. The worker reports its actual allocation after loading.");
-            }
-            MemoryView.Write(reporter, plan.Estimate, capacity, "known allocations only");
-            return new RunPlan(plan.Estimate, info.Capabilities);
-        }
-
-        var context = LlamaCppMemoryEstimator.ResolveContextLength(info, options);
-
-        reporter.Blank();
-        reporter.Section("Plan", $"{Markup.Escape(info.Architecture)} {glyphs.Separator} "
-            + $"{MemoryView.Layers(info)} {glyphs.Separator} ctx {context}");
-
-        // The same picture rin fit draws, from the same estimate. A user who priced this model
-        // before running it should recognise it rather than have to re-read it.
-        MemoryView.Write(reporter, plan.Estimate, capacity,
-            device is null ? "host memory" : $"free on {device.Id}");
-
-        reporter.Blank();
-        if (plan.Fits)
-        {
-            reporter.Success($"{plan.Estimate.GpuLayers}/{info.BlockCount} layers on device");
-            return new RunPlan(plan.Estimate, info.Capabilities);
-        }
-
-        reporter.Warning($"{plan.Estimate.GpuLayers}/{info.BlockCount} layers fit on device, "
-            + $"{ConsoleReporter.Format((long)plan.Estimate.SpilledHostBytes)} spills to host memory");
-
-        if (plan.Remedies.Count == 0)
-        {
-            return new RunPlan(plan.Estimate, info.Capabilities);
-        }
-
-        reporter.Blank();
-        reporter.Section("What you can do", null);
-        reporter.Columns(
-        [
-            .. plan.Remedies.Select(remedy => ConsoleRow.Of(
-                ConsoleCell.Left($"[blue]{Markup.Escape(remedy.Summary)}[/]"),
-                ConsoleCell.Right(ConsoleReporter.Format((long)remedy.Estimate.DeviceBytes)),
-                ConsoleCell.Left($"[grey]{Markup.Escape(remedy.Cost)}[/]"))),
-        ]);
-
-        return new RunPlan(plan.Estimate, info.Capabilities);
-    }
-
-    /// <summary>
-    /// Answers one prompt and leaves.
-    /// </summary>
-    /// <remarks>
-    /// No session summary here. This is not a conversation — there is nothing to accumulate over —
-    /// and the answer is routinely the input to something else, where a summary appended to it is
-    /// decoration in a file being read as content.
-    /// </remarks>
-    private static async Task<int> SinglePromptAsync(
-        ChatExchange exchange,
-        string prompt,
-        CancellationToken cancellationToken)
-    {
-        var outcome = await exchange(
-            [ChatMessage.FromText(ChatRole.User, prompt)],
-            null,
-            cancellationToken).ConfigureAwait(false);
-
-        Console.WriteLine();
-        return outcome.Failed ? 1 : 0;
-    }
-
-    /// <summary>
-    /// Reads, sends and prints turns until the user leaves.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// One loop for both placements. Only the exchange differs — whether a turn goes to a worker
-    /// this process owns or to a service that owns it — and keeping the loop single is what stops
-    /// the two paths growing different histories, different exit words or different failure
-    /// handling.
-    /// </para>
-    /// <para>
-    /// <b>The summary is printed on the way out, whichever way that is.</b> Leaving with
-    /// <c>/exit</c>, closing standard input and interrupting with Ctrl+C all end the conversation,
-    /// and only the first would reach a summary written after the loop: cancellation surfaces as an
-    /// exception from the exchange and would otherwise unwind past every remaining statement to the
-    /// process exit code. That is llama.cpp
-    /// <see href="https://github.com/ggml-org/llama.cpp/issues/1021">#1021</see> — the run's
-    /// statistics simply never appearing for the users who stop it — so the exception is caught here
-    /// and becomes the loop's last turn rather than its disappearance.
-    /// </para>
-    /// </remarks>
-    private static async Task<int> ChatLoopAsync(ChatExchange exchange, CancellationToken cancellationToken)
-    {
-        var history = new List<ChatMessage>();
-        var interactive = !Console.IsOutputRedirected;
-        var console = AnsiConsole.Create(new AnsiConsoleSettings
-        {
-            Out = new AnsiConsoleOutput(Console.Out),
-            Ansi = interactive ? AnsiSupport.Detect : AnsiSupport.No,
-            ColorSystem = ColorSystemSupport.Detect,
-        });
-
-        var glyphs = ConsoleLayout.GlyphsFor(console);
-
-        // Colour is emphasis, never meaning: a terminal that shows none still gets three marks.
-        var prompt = ConsoleLayout.PromptMarkup(
-            glyphs,
-            colour: interactive && console.Profile.Capabilities.ColorSystem != ColorSystem.NoColors);
-
-        var session = SessionUsage.Empty;
-
-        while (!cancellationToken.IsCancellationRequested)
-        {
-            // The prompt is the one place the two halves of a turn meet, so it carries the spacing
-            // for both: nothing above it, because the answer already ended with a blank line, and
-            // a blank line below it so the question and the answer are not run together. The loop
-            // used to write two blank lines after an answer and none before it, which is tight
-            // where a reader needs the separation and loose where they do not.
-            // The trailing space is what a terminal prompt needs and what a redirected transcript
-            // must not have: this repository's own rule is that piped output carries no trailing
-            // whitespace, and a prompt is the one line that would otherwise always break it.
-            console.Markup(interactive ? prompt + " " : prompt);
-            var line = Console.ReadLine();
-
-            if (line is null)
-            {
-                // Ctrl+C or a closed standard input while the prompt was on screen, so the cursor
-                // is sitting after it. Without this the summary is printed onto the prompt line —
-                // found by running the command through a real terminal, where it read
-                // "❯❯❯   Session".
-                Console.WriteLine();
-                break;
-            }
-
-            if (line is "/exit" or "/quit")
-            {
-                break;
-            }
-
-            if (line.Length == 0)
-            {
-                continue;
-            }
-
-            Console.WriteLine();
-
-            history.Add(ChatMessage.FromText(ChatRole.User, line));
-
-            var reply = new System.Text.StringBuilder();
-
-            TurnOutcome outcome;
-            try
-            {
-                outcome = await exchange(history, reply, cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                // The turn really happened and really cost something; what it cost arrives on a
-                // trailing frame that a cancelled stream never delivers. Recorded as a turn with no
-                // counts so the summary can say the total is short, rather than silently omitted.
-                outcome = TurnOutcome.Broken;
-            }
-
-            session = session.Add(outcome.Usage);
-
-            Console.WriteLine();
-
-            if (outcome.Failed)
-            {
-                // Dropping the failed turn keeps the history consistent with what the model saw.
-                history.RemoveAt(history.Count - 1);
-                continue;
-            }
-
-            history.Add(ChatMessage.FromText(ChatRole.Assistant, reply.ToString()));
-        }
-
-        SessionUsageView.Write(new ConsoleReporter(Console.Out, interactive), session, interactive);
-
-        return 0;
-    }
-
-    /// <summary>
-    /// Streams one turn from a worker this process owns.
-    /// </summary>
-    /// <param name="worker">The worker holding the model.</param>
-    /// <param name="request">The turn to send.</param>
-    /// <param name="thinking">What to do with the model's reasoning.</param>
-    /// <param name="spinnerLabel">What the spinner says while nothing has arrived.</param>
-    /// <param name="cancellationToken">Cancels generation.</param>
-    /// <param name="capture">Collects the answer text for the history.</param>
-    /// <returns>What the turn cost, and whether it should be dropped.</returns>
-    /// <remarks>
-    /// Internal rather than private so the mapping from canonical events to a turn's cost can be
-    /// asserted against a scripted worker. This switch is where a case that silently discards its
-    /// payload hides — the model's reasoning reached this method and stopped for exactly that
-    /// reason — and the counts were reaching it and stopping in the same way.
-    /// </remarks>
-    internal static async Task<TurnOutcome> StreamAsync(
-        IInferenceWorker worker,
-        InferenceRequest request,
-        ThinkingDisplay thinking,
-        string spinnerLabel,
-        CancellationToken cancellationToken,
-        System.Text.StringBuilder? capture = null)
-    {
-        using var writer = AnswerWriter.ForConsole(thinking, spinnerLabel);
-        writer.Begin();
-
-        InferenceUsage? usage = null;
-
-        try
-        {
-            await foreach (var evt in worker.InferAsync(request, cancellationToken).ConfigureAwait(false))
-            {
-                switch (evt)
-                {
-                    case InferenceEvent.ReasoningDelta reasoning:
-                        // The payload was previously discarded here, by a case with no variable at
-                        // all, so the model's reasoning reached the CLI and stopped. It is a
-                        // separate channel from the answer and is never added to the capture: the
-                        // history holds what the assistant said, not what it thought.
-                        writer.Reasoning(reasoning.Text);
-                        break;
-
-                    case InferenceEvent.TextDelta delta:
-                        writer.Text(delta.Text);
-
-                        // The capture is always the raw Markdown, never the rendering: it becomes
-                        // the assistant's turn in the history, and the model has to be shown what
-                        // it wrote.
-                        capture?.Append(delta.Text);
-                        break;
-
-                    case InferenceEvent.ToolCallStarted started:
-                        writer.Tool(started.ToolName);
-                        break;
-
-                    // Both carry the same counts — the standalone event is emitted first and the
-                    // terminal one repeats it — so the last of them to arrive wins rather than
-                    // being added twice. Neither was read here at all before, which left the whole
-                    // measurement reaching the command line and stopping.
-                    case InferenceEvent.UsageReported reported:
-                        usage = reported.Usage;
-                        break;
-
-                    case InferenceEvent.Completed completed:
-                        usage = completed.Usage ?? usage;
-                        break;
-
-                    case InferenceEvent.Failed failure:
-                        writer.Complete();
-                        Console.WriteLine($"  x {failure.Error.Kind}: {failure.Error.Message}");
-
-                        // The backend's own explanation, not just the classification. Dropping it
-                        // is the defect the pitfalls file records against the server's error
-                        // writer: a caller was told "'…' failed to start." while the worker had
-                        // already said which release asset was missing.
-                        if (failure.Error.Detail is { Length: > 0 } detail)
-                        {
-                            Console.WriteLine($"    {detail}");
-                        }
-
-                        return TurnOutcome.Broken;
-                }
-            }
-        }
-        catch (Exception failure) when (failure is HttpRequestException or IOException)
-        {
-            // The worker died part-way through its answer, so the connection carrying the stream is
-            // severed rather than closed. Nothing turns that into a canonical event, and left
-            // uncaught it escapes the chat loop as an unhandled exception — a stack trace instead
-            // of an answer, and a fourth way out of a conversation that skips everything printed on
-            // the way. The attached path has always ended the turn rather than the session here;
-            // this is the same conversation to the person having it.
-            writer.Complete();
-            Console.WriteLine($"  x the worker stopped answering: {failure.Message}");
-            return TurnOutcome.Broken;
-        }
-
-        writer.Complete();
-
-        return TurnOutcome.Answered(usage);
     }
 }

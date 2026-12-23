@@ -137,4 +137,30 @@ public sealed class ConsoleReporterTests
         StringAssert.Contains(output.ToString(), "[0]");
         StringAssert.Contains(output.ToString(), "[cuda]");
     }
+
+    [TestMethod]
+    public void DownloadProgress_ReportsSynchronouslyInOrderBeforeEndProgress()
+    {
+        // Progress<T> marshals callbacks to the ThreadPool, allowing late progress writes to
+        // interleave with or trail subsequent completion output. The synchronous sink runs inline.
+        var (reporter, output) = Create(interactive: false);
+        var sink = reporter.DownloadProgress();
+
+        for (var step = 0; step <= 10; step++)
+        {
+            sink.Report(new DownloadProgress("weights.gguf", step * 100L, 1000L));
+        }
+
+        reporter.EndProgress();
+        reporter.Detail("sha256 verified");
+
+        var lines = output.ToString()
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+        Assert.AreEqual(12, lines.Length, output.ToString());
+        StringAssert.Contains(lines[0], "0%");
+        StringAssert.Contains(lines[10], "100%");
+        StringAssert.Contains(lines[11], "sha256 verified");
+    }
 }
