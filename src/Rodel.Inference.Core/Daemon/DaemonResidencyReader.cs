@@ -133,7 +133,8 @@ internal static class DaemonResidencyReader
                     models,
                     StatusCode: response.StatusCode);
         }
-        catch (JsonException failure)
+        catch (Exception failure) when (failure is JsonException
+            || (failure is InvalidOperationException and not ObjectDisposedException))
         {
             return new DaemonResidencyObservation(
                 DaemonResidencyStatus.Unavailable,
@@ -167,37 +168,46 @@ internal static class DaemonResidencyReader
         models = [];
         error = null;
 
-        if (root.ValueKind != JsonValueKind.Object)
+        try
         {
-            error = "Residency response must be a JSON object.";
-            return false;
-        }
-
-        if (!root.TryGetProperty("models", out var modelsElement))
-        {
-            error = "Residency response is missing the required 'models' array.";
-            return false;
-        }
-
-        if (modelsElement.ValueKind != JsonValueKind.Array)
-        {
-            error = "Residency response 'models' field must be an array.";
-            return false;
-        }
-
-        var parsed = new List<ResidentModelReport>(modelsElement.GetArrayLength());
-        foreach (var item in modelsElement.EnumerateArray())
-        {
-            if (!TryParseResident(item, out var report, out error))
+            if (root.ValueKind != JsonValueKind.Object)
             {
+                error = "Residency response must be a JSON object.";
                 return false;
             }
 
-            parsed.Add(report);
-        }
+            if (!root.TryGetProperty("models", out var modelsElement))
+            {
+                error = "Residency response is missing the required 'models' array.";
+                return false;
+            }
 
-        models = parsed;
-        return true;
+            if (modelsElement.ValueKind != JsonValueKind.Array)
+            {
+                error = "Residency response 'models' field must be an array.";
+                return false;
+            }
+
+            var parsed = new List<ResidentModelReport>(modelsElement.GetArrayLength());
+            foreach (var item in modelsElement.EnumerateArray())
+            {
+                if (!TryParseResident(item, out var report, out error))
+                {
+                    return false;
+                }
+
+                parsed.Add(report);
+            }
+
+            models = parsed;
+            return true;
+        }
+        catch (Exception failure) when (failure is InvalidOperationException or JsonException)
+        {
+            models = [];
+            error = $"Residency response contains malformed JSON string data: {failure.Message}";
+            return false;
+        }
     }
 
     private static bool TryParseResident(
@@ -215,8 +225,14 @@ internal static class DaemonResidencyReader
         }
 
         if (!item.TryGetProperty("model", out var modelElement)
-            || modelElement.ValueKind != JsonValueKind.String
-            || string.IsNullOrWhiteSpace(modelElement.GetString()))
+            || modelElement.ValueKind != JsonValueKind.String)
+        {
+            error = "Residency model entry is missing a valid 'model' name.";
+            return false;
+        }
+
+        var modelName = modelElement.GetString();
+        if (string.IsNullOrWhiteSpace(modelName))
         {
             error = "Residency model entry is missing a valid 'model' name.";
             return false;
@@ -305,7 +321,7 @@ internal static class DaemonResidencyReader
 
         report = new ResidentModelReport
         {
-            Model = modelElement.GetString()!,
+            Model = modelName,
             Digest = digest,
             DeviceMemoryBytes = deviceMemory,
             ActiveRequests = activeRequests,

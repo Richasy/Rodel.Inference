@@ -297,6 +297,22 @@ internal static partial class ArtifactMaterializer
         return results;
     }
 
+    /// <summary>
+    /// Validates an existing presentation directory against its persisted or cached
+    /// <see cref="PresentationStamp"/> without opening model/blob contents or writing to disk.
+    /// </summary>
+    internal static bool TryValidateStampReadOnly(
+        string directory,
+        ModelManifest manifest,
+        IReadOnlyList<PresentationFile> entries)
+    {
+        ArgumentNullException.ThrowIfNull(directory);
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(entries);
+
+        return VerifyPresentationFast(directory, ComputePresentationIdentity(manifest), entries);
+    }
+
     internal static bool VerifyPresentation(IReadOnlyList<PresentationFile> files)
     {
         foreach (var entry in files)

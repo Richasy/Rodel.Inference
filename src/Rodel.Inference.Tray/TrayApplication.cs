@@ -58,9 +58,10 @@ internal sealed partial class TrayApplication : IDisposable
     private readonly ConcurrentQueue<MenuReadySignal> _menuSignals = new();
 
     private TrayView _view;
+    private bool _hasObservation;
     private Uri? _observedEndpoint;
     private IReadOnlyList<ResidentModelReport> _residents = [];
-    private ResidencyState _residency = ResidencyState.NotQueried;
+    private ResidencyState _residency = ResidencyState.Unavailable;
     private string? _notice;
     private long _generation;
     private long _activeGeneration;
@@ -103,7 +104,7 @@ internal sealed partial class TrayApplication : IDisposable
         _openTarget = openTarget;
         _startService = startService;
         _stopService = stopService;
-        _view = TrayStatePolicy.Describe(TrayObservation.Empty);
+        _view = TrayStatePolicy.Pending;
     }
 
     /// <summary>The current view owned by the UI thread.</summary>
@@ -438,12 +439,23 @@ internal sealed partial class TrayApplication : IDisposable
             return;
         }
 
-        var menuView = forceUnavailable && _view.Condition is TrayCondition.Running
-            ? _view with { Residency = ResidencyState.Unavailable }
-            : _view;
-        var menuResidents = forceUnavailable && _view.Condition is TrayCondition.Running
-            ? []
-            : _residents;
+        TrayView menuView;
+        IReadOnlyList<ResidentModelReport> menuResidents;
+        if (!_hasObservation)
+        {
+            menuView = forceUnavailable ? TrayStatePolicy.PendingUnavailable : _view;
+            menuResidents = [];
+        }
+        else if (forceUnavailable && _view.Condition is TrayCondition.Running)
+        {
+            menuView = _view with { Residency = ResidencyState.Unavailable };
+            menuResidents = [];
+        }
+        else
+        {
+            menuView = _view;
+            menuResidents = _residents;
+        }
 
         var logon = _readLogon();
         var rows = BuildMenu(menuView, menuResidents, logon, _notice);
@@ -768,9 +780,11 @@ internal sealed partial class TrayApplication : IDisposable
         };
 
         var view = TrayStatePolicy.Describe(effectiveObservation);
-        var changed = view.Condition != _view.Condition
+        var changed = !_hasObservation
+            || view.Condition != _view.Condition
             || !string.Equals(view.Summary, _view.Summary, StringComparison.Ordinal);
 
+        _hasObservation = true;
         _observedEndpoint = observation.Endpoint;
         _residency = view.Residency;
         _residents = effectiveResidents;

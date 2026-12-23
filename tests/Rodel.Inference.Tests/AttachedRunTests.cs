@@ -720,6 +720,9 @@ public sealed class AttachedRunTests
     [DataRow("""{"models":null}""")]
     [DataRow("""{"models":[null]}""")]
     [DataRow("""{"models":[{}]}""")]
+    [DataRow("""{"models":[{"model":"\uD800"}]}""")]
+    [DataRow("""{"models":[{"model":"hf:org/m:Q4_0","digest":"\uDC00"}]}""")]
+    [DataRow("""{"models":[{"model":"hf:org/m:Q4_0","device_memory_bytes":{"\uD800":1024}}]}""")]
     public async Task PsCommand_AndAttachedRun_RejectInvalidResidencyPayloadsNeverEmptyOrThrowing(string invalidPsJson)
     {
         var noEnv = new Func<string, string?>(_ => null);
@@ -871,6 +874,44 @@ public sealed class AttachedRunTests
         {
             Directory.Delete(tempRoot, recursive: true);
         }
+    }
+
+    [TestMethod]
+    public async Task RunCommand_AttachedRun_InvalidUnicodeSurrogateInPsResponseDoesNotAbortRun()
+    {
+        using var handler = new StubHttpMessageHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/health" => JsonResponse(HttpStatusCode.OK, """{"service":"rodel-inference"}"""),
+            "/v1/models/hf%3Aorg/qwen-test%3AQ4_0" => JsonResponse(HttpStatusCode.OK, """{"id":"hf:org/qwen-test:Q4_0","object":"model","owned_by":"local"}"""),
+            "/ps" => JsonResponse(HttpStatusCode.OK, """{"models":[{"model":"\uD800"}]}"""),
+            "/v1/chat/completions" => SseResponse(
+                """data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"hf:org/qwen-test:Q4_0","choices":[{"index":0,"delta":{"role":"assistant","content":"Survived surrogate /ps!"},"finish_reason":null}]}"""
+                + "\n\n"
+                + """data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"hf:org/qwen-test:Q4_0","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"""
+                + "\n\n"
+                + "data: [DONE]\n\n"),
+            _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+        });
+        using var http = new HttpClient(handler);
+        using var output = new StringWriter();
+
+        var env = CreateAttachedEnvironment(http, output, createRuntimes: _ =>
+            throw new InvalidOperationException("No local model exists."));
+
+        var exitCode = await RunCommand.ExecuteCoreAsync(
+            TestModel,
+            contextLength: null,
+            gpuLayers: null,
+            prompt: "Hi",
+            local: false,
+            ThinkingDisplay.Never,
+            modelsDirectory: null,
+            env,
+            CancellationToken.None);
+
+        Assert.AreEqual(0, exitCode, output.ToString());
+        StringAssert.Contains(output.ToString(), "did not report its residency");
+        StringAssert.Contains(output.ToString(), "Survived surrogate /ps!");
     }
 
     [TestMethod]

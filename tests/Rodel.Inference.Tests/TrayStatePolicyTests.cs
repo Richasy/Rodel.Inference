@@ -344,6 +344,29 @@ public sealed class TrayStatePolicyTests
         }
     }
 
+    [TestMethod]
+    public void PendingViews_ReportHonestCheckingOrUnavailableStatusWithActionsDisabled()
+    {
+        foreach (var view in new[] { TrayStatePolicy.Pending, TrayStatePolicy.PendingUnavailable })
+        {
+            Assert.IsFalse(string.IsNullOrWhiteSpace(view.Summary));
+            Assert.IsFalse(view.Summary.Contains("Not running", StringComparison.OrdinalIgnoreCase));
+            Assert.IsFalse(view.Summary.Contains("no service installed", StringComparison.OrdinalIgnoreCase));
+            Assert.IsNull(view.Endpoint);
+            Assert.AreEqual(ResidencyState.Unavailable, view.Residency);
+            Assert.IsFalse(view.Start.Enabled);
+            Assert.IsNotNull(view.Start.Reason);
+            Assert.IsFalse(view.Start.Label.Contains(view.Start.Reason, StringComparison.Ordinal));
+            Assert.IsFalse(view.Stop.Enabled);
+            Assert.IsNotNull(view.Stop.Reason);
+            Assert.IsFalse(view.Stop.Label.Contains(view.Stop.Reason, StringComparison.Ordinal));
+            Assert.IsTrue(view.ExitLabel.StartsWith("Exit tray", StringComparison.Ordinal));
+            Assert.IsFalse(view.ExitLabel.Contains("stop", StringComparison.OrdinalIgnoreCase));
+        }
+
+        Assert.AreEqual("Status unavailable — checking service...", TrayStatePolicy.PendingUnavailable.Summary);
+    }
+
     private static TrayObservation Observe(
         ServicePresence service,
         DaemonPresence daemon,
@@ -829,6 +852,8 @@ public sealed class DaemonObserverTests
     [DataRow("""{"models":[null]}""")]
     [DataRow("""{"models":[{}]}""")]
     [DataRow("""{"models":[{"model":"hf:org/m:Q4_0","device_memory_bytes":null}]}""")]
+    [DataRow("""{"models":[{"model":"\uD800"}]}""")]
+    [DataRow("""{"models":[{"model":"hf:org/m:Q4_0","device_memory_bytes":{"\uD800":1024}}]}""")]
     public async Task ObserveAsync_RejectsInvalidPsPayloadsAsUnavailableNeverEmptyOrLoaded(string invalidPsJson)
     {
         using var http = new HttpClient(new ScriptedHandler((req, _) => Task.FromResult(
