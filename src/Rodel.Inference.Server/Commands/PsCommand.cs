@@ -5,15 +5,13 @@ using Rodel.Inference.Core;
 using Spectre.Console;
 using System.Globalization;
 using System.Net;
-using System.Net.Http.Headers;
-using System.Text.Json;
 
 namespace Rodel.Inference.Server;
 
 /// <summary>Shows what the running daemon currently holds in memory.</summary>
 internal static class PsCommand
 {
-    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(10);
+    internal static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(10);
 
     public static Task<int> ExecuteAsync(
         string? host,
@@ -30,6 +28,8 @@ internal static class PsCommand
             token => DaemonRegistration.ReadAsync(cancellationToken: token),
             httpClient: null,
             reporter,
+            TimeProvider.System,
+            RequestTimeout,
             cancellationToken);
     }
 
@@ -108,6 +108,27 @@ internal static class PsCommand
         return (DaemonEndpoint.Normalize(uri), null);
     }
 
+    internal static Task<int> ExecuteCoreAsync(
+        string? host,
+        int? explicitPort,
+        string? apiKey,
+        Func<string, string?> environment,
+        Func<CancellationToken, ValueTask<Uri?>> readRegistration,
+        HttpClient? httpClient,
+        ConsoleReporter reporter,
+        CancellationToken cancellationToken) =>
+        ExecuteCoreAsync(
+            host,
+            explicitPort,
+            apiKey,
+            environment,
+            readRegistration,
+            httpClient,
+            reporter,
+            TimeProvider.System,
+            RequestTimeout,
+            cancellationToken);
+
     internal static async Task<int> ExecuteCoreAsync(
         string? host,
         int? explicitPort,
@@ -116,9 +137,12 @@ internal static class PsCommand
         Func<CancellationToken, ValueTask<Uri?>> readRegistration,
         HttpClient? httpClient,
         ConsoleReporter reporter,
+        TimeProvider timeProvider,
+        TimeSpan requestTimeout,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(reporter);
+        ArgumentNullException.ThrowIfNull(timeProvider);
 
         var (endpoint, endpointError) = await ResolveEndpointAsync(
             host,
@@ -137,11 +161,11 @@ internal static class PsCommand
             ? apiKey
             : CommandContext.Trimmed(environment(InferenceEngineOptions.ApiKeyVariable));
 
-        using var owned = httpClient is null ? LoopbackHttp.For(endpoint, RequestTimeout) : null;
+        using var owned = httpClient is null ? LoopbackHttp.For(endpoint, Timeout.InfiniteTimeSpan) : null;
         var client = httpClient ?? owned!;
 
         var health = await DaemonHealthProbe
-            .ProbeAsync(client, endpoint, effectiveApiKey, RequestTimeout, cancellationToken)
+            .ProbeAsync(client, endpoint, effectiveApiKey, requestTimeout, cancellationToken)
             .ConfigureAwait(false);
 
         if (health.Status is DaemonHealthStatus.Unreachable)
@@ -169,48 +193,34 @@ internal static class PsCommand
             return 1;
         }
 
-        DaemonResidency? residency;
-        try
+        var residency = await DaemonResidencyReader
+            .ReadAsync(
+                client,
+                endpoint,
+                effectiveApiKey,
+                overallTimeout: requestTimeout,
+                bodyReadTimeout: null,
+                timeProvider,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (residency.Status is DaemonResidencyStatus.AuthRequired)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(endpoint, "ps"));
-            if (effectiveApiKey is { Length: > 0 })
-            {
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", effectiveApiKey);
-            }
-
-            using var response = await client
-                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-                .ConfigureAwait(false);
-
-            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-            {
-                reporter.Failure($"the daemon at {endpoint} rejected authentication.");
-                reporter.Detail($"pass --api-key <token> or set {InferenceEngineOptions.ApiKeyVariable}");
-                return 1;
-            }
-
-            if (!response.IsSuccessStatusCode)
-            {
-                reporter.Failure($"the daemon answered {(int)response.StatusCode}.");
-                return 1;
-            }
-
-            var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-            await using (stream.ConfigureAwait(false))
-            {
-                residency = await JsonSerializer
-                    .DeserializeAsync(stream, DaemonJson.Residency, cancellationToken)
-                    .ConfigureAwait(false);
-            }
+            reporter.Failure($"the daemon at {endpoint} rejected authentication.");
+            reporter.Detail($"pass --api-key <token> or set {InferenceEngineOptions.ApiKeyVariable}");
+            return 1;
         }
-        catch (Exception failure) when (failure is HttpRequestException or IOException or JsonException)
+
+        if (residency.Status is DaemonResidencyStatus.Unavailable)
         {
-            reporter.Failure($"could not read daemon residency from {endpoint}: {failure.Message}");
+            reporter.Failure(residency.StatusCode is { } statusCode && (int)statusCode >= 400
+                ? $"the daemon answered {(int)statusCode}."
+                : $"could not read daemon residency from {endpoint}: {residency.Detail}");
             return 1;
         }
 
         reporter.Blank();
-        if (residency is not { Models.Count: > 0 })
+        if (residency.Status is DaemonResidencyStatus.Empty)
         {
             reporter.Section("Loaded", "nothing");
             reporter.Blank();

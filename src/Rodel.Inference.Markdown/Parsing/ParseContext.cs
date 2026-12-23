@@ -10,11 +10,47 @@ namespace Rodel.Inference.Markdown;
 /// </summary>
 internal sealed class MarkdownReferenceScope
 {
+    internal const int MaxUnresolvedReferenceKeys = 1024;
+    internal const int MaxUnresolvedReferenceChars = 64 * 1024;
+
+    private int _unresolvedChars;
+
     public Dictionary<string, LinkDefinition> Definitions { get; } = new(StringComparer.Ordinal);
 
     public HashSet<string> ResolvedKeys { get; } = new(StringComparer.Ordinal);
 
     public HashSet<string> UnresolvedReferenceKeys { get; } = new(StringComparer.Ordinal);
+
+    public bool CanTrackMoreUnresolved =>
+        UnresolvedReferenceKeys.Count < MaxUnresolvedReferenceKeys
+        && _unresolvedChars < MaxUnresolvedReferenceChars;
+
+    public bool TryTrackUnresolved(string normalizedKey)
+    {
+        if (normalizedKey.Length == 0
+            || normalizedKey.Length > MarkdownLinkSyntax.MaxLabelLength
+            || UnresolvedReferenceKeys.Contains(normalizedKey)
+            || UnresolvedReferenceKeys.Count >= MaxUnresolvedReferenceKeys
+            || _unresolvedChars + normalizedKey.Length > MaxUnresolvedReferenceChars)
+        {
+            return false;
+        }
+
+        _ = UnresolvedReferenceKeys.Add(normalizedKey);
+        _unresolvedChars += normalizedKey.Length;
+        return true;
+    }
+
+    public bool RemoveUnresolved(string normalizedKey)
+    {
+        if (!UnresolvedReferenceKeys.Remove(normalizedKey))
+        {
+            return false;
+        }
+
+        _unresolvedChars = Math.Max(0, _unresolvedChars - normalizedKey.Length);
+        return true;
+    }
 }
 
 /// <summary>

@@ -353,6 +353,51 @@ public sealed class MarkdownParserTests
             $"Adversarial corpus took {stopwatch.Elapsed.TotalMilliseconds:F0} ms (expected linear time).");
     }
 
+    [TestMethod]
+    public void ParseBlock_NestedBrackets2048_AllocatesLinearlyAndBoundsUnresolvedReferenceKeys()
+    {
+        var nested = new string('[', 2_048) + "abc" + new string(']', 2_048);
+
+        // Warm up JIT and static caches.
+        _ = MarkdownParser.ParseBlock("[warmup]", MarkdownParseOptions.Default, new MarkdownReferenceScope(), []);
+
+        var scope = new MarkdownReferenceScope();
+        var newlyDefined = new List<DefinedLinkReference>();
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var document = MarkdownParser.ParseBlock(nested, MarkdownParseOptions.Default, scope, newlyDefined);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.IsGreaterThan(0, document.Root.Children.Count);
+
+        // Before the fix, 2,048 nested brackets allocated ~26.5 MiB and retained ~4.19M chars in
+        // UnresolvedReferenceKeys. With CommonMark label validation, only the innermost [abc] qualifies.
+        var retainedChars = scope.UnresolvedReferenceKeys.Sum(k => k.Length);
+        Assert.AreEqual(1, scope.UnresolvedReferenceKeys.Count);
+        Assert.IsTrue(scope.UnresolvedReferenceKeys.Contains("abc"));
+        Assert.AreEqual(3, retainedChars);
+        Assert.IsLessThan(
+            2L * 1024 * 1024,
+            allocated,
+            $"2,048 nested brackets allocated {allocated:N0} bytes (expected O(N) well under 2 MiB).");
+
+        // CommonMark's 999-character label limit must reject 1,000-char labels before tracking.
+        var limitScope = new MarkdownReferenceScope();
+        var overLimit = "[" + new string('a', 1_000) + "] [" + new string('b', 999) + "]";
+        _ = MarkdownParser.ParseBlock(overLimit, MarkdownParseOptions.Default, limitScope, []);
+        Assert.AreEqual(1, limitScope.UnresolvedReferenceKeys.Count);
+        Assert.IsTrue(limitScope.UnresolvedReferenceKeys.Contains(new string('b', 999)));
+
+        // Distinct short unresolved brackets must obey the tracked-key cap.
+        var capScope = new MarkdownReferenceScope();
+        var manyShort = string.Join(' ', Enumerable.Range(0, 2_000).Select(i => $"[k{i}]"));
+        _ = MarkdownParser.ParseBlock(manyShort, MarkdownParseOptions.Default, capScope, []);
+        Assert.IsLessThanOrEqualTo(MarkdownReferenceScope.MaxUnresolvedReferenceKeys, capScope.UnresolvedReferenceKeys.Count);
+        Assert.IsLessThanOrEqualTo(
+            MarkdownReferenceScope.MaxUnresolvedReferenceChars,
+            capScope.UnresolvedReferenceKeys.Sum(k => k.Length));
+    }
+
     private static int MeasureBlockDepth(MarkdownBlock block)
     {
         var maxChild = 0;

@@ -375,6 +375,26 @@ public sealed class TrayWindowDispatchTests
         Assert.AreEqual(0, result);
         Assert.AreEqual(1, readyCount);
     }
+
+    [TestMethod]
+    public void Dispatch_TrayMenuReadyMessage_RaisesMenuReady()
+    {
+        using var window = TrayWindow.CreateForDispatchTests(SimulatedTaskbarCreated);
+        var menuReadyCount = 0;
+        window.MenuReady += () => menuReadyCount++;
+
+        var result = window.DispatchCore(
+            1,
+            Win32.TrayMenuReadyMessage,
+            wparam: 0,
+            lparam: 0,
+            _ => { },
+            _ => { },
+            (_, _, _, _) => 99);
+
+        Assert.AreEqual(0, result);
+        Assert.AreEqual(1, menuReadyCount);
+    }
 }
 
 /// <summary>
@@ -582,11 +602,109 @@ public sealed class TrayApplicationConcurrencyTests
     }
 
     [TestMethod]
-    public async Task ShowMenu_OpensImmediatelyFromCacheWithoutBlockingAndPreservesResidencyAcrossHealthTicks()
+    public async Task ShowMenu_WaitsForFreshResidencyWithoutBlockingWndProcAndDisplaysUpdatedResidents()
     {
         var shell = new RecordingTrayShell();
         var window = new FakeTrayWindow();
-        var icon = new NotifyIcon(shell, 1, "test-menu");
+        var icon = new NotifyIcon(shell, 1, "test-menu-fresh");
+        var time = new TrayTestTimeProvider();
+        var calls = new ConcurrentQueue<(bool IncludeResidents, TaskCompletionSource<TrayObservation> Gate)>();
+        var started = new SemaphoreSlim(0);
+
+        using var app = CreateApp(
+            window,
+            icon,
+            (includeResidents, _) =>
+            {
+                var gate = new TaskCompletionSource<TrayObservation>(TaskCreationOptions.RunContinuationsAsynchronously);
+                calls.Enqueue((includeResidents, gate));
+                started.Release();
+                return gate.Task;
+            },
+            time);
+
+        // Startup observation populates stale cached residency with model-old.
+        Assert.IsTrue(await started.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.IsTrue(calls.TryDequeue(out var startup));
+        var staleModel = new ResidentModelReport
+        {
+            Model = "hf:ggml-org/stale-model:Q4_0",
+            DeviceMemoryBytes = new Dictionary<string, ulong>(StringComparer.Ordinal) { ["CUDA0"] = 1_288_490_188UL },
+            KeepAliveSeconds = 300,
+        };
+        startup.Gate.SetResult(new TrayObservation(
+            ServicePresence.Running,
+            DaemonPresence.Ours,
+            DefaultEndpoint,
+            ResidencyState.Loaded,
+            [staleModel]));
+        await window.WaitForPostedObservationAsync(TimeSpan.FromSeconds(5));
+        window.DispatchPostedObservations();
+
+        // A health-only timer tick preserves cached residency while idle.
+        window.RaiseTick();
+        Assert.IsTrue(await started.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.IsTrue(calls.TryDequeue(out var tick));
+        Assert.IsFalse(tick.IncludeResidents);
+        tick.Gate.SetResult(new TrayObservation(
+            ServicePresence.Running,
+            DaemonPresence.Ours,
+            DefaultEndpoint,
+            ResidencyState.NotQueried,
+            []));
+        await window.WaitForPostedObservationAsync(TimeSpan.FromSeconds(5));
+        window.DispatchPostedObservations();
+        Assert.AreEqual(1, app.CurrentResidents.Count);
+
+        // Right-click captures anchor and launches async /ps refresh without blocking WndProc
+        // and without immediately opening a stale cached menu.
+        window.RaiseNotified(new TrayCallback(Win32.WM_CONTEXTMENU, 1, 100, 200, HasPosition: true));
+
+        Assert.AreEqual(0, window.ShownMenus.Count, "menu must wait asynchronously for fresh /ps rather than opening stale cache.");
+        Assert.IsTrue(await started.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.IsTrue(calls.TryDequeue(out var menuRefresh));
+        Assert.IsTrue(menuRefresh.IncludeResidents);
+
+        // A second click while /ps is already in flight coalesces without spawning a duplicate observation.
+        window.RaiseNotified(new TrayCallback(Win32.WM_CONTEXTMENU, 1, 120, 240, HasPosition: true));
+        Assert.AreEqual(0, calls.Count, "repeated click must coalesce onto the in-flight residency refresh.");
+
+        // Daemon now holds model-fresh instead of stale-model.
+        var freshModel = new ResidentModelReport
+        {
+            Model = "hf:ggml-org/fresh-model:Q8_0",
+            DeviceMemoryBytes = new Dictionary<string, ulong>(StringComparer.Ordinal) { ["CUDA0"] = 2_147_483_648UL },
+            KeepAliveSeconds = 300,
+        };
+        menuRefresh.Gate.SetResult(new TrayObservation(
+            ServicePresence.Running,
+            DaemonPresence.Ours,
+            DefaultEndpoint,
+            ResidencyState.Loaded,
+            [freshModel]));
+
+        await window.WaitForPostedObservationAsync(TimeSpan.FromSeconds(5));
+        window.DispatchPostedObservations();
+
+        await window.WaitForPostedMenuReadyAsync(TimeSpan.FromSeconds(5));
+        window.DispatchPostedMenuReady();
+
+        Assert.AreEqual(1, window.ShownMenus.Count);
+        Assert.AreEqual((120, 240), window.ShownMenuPositions[0]);
+        Assert.IsTrue(
+            window.ShownMenus[0].Any(row => row.Text?.Contains("fresh-model", StringComparison.Ordinal) == true),
+            "menu must display the fresh loaded residents returned by /ps.");
+        Assert.IsFalse(
+            window.ShownMenus[0].Any(row => row.Text?.Contains("stale-model", StringComparison.Ordinal) == true),
+            "menu must not display stale cached residents.");
+    }
+
+    [TestMethod]
+    public async Task ShowMenu_WhenResidencyExceedsShortBudget_OpensCleanlyWithHonestUnavailableState()
+    {
+        var shell = new RecordingTrayShell();
+        var window = new FakeTrayWindow();
+        var icon = new NotifyIcon(shell, 1, "test-menu-timeout");
         var time = new TrayTestTimeProvider();
         var calls = new ConcurrentQueue<(bool IncludeResidents, TaskCompletionSource<TrayObservation> Gate)>();
         var started = new SemaphoreSlim(0);
@@ -606,47 +724,110 @@ public sealed class TrayApplicationConcurrencyTests
         // Startup observation populates cached residency.
         Assert.IsTrue(await started.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.IsTrue(calls.TryDequeue(out var startup));
-        var model = new ResidentModelReport
-        {
-            Model = "hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0",
-            DeviceMemoryBytes = new Dictionary<string, ulong>(StringComparer.Ordinal) { ["CUDA0"] = 1_288_490_188UL },
-            KeepAliveSeconds = 300,
-        };
         startup.Gate.SetResult(new TrayObservation(
             ServicePresence.Running,
             DaemonPresence.Ours,
             DefaultEndpoint,
             ResidencyState.Loaded,
-            [model]));
+            [new ResidentModelReport
+            {
+                Model = "hf:ggml-org/stale-model:Q4_0",
+                DeviceMemoryBytes = new Dictionary<string, ulong>(StringComparer.Ordinal) { ["CUDA0"] = 1_048_576UL },
+                KeepAliveSeconds = 300,
+            }]));
         await window.WaitForPostedObservationAsync(TimeSpan.FromSeconds(5));
         window.DispatchPostedObservations();
 
-        // A health-only timer tick must preserve the cached residency for the same endpoint.
-        window.RaiseTick();
+        // Right-click triggers /ps refresh that stalls beyond the short menu budget.
+        window.RaiseNotified(new TrayCallback(Win32.WM_CONTEXTMENU, 1, 50, 75, HasPosition: true));
+        Assert.AreEqual(0, window.ShownMenus.Count);
         Assert.IsTrue(await started.WaitAsync(TimeSpan.FromSeconds(5)));
-        Assert.IsTrue(calls.TryDequeue(out var tick));
-        Assert.IsFalse(tick.IncludeResidents);
-        tick.Gate.SetResult(new TrayObservation(
+        Assert.IsTrue(calls.TryDequeue(out var stalledRefresh));
+
+        // Just before the budget elapses, menu is still waiting.
+        time.Advance(TrayApplication.MenuRefreshTimeout - TimeSpan.FromMilliseconds(1));
+        Assert.AreEqual(0, window.ShownMenus.Count);
+
+        // Once the short budget elapses, WM_APP MenuReady fires and opens the menu with honest unavailable state.
+        time.Advance(TimeSpan.FromMilliseconds(1));
+        await window.WaitForPostedMenuReadyAsync(TimeSpan.FromSeconds(5));
+        window.DispatchPostedMenuReady();
+
+        Assert.AreEqual(1, window.ShownMenus.Count);
+        Assert.AreEqual((50, 75), window.ShownMenuPositions[0]);
+        Assert.IsTrue(
+            window.ShownMenus[0].Any(row => row.Text == "Loaded models unavailable"),
+            "timed-out menu refresh must report honest unavailable residency rather than stale cache.");
+        Assert.IsFalse(
+            window.ShownMenus[0].Any(row => row.Text?.Contains("stale-model", StringComparison.Ordinal) == true));
+
+        // When the stalled observation eventually finishes later, it updates state silently without opening a second menu.
+        stalledRefresh.Gate.SetResult(new TrayObservation(
             ServicePresence.Running,
             DaemonPresence.Ours,
             DefaultEndpoint,
-            ResidencyState.NotQueried,
+            ResidencyState.Empty,
+            []));
+        await window.WaitForPostedObservationAsync(TimeSpan.FromSeconds(5));
+        window.DispatchPostedObservations();
+        window.DispatchPostedMenuReady();
+
+        Assert.AreEqual(1, window.ShownMenus.Count, "late observation after budget timeout must not pop a second menu.");
+    }
+
+    [TestMethod]
+    public async Task ShowMenu_DisposalWhileMenuRefreshPending_NeverOpensMenuPostDispose()
+    {
+        var shell = new RecordingTrayShell();
+        var window = new FakeTrayWindow();
+        var icon = new NotifyIcon(shell, 1, "test-menu-dispose");
+        var time = new TrayTestTimeProvider();
+        var calls = new ConcurrentQueue<(bool IncludeResidents, TaskCompletionSource<TrayObservation> Gate)>();
+        var started = new SemaphoreSlim(0);
+
+        var app = CreateApp(
+            window,
+            icon,
+            (includeResidents, _) =>
+            {
+                var gate = new TaskCompletionSource<TrayObservation>(TaskCreationOptions.RunContinuationsAsynchronously);
+                calls.Enqueue((includeResidents, gate));
+                started.Release();
+                return gate.Task;
+            },
+            time);
+
+        // Complete startup observation.
+        Assert.IsTrue(await started.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.IsTrue(calls.TryDequeue(out var startup));
+        startup.Gate.SetResult(new TrayObservation(
+            ServicePresence.Running,
+            DaemonPresence.Ours,
+            DefaultEndpoint,
+            ResidencyState.Empty,
             []));
         await window.WaitForPostedObservationAsync(TimeSpan.FromSeconds(5));
         window.DispatchPostedObservations();
 
-        // Clicking the tray icon opens the menu immediately without awaiting the new observation.
-        window.RaiseNotified(new TrayCallback(Win32.WM_CONTEXTMENU, 1, 100, 200, HasPosition: true));
-
-        Assert.AreEqual(1, window.ShownMenus.Count, "menu must open immediately without waiting for network I/O.");
-        Assert.IsTrue(
-            window.ShownMenus[0].Any(row => row.Text?.Contains("Qwen3-0.6B-GGUF", StringComparison.Ordinal) == true),
-            "cached residency must survive health-only ticks and render in the non-blocking menu.");
-
-        // Confirm the click also triggered an async residency refresh in the background.
+        // Start a menu refresh, then dispose before /ps finishes or the short budget elapses.
+        window.RaiseNotified(new TrayCallback(Win32.WM_CONTEXTMENU, 1, 10, 20, HasPosition: true));
         Assert.IsTrue(await started.WaitAsync(TimeSpan.FromSeconds(5)));
-        Assert.IsTrue(calls.TryDequeue(out var menuRefresh));
-        Assert.IsTrue(menuRefresh.IncludeResidents);
+        Assert.IsTrue(calls.TryDequeue(out var pendingRefresh));
+
+        app.Dispose();
+
+        // Advance past the menu budget AND complete the in-flight observation afterwards.
+        time.Advance(TrayApplication.MenuRefreshTimeout + TimeSpan.FromSeconds(1));
+        pendingRefresh.Gate.SetResult(new TrayObservation(
+            ServicePresence.Running,
+            DaemonPresence.Ours,
+            DefaultEndpoint,
+            ResidencyState.Empty,
+            []));
+        window.DispatchPostedObservations();
+        window.DispatchPostedMenuReady();
+
+        Assert.AreEqual(0, window.ShownMenus.Count, "no menu may ever open after disposal.");
     }
 
     [TestMethod]
@@ -826,7 +1007,9 @@ public sealed class TrayApplicationConcurrencyTests
     private sealed class FakeTrayWindow : ITrayWindow
     {
         private readonly SemaphoreSlim _posted = new(0);
+        private readonly SemaphoreSlim _menuPosted = new(0);
         private int _pendingPosts;
+        private int _pendingMenuPosts;
 
         public event Action? TaskbarCreated;
 
@@ -838,11 +1021,15 @@ public sealed class TrayApplicationConcurrencyTests
 
         public event Action? ObservationReady;
 
+        public event Action? MenuReady;
+
         public event Action? Closing;
 
         public nint Handle => 1;
 
         public List<IReadOnlyList<MenuRow>> ShownMenus { get; } = [];
+
+        public List<(int X, int Y)> ShownMenuPositions { get; } = [];
 
         public void StartTicking(TimeSpan interval)
         {
@@ -859,9 +1046,17 @@ public sealed class TrayApplicationConcurrencyTests
             return true;
         }
 
+        public bool PostMenuReady()
+        {
+            Interlocked.Increment(ref _pendingMenuPosts);
+            _menuPosted.Release();
+            return true;
+        }
+
         public bool ShowMenu(IReadOnlyList<MenuRow> rows, int x, int y)
         {
             ShownMenus.Add(rows);
+            ShownMenuPositions.Add((x, y));
             return true;
         }
 
@@ -880,11 +1075,26 @@ public sealed class TrayApplicationConcurrencyTests
                 "timed out waiting for background observation to post WM_APP completion.");
         }
 
+        public async Task WaitForPostedMenuReadyAsync(TimeSpan timeout)
+        {
+            Assert.IsTrue(
+                await _menuPosted.WaitAsync(timeout),
+                "timed out waiting for menu refresh to post WM_APP MenuReady.");
+        }
+
         public void DispatchPostedObservations()
         {
             if (Interlocked.Exchange(ref _pendingPosts, 0) > 0)
             {
                 ObservationReady?.Invoke();
+            }
+        }
+
+        public void DispatchPostedMenuReady()
+        {
+            if (Interlocked.Exchange(ref _pendingMenuPosts, 0) > 0)
+            {
+                MenuReady?.Invoke();
             }
         }
 
@@ -896,7 +1106,11 @@ public sealed class TrayApplicationConcurrencyTests
 
         public void RaiseCommand(uint command) => CommandInvoked?.Invoke(command);
 
-        public void Dispose() => _posted.Dispose();
+        public void Dispose()
+        {
+            _posted.Dispose();
+            _menuPosted.Dispose();
+        }
     }
 }
 

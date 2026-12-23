@@ -1033,22 +1033,31 @@ internal static class InlineParser
             return false;
         }
 
-        var label = text[(start + 1)..textEnd];
+        if (depth >= MaxInlineDepth)
+        {
+            return false;
+        }
 
-        // Reference link: full [text][ref], collapsed [text][], or shortcut [text]. Resolve the label against the
-        // collected definitions; an unresolved reference leaves the '[' literal (the caller re-scans the text).
-        string refLabel;
+        // Reference link: full [text][ref], collapsed [text][], or shortcut [text]. Enforce CommonMark's
+        // 999-character link-label limit and reject unescaped brackets before copying or normalizing so
+        // deeply nested brackets never allocate quadratically or retain unbounded unresolved keys.
+        ReadOnlySpan<char> refSpan;
         int refEnd;
         if (after < text.Length && text[after] == '[')
         {
             if (after + 1 < text.Length && text[after + 1] == ']')
             {
-                refLabel = label; // collapsed [text][]
+                refSpan = text.AsSpan(start + 1, textEnd - start - 1);
+                if (!MarkdownLinkSyntax.IsValidLinkLabel(refSpan))
+                {
+                    return false;
+                }
+
                 refEnd = after + 2;
             }
             else if (MarkdownLinkSyntax.TryParseLabel(text, after, out var inner, out var afterRef))
             {
-                refLabel = inner; // full [text][ref]
+                refSpan = inner.AsSpan();
                 refEnd = afterRef;
             }
             else
@@ -1058,14 +1067,26 @@ internal static class InlineParser
         }
         else
         {
-            refLabel = label; // shortcut [text]
+            refSpan = text.AsSpan(start + 1, textEnd - start - 1);
+            if (!MarkdownLinkSyntax.IsValidLinkLabel(refSpan))
+            {
+                return false;
+            }
+
             refEnd = after;
         }
 
-        var normalizedRef = LinkReferenceDefinitions.NormalizeLabel(refLabel);
+        if (context.Definitions.Count == 0
+            && context.ReferenceScope is { CanTrackMoreUnresolved: false })
+        {
+            return false;
+        }
+
+        var normalizedRef = LinkReferenceDefinitions.NormalizeLabel(refSpan);
         if (context.Definitions.TryGetValue(normalizedRef, out var def))
         {
             context.ReferenceScope?.ResolvedKeys.Add(normalizedRef);
+            var label = text[(start + 1)..textEnd];
             (link, inlineDepth) = MakeLink(isImage, def.Destination, def.Title, label, context, depth, null, null);
             next = refEnd;
             return true;
@@ -1073,7 +1094,7 @@ internal static class InlineParser
 
         if (context.ReferenceScope is not null && normalizedRef.Length > 0)
         {
-            context.ReferenceScope.UnresolvedReferenceKeys.Add(normalizedRef);
+            _ = context.ReferenceScope.TryTrackUnresolved(normalizedRef);
         }
 
         return false;

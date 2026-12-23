@@ -3,9 +3,7 @@
 
 using Rodel.Inference.Core;
 using System.ComponentModel;
-using System.Net.Http.Headers;
 using System.Runtime.Versioning;
-using System.Text.Json;
 
 namespace Rodel.Inference.Tray;
 
@@ -130,12 +128,26 @@ internal sealed class DaemonObserver : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         cancellationToken.ThrowIfCancellationRequested();
 
+        var deadlineAt = _timeProvider.GetUtcNow() + _overallTimeout;
         using var overallTimer = new CancellationTokenSource(_overallTimeout, _timeProvider);
         using var overallCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, overallTimer.Token);
         var overallToken = overallCts.Token;
 
         var service = Interpret(_serviceStatus(DaemonEndpoint.WindowsServiceName));
-        var endpoint = await ResolveEndpointAsync(overallToken, cancellationToken).ConfigureAwait(false);
+        var (endpoint, invalidEndpoint) = await ResolveEndpointAsync(overallToken, cancellationToken).ConfigureAwait(false);
+        if (invalidEndpoint is not null || endpoint is null)
+        {
+            // Never fall back to daemon.json or the default port and never transmit credentials
+            // when RODEL_INFERENCE_ENDPOINT is explicitly set to an invalid URI.
+            return new TrayObservation(
+                service,
+                DaemonPresence.Unreachable,
+                Endpoint: null,
+                ResidencyState.NotQueried,
+                [],
+                InvalidEndpoint: invalidEndpoint);
+        }
+
         var apiKey = Trimmed(_environment(ApiKeyVariable));
 
         DaemonPresence daemon;
@@ -157,11 +169,31 @@ internal sealed class DaemonObserver : IDisposable
             return new TrayObservation(service, daemon, endpoint, ResidencyState.NotQueried, []);
         }
 
-        var (residency, residents) = await ReadResidencyAsync(
-            endpoint,
-            apiKey,
-            overallToken,
-            cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var remaining = deadlineAt - _timeProvider.GetUtcNow();
+        if (remaining <= TimeSpan.Zero)
+        {
+            return new TrayObservation(service, daemon, endpoint, ResidencyState.Unavailable, []);
+        }
+
+        var residencyObservation = await DaemonResidencyReader
+            .ReadAsync(
+                _client,
+                endpoint,
+                apiKey,
+                overallTimeout: remaining,
+                bodyReadTimeout: _bodyReadTimeout,
+                _timeProvider,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        var (residency, residents) = residencyObservation.Status switch
+        {
+            DaemonResidencyStatus.Loaded => (ResidencyState.Loaded, residencyObservation.Models),
+            DaemonResidencyStatus.Empty => (ResidencyState.Empty, Array.Empty<ResidentModelReport>()),
+            _ => (ResidencyState.Unavailable, Array.Empty<ResidentModelReport>()),
+        };
 
         return new TrayObservation(service, daemon, endpoint, residency, residents);
     }
@@ -181,14 +213,16 @@ internal sealed class DaemonObserver : IDisposable
         }
     }
 
-    private async ValueTask<Uri> ResolveEndpointAsync(
+    private async ValueTask<(Uri? Endpoint, string? InvalidEndpoint)> ResolveEndpointAsync(
         CancellationToken overallToken,
         CancellationToken callerToken)
     {
         var configured = _environment(EndpointVariable);
-        if (!string.IsNullOrWhiteSpace(configured) && DaemonEndpoint.TryParse(configured, out var parsed))
+        if (!string.IsNullOrWhiteSpace(configured))
         {
-            return parsed;
+            return DaemonEndpoint.TryParse(configured, out var parsed)
+                ? (parsed, null)
+                : (null, configured.Trim());
         }
 
         Uri? registered;
@@ -201,7 +235,7 @@ internal sealed class DaemonObserver : IDisposable
             registered = null;
         }
 
-        return DaemonEndpoint.Normalize(registered ?? DaemonEndpoint.Default);
+        return (DaemonEndpoint.Normalize(registered ?? DaemonEndpoint.Default), null);
     }
 
     private static DaemonPresence MapHealth(DaemonHealthStatus status) => status switch
@@ -227,66 +261,6 @@ internal sealed class DaemonObserver : IDisposable
         catch (Exception failure) when (failure is InvalidOperationException or Win32Exception)
         {
             return null;
-        }
-    }
-
-    private async Task<(ResidencyState State, IReadOnlyList<ResidentModelReport> Residents)> ReadResidencyAsync(
-        Uri endpoint,
-        string? apiKey,
-        CancellationToken overallToken,
-        CancellationToken callerToken)
-    {
-        try
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(endpoint, "ps"));
-            if (apiKey is { Length: > 0 })
-            {
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-            }
-
-            using var response = await _client
-                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, overallToken)
-                .ConfigureAwait(false);
-
-            if (!response.IsSuccessStatusCode)
-            {
-                return (ResidencyState.Unavailable, []);
-            }
-
-            using var bodyTimer = new CancellationTokenSource(_bodyReadTimeout, _timeProvider);
-            using var bodyCts = CancellationTokenSource.CreateLinkedTokenSource(overallToken, bodyTimer.Token);
-            var bodyToken = bodyCts.Token;
-
-            var stream = await response.Content
-                .ReadAsStreamAsync(bodyToken)
-                .ConfigureAwait(false);
-
-            DaemonResidency? residency;
-            await using (stream.ConfigureAwait(false))
-            {
-                residency = await JsonSerializer
-                    .DeserializeAsync(stream, DaemonJson.Residency, bodyToken)
-                    .ConfigureAwait(false);
-            }
-
-            if (residency is null)
-            {
-                return (ResidencyState.Unavailable, []);
-            }
-
-            return residency.Models.Count == 0
-                ? (ResidencyState.Empty, [])
-                : (ResidencyState.Loaded, residency.Models);
-        }
-        catch (OperationCanceledException) when (!callerToken.IsCancellationRequested)
-        {
-            return (ResidencyState.Unavailable, []);
-        }
-        catch (Exception failure) when (failure is HttpRequestException or JsonException or IOException)
-        {
-            // The daemon answered the handshake a moment ago and will not say what it holds. Report
-            // residency as unavailable rather than claiming nothing is loaded.
-            return (ResidencyState.Unavailable, []);
         }
     }
 }

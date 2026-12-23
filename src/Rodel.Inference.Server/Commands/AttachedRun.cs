@@ -3,10 +3,7 @@
 
 using Microsoft.Extensions.AI;
 using Rodel.Inference.Core;
-using System.Net;
-using System.Net.Http.Headers;
 using System.Text;
-using System.Text.Json;
 using MeaiChatMessage = Microsoft.Extensions.AI.ChatMessage;
 using MeaiChatRole = Microsoft.Extensions.AI.ChatRole;
 
@@ -162,6 +159,8 @@ internal static class AttachedRun
         }
     }
 
+    private static readonly TimeSpan ResidencyTimeout = TimeSpan.FromSeconds(10);
+
     /// <summary>
     /// Reports what the service currently holds for this model.
     /// </summary>
@@ -171,7 +170,16 @@ internal static class AttachedRun
         string model,
         string? apiKey,
         CancellationToken cancellationToken) =>
-        ShowResidencyAsync(reporter, endpoint, model, apiKey, httpClient: null, cancellationToken);
+        ShowResidencyAsync(reporter, endpoint, model, apiKey, httpClient: null, TimeProvider.System, ResidencyTimeout, cancellationToken);
+
+    internal static Task ShowResidencyAsync(
+        ConsoleReporter reporter,
+        Uri endpoint,
+        string model,
+        string? apiKey,
+        HttpClient? httpClient,
+        CancellationToken cancellationToken) =>
+        ShowResidencyAsync(reporter, endpoint, model, apiKey, httpClient, TimeProvider.System, ResidencyTimeout, cancellationToken);
 
     internal static async Task ShowResidencyAsync(
         ConsoleReporter reporter,
@@ -179,72 +187,64 @@ internal static class AttachedRun
         string model,
         string? apiKey,
         HttpClient? httpClient,
+        TimeProvider timeProvider,
+        TimeSpan timeout,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(reporter);
         ArgumentNullException.ThrowIfNull(endpoint);
         ArgumentException.ThrowIfNullOrWhiteSpace(model);
+        ArgumentNullException.ThrowIfNull(timeProvider);
 
         var normalized = DaemonEndpoint.Normalize(endpoint);
 
-        try
+        using var owned = httpClient is null
+            ? LoopbackHttp.For(normalized, Timeout.InfiniteTimeSpan)
+            : null;
+        var client = httpClient ?? owned!;
+
+        var residency = await DaemonResidencyReader
+            .ReadAsync(
+                client,
+                normalized,
+                apiKey,
+                overallTimeout: timeout,
+                bodyReadTimeout: null,
+                timeProvider,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (residency.Status is DaemonResidencyStatus.AuthRequired)
         {
-            using var owned = httpClient is null
-                ? LoopbackHttp.For(normalized, TimeSpan.FromSeconds(10))
-                : null;
-            var client = httpClient ?? owned!;
-
-            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(normalized, "ps"));
-            if (apiKey is { Length: > 0 } token)
-            {
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            }
-
-            using var response = await client
-                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-                .ConfigureAwait(false);
-
-            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-            {
-                reporter.Detail("the service rejected authentication when reporting its residency");
-                return;
-            }
-
-            if (!response.IsSuccessStatusCode)
-            {
-                reporter.Detail("the service did not report its residency");
-                return;
-            }
-
-            var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-
-            DaemonResidency? residency;
-            await using (stream.ConfigureAwait(false))
-            {
-                residency = await JsonSerializer
-                    .DeserializeAsync(stream, DaemonJson.Residency, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-
-            var resident = residency?.Models.Find(entry => MatchesResidentModel(model, entry.Model));
-
-            if (resident is null)
-            {
-                reporter.Detail("not loaded yet; the service loads it on the first message");
-                return;
-            }
-
-            foreach (var (device, bytes) in resident.DeviceMemoryBytes.OrderBy(p => p.Key, StringComparer.Ordinal))
-            {
-                reporter.Detail($"{device} holds {ConsoleReporter.Format((long)bytes)} in the service");
-            }
+            reporter.Detail("the service rejected authentication when reporting its residency");
+            return;
         }
-        catch (Exception failure) when (failure is HttpRequestException
-            or JsonException
-            or IOException
-            or TaskCanceledException)
+
+        if (residency.Status is DaemonResidencyStatus.Unavailable)
         {
             reporter.Detail("the service did not report its residency");
+            return;
+        }
+
+        ResidentModelReport? resident = null;
+        foreach (var entry in residency.Models)
+        {
+            if (ModelLocator.MatchesModelReference(model, entry.Model))
+            {
+                resident = entry;
+                break;
+            }
+        }
+
+        if (resident is null)
+        {
+            reporter.Detail("not loaded yet; the service loads it on the first message");
+            return;
+        }
+
+        foreach (var (device, bytes) in resident.DeviceMemoryBytes.OrderBy(p => p.Key, StringComparer.Ordinal))
+        {
+            reporter.Detail($"{device} holds {ConsoleReporter.Format((long)bytes)} in the service");
         }
     }
 
@@ -329,27 +329,6 @@ internal static class AttachedRun
             return TurnOutcome.Broken;
         }
     };
-
-    private static bool MatchesResidentModel(string requested, string candidate)
-    {
-        if (string.Equals(requested, candidate, StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        if (!ModelReference.TryParse(requested, out var requestedReference)
-            || !ModelReference.TryParse(candidate, out var candidateReference))
-        {
-            return false;
-        }
-
-        return requestedReference.Source == candidateReference.Source
-            && string.Equals(requestedReference.Name, candidateReference.Name, StringComparison.Ordinal)
-            && string.Equals(
-                requestedReference.Tag ?? "latest",
-                candidateReference.Tag ?? "latest",
-                StringComparison.Ordinal);
-    }
 
     private static List<MeaiChatMessage> Translate(IReadOnlyList<ChatMessage> history)
     {

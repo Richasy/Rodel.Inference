@@ -13,6 +13,9 @@ namespace Rodel.Inference;
 /// </summary>
 internal static class OpenAiChunkParser
 {
+    private static readonly long MinUnixTimeSeconds = DateTimeOffset.MinValue.ToUnixTimeSeconds();
+    private static readonly long MaxUnixTimeSeconds = DateTimeOffset.MaxValue.ToUnixTimeSeconds();
+
     internal readonly record struct ToolCallDelta(int Index, string? Id, string? Name, string? Arguments);
 
     internal readonly record struct ChoiceDelta(
@@ -141,6 +144,11 @@ internal static class OpenAiChunkParser
                     ReadValue(ref reader);
                     if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out var created))
                     {
+                        if (created < MinUnixTimeSeconds || created > MaxUnixTimeSeconds)
+                        {
+                            throw new JsonException($"Timestamp 'created' value {created} is outside Unix time range.");
+                        }
+
                         scratch.Created = created;
                     }
                     else if (reader.TokenType != JsonTokenType.Null)
@@ -209,7 +217,10 @@ internal static class OpenAiChunkParser
                 }
             }
         }
-        catch (JsonException)
+        catch (Exception failure) when (failure is JsonException
+            or InvalidOperationException
+            or FormatException
+            or ArgumentOutOfRangeException)
         {
             scratch.Error = Malformed(payload);
         }
@@ -250,6 +261,12 @@ internal static class OpenAiChunkParser
     {
         if (reader.TokenType == JsonTokenType.String)
         {
+            // Eagerly validate escaped strings (e.g. lone UTF-16 surrogates) without allocating on normal ASCII tokens.
+            if (reader.ValueSpan.IndexOf((byte)'\\') >= 0)
+            {
+                _ = reader.GetString();
+            }
+
             start = (int)reader.TokenStartIndex;
             length = (int)(reader.BytesConsumed - reader.TokenStartIndex);
         }

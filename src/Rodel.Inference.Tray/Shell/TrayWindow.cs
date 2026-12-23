@@ -28,6 +28,9 @@ internal interface ITrayWindow : IDisposable
     /// <summary>Raised on the UI thread when a background observation completion was posted.</summary>
     event Action? ObservationReady;
 
+    /// <summary>Raised on the UI thread when a pending menu refresh completed or its short budget elapsed.</summary>
+    event Action? MenuReady;
+
     /// <summary>Raised when the window is going away, before the message loop ends.</summary>
     event Action? Closing;
 
@@ -50,6 +53,12 @@ internal interface ITrayWindow : IDisposable
     /// </summary>
     /// <returns><see langword="true"/> when the message was queued.</returns>
     bool PostObservationReady();
+
+    /// <summary>
+    /// Posts a <see cref="Win32.TrayMenuReadyMessage"/> to open the popup menu on the UI thread.
+    /// </summary>
+    /// <returns><see langword="true"/> when the message was queued.</returns>
+    bool PostMenuReady();
 
     /// <summary>Shows the context menu anchored at screen coordinates.</summary>
     /// <param name="rows">The rows to display.</param>
@@ -120,6 +129,9 @@ internal sealed unsafe class TrayWindow : ITrayWindow
 
     /// <summary>Raised on the UI thread when a background observation completion was posted.</summary>
     public event Action? ObservationReady;
+
+    /// <summary>Raised on the UI thread when a pending menu refresh completed or its short budget elapsed.</summary>
+    public event Action? MenuReady;
 
     /// <summary>Raised when the window is going away, before the message loop ends.</summary>
     public event Action? Closing;
@@ -229,6 +241,12 @@ internal sealed unsafe class TrayWindow : ITrayWindow
         && Win32.PostMessage(Handle, Win32.TrayObservationMessage, 0, 0);
 
     /// <inheritdoc/>
+    public bool PostMenuReady() =>
+        !Volatile.Read(ref _disposed)
+        && Handle != 0
+        && Win32.PostMessage(Handle, Win32.TrayMenuReadyMessage, 0, 0);
+
+    /// <inheritdoc/>
     public bool ShowMenu(IReadOnlyList<MenuRow> rows, int x, int y) =>
         PopupMenu.Show(Handle, rows, x, y);
 
@@ -324,6 +342,10 @@ internal sealed unsafe class TrayWindow : ITrayWindow
 
             case Win32.TrayObservationMessage:
                 ObservationReady?.Invoke();
+                return 0;
+
+            case Win32.TrayMenuReadyMessage:
+                MenuReady?.Invoke();
                 return 0;
 
             case Win32.WM_COMMAND:

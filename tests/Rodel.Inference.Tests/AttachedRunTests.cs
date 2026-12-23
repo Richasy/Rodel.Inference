@@ -715,6 +715,275 @@ public sealed class AttachedRunTests
         StringAssert.Contains(authOutput.ToString(), "rejected authentication");
     }
 
+    [TestMethod]
+    [DataRow("{}")]
+    [DataRow("""{"models":null}""")]
+    [DataRow("""{"models":[null]}""")]
+    [DataRow("""{"models":[{}]}""")]
+    public async Task PsCommand_AndAttachedRun_RejectInvalidResidencyPayloadsNeverEmptyOrThrowing(string invalidPsJson)
+    {
+        var noEnv = new Func<string, string?>(_ => null);
+        var noReg = new Func<CancellationToken, ValueTask<Uri?>>(_ => ValueTask.FromResult<Uri?>(null));
+
+        using var handler = new StubHttpMessageHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/health" => JsonResponse(HttpStatusCode.OK, """{"service":"rodel-inference"}"""),
+            "/ps" => JsonResponse(HttpStatusCode.OK, invalidPsJson),
+            _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+        });
+        using var http = new HttpClient(handler);
+
+        using var psOutput = new StringWriter();
+        var psExit = await PsCommand.ExecuteCoreAsync(
+            host: "127.0.0.1",
+            explicitPort: 11922,
+            apiKey: null,
+            noEnv,
+            noReg,
+            http,
+            new ConsoleReporter(psOutput, interactive: false),
+            TimeProvider.System,
+            PsCommand.RequestTimeout,
+            CancellationToken.None);
+
+        Assert.AreEqual(1, psExit, $"Invalid /ps payload '{invalidPsJson}' must fail rather than report empty.");
+        Assert.IsFalse(psOutput.ToString().Contains("nothing", StringComparison.OrdinalIgnoreCase));
+
+        using var attachedOutput = new StringWriter();
+        await AttachedRun.ShowResidencyAsync(
+            new ConsoleReporter(attachedOutput, interactive: false),
+            new Uri("http://127.0.0.1:11922/"),
+            TestModel,
+            apiKey: null,
+            http,
+            TimeProvider.System,
+            PsCommand.RequestTimeout,
+            CancellationToken.None);
+
+        StringAssert.Contains(attachedOutput.ToString(), "did not report its residency");
+        Assert.IsFalse(attachedOutput.ToString().Contains("not loaded yet", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [TestMethod]
+    public async Task PsCommand_AndAttachedRun_EnforceOverallDeadlineWhenResidencyBodyStallsAfterHeaders()
+    {
+        var time = new TrayTestTimeProvider();
+        var psBodyStarted = new SemaphoreSlim(0);
+        var noEnv = new Func<string, string?>(_ => null);
+        var noReg = new Func<CancellationToken, ValueTask<Uri?>>(_ => ValueTask.FromResult<Uri?>(null));
+
+        using var psHandler = new StubHttpMessageHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/health" => JsonResponse(HttpStatusCode.OK, """{"service":"rodel-inference"}"""),
+            "/ps" => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new StallingBodyStream(psBodyStarted)),
+            },
+            _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+        });
+        using var psHttp = new HttpClient(psHandler);
+        using var psOutput = new StringWriter();
+
+        var psTask = PsCommand.ExecuteCoreAsync(
+            host: "127.0.0.1",
+            explicitPort: 11922,
+            apiKey: null,
+            noEnv,
+            noReg,
+            psHttp,
+            new ConsoleReporter(psOutput, interactive: false),
+            time,
+            TimeSpan.FromSeconds(2),
+            CancellationToken.None);
+
+        Assert.IsTrue(await psBodyStarted.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.IsFalse(psTask.IsCompleted);
+
+        time.Advance(TimeSpan.FromSeconds(2));
+        var psExit = await psTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.AreEqual(1, psExit);
+        StringAssert.Contains(psOutput.ToString(), "Timed out");
+
+        // Verify AttachedRun.ShowResidencyAsync also enforces the deadline on a stalled body.
+        var attachedBodyStarted = new SemaphoreSlim(0);
+        using var attachedHandler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StreamContent(new StallingBodyStream(attachedBodyStarted)),
+        });
+        using var attachedHttp = new HttpClient(attachedHandler);
+        using var attachedOutput = new StringWriter();
+
+        var attachedTask = AttachedRun.ShowResidencyAsync(
+            new ConsoleReporter(attachedOutput, interactive: false),
+            new Uri("http://127.0.0.1:11922/"),
+            TestModel,
+            apiKey: null,
+            attachedHttp,
+            time,
+            TimeSpan.FromSeconds(2),
+            CancellationToken.None);
+
+        Assert.IsTrue(await attachedBodyStarted.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.IsFalse(attachedTask.IsCompleted);
+
+        time.Advance(TimeSpan.FromSeconds(2));
+        await attachedTask.WaitAsync(TimeSpan.FromSeconds(5));
+        StringAssert.Contains(attachedOutput.ToString(), "did not report its residency");
+    }
+
+    [TestMethod]
+    public async Task RunCommand_AttachedRun_CorruptLocalManifestDoesNotAbortAttachedRun()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "rin-attached-corrupt-" + Guid.NewGuid().ToString("N"));
+        var modelsDir = Path.Combine(tempRoot, "models");
+        Directory.CreateDirectory(modelsDir);
+
+        try
+        {
+            var store = new ModelStore(modelsDir);
+            var manifestPath = store.GetManifestPath(ModelReference.Parse(TestModel));
+            Directory.CreateDirectory(Path.GetDirectoryName(manifestPath)!);
+            await File.WriteAllTextAsync(manifestPath, "{not valid json");
+
+            using var handler = CreateSimpleAttachedHandler("Attached ok despite corrupt manifest!");
+            using var http = new HttpClient(handler);
+            using var output = new StringWriter();
+
+            var env = CreateAttachedEnvironment(http, output, createRuntimes: _ =>
+                throw new InvalidOperationException("Corrupt manifest must skip runtime creation."));
+
+            var exitCode = await RunCommand.ExecuteCoreAsync(
+                TestModel,
+                contextLength: null,
+                gpuLayers: null,
+                prompt: "Hi",
+                local: false,
+                ThinkingDisplay.Never,
+                modelsDirectory: modelsDir,
+                env,
+                CancellationToken.None);
+
+            Assert.AreEqual(0, exitCode, output.ToString());
+            StringAssert.Contains(output.ToString(), "Attached ok despite corrupt manifest!");
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task RunCommand_AttachedRun_UnmaterializedSplitAndUnsupportedLocalOnnxProviderDoNotWriteOrAbort()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "rin-attached-ro-" + Guid.NewGuid().ToString("N"));
+        var splitModelsDir = Path.Combine(tempRoot, "split-models");
+        var onnxModelsDir = Path.Combine(tempRoot, "onnx-models");
+        Directory.CreateDirectory(splitModelsDir);
+        Directory.CreateDirectory(onnxModelsDir);
+
+        try
+        {
+            // 1. Unmaterialized split GGUF (manifest + blobs exist, split presentation directory does NOT exist):
+            //    optional local fit hint MUST remain strictly read-only and NEVER materialize to disk.
+            var splitStore = new ModelStore(splitModelsDir);
+            var d1 = "sha256:" + new string('1', 64);
+            var d2 = "sha256:" + new string('2', 64);
+            Directory.CreateDirectory(splitStore.Layout.BlobsPath);
+            await File.WriteAllBytesAsync(splitStore.Layout.GetBlobPath(d1), [1, 2, 3, 4]);
+            await File.WriteAllBytesAsync(splitStore.Layout.GetBlobPath(d2), [5, 6, 7, 8]);
+            await splitStore.WriteAsync(
+                ModelReference.Parse(TestModel),
+                new ModelManifest
+                {
+                    Source = ModelSourceId.HuggingFace,
+                    Repository = "org/qwen-test",
+                    Revision = "rev1",
+                    Quantization = "Q4_0",
+                    PulledAt = DateTimeOffset.UnixEpoch,
+                    Layers =
+                    [
+                        new ModelLayer(ModelLayerRole.Model, "qwen-00001-of-00002.gguf", d1, 4),
+                        new ModelLayer(ModelLayerRole.Model, "qwen-00002-of-00002.gguf", d2, 4),
+                    ],
+                });
+
+            Assert.IsFalse(Directory.Exists(splitStore.Layout.SplitPath));
+
+            using (var handler = CreateSimpleAttachedHandler("Read-only split ok!"))
+            using (var http = new HttpClient(handler))
+            using (var output = new StringWriter())
+            {
+                var env = CreateAttachedEnvironment(http, output, createRuntimes: _ =>
+                    throw new InvalidOperationException("Unmaterialized split presentation must skip local inspection."));
+
+                var exitCode = await RunCommand.ExecuteCoreAsync(
+                    TestModel,
+                    contextLength: null,
+                    gpuLayers: null,
+                    prompt: "Hi",
+                    local: false,
+                    ThinkingDisplay.Never,
+                    modelsDirectory: splitModelsDir,
+                    env,
+                    CancellationToken.None);
+
+                Assert.AreEqual(0, exitCode, output.ToString());
+                Assert.IsFalse(
+                    Directory.Exists(splitStore.Layout.SplitPath),
+                    "Attached run local fit hint must NEVER create or rematerialize presentation directories on disk.");
+                StringAssert.Contains(output.ToString(), "Read-only split ok!");
+            }
+
+            // 2. Local ONNX model whose local execution provider probe throws InvalidOperationException:
+            //    must skip the optional local fit hint and never abort the attached session.
+            var onnxStore = new ModelStore(onnxModelsDir);
+            var onnxDigest = "sha256:" + new string('3', 64);
+            Directory.CreateDirectory(onnxStore.Layout.BlobsPath);
+            await File.WriteAllBytesAsync(onnxStore.Layout.GetBlobPath(onnxDigest), "{}"u8.ToArray());
+            var onnxManifest = new ModelManifest
+            {
+                Source = ModelSourceId.HuggingFace,
+                Repository = "org/qwen-test",
+                Revision = "rev1",
+                Quantization = "int4",
+                Format = ModelArtifactFormat.OnnxGenAiDirectory,
+                PulledAt = DateTimeOffset.UnixEpoch,
+                Layers = [new ModelLayer(ModelLayerRole.Model, "genai_config.json", onnxDigest, 2)],
+            };
+            _ = await onnxStore.CommitAsync(ModelReference.Parse(TestModel), onnxManifest);
+
+            using (var handler = CreateSimpleAttachedHandler("Attached ok despite unsupported local ONNX provider!"))
+            using (var http = new HttpClient(handler))
+            using (var output = new StringWriter())
+            {
+                var env = CreateAttachedEnvironment(http, output, createRuntimes: _ =>
+                    new Dictionary<ModelArtifactFormat, IInferenceRuntime>
+                    {
+                        [ModelArtifactFormat.OnnxGenAiDirectory] = new FailingOnnxProbeRuntime(),
+                    });
+
+                var exitCode = await RunCommand.ExecuteCoreAsync(
+                    TestModel,
+                    contextLength: null,
+                    gpuLayers: null,
+                    prompt: "Hi",
+                    local: false,
+                    ThinkingDisplay.Never,
+                    modelsDirectory: onnxModelsDir,
+                    env,
+                    CancellationToken.None);
+
+                Assert.AreEqual(0, exitCode, output.ToString());
+                StringAssert.Contains(output.ToString(), "Attached ok despite unsupported local ONNX provider!");
+            }
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
     // ---- DoctorCommand IsRodelInference identity check -----------------------------------------
 
     [TestMethod]
@@ -767,6 +1036,102 @@ public sealed class AttachedRunTests
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             Task.FromResult(responder(request));
+    }
+
+    private static StubHttpMessageHandler CreateSimpleAttachedHandler(string reply) => new(request =>
+        request.RequestUri!.AbsolutePath switch
+        {
+            "/health" => JsonResponse(HttpStatusCode.OK, """{"service":"rodel-inference"}"""),
+            "/v1/models/hf%3Aorg/qwen-test%3AQ4_0" => JsonResponse(HttpStatusCode.OK, """{"id":"hf:org/qwen-test:Q4_0","object":"model","owned_by":"local"}"""),
+            "/ps" => JsonResponse(HttpStatusCode.OK, """{"models":[]}"""),
+            "/v1/chat/completions" => SseResponse(
+                $$"""data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"hf:org/qwen-test:Q4_0","choices":[{"index":0,"delta":{"role":"assistant","content":"{{reply}}"},"finish_reason":null}]}"""
+                + "\n\n"
+                + """data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"hf:org/qwen-test:Q4_0","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"""
+                + "\n\n"
+                + "data: [DONE]\n\n"),
+            _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+        });
+
+    private static RunCommandEnvironment CreateAttachedEnvironment(
+        HttpClient http,
+        StringWriter output,
+        Func<CommandContext, IReadOnlyDictionary<ModelArtifactFormat, IInferenceRuntime>> createRuntimes) => new()
+        {
+            Output = output,
+            Interactive = false,
+            DiscoverServiceAsync = (servedAs, token) =>
+                AttachedRun.DiscoverAsync(
+                    servedAs,
+                    new InferenceEngineOptions { Endpoint = new Uri("http://127.0.0.1:11922"), HttpClient = http },
+                    token),
+            ShowResidencyAsync = (reporter, endpoint, model, apiKey, token) =>
+                AttachedRun.ShowResidencyAsync(reporter, endpoint, model, apiKey, http, token),
+            CheckWritable = _ => "read-only",
+            AcquireModelAsync = (_, _, _, _) => throw new InvalidOperationException("Attached run must not acquire locally."),
+            CreateRuntimes = createRuntimes,
+            GetApiKey = () => null,
+        };
+
+    private sealed class FailingOnnxProbeRuntime : IInferenceRuntime
+    {
+        public string Id => "fake-onnx-unsupported";
+
+        public ValueTask<HardwareProfile?> ProbeHardwareAsync(CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Execution provider 'dml' is not supported on this machine.");
+
+        public ValueTask<HardwareProfile?> ProbeModelHardwareAsync(ModelArtifacts artifacts, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Execution provider 'dml' is not supported on this machine.");
+
+        public ValueTask<ModelInfo> InspectModelAsync(ModelArtifacts artifacts, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(SampleModelInfo());
+
+        public MemoryEstimate EstimateMemory(ModelInfo model, ModelLoadOptions options, HardwareProfile hardware) =>
+            SampleEstimate(model);
+
+        public ValueTask<IInferenceWorker> StartWorkerAsync(
+            ModelId model,
+            ModelArtifacts artifacts,
+            ModelLoadOptions options,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Attached run must not start a worker.");
+    }
+
+    private sealed class StallingBodyStream(SemaphoreSlim readStarted) : Stream
+    {
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            readStarted.Release();
+            var tcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var registration = cancellationToken.Register(() => tcs.TrySetCanceled(cancellationToken));
+            return await tcs.Task.ConfigureAwait(false);
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private sealed class TrackingSession(
