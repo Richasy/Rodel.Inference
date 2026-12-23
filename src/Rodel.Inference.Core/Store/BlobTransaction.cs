@@ -188,15 +188,60 @@ internal sealed class AcquisitionPinScope : IDisposable
             throw new ArgumentException($"Not a well-formed sha256 digest: '{digest}'.", nameof(digest));
         }
 
+        if (HasPin(normalized))
+        {
+            return;
+        }
+
+        var handle = BlobPinRegistry.CreatePin(Layout, normalized);
+        AttachPin(normalized, handle);
+    }
+
+    internal async ValueTask PinAsync(string digest, CancellationToken cancellationToken = default)
+    {
+        if (!ModelStoreLayout.TryNormalizeDigest(digest, out var normalized))
+        {
+            throw new ArgumentException($"Not a well-formed sha256 digest: '{digest}'.", nameof(digest));
+        }
+
+        if (HasPin(normalized))
+        {
+            return;
+        }
+
+        var handle = await BlobPinRegistry.CreatePinAsync(Layout, normalized, cancellationToken).ConfigureAwait(false);
+        AttachPin(normalized, handle);
+    }
+
+    private bool HasPin(string normalized)
+    {
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_pins.ContainsKey(normalized))
-            {
-                return;
-            }
+            return _pins.ContainsKey(normalized);
+        }
+    }
 
-            _pins.Add(normalized, BlobPinRegistry.CreatePin(Layout, normalized));
+    private void AttachPin(string normalized, BlobPinHandle handle)
+    {
+        var attached = false;
+        var disposed = false;
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                disposed = true;
+            }
+            else
+            {
+                attached = _pins.TryAdd(normalized, handle);
+            }
+        }
+
+        if (!attached)
+        {
+            handle.Dispose();
+            ObjectDisposedException.ThrowIf(disposed, this);
         }
     }
 
@@ -305,7 +350,59 @@ internal static class BlobPinRegistry
         return CreatePin(layout, normalized);
     }
 
+    internal static async ValueTask<IDisposable> PinOrAttachAsync(
+        ModelStoreLayout layout,
+        string digest,
+        AcquisitionPinScope? explicitScope = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (explicitScope is not null)
+        {
+            await explicitScope.PinAsync(digest, cancellationToken).ConfigureAwait(false);
+            return NoOpDisposable.Instance;
+        }
+
+        if (AcquisitionPinScope.TryGetAmbient(layout) is { } ambient)
+        {
+            await ambient.PinAsync(digest, cancellationToken).ConfigureAwait(false);
+            return NoOpDisposable.Instance;
+        }
+
+        if (!ModelStoreLayout.TryNormalizeDigest(digest, out var normalized))
+        {
+            throw new ArgumentException($"Not a well-formed sha256 digest: '{digest}'.", nameof(digest));
+        }
+
+        return await CreatePinAsync(layout, normalized, cancellationToken).ConfigureAwait(false);
+    }
+
     internal static BlobPinHandle CreatePin(ModelStoreLayout layout, string normalizedKey)
+    {
+        // Serialize initial pin registration with StoreMutationLease so an in-flight RemoveAsync
+        // or GC cannot snapshot pins before registration and delete the blob immediately after.
+        // Lock order is strictly BlobAcquisitionLock -> StoreMutationLease; StoreMutationLease
+        // holders never acquire BlobAcquisitionLock, so deadlocks are impossible.
+        var leaseTask = StoreMutationLease.AcquireAsync(layout.RootPath, CancellationToken.None);
+        using var lease = leaseTask.IsCompletedSuccessfully
+            ? leaseTask.Result
+            : leaseTask.AsTask().GetAwaiter().GetResult();
+        return CreatePinLocked(layout, normalizedKey);
+    }
+
+    internal static async ValueTask<BlobPinHandle> CreatePinAsync(
+        ModelStoreLayout layout,
+        string normalizedKey,
+        CancellationToken cancellationToken = default)
+    {
+        // Serialize initial pin registration with StoreMutationLease so an in-flight RemoveAsync
+        // or GC cannot snapshot pins before registration and delete the blob immediately after.
+        await using var lease = await StoreMutationLease
+            .AcquireAsync(layout.RootPath, cancellationToken)
+            .ConfigureAwait(false);
+        return CreatePinLocked(layout, normalizedKey);
+    }
+
+    private static BlobPinHandle CreatePinLocked(ModelStoreLayout layout, string normalizedKey)
     {
         var pinsDirectory = Path.GetFullPath(layout.PinsPath);
         Directory.CreateDirectory(pinsDirectory);

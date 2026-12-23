@@ -112,11 +112,15 @@ public sealed class ModelStore
         ArgumentNullException.ThrowIfNull(manifest);
         await using var lease = await StoreMutationLease.AcquireAsync(Layout.RootPath, cancellationToken).ConfigureAwait(false);
         var existing = await ReadAsync(reference, cancellationToken).ConfigureAwait(false);
-        if (existing is not null && (existing.IsDraft || manifest.IsDraft)
-            && (existing.IsDraft != manifest.IsDraft
-                || !string.Equals(existing.GetModelLayer().Path, manifest.GetModelLayer().Path, StringComparison.Ordinal)))
+        if (existing is not null && HasValidLayers(existing) && (existing.IsDraft || manifest.IsDraft))
         {
-            throw new ArgumentException("An existing draft tag must keep its exact file and draft-only kind. Choose a separate tag.", nameof(reference));
+            var existingModelLayer = existing.Layers.FirstOrDefault(l => l.Role is ModelLayerRole.Model);
+            if (existing.IsDraft != manifest.IsDraft
+                || existingModelLayer is null
+                || !string.Equals(existingModelLayer.Path, manifest.GetModelLayer().Path, StringComparison.Ordinal))
+            {
+                throw new ArgumentException("An existing draft tag must keep its exact file and draft-only kind. Choose a separate tag.", nameof(reference));
+            }
         }
 
         foreach (var layer in manifest.Layers)
@@ -287,7 +291,7 @@ public sealed class ModelStore
         ModelManifest candidate,
         CancellationToken cancellationToken)
     {
-        if (candidate.Layers is null)
+        if (!HasValidLayers(candidate))
         {
             return [];
         }
@@ -301,7 +305,7 @@ public sealed class ModelStore
         var removed = new List<string>();
         foreach (var layer in candidate.Layers)
         {
-            if (layer is null || !ArtifactIdentity.TryCanonicalizeDigest(layer.Digest, out var canonical))
+            if (!ArtifactIdentity.TryCanonicalizeDigest(layer.Digest, out var canonical))
             {
                 continue;
             }
@@ -323,6 +327,26 @@ public sealed class ModelStore
         }
 
         return removed;
+    }
+
+    private static bool HasValidLayers(ModelManifest manifest)
+    {
+        if (manifest.Layers is null)
+        {
+            return false;
+        }
+
+        foreach (var layer in manifest.Layers)
+        {
+            if (layer is null
+                || string.IsNullOrWhiteSpace(layer.Path)
+                || !ArtifactIdentity.TryCanonicalizeDigest(layer.Digest, out _))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private async ValueTask<ReachabilityScan> ScanReachabilityLockedAsync(CancellationToken cancellationToken)
@@ -365,18 +389,14 @@ public sealed class ModelStore
                         return ReachabilityScan.Incomplete;
                     }
 
-                    if (otherManifest is null || otherManifest.Layers is null)
+                    if (otherManifest is null || !HasValidLayers(otherManifest))
                     {
                         return ReachabilityScan.Incomplete;
                     }
 
                     foreach (var layer in otherManifest.Layers)
                     {
-                        if (layer is null || !ArtifactIdentity.TryCanonicalizeDigest(layer.Digest, out var canonical))
-                        {
-                            return ReachabilityScan.Incomplete;
-                        }
-
+                        _ = ArtifactIdentity.TryCanonicalizeDigest(layer.Digest, out var canonical);
                         reachable.Add(canonical);
                     }
 

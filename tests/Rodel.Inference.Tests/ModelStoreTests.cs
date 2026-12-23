@@ -519,5 +519,97 @@ public sealed class ModelStoreTests
         Assert.IsNotNull(await store.ReadAsync(refA, TestContext.CancellationToken));
     }
 
+    [TestMethod]
+    public async Task RemoveAsync_RemovesCorruptManifestWithNullLayersOrNullLayerElementWithoutThrowing()
+    {
+        var store = new ModelStore(_root);
+        var digestHealthy = DigestOf("healthy-sibling");
+        await store.Blobs.ImportAsync(new MemoryStream("healthy-sibling"u8.ToArray()), digestHealthy, TestContext.CancellationToken);
+
+        var refHealthy = ModelReference.Parse("hf:owner/model:healthy");
+        var refCorrupt = ModelReference.Parse("hf:owner/model:corrupt");
+        await store.CommitAsync(
+            refHealthy,
+            Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "healthy.gguf", digestHealthy, 15)),
+            TestContext.CancellationToken);
+
+        string[] corruptPayloads =
+        [
+            """{"schemaVersion":1,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":[null]}""",
+            $$"""{"schemaVersion":1,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":[{"Role":"Model","Path":"healthy.gguf","Digest":"{{digestHealthy}}","SizeBytes":15},null]}""",
+            """{"schemaVersion":1,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":null}""",
+            """{"schemaVersion":1,"format":"OnnxGenAiDirectory","source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":[null]}""",
+            """{"schemaVersion":1,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":[{"Role":"Model","Path":"a.gguf","Digest":"not-a-digest","SizeBytes":1},{"Role":"Model","Path":"b.gguf","Digest":"not-a-digest","SizeBytes":1}]}""",
+        ];
+
+        var corruptPath = store.GetManifestPath(refCorrupt);
+        foreach (var payload in corruptPayloads)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(corruptPath)!);
+            await File.WriteAllTextAsync(corruptPath, payload, TestContext.CancellationToken);
+
+            var removed = await store.RemoveAsync(refCorrupt, TestContext.CancellationToken);
+
+            Assert.IsEmpty(removed);
+            Assert.IsFalse(File.Exists(corruptPath));
+            Assert.IsNull(await store.ReadAsync(refCorrupt, TestContext.CancellationToken));
+            Assert.IsTrue(store.Blobs.Contains(digestHealthy));
+        }
+
+        var gc = await store.CollectGarbageAsync(TestContext.CancellationToken);
+        Assert.IsTrue(gc.ScanComplete);
+        Assert.IsEmpty(gc.RemovedBlobs);
+        Assert.IsTrue(store.Blobs.Contains(digestHealthy));
+    }
+
+    [TestMethod]
+    public async Task CommitAsync_ReplacesCorruptManifestWithNullLayersOrNullLayerElementWithoutThrowing()
+    {
+        var store = new ModelStore(_root);
+        var digestHealthy = DigestOf("healthy-sibling-replace");
+        var digestReplacement = DigestOf("replacement-model");
+        await store.Blobs.ImportAsync(new MemoryStream("healthy-sibling-replace"u8.ToArray()), digestHealthy, TestContext.CancellationToken);
+        await store.Blobs.ImportAsync(new MemoryStream("replacement-model"u8.ToArray()), digestReplacement, TestContext.CancellationToken);
+
+        var refHealthy = ModelReference.Parse("hf:owner/model:healthy");
+        var refTarget = ModelReference.Parse("hf:owner/model:target");
+        await store.CommitAsync(
+            refHealthy,
+            Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "healthy.gguf", digestHealthy, 23)),
+            TestContext.CancellationToken);
+
+        var replacement = Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "replacement.gguf", digestReplacement, 17));
+        string[] corruptPayloads =
+        [
+            """{"schemaVersion":1,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":[null]}""",
+            $$"""{"schemaVersion":1,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":[{"Role":"Model","Path":"healthy.gguf","Digest":"{{digestHealthy}}","SizeBytes":23},null]}""",
+            """{"schemaVersion":1,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":null}""",
+            """{"schemaVersion":1,"format":"OnnxGenAiDirectory","source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":[null]}""",
+            """{"schemaVersion":1,"draftOnly":true,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":[null]}""",
+            """{"schemaVersion":1,"draftOnly":true,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":null}""",
+        ];
+
+        var targetPath = store.GetManifestPath(refTarget);
+        foreach (var payload in corruptPayloads)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
+            await File.WriteAllTextAsync(targetPath, payload, TestContext.CancellationToken);
+
+            _ = await store.CommitAsync(refTarget, replacement, TestContext.CancellationToken);
+
+            var stored = await store.ReadAsync(refTarget, TestContext.CancellationToken);
+            Assert.IsNotNull(stored);
+            Assert.AreEqual(digestReplacement, stored.GetModelLayer().Digest);
+            Assert.IsTrue(store.Blobs.Contains(digestReplacement));
+            Assert.IsTrue(store.Blobs.Contains(digestHealthy));
+        }
+
+        var gc = await store.CollectGarbageAsync(TestContext.CancellationToken);
+        Assert.IsTrue(gc.ScanComplete);
+        Assert.IsEmpty(gc.RemovedBlobs);
+        Assert.IsTrue(store.Blobs.Contains(digestReplacement));
+        Assert.IsTrue(store.Blobs.Contains(digestHealthy));
+    }
+
     public TestContext TestContext { get; set; } = null!;
 }

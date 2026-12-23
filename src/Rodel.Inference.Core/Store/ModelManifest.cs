@@ -152,11 +152,11 @@ public sealed record ModelManifest
 
     /// <summary>Total size of all layers.</summary>
     [JsonIgnore]
-    public long TotalSizeBytes => Layers.Sum(l => l.SizeBytes);
+    public long TotalSizeBytes => Layers is null ? 0 : Layers.Where(l => l is not null).Sum(l => l.SizeBytes);
 
     /// <summary>The projector layer, when the model is multimodal.</summary>
     [JsonIgnore]
-    public ModelLayer? ProjectorLayer => Layers.FirstOrDefault(l => l.Role is ModelLayerRole.Projector);
+    public ModelLayer? ProjectorLayer => Layers?.FirstOrDefault(l => l is not null && l.Role is ModelLayerRole.Projector);
 
     /// <summary>
     /// Every weights layer, in the order they were fetched.
@@ -168,7 +168,7 @@ public sealed record ModelManifest
     /// </remarks>
     [JsonIgnore]
     public IReadOnlyList<ModelLayer> ModelLayers =>
-        [.. Layers.Where(l => l.Role is ModelLayerRole.Model)];
+        Layers is null ? [] : [.. Layers.Where(l => l is not null && l.Role is ModelLayerRole.Model)];
 
     /// <summary>Whether the weights are published as several shards.</summary>
     [JsonIgnore]
@@ -204,7 +204,7 @@ public sealed record ModelManifest
     /// <returns>The layer whose role is <see cref="ModelLayerRole.Model"/>.</returns>
     /// <exception cref="InvalidOperationException">The manifest has no weights layer.</exception>
     public ModelLayer GetModelLayer() =>
-        Layers.FirstOrDefault(l => l.Role is ModelLayerRole.Model)
+        Layers?.FirstOrDefault(l => l is not null && l.Role is ModelLayerRole.Model)
         ?? throw new InvalidOperationException($"Manifest for '{Repository}' has no model layer.");
 }
 
