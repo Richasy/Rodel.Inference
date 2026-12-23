@@ -301,10 +301,14 @@ internal static class OpenAiChatTranslator
             return (null, "'messages' is required and must not be empty.");
         }
 
-        var (toolsAllowed, toolChoiceRejection) = ToolChoicePolicy.Read(request.ToolChoice);
-        if (toolChoiceRejection is not null)
+        if (request.ReasoningEffort is not null && string.IsNullOrWhiteSpace(request.ReasoningEffort))
         {
-            return (null, toolChoiceRejection);
+            return (null, "'reasoning_effort' must not be empty.");
+        }
+
+        if (request.ReasoningBudgetTokens is < -1)
+        {
+            return (null, "'reasoning_budget_tokens' must be at least -1.");
         }
 
         var messages = new List<ChatMessage>(request.Messages.Count);
@@ -352,6 +356,7 @@ internal static class OpenAiChatTranslator
         if (request.Tools is { Count: > 0 } offered)
         {
             tools = [];
+            var seenNames = new HashSet<string>(StringComparer.Ordinal);
             foreach (var tool in offered)
             {
                 if (tool.Function is not { Name: { Length: > 0 } name })
@@ -359,11 +364,22 @@ internal static class OpenAiChatTranslator
                     return (null, "every entry in 'tools' needs a function name.");
                 }
 
+                if (!seenNames.Add(name))
+                {
+                    return (null, $"duplicate tool name '{name}' in 'tools'.");
+                }
+
                 tools.Add(new ToolDefinition(
                     name,
                     tool.Function.Description ?? string.Empty,
                     tool.Function.Parameters?.GetRawText() ?? "{}"));
             }
+        }
+
+        var (toolChoice, toolChoiceRejection) = ToolChoicePolicy.ReadChat(request.ToolChoice, tools);
+        if (toolChoiceRejection is not null)
+        {
+            return (null, toolChoiceRejection);
         }
 
         var sampling = new SamplingOptions
@@ -378,9 +394,11 @@ internal static class OpenAiChatTranslator
             MaxTokens = request.MaxCompletionTokens ?? request.MaxTokens,
             Seed = request.Seed,
             StopSequences = ReadStop(request.Stop),
+            ReasoningEffort = request.ReasoningEffort?.Trim(),
+            ReasoningBudgetTokens = request.ReasoningBudgetTokens,
         };
 
-        if (!toolsAllowed)
+        if (toolChoice is ToolChoice.None)
         {
             tools = null;
         }
@@ -391,7 +409,7 @@ internal static class OpenAiChatTranslator
             return (null, refusal);
         }
 
-        return (new InferenceRequest(messages, sampling, tools, constraint), null);
+        return (new InferenceRequest(messages, sampling, tools, constraint) { ToolChoice = toolChoice }, null);
     }
 
     /// <summary>

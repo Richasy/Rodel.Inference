@@ -76,7 +76,7 @@ public sealed record ModelFile(string Path, long SizeBytes, string? Sha256)
     /// schemes.
     /// </remarks>
     private static readonly string[] AuxiliaryMarkers =
-        ["mmproj", "imatrix", "mtp-", "eagle3-", "dflash-", "dspark-"];
+        ["mmproj", "imatrix", "mtp-", "eagle3-", "dflash-", "dflash2-", "dspark-", "lilicorr-"];
 
     /// <summary>Whether this file is a GGUF artifact.</summary>
     public bool IsGguf => Path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase);

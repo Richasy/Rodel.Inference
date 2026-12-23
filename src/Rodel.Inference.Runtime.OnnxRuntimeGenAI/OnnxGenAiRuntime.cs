@@ -322,6 +322,9 @@ public sealed class OnnxGenAiRuntime : IInferenceRuntime
         if (options.MoeExpertCache is not null)
             return "MoE expert caching requires the llama.cpp backend.";
 
+        if (options.ProjectorMode is not ProjectorMode.Default)
+            return "Multimodal projector placement settings require the llama.cpp backend.";
+
         if (options.ContextLength is not null)
         {
             return "The ONNX Runtime GenAI backend uses the context exported with the model; "
@@ -364,7 +367,7 @@ public sealed class OnnxGenAiRuntime : IInferenceRuntime
     {
         if (DescribeUnsupportedLoadOptions(options) is { } reason)
         {
-            throw new InvalidOperationException(reason);
+            throw new ArgumentException(reason, nameof(options));
         }
     }
 

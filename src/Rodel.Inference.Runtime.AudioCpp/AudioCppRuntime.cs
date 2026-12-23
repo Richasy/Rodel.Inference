@@ -113,7 +113,7 @@ public sealed class AudioCppRuntime : IInferenceRuntime
 
         if (DescribeUnsupportedLoadOptions(options) is { } unsupported)
         {
-            throw new InvalidOperationException(unsupported);
+            throw new ArgumentException(unsupported, nameof(options));
         }
 
         // File bytes are a lower bound. audio.cpp publishes no model allocation report and the
@@ -143,7 +143,7 @@ public sealed class AudioCppRuntime : IInferenceRuntime
 
         if (DescribeUnsupportedLoadOptions(options) is { } unsupported)
         {
-            throw new InvalidOperationException(unsupported);
+            throw new ArgumentException(unsupported, nameof(options));
         }
 
         var descriptor = AudioCppModelInspector.Read(artifacts);
@@ -205,6 +205,9 @@ public sealed class AudioCppRuntime : IInferenceRuntime
 
         if (options.MoeExpertCache is not null)
             return "MoE expert caching requires the llama.cpp backend.";
+
+        if (options.ProjectorMode is not ProjectorMode.Default)
+            return "Multimodal projector placement settings require the llama.cpp backend.";
 
         if (options.ContextLength is not null)
         {

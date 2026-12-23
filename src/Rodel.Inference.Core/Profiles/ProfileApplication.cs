@@ -129,6 +129,8 @@ public static class ProfileApplication
             StopSequences = request.StopSequences is { Count: > 0 }
                 ? request.StopSequences
                 : profile.StopSequences,
+            ReasoningEffort = request.ReasoningEffort ?? profile.ReasoningEffort,
+            ReasoningBudgetTokens = request.ReasoningBudgetTokens ?? profile.ReasoningBudgetTokens,
         };
     }
 

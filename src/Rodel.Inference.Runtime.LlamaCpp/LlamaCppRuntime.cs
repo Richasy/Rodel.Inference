@@ -387,7 +387,11 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         // Both pipes are drained: llama-server writes progress and diagnostics to stderr, and a
         // full pipe buffer would block the worker rather than merely losing the output. The lines
         // are parsed on the way past, which is what turns the pre-load estimate into a measurement.
-        var memory = new LlamaServerMemoryReport { ExpectMoeCache = options.MoeExpertCache is not null };
+        var memory = new LlamaServerMemoryReport
+        {
+            ExpectMoeCache = options.MoeExpertCache is not null,
+            AllowZeroMoeCacheWhenFits = options.MoeExpertCache?.AutoFit == true,
+        };
         _ = DrainAsync(process.StandardError, memory);
         _ = DrainAsync(process.StandardOutput, memory);
 

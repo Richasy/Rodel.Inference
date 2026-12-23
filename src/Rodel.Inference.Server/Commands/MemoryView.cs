@@ -86,9 +86,12 @@ internal static class MemoryView
         }
 
         var glyphs = reporter.Glyphs;
+        var deviceWeights = estimate.WeightsBytes > estimate.HostProjectorBytes
+            ? estimate.WeightsBytes - estimate.HostProjectorBytes
+            : 0UL;
         var rows = new List<ConsoleRow>
         {
-            Band("weights", estimate.WeightsBytes, capacity, glyphs.Primary, glyphs.Empty, "green"),
+            Band("weights", deviceWeights, capacity, glyphs.Primary, glyphs.Empty, "green"),
             Band("KV cache", estimate.KvCacheBytes, capacity, glyphs.Secondary, glyphs.Empty, "yellow"),
             Band("compute", estimate.ComputeBufferBytes, capacity, glyphs.Tertiary, glyphs.Empty, "blue"),
         };
@@ -100,13 +103,22 @@ internal static class MemoryView
         // enforced - the run proceeds, `llama-server` fits the parameters itself, and the warning
         // line below states the consequence. Spending the failure colour here would leave nothing
         // to distinguish a prediction from a load that actually did not start.
-        var overflows = estimate.TotalBytes > capacity;
+        var budgetTotal = checked(deviceWeights + estimate.KvCacheBytes + estimate.ComputeBufferBytes);
+        var overflows = budgetTotal > capacity;
         rows.Add(ConsoleRow.Of(
             ConsoleCell.Left("[bold]total[/]"),
             ConsoleCell.Right(overflows
-                ? $"[bold yellow]{ConsoleReporter.Format((long)estimate.TotalBytes)}[/]"
-                : $"[bold]{ConsoleReporter.Format((long)estimate.TotalBytes)}[/]"),
+                ? $"[bold yellow]{ConsoleReporter.Format((long)budgetTotal)}[/]"
+                : $"[bold]{ConsoleReporter.Format((long)budgetTotal)}[/]"),
             ConsoleCell.Left($"[grey]of {ConsoleReporter.Format((long)capacity)} {Markup.Escape(where)}[/]")));
+
+        if (estimate.HostProjectorBytes > 0)
+        {
+            rows.Add(ConsoleRow.Of(
+                ConsoleCell.Left("host projector"),
+                ConsoleCell.Right(ConsoleReporter.Format((long)estimate.HostProjectorBytes)),
+                ConsoleCell.Left($"[grey]host memory ({ConsoleReporter.Format((long)estimate.TotalBytes)} combined)[/]")));
+        }
 
         reporter.Columns(rows);
     }

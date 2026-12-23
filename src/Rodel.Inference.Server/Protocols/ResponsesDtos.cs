@@ -88,6 +88,18 @@ internal sealed class ResponsesRequestDto
     /// </remarks>
     [JsonPropertyName("store")]
     public bool? Store { get; set; }
+
+    [JsonPropertyName("reasoning")]
+    public ResponsesReasoningRequestDto? Reasoning { get; set; }
+
+    [JsonPropertyName("reasoning_budget_tokens")]
+    public int? ReasoningBudgetTokens { get; set; }
+}
+
+internal sealed class ResponsesReasoningRequestDto
+{
+    [JsonPropertyName("effort")]
+    public string? Effort { get; set; }
 }
 
 /// <summary>

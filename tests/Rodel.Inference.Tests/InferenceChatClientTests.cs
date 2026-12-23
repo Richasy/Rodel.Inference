@@ -499,24 +499,83 @@ public sealed class InferenceChatClientTests
     }
 
     [TestMethod]
-    [DataRow(false, false)]
-    [DataRow(false, true)]
-    [DataRow(true, false)]
-    [DataRow(true, true)]
-    public async Task Request_RefusesRequiredToolModesBeforeSending(bool specific, bool offerTools)
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Request_TranslatesRequiredToolModesWhenToolsAreOffered(bool specific)
     {
         var session = new ScriptedSession(Started(), new InferenceEvent.Completed(InferenceFinishReason.Stop, null));
         var options = new ChatOptions
         {
             ToolMode = specific ? ChatToolMode.RequireSpecific("get_weather") : ChatToolMode.RequireAny,
-            Tools = offerTools ? [AIFunctionFactory.Create((string city) => city, "get_weather")] : null,
+            Tools = [AIFunctionFactory.Create((string city) => city, "get_weather")],
         };
 
-        var error = await Assert.ThrowsExactlyAsync<NotSupportedException>(async () =>
+        await Client(session).GetResponseAsync([new MeaiChatMessage(MeaiChatRole.User, "hello")], options);
+
+        var received = session.Received.Single();
+        Assert.AreEqual(1, received.Tools!.Count);
+        Assert.AreEqual(
+            specific ? new ToolChoice.Named("get_weather") : (ToolChoice)new ToolChoice.Required(),
+            received.ToolChoice);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Request_RefusesRequiredToolModesWithoutMatchingTools(bool specific)
+    {
+        var session = new ScriptedSession(Started(), new InferenceEvent.Completed(InferenceFinishReason.Stop, null));
+        var options = new ChatOptions
+        {
+            ToolMode = specific ? ChatToolMode.RequireSpecific("get_weather") : ChatToolMode.RequireAny,
+            Tools = null,
+        };
+
+        await Assert.ThrowsExactlyAsync<ArgumentException>(async () =>
             await Client(session).GetResponseAsync([new MeaiChatMessage(MeaiChatRole.User, "hello")], options));
 
-        StringAssert.Contains(error.Message, "Auto and None");
+        await Assert.ThrowsExactlyAsync<ArgumentException>(async () =>
+            await Client(session).GetResponseAsync(
+                [new MeaiChatMessage(MeaiChatRole.User, "hello")],
+                new ChatOptions
+                {
+                    ToolMode = ChatToolMode.RequireAny,
+                    Tools =
+                    [
+                        AIFunctionFactory.Create((string city) => city, "lookup"),
+                        AIFunctionFactory.Create((string city) => city, "lookup"),
+                    ],
+                }));
+
         Assert.IsEmpty(session.Received);
+    }
+
+    [TestMethod]
+    public async Task Request_TranslatesReasoningEffortAndBudgetTokens()
+    {
+        var session = new ScriptedSession(Started(), new InferenceEvent.Completed(InferenceFinishReason.Stop, null));
+        var options = new ChatOptions
+        {
+            Reasoning = new ReasoningOptions { Effort = ReasoningEffort.ExtraHigh },
+            AdditionalProperties = new AdditionalPropertiesDictionary { ["reasoning_budget_tokens"] = 2048 },
+        };
+
+        await Client(session).GetResponseAsync([new MeaiChatMessage(MeaiChatRole.User, "think")], options);
+
+        var received = session.Received.Single();
+        Assert.AreEqual("xhigh", received.Sampling!.ReasoningEffort);
+        Assert.AreEqual(2048, received.Sampling.ReasoningBudgetTokens);
+
+        var noneSession = new ScriptedSession(Started(), new InferenceEvent.Completed(InferenceFinishReason.Stop, null));
+        await Client(noneSession).GetResponseAsync(
+            [new MeaiChatMessage(MeaiChatRole.User, "skip")],
+            new ChatOptions { Reasoning = new ReasoningOptions { Effort = ReasoningEffort.None } });
+        Assert.AreEqual("none", noneSession.Received.Single().Sampling!.ReasoningEffort);
+
+        await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(async () =>
+            await Client(noneSession).GetResponseAsync(
+                [new MeaiChatMessage(MeaiChatRole.User, "bad")],
+                new ChatOptions { AdditionalProperties = new AdditionalPropertiesDictionary { ["reasoning_budget_tokens"] = -2 } }));
     }
 
     [TestMethod]

@@ -48,10 +48,14 @@ internal static partial class ResponsesTranslator
             return (null, null, "'input' is required.");
         }
 
-        var (toolsAllowed, toolChoiceRejection) = ToolChoicePolicy.Read(request.ToolChoice);
-        if (toolChoiceRejection is not null)
+        if (request.Reasoning?.Effort is not null && string.IsNullOrWhiteSpace(request.Reasoning.Effort))
         {
-            return (null, null, toolChoiceRejection);
+            return (null, null, "'reasoning.effort' must not be empty.");
+        }
+
+        if (request.ReasoningBudgetTokens is < -1)
+        {
+            return (null, null, "'reasoning_budget_tokens' must be at least -1.");
         }
 
         var (constraint, textRejection) = ReadConstraint(request.Text);
@@ -83,11 +87,19 @@ internal static partial class ResponsesTranslator
             return (null, null, toolRejection);
         }
 
+        var (toolChoice, toolChoiceRejection) = ToolChoicePolicy.ReadResponses(request.ToolChoice, tools);
+        if (toolChoiceRejection is not null)
+        {
+            return (null, null, toolChoiceRejection);
+        }
+
         var sampling = new SamplingOptions
         {
             Temperature = request.Temperature,
             TopP = request.TopP,
             MaxTokens = request.MaxOutputTokens,
+            ReasoningEffort = request.Reasoning?.Effort?.Trim(),
+            ReasoningBudgetTokens = request.ReasoningBudgetTokens,
         };
 
         var envelope = new ResponsesEnvelope
@@ -107,7 +119,13 @@ internal static partial class ResponsesTranslator
         // `tool_choice: "none"` is honoured exactly, by not offering the tools at all, rather than
         // being echoed and disregarded. The tools stay in the echo because that is what the request
         // configured; what changes is what the model is given.
-        return (new InferenceRequest(messages, sampling, toolsAllowed ? tools : null, constraint), envelope, null);
+        return (
+            new InferenceRequest(messages, sampling, toolChoice is ToolChoice.None ? null : tools, constraint)
+            {
+                ToolChoice = toolChoice,
+            },
+            envelope,
+            null);
     }
 
     private static RawJson? Verbatim(JsonElement? element)
@@ -147,6 +165,7 @@ internal static partial class ResponsesTranslator
         }
 
         List<ToolDefinition>? definitions = null;
+        var seenNames = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var tool in offered.EnumerateArray())
         {
@@ -168,9 +187,16 @@ internal static partial class ResponsesTranslator
             // tool itself; reading it the Chat way finds nothing and reports
             // "Missing required parameter: 'tools[0].name'" — the second defect in
             // BerriAI/litellm#14846.
-            if (!tool.TryGetProperty("name", out var name) || name.ValueKind is not JsonValueKind.String)
+            if (!tool.TryGetProperty("name", out var name)
+                || name.ValueKind is not JsonValueKind.String
+                || name.GetString() is not { Length: > 0 } toolName)
             {
                 return (null, "every entry in 'tools' needs a 'name'.");
+            }
+
+            if (!seenNames.Add(toolName))
+            {
+                return (null, $"duplicate tool name '{toolName}' in 'tools'.");
             }
 
             var description = tool.TryGetProperty("description", out var text)
@@ -184,7 +210,7 @@ internal static partial class ResponsesTranslator
                     : "{}";
 
             definitions ??= [];
-            definitions.Add(new ToolDefinition(name.GetString() ?? string.Empty, description, parameters));
+            definitions.Add(new ToolDefinition(toolName, description, parameters));
         }
 
         return (definitions, null);

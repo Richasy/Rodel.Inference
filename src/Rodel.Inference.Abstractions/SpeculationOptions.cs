@@ -18,6 +18,10 @@ public enum SpeculativeMode
     DraftDspark,
     /// <summary>Built-in MTP heads, or an explicitly selected MTP sidecar.</summary>
     DraftMtp,
+    /// <summary>A DFlash2 block diffusion head with local convolution and candidate selection.</summary>
+    DraftDflash2,
+    /// <summary>A LiliCorr speculative draft head trained for the target.</summary>
+    DraftLilicorr,
 }
 
 /// <summary>Load-time speculative decoding settings. Null on the load options disables speculation.</summary>
@@ -33,7 +37,9 @@ public sealed record SpeculationOptions
         SpeculativeMode.DraftSimple => "draft-simple",
         SpeculativeMode.DraftEagle3 => "draft-eagle3",
         SpeculativeMode.DraftDflash => "draft-dflash",
+        SpeculativeMode.DraftDflash2 => "draft-dflash2",
         SpeculativeMode.DraftDspark => "draft-dspark",
+        SpeculativeMode.DraftLilicorr => "draft-lilicorr",
         SpeculativeMode.DraftMtp => "draft-mtp",
         _ => throw new ArgumentOutOfRangeException(nameof(Mode)),
     };

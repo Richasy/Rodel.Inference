@@ -88,6 +88,56 @@ public sealed record ChatMessage(
 /// <param name="ParametersSchema">JSON Schema describing the tool's arguments.</param>
 public sealed record ToolDefinition(string Name, string Description, string ParametersSchema);
 
+/// <summary>Constrains how the model chooses among the offered tools.</summary>
+public abstract record ToolChoice
+{
+    private ToolChoice()
+    {
+    }
+
+    /// <summary>Let the model decide whether to call a tool.</summary>
+    public sealed record Auto : ToolChoice;
+
+    /// <summary>Forbid tool calls for this turn.</summary>
+    public sealed record None : ToolChoice;
+
+    /// <summary>Require the model to call at least one offered tool.</summary>
+    public sealed record Required : ToolChoice;
+
+    /// <summary>Require the model to call one specific offered tool by name.</summary>
+    /// <param name="Name">Name of the declared tool to invoke.</param>
+    public sealed record Named(string Name) : ToolChoice;
+
+    /// <summary>Validates this choice against the declared tools before serialization.</summary>
+    /// <param name="tools">The tools offered on the request, if any.</param>
+    public void Validate(IReadOnlyList<ToolDefinition>? tools)
+    {
+        switch (this)
+        {
+            case Required when tools is not { Count: > 0 }:
+                throw new ArgumentException("ToolChoice.Required requires at least one entry in Tools.", nameof(tools));
+            case Named named:
+                if (string.IsNullOrWhiteSpace(named.Name))
+                {
+                    throw new ArgumentException("ToolChoice.Named requires a non-empty tool name.", nameof(tools));
+                }
+
+                var matches = tools?.Count(tool => string.Equals(tool.Name, named.Name, StringComparison.Ordinal)) ?? 0;
+                if (matches == 0)
+                {
+                    throw new ArgumentException($"ToolChoice.Named names '{named.Name}', which is not present in Tools.", nameof(tools));
+                }
+
+                if (matches > 1)
+                {
+                    throw new ArgumentException($"ToolChoice.Named names '{named.Name}', which matches multiple entries in Tools.", nameof(tools));
+                }
+
+                break;
+        }
+    }
+}
+
 /// <summary>Constrains the shape of the model's output.</summary>
 public abstract record OutputConstraint
 {
@@ -137,6 +187,18 @@ public sealed record SamplingOptions
 
     /// <summary>Additive penalty scaled by the number of times a token has appeared.</summary>
     public float? FrequencyPenalty { get; init; }
+
+    /// <summary>
+    /// Reasoning effort level passed to the model's chat template (for example <c>none</c>,
+    /// <c>low</c>, <c>medium</c>, <c>high</c>, <c>xhigh</c>, or <c>max</c>).
+    /// </summary>
+    public string? ReasoningEffort { get; init; }
+
+    /// <summary>
+    /// Token budget for reasoning: <c>-1</c> for unrestricted, <c>0</c> to end reasoning
+    /// immediately, or a positive token cap.
+    /// </summary>
+    public int? ReasoningBudgetTokens { get; init; }
 }
 
 /// <summary>One inference request, independent of the wire protocol it arrived on.</summary>
@@ -148,4 +210,8 @@ public sealed record InferenceRequest(
     IReadOnlyList<ChatMessage> Messages,
     SamplingOptions? Sampling = null,
     IReadOnlyList<ToolDefinition>? Tools = null,
-    OutputConstraint? Constraint = null);
+    OutputConstraint? Constraint = null)
+{
+    /// <summary>How the model may or must choose among <see cref="Tools"/>; null means automatic.</summary>
+    public ToolChoice? ToolChoice { get; init; }
+}

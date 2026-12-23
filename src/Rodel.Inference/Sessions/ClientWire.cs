@@ -65,6 +65,10 @@ internal sealed class WireChatRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<WireTool>? Tools { get; set; }
 
+    [JsonPropertyName("tool_choice")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonNode? ToolChoice { get; set; }
+
     [JsonPropertyName("response_format")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WireResponseFormat? ResponseFormat { get; set; }
@@ -72,6 +76,14 @@ internal sealed class WireChatRequest
     [JsonPropertyName("grammar")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Grammar { get; set; }
+
+    [JsonPropertyName("reasoning_effort")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReasoningEffort { get; set; }
+
+    [JsonPropertyName("reasoning_budget_tokens")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ReasoningBudgetTokens { get; set; }
 }
 
 internal sealed class WireStreamOptions

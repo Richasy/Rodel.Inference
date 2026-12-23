@@ -72,18 +72,25 @@ public static class LlamaCppPayloadResolver
             return candidates;
         }
 
-        // Upstream publishes no Linux CUDA archive, so an NVIDIA machine there falls through to
-        // Vulkan or CPU rather than requesting an asset that does not exist.
-        if (accelerators.Contains(AcceleratorKind.Cuda) && os == "win")
+        // Upstream publishes prebuilt CUDA archives on both Windows and Linux x64.
+        if (accelerators.Contains(AcceleratorKind.Cuda) && os is "win" or "ubuntu")
         {
-            // Both CUDA archives, newest first. The newer one is much smaller because it drops
-            // older architectures, so it is tried first — but a driver below R580 cannot run it and
-            // the payload then enumerates no devices at all (ADR 0016 D3a, measured on a Quadro
-            // P620). Offering the older archive next means such a machine recovers to a CUDA build
-            // rather than falling all the way to Vulkan or the CPU, and it costs nothing on a
-            // machine where the first candidate works.
-            candidates.Add(new LlamaCppPayloadId(os, "cuda-13.3", arch));
-            candidates.Add(new LlamaCppPayloadId(os, "cuda-12.4", arch));
+            if (os == "win")
+            {
+                // Both CUDA archives, newest first. The newer one is much smaller because it drops
+                // older architectures, so it is tried first — but a driver below R580 cannot run it and
+                // the payload then enumerates no devices at all (ADR 0016 D3a, measured on a Quadro
+                // P620). Offering the older archive next means such a machine recovers to a CUDA build
+                // rather than falling all the way to Vulkan or the CPU, and it costs nothing on a
+                // machine where the first candidate works.
+                candidates.Add(new LlamaCppPayloadId(os, "cuda-13.3", arch));
+                candidates.Add(new LlamaCppPayloadId(os, "cuda-12.4", arch));
+            }
+            else if (arch == "x64")
+            {
+                candidates.Add(new LlamaCppPayloadId(os, "cuda-13.5", arch));
+                candidates.Add(new LlamaCppPayloadId(os, "cuda-12.8", arch));
+            }
         }
 
         if (accelerators.Contains(AcceleratorKind.Hip))

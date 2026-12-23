@@ -182,7 +182,8 @@ short.output_text         # 'Rivers are among the most vital natural resources o
 - `max_output_tokens`、`temperature`、`top_p`
 - `stream`，以及完整响应
 - `tools`，扁平的 Responses 形状
-- `tool_choice` 的 `auto` 与 `none`
+- `tool_choice` 的 `auto`、`none`、`required` 以及指定工具 `{"type": "function", "name": "..."}`
+- `reasoning.effort` 与 `reasoning_budget_tokens` 转发给 `llama-server`
 - `text.format` 的 `text`、`json_object` 与 `json_schema`
 - 设置了 `--api-key` 时的 `Authorization: Bearer`
 
@@ -194,7 +195,6 @@ short.output_text         # 'Rivers are among the most vital natural resources o
 | --- | --- |
 | `previous_response_id` | 400 拒绝。要支持它就得有响应存储；而忽略它意味着整段前文被丢掉且毫无提示。请把上一回合的 item 放进 `input`。 |
 | `background: true` | 400 拒绝。它承诺"之后可以来取"，而这里没有"之后"。 |
-| `tool_choice: "required"` 或指定某个工具 | 400 拒绝。这里执行不了它，而一个要求必须调用工具、却静默收到散文的调用方，手上没有任何线索指向原因。 |
 | 其他类型的 `text.format` | 400 拒绝。 |
 | 其他类型的 `input` item | 400 拒绝，并指出类型名。 |
 | `store` | 收下并忽略。它是请求侧字段，响应对象上根本没有它的位置，所以没有诚实的地方去汇报；后果会在真正要紧的地方浮现——之后那次 `previous_response_id` 被拒。 |

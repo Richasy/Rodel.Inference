@@ -34,7 +34,9 @@ public sealed partial class LlamaServerMemoryReport
     private string _cache = string.Empty;
     private string _owner = "target";
     private readonly TaskCompletionSource<bool> _moeAllocation = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private bool _moeFitKeptAllOnDevice;
     internal bool ExpectMoeCache { get; init; }
+    internal bool AllowZeroMoeCacheWhenFits { get; init; }
 
     /// <summary>Identifies one allocation, so a later report of it replaces the earlier one.</summary>
     /// <remarks>
@@ -134,6 +136,15 @@ public sealed partial class LlamaServerMemoryReport
             return;
         }
 
+        if (ExpectMoeCache && AllowZeroMoeCacheWhenFits
+            && line.Contains("no experts are kept in the CPU", StringComparison.Ordinal))
+        {
+            lock (_gate)
+            {
+                _moeFitKeptAllOnDevice = true;
+            }
+        }
+
         if (ExpectMoeCache && (line.Contains("constructing llama_context", StringComparison.Ordinal)
             || line.Contains("MoE cache is disabled", StringComparison.Ordinal)))
         {
@@ -146,7 +157,10 @@ public sealed partial class LlamaServerMemoryReport
         if (ExpectMoeCache && line.Contains("listening on http", StringComparison.Ordinal))
         {
             lock (_gate)
-                _moeAllocation.TrySetResult(_buffers.Any(entry => entry.Key.Kind == "MoE" && entry.Key.Owner == "target" && entry.Value > 0));
+            {
+                var allocated = _buffers.Any(entry => entry.Key.Kind == "MoE" && entry.Key.Owner == "target" && entry.Value > 0);
+                _moeAllocation.TrySetResult(allocated || (AllowZeroMoeCacheWhenFits && _moeFitKeptAllOnDevice));
+            }
         }
 
         // Read before the buffer line, because it names the cache the next buffer belongs to.

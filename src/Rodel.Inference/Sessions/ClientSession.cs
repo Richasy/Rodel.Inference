@@ -338,13 +338,23 @@ internal sealed class ClientSession : IInferenceSession
             wire.MaxCompletionTokens = sampling.MaxTokens;
             wire.Seed = sampling.Seed;
             wire.Stop = sampling.StopSequences.Count > 0 ? [.. sampling.StopSequences] : null;
+            wire.ReasoningEffort = sampling.ReasoningEffort;
+            wire.ReasoningBudgetTokens = sampling.ReasoningBudgetTokens;
         }
 
-        if (request.Tools is { Count: > 0 } tools)
+        request.ToolChoice?.Validate(request.Tools);
+
+        if (request.ToolChoice is not ToolChoice.None && request.Tools is { Count: > 0 } tools)
         {
             wire.Tools = [];
+            var seenNames = new HashSet<string>(StringComparer.Ordinal);
             foreach (var tool in tools)
             {
+                if (!seenNames.Add(tool.Name))
+                {
+                    throw new ArgumentException($"Duplicate tool name '{tool.Name}' in Tools.", nameof(request));
+                }
+
                 wire.Tools.Add(new WireTool
                 {
                     Function = new WireToolFunction
@@ -355,6 +365,21 @@ internal sealed class ClientSession : IInferenceSession
                     },
                 });
             }
+
+            wire.ToolChoice = request.ToolChoice switch
+            {
+                ToolChoice.Required => JsonValue.Create("required"),
+                ToolChoice.Named named => new JsonObject
+                {
+                    ["type"] = "function",
+                    ["function"] = new JsonObject { ["name"] = named.Name },
+                },
+                _ => null,
+            };
+        }
+        else if (request.ToolChoice is ToolChoice.None)
+        {
+            wire.ToolChoice = JsonValue.Create("none");
         }
 
         // Client mode has to put on the wire everything embedded mode would hand the scheduler, or

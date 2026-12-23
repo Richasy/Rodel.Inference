@@ -45,11 +45,16 @@ internal static class ChatRequestTranslator
             Append(translated, message);
         }
 
+        var (tools, toolChoice) = ToTools(options);
+
         return new InferenceRequest(
             translated,
             ToSampling(options),
-            ToTools(options),
-            ToConstraint(options));
+            tools,
+            ToConstraint(options))
+        {
+            ToolChoice = toolChoice,
+        };
     }
 
     private static void Append(List<ChatMessage> target, MeaiChatMessage message)
@@ -165,6 +170,34 @@ internal static class ChatRequestTranslator
             return null;
         }
 
+        var reasoningEffort = options.Reasoning?.Effort switch
+        {
+            ReasoningEffort.None => "none",
+            ReasoningEffort.Low => "low",
+            ReasoningEffort.Medium => "medium",
+            ReasoningEffort.High => "high",
+            ReasoningEffort.ExtraHigh => "xhigh",
+            null => null,
+            var other => throw new ArgumentOutOfRangeException(
+                nameof(options),
+                $"ReasoningEffort '{other}' is not supported."),
+        };
+
+        int? reasoningBudget = null;
+        if (options.AdditionalProperties is not null
+            && options.AdditionalProperties.TryGetValue("reasoning_budget_tokens", out var rawBudget)
+            && rawBudget is not null)
+        {
+            if (rawBudget is not int budget || budget < -1)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(options),
+                    "'reasoning_budget_tokens' must be an integer of at least -1.");
+            }
+
+            reasoningBudget = budget;
+        }
+
         return new SamplingOptions
         {
             Temperature = options.Temperature,
@@ -174,46 +207,83 @@ internal static class ChatRequestTranslator
             Seed = options.Seed is { } seed ? unchecked((ulong)seed) : null,
             StopSequences = options.StopSequences is { Count: > 0 } stops ? [.. stops] : [],
             FrequencyPenalty = options.FrequencyPenalty,
+            ReasoningEffort = reasoningEffort,
+            ReasoningBudgetTokens = reasoningBudget,
         };
     }
 
-    private static List<ToolDefinition>? ToTools(ChatOptions? options)
+    private static (List<ToolDefinition>? Tools, ToolChoice? ToolChoice) ToTools(ChatOptions? options)
     {
-        if (options?.ToolMode is not (null or AutoChatToolMode or NoneChatToolMode))
-        {
-            throw new NotSupportedException(
-                "ToolMode supports only Auto and None. Requiring any or a specific tool cannot "
-                + "be enforced by this client; use Auto or None instead.");
-        }
-
         // Keep prior tool exchanges in the conversation, but offer no new calls this turn.
         if (options?.ToolMode is NoneChatToolMode)
         {
-            return null;
-        }
-
-        if (options?.Tools is not { Count: > 0 } tools)
-        {
-            return null;
+            return (null, new ToolChoice.None());
         }
 
         List<ToolDefinition>? translated = null;
-        foreach (var tool in tools)
+        if (options?.Tools is { Count: > 0 } tools)
         {
-            // Declarations only. A tool this package cannot describe to a model is not one it can
-            // silently pretend to offer.
-            if (tool is not AIFunctionDeclaration function)
+            var seenNames = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var tool in tools)
             {
-                continue;
-            }
+                // Declarations only. A tool this package cannot describe to a model is not one it can
+                // silently pretend to offer.
+                if (tool is not AIFunctionDeclaration function)
+                {
+                    continue;
+                }
 
-            (translated ??= []).Add(new ToolDefinition(
-                function.Name,
-                function.Description,
-                function.JsonSchema.GetRawText()));
+                if (!seenNames.Add(function.Name))
+                {
+                    throw new ArgumentException(
+                        $"Duplicate tool name '{function.Name}' in ChatOptions.Tools.",
+                        nameof(options));
+                }
+
+                (translated ??= []).Add(new ToolDefinition(
+                    function.Name,
+                    function.Description,
+                    function.JsonSchema.GetRawText()));
+            }
         }
 
-        return translated;
+        switch (options?.ToolMode)
+        {
+            case null or AutoChatToolMode:
+                return (translated, null);
+
+            case RequiredChatToolMode { RequiredFunctionName: { Length: > 0 } requiredName }:
+                var matches = translated?.Count(tool => string.Equals(tool.Name, requiredName, StringComparison.Ordinal)) ?? 0;
+                if (matches == 0)
+                {
+                    throw new ArgumentException(
+                        $"ToolMode requires function '{requiredName}', which is not present in ChatOptions.Tools.",
+                        nameof(options));
+                }
+
+                if (matches > 1)
+                {
+                    throw new ArgumentException(
+                        $"ToolMode requires function '{requiredName}', which matches multiple entries in ChatOptions.Tools.",
+                        nameof(options));
+                }
+
+                return (translated, new ToolChoice.Named(requiredName));
+
+            case RequiredChatToolMode:
+                if (translated is not { Count: > 0 })
+                {
+                    throw new ArgumentException(
+                        "ToolMode RequireAny requires at least one declared function tool in ChatOptions.Tools.",
+                        nameof(options));
+                }
+
+                return (translated, new ToolChoice.Required());
+
+            default:
+                throw new NotSupportedException(
+                    $"ToolMode '{options.ToolMode.GetType().Name}' is not supported.");
+        }
     }
 
     private static OutputConstraint? ToConstraint(ChatOptions? options) => options?.ResponseFormat switch

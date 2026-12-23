@@ -143,6 +143,12 @@ public static class SchedulerPolicy
             return false;
         }
 
+        if (resident.ProjectorMode != requested.ProjectorMode)
+        {
+            reason = Differs("projector mode", resident.ProjectorMode, requested.ProjectorMode);
+            return false;
+        }
+
         if (!resident.DeviceIds.SequenceEqual(requested.DeviceIds, StringComparer.Ordinal))
         {
             reason = Differs(

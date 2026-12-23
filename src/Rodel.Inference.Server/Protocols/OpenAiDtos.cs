@@ -74,6 +74,12 @@ internal sealed class ChatCompletionRequestDto
     /// </remarks>
     [JsonPropertyName("grammar")]
     public string? Grammar { get; set; }
+
+    [JsonPropertyName("reasoning_effort")]
+    public string? ReasoningEffort { get; set; }
+
+    [JsonPropertyName("reasoning_budget_tokens")]
+    public int? ReasoningBudgetTokens { get; set; }
 }
 
 internal sealed class RequestStreamOptionsDto

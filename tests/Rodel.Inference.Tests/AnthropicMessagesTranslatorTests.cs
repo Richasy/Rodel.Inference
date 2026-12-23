@@ -836,17 +836,81 @@ public sealed class AnthropicMessagesTranslatorTests
     }
 
     [TestMethod]
-    [DataRow("any")]
-    [DataRow("tool")]
-    [DataRow("none")]
-    public void ToInferenceRequest_RefusesAToolChoiceItCannotHonour(string type)
+    public void ToInferenceRequest_HonoursSupportedToolChoicesAndRejectsInvalidOnes()
     {
-        // Accepting it and doing something else is LM Studio #1463 in a different costume.
-        var (request, rejection) = AnthropicMessagesTranslator.ToInferenceRequest(Simple(body =>
-            body.ToolChoice = new AnthropicToolChoiceDto { Type = type }));
+        var tool = new AnthropicToolDto
+        {
+            Name = "get_weather",
+            InputSchema = JsonDocument.Parse("{\"type\":\"object\"}").RootElement,
+        };
 
-        Assert.IsNull(request);
-        StringAssert.Contains(rejection!, $"'tool_choice' of type '{type}' is not supported");
+        var (noneReq, noneErr) = AnthropicMessagesTranslator.ToInferenceRequest(Simple(body =>
+        {
+            body.Tools = [tool];
+            body.ToolChoice = new AnthropicToolChoiceDto { Type = "none" };
+        }));
+        Assert.IsNull(noneErr);
+        Assert.IsNull(noneReq!.Tools);
+        Assert.IsInstanceOfType<ToolChoice.None>(noneReq.ToolChoice);
+
+        var (anyReq, anyErr) = AnthropicMessagesTranslator.ToInferenceRequest(Simple(body =>
+        {
+            body.Tools = [tool];
+            body.ToolChoice = new AnthropicToolChoiceDto { Type = "any" };
+        }));
+        Assert.IsNull(anyErr);
+        Assert.IsInstanceOfType<ToolChoice.Required>(anyReq!.ToolChoice);
+
+        var (namedReq, namedErr) = AnthropicMessagesTranslator.ToInferenceRequest(Simple(body =>
+        {
+            body.Tools = [tool];
+            body.ToolChoice = new AnthropicToolChoiceDto { Type = "tool", Name = "get_weather" };
+        }));
+        Assert.IsNull(namedErr);
+        Assert.AreEqual(new ToolChoice.Named("get_weather"), namedReq!.ToolChoice);
+
+        Assert.IsNotNull(AnthropicMessagesTranslator.ToInferenceRequest(Simple(body =>
+            body.ToolChoice = new AnthropicToolChoiceDto { Type = "any" })).Rejection);
+        Assert.IsNotNull(AnthropicMessagesTranslator.ToInferenceRequest(Simple(body =>
+            body.ToolChoice = new AnthropicToolChoiceDto { Type = "tool", Name = "missing" })).Rejection);
+        Assert.IsNotNull(AnthropicMessagesTranslator.ToInferenceRequest(Simple(body =>
+            body.ToolChoice = new AnthropicToolChoiceDto { Type = string.Empty })).Rejection);
+        Assert.IsNotNull(AnthropicMessagesTranslator.ToInferenceRequest(Simple(body =>
+        {
+            body.Tools = [tool, tool];
+            body.ToolChoice = new AnthropicToolChoiceDto { Type = "any" };
+        })).Rejection);
+        StringAssert.Contains(
+            AnthropicMessagesTranslator.ToInferenceRequest(Simple(body =>
+                body.ToolChoice = new AnthropicToolChoiceDto { Type = "bogus" })).Rejection!,
+            "'tool_choice' of type 'bogus' is not supported");
+    }
+
+    [TestMethod]
+    public void ToInferenceRequest_TranslatesThinkingAndOutputEffort()
+    {
+        var (enabled, enabledErr) = AnthropicMessagesTranslator.ToInferenceRequest(Simple(body =>
+        {
+            body.Thinking = new AnthropicThinkingDto { Type = "enabled", BudgetTokens = 2048 };
+            body.OutputConfig = new AnthropicOutputConfigDto { Effort = "high" };
+        }));
+        Assert.IsNull(enabledErr);
+        Assert.AreEqual(2048, enabled!.Sampling!.ReasoningBudgetTokens);
+        Assert.AreEqual("high", enabled.Sampling.ReasoningEffort);
+
+        var (disabled, disabledErr) = AnthropicMessagesTranslator.ToInferenceRequest(Simple(body =>
+            body.Thinking = new AnthropicThinkingDto { Type = "disabled" }));
+        Assert.IsNull(disabledErr);
+        Assert.AreEqual("none", disabled!.Sampling!.ReasoningEffort);
+        Assert.AreEqual(0, disabled.Sampling.ReasoningBudgetTokens);
+
+        Assert.IsNotNull(AnthropicMessagesTranslator.ToInferenceRequest(Simple(body =>
+            body.Thinking = new AnthropicThinkingDto { Type = "enabled", BudgetTokens = 0 })).Rejection);
+        Assert.IsNotNull(AnthropicMessagesTranslator.ToInferenceRequest(Simple(body =>
+        {
+            body.Thinking = new AnthropicThinkingDto { Type = "disabled" };
+            body.OutputConfig = new AnthropicOutputConfigDto { Effort = "high" };
+        })).Rejection);
     }
 
     [TestMethod]

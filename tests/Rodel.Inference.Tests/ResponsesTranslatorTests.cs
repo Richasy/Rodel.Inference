@@ -804,13 +804,38 @@ public sealed class ResponsesTranslatorTests
     }
 
     [TestMethod]
-    public void ToInferenceRequest_RefusesAToolChoiceItCannotEnforce()
+    public void ToInferenceRequest_HonoursRequiredNamedToolChoiceAndReasoningEffort()
     {
-        // Accepting it would mean a caller who demanded a tool call silently receives prose, with
-        // nothing pointing at the cause — the shape of ggml-org/llama.cpp#26145.
+        var (required, _, requiredErr) = Read(Simple(body =>
+        {
+            body.Tools = Json("""[{"type": "function", "name": "get_weather", "parameters": {}}]""");
+            body.ToolChoice = Json("\"required\"");
+            body.Reasoning = new ResponsesReasoningRequestDto { Effort = "high" };
+            body.ReasoningBudgetTokens = 1024;
+        }));
+        Assert.IsNull(requiredErr);
+        Assert.IsInstanceOfType<ToolChoice.Required>(required!.ToolChoice);
+        Assert.AreEqual("high", required.Sampling!.ReasoningEffort);
+        Assert.AreEqual(1024, required.Sampling.ReasoningBudgetTokens);
+
+        var (named, _, namedErr) = Read(Simple(body =>
+        {
+            body.Tools = Json("""[{"type": "function", "name": "get_weather", "parameters": {}}]""");
+            body.ToolChoice = Json("""{"type": "function", "name": "get_weather"}""");
+        }));
+        Assert.IsNull(namedErr);
+        Assert.AreEqual(new ToolChoice.Named("get_weather"), named!.ToolChoice);
+
         Assert.IsNotNull(Read(Simple(body => body.ToolChoice = Json("\"required\""))).Rejection);
         Assert.IsNotNull(Read(Simple(body =>
             body.ToolChoice = Json("""{"type": "function", "name": "get_weather"}"""))).Rejection);
+        Assert.IsNotNull(Read(Simple(body =>
+        {
+            body.Tools = Json("""[{"type": "function", "name": "get_weather", "parameters": {}}, {"type": "function", "name": "get_weather", "parameters": {}}]""");
+        })).Rejection);
+        Assert.IsNotNull(Read(Simple(body =>
+            body.Reasoning = new ResponsesReasoningRequestDto { Effort = "  " })).Rejection);
+        Assert.IsNotNull(Read(Simple(body => body.ReasoningBudgetTokens = -2)).Rejection);
     }
 
     [TestMethod]

@@ -135,7 +135,8 @@ away", and every available one asserts something that did not happen.
 - `system`, as a string or as an array of text blocks
 - `max_tokens`, `temperature`, `top_p`, `top_k`, `stop_sequences`
 - `stream`, and the complete response
-- `tools`, with `input_schema`
+- `tools`, with `input_schema`, and `tool_choice` (`auto`, `none`, `any`, or `{"type": "tool", "name": "..."}`)
+- `thinking` (`enabled` with `budget_tokens`, `disabled`, or `adaptive`) and `output_config.effort`
 - `tool_use` and `tool_result` blocks in conversation history
 - `thinking` blocks on the way out, with an empty `signature`
 - `x-api-key` as well as `Authorization: Bearer`, when `--api-key` is set
@@ -144,10 +145,9 @@ away", and every available one asserts something that did not happen.
 
 | Feature | What happens |
 | --- | --- |
-| `tool_choice` other than `auto` | Refused with `invalid_request_error`. It cannot be honoured, and accepting it while doing something else is worse than saying so. |
 | `image` and `document` blocks | Refused with `invalid_request_error`. Answering about a picture the model never saw is indistinguishable from ignoring it. |
 | `thinking` blocks sent back in history | The raw `thinking` text is preserved separately on the assistant turn, together with its visible text and tool calls. The model's template decides how to use it. Opaque `redacted_thinking` state cannot be decoded and remains ignored. |
-| `thinking` request config, `metadata` | Accepted and ignored. Neither changes what the model does here. |
+| `metadata` | Accepted and ignored. |
 | `stop_reason: "stop_sequence"` | Never reported; see above. |
 | `pause_turn`, `refusal`, `stop_details` | Not reported. They describe server-side tools and safety fallback, which this daemon does not have. |
 | `cache_control`, `citations`, server tools | Ignored. |

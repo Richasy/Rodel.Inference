@@ -9,6 +9,7 @@ using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace Rodel.Inference.Runtime.LlamaCpp;
@@ -56,6 +57,15 @@ internal sealed class ChatRequestDto
 
     [JsonPropertyName("tools")]
     public List<ToolSpecDto>? Tools { get; set; }
+
+    [JsonPropertyName("tool_choice")]
+    public JsonNode? ToolChoice { get; set; }
+
+    [JsonPropertyName("reasoning_effort")]
+    public string? ReasoningEffort { get; set; }
+
+    [JsonPropertyName("reasoning_budget_tokens")]
+    public int? ReasoningBudgetTokens { get; set; }
 }
 
 /// <summary>A tool offered to the worker, in the shape `llama-server` expects.</summary>
@@ -522,7 +532,33 @@ public sealed class LlamaServerWorker : IInferenceWorker
         InferenceRequest request,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var payload = BuildRequest(request);
+        if (LoadOptions.ProjectorMode == ProjectorMode.Disabled
+            && request.Messages.Any(message => message.Content.Any(part => part is ContentPart.Image or ContentPart.Audio)))
+        {
+            yield return new InferenceEvent.Failed(new InferenceError(
+                InferenceErrorKind.InvalidRequest,
+                "Multimodal input is disabled because this worker was loaded with ProjectorMode.Disabled."));
+            yield break;
+        }
+
+        ChatRequestDto? payload = null;
+        string? invalidMessage = null;
+        try
+        {
+            payload = BuildRequest(request);
+        }
+        catch (ArgumentException invalid)
+        {
+            invalidMessage = invalid.Message;
+        }
+
+        if (invalidMessage is not null || payload is null)
+        {
+            yield return new InferenceEvent.Failed(new InferenceError(
+                InferenceErrorKind.InvalidRequest,
+                invalidMessage ?? "Invalid request."));
+            yield break;
+        }
 
         using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(BaseAddress, "v1/chat/completions"))
         {
@@ -754,6 +790,8 @@ public sealed class LlamaServerWorker : IInferenceWorker
             payload.MaxTokens = sampling.MaxTokens;
             payload.Seed = sampling.Seed;
             payload.Stop = sampling.StopSequences.Count > 0 ? [.. sampling.StopSequences] : null;
+            payload.ReasoningEffort = sampling.ReasoningEffort;
+            payload.ReasoningBudgetTokens = sampling.ReasoningBudgetTokens;
         }
 
         // Schemas and grammars are handed to the worker untouched. Compiling a schema to a grammar
@@ -768,14 +806,33 @@ public sealed class LlamaServerWorker : IInferenceWorker
                 break;
         }
 
+        request.ToolChoice?.Validate(request.Tools);
+
         // Without this the worker has no tools to choose from and will answer in prose, so the
         // caller's tool definitions would be silently ignored rather than refused. llama-server
         // parses the call out of the model's output and streams the arguments back as incremental
         // deltas, which is why nothing here has to reassemble them.
-        if (request.Tools is { Count: > 0 } tools)
+        //
+        // For ToolChoice.Named, narrowing `tools` to the single matched declaration paired with
+        // string `tool_choice: "required"` enforces the exact function on both llama.cpp v1.0
+        // (b12359, which silently downgrades object-valued `tool_choice` to `"auto"`) and v1.1+/v1.2+.
+        if (request.ToolChoice is not ToolChoice.None && request.Tools is { Count: > 0 } tools)
         {
-            payload.Tools = [];
+            var seenNames = new HashSet<string>(StringComparer.Ordinal);
             foreach (var tool in tools)
+            {
+                if (!seenNames.Add(tool.Name))
+                {
+                    throw new ArgumentException($"Duplicate tool name '{tool.Name}' in Tools.", nameof(request));
+                }
+            }
+
+            var offered = request.ToolChoice is ToolChoice.Named named
+                ? tools.Where(tool => string.Equals(tool.Name, named.Name, StringComparison.Ordinal))
+                : tools;
+
+            payload.Tools = [];
+            foreach (var tool in offered)
             {
                 payload.Tools.Add(new ToolSpecDto
                 {
@@ -786,6 +843,11 @@ public sealed class LlamaServerWorker : IInferenceWorker
                         Parameters = JsonDocument.Parse(tool.ParametersSchema).RootElement.Clone(),
                     },
                 });
+            }
+
+            if (request.ToolChoice is ToolChoice.Required or ToolChoice.Named)
+            {
+                payload.ToolChoice = JsonValue.Create("required");
             }
         }
 

@@ -644,7 +644,7 @@ public sealed class ModelScheduler : IAsyncDisposable
     private static string FailureKey(string runtimeId, ModelId model, ModelLoadOptions options)
         => string.Create(
             CultureInfo.InvariantCulture,
-            $"{runtimeId}|{model}|{options.Purpose}|{options.ContextLength}|{options.ParallelSequences}|{options.GpuLayers}|{options.BatchSize}|{options.KvCacheType}|{options.Speculation}|{options.MoeExpertCache}|{string.Join(',', options.DeviceIds)}");
+            $"{runtimeId}|{model}|{options.Purpose}|{options.ContextLength}|{options.ParallelSequences}|{options.GpuLayers}|{options.BatchSize}|{options.KvCacheType}|{options.Speculation}|{options.MoeExpertCache}|{options.ProjectorMode}|{string.Join(',', options.DeviceIds)}");
 
     private void ThrowIfBackingOff(string key, ModelId model)
     {

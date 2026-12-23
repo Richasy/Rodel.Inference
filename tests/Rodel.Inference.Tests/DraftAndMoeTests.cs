@@ -14,7 +14,9 @@ public sealed class DraftAndMoeTests
     [DataRow(SpeculativeMode.DraftSimple, "draft-simple")]
     [DataRow(SpeculativeMode.DraftEagle3, "draft-eagle3")]
     [DataRow(SpeculativeMode.DraftDflash, "draft-dflash")]
+    [DataRow(SpeculativeMode.DraftDflash2, "draft-dflash2")]
     [DataRow(SpeculativeMode.DraftDspark, "draft-dspark")]
+    [DataRow(SpeculativeMode.DraftLilicorr, "draft-lilicorr")]
     [DataRow(SpeculativeMode.DraftMtp, "draft-mtp")]
     public void DraftAlgorithms_ReceiveResolvedPathsAndTheirOwnPlacement(SpeculativeMode mode, string algorithm)
     {
@@ -242,6 +244,101 @@ public sealed class DraftAndMoeTests
         disabled.Observe("llama_context: constructing llama_context");
         disabled.Observe("srv server_on_li: listening on http://127.0.0.1:1234");
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => disabled.VerifyMoeCacheAsync(TestContext.CancellationToken));
+    }
+
+    [TestMethod]
+    public async Task AutoFitMoeCache_EmitsFitFlagAndAcceptsZeroCpuExpertsWhenModelFits()
+    {
+        var auto = new ModelLoadOptions { MoeExpertCache = new MoeExpertCacheOptions { AutoFit = true } };
+        var args = string.Join(' ', LlamaServerArguments.Build("target.gguf", 1234, "key", auto));
+        StringAssert.Contains(args, "--moe-cache-fit");
+        Assert.IsFalse(args.Contains("--cpu-moe", StringComparison.Ordinal));
+        Assert.IsFalse(args.Contains("--moe-cache-mib", StringComparison.Ordinal));
+
+        var overridden = new ModelLoadOptions
+        {
+            MoeExpertCache = new MoeExpertCacheOptions { AutoFit = true, CacheMiB = 2048, CpuExpertLayers = 8, CpuShare = 0.25f },
+        };
+        var overrideArgs = string.Join(' ', LlamaServerArguments.Build("target.gguf", 1234, "key", overridden));
+        StringAssert.Contains(overrideArgs, "--moe-cache-fit --n-cpu-moe 8 --moe-cache-mib 2048 --moe-cache-cpu-share 0.25");
+
+        var fitsReport = new LlamaServerMemoryReport { ExpectMoeCache = true, AllowZeroMoeCacheWhenFits = true };
+        fitsReport.Observe("common_moe_cache_fit: the model fits in the device memory (19000 of 22000 MiB free), no experts are kept in the CPU");
+        fitsReport.Observe("srv server_on_li: listening on http://127.0.0.1:1234");
+        await fitsReport.VerifyMoeCacheAsync(TestContext.CancellationToken);
+
+        var failedFit = new LlamaServerMemoryReport { ExpectMoeCache = true, AllowZeroMoeCacheWhenFits = true };
+        failedFit.Observe("common_moe_cache_fit: the model does not fit in the device memory without its experts either, nothing is changed");
+        failedFit.Observe("srv server_on_li: listening on http://127.0.0.1:1234");
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => failedFit.VerifyMoeCacheAsync(TestContext.CancellationToken));
+    }
+
+    [TestMethod]
+    public void ProjectorAndReasoningProfileControls_FlowThroughParserArgsReuseAndNonLlamaRefusal()
+    {
+        const string doc = "---\nmodel: hf:org/qwen4:IQ4_XS\nmoeCacheMiB: auto\nmoeCpuLayers: all\nprojector: cpu\nreasoningEffort: xhigh\nreasoningBudget: 2048\n---\n";
+        Assert.IsTrue(ProfileDocument.TryParse("qwen4", doc, out var profile, out var error), error?.Message);
+        Assert.IsTrue(profile.Load.MoeExpertCache!.AutoFit);
+        Assert.IsTrue(profile.Load.MoeExpertCache.AllCpuExpertLayers);
+        Assert.IsNull(profile.Load.MoeExpertCache.CacheMiB);
+        Assert.AreEqual(ProjectorMode.Host, profile.Load.ProjectorMode);
+        Assert.AreEqual("xhigh", profile.Sampling!.ReasoningEffort);
+        Assert.AreEqual(2048, profile.Sampling.ReasoningBudgetTokens);
+
+        var mergedDefault = ProfileApplication.Merge(profile.Sampling, new SamplingOptions { Temperature = 0.3f });
+        Assert.AreEqual("xhigh", mergedDefault!.ReasoningEffort);
+        Assert.AreEqual(2048, mergedDefault.ReasoningBudgetTokens);
+        var mergedOverride = ProfileApplication.Merge(profile.Sampling, new SamplingOptions { ReasoningEffort = "low", ReasoningBudgetTokens = 0 });
+        Assert.AreEqual("low", mergedOverride!.ReasoningEffort);
+        Assert.AreEqual(0, mergedOverride.ReasoningBudgetTokens);
+
+        var hostArgs = string.Join(' ', LlamaServerArguments.Build("m.gguf", 1234, "key", profile.Load, "mmproj.gguf"));
+        StringAssert.Contains(hostArgs, "--mmproj mmproj.gguf --no-mmproj-offload");
+        StringAssert.Contains(hostArgs, "--moe-cache-fit --cpu-moe");
+
+        var disabledLoad = profile.Load with { ProjectorMode = ProjectorMode.Disabled };
+        var disabledArgs = string.Join(' ', LlamaServerArguments.Build("m.gguf", 1234, "key", disabledLoad, "mmproj.gguf"));
+        Assert.IsFalse(disabledArgs.Contains("--mmproj", StringComparison.Ordinal));
+        Assert.IsFalse(SchedulerPolicy.CanReuse(profile.Load, disabledLoad, out _));
+
+        // Verify ONNX and AudioCpp surface unsupported load options through SchedulerPolicy.Decide as InvalidRequest.
+        var onnxRoot = TempRoot();
+        try
+        {
+            using var http = new HttpClient();
+            var onnxRuntime = new Rodel.Inference.Runtime.Onnx.OnnxGenAiRuntime(
+                new Rodel.Inference.Runtime.Onnx.OnnxGenAiPayloadStore(http, onnxRoot),
+                new Rodel.Inference.Runtime.Onnx.OnnxGenAiRuntimeOptions());
+            var onnxDecision = Assert.ThrowsExactly<ModelLoadException>(() => SchedulerPolicy.Decide(
+                onnxRuntime,
+                new SchedulerSnapshot(FitFixtures.CpuOnly(), []),
+                new ModelId { Name = "onnx" },
+                FitFixtures.Model(),
+                new ModelLoadOptions { ProjectorMode = ProjectorMode.Disabled }));
+            Assert.AreEqual(InferenceErrorKind.InvalidRequest, onnxDecision.Error.Kind);
+
+            var audioRuntime = new Rodel.Inference.Runtime.AudioCpp.AudioCppRuntime(
+                new Rodel.Inference.Runtime.AudioCpp.AudioCppPayloadStore(http, onnxRoot),
+                new Rodel.Inference.Runtime.AudioCpp.AudioCppRuntimeOptions());
+            var audioDecision = Assert.ThrowsExactly<ModelLoadException>(() => SchedulerPolicy.Decide(
+                audioRuntime,
+                new SchedulerSnapshot(FitFixtures.CpuOnly(), []),
+                new ModelId { Name = "speech" },
+                FitFixtures.Model(),
+                new ModelLoadOptions { Purpose = WorkerPurpose.Synthesize, ProjectorMode = ProjectorMode.Host }));
+            Assert.AreEqual(InferenceErrorKind.InvalidRequest, audioDecision.Error.Kind);
+        }
+        finally
+        {
+            Directory.Delete(onnxRoot, recursive: true);
+        }
+        Assert.IsNotNull(Rodel.Inference.Runtime.Onnx.OnnxGenAiModelInspector.DescribeUnsupported(
+            new InferenceRequest([ChatMessage.FromText(ChatRole.User, "hi")], new SamplingOptions { ReasoningEffort = "high" })));
+        Assert.IsNotNull(Rodel.Inference.Runtime.Onnx.OnnxGenAiModelInspector.DescribeUnsupported(
+            new InferenceRequest([ChatMessage.FromText(ChatRole.User, "hi")]) { ToolChoice = new ToolChoice.Required() }));
+
+        Assert.IsFalse(new ModelFile("dflash2-qwen4-Q8_0.gguf", 16, null).IsModel);
+        Assert.IsFalse(new ModelFile("lilicorr-head-Q8_0.gguf", 16, null).IsModel);
     }
 
     [TestMethod]

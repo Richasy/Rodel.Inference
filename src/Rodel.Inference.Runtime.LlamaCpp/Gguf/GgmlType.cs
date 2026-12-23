@@ -57,16 +57,16 @@ internal enum GgmlType
     Q1_0 = 41,
     Q2_0 = 42,
     F8_E4M3 = 43,
+    PTQ1_0 = 143,
 }
 
 /// <summary>
 /// The block geometry of each ggml tensor type.
 /// </summary>
 /// <remarks>
-/// A quantized tensor stores whole blocks of <c>BlockSize</c> weights. Only the block size is needed
-/// here, to reject a file whose rows are not a whole number of blocks - the shape a truncated or
-/// mis-transferred artifact takes. Byte sizes are deliberately absent: the weight budget comes from
-/// the artifact's size on disk, which is what the loader memory-maps.
+/// A quantized tensor stores whole blocks of <c>BlockSize</c> weights. Block sizes reject files
+/// whose rows are not a whole number of blocks, and block byte sizes compute exact on-disk footprints
+/// for tensors that upstream reads lazily from disk rather than loading into device memory.
 /// </remarks>
 internal static class GgmlTypeInfo
 {
@@ -80,9 +80,59 @@ internal static class GgmlTypeInfo
         GgmlType.Q4_0 or GgmlType.Q4_1 or GgmlType.Q5_0 or GgmlType.Q5_1
             or GgmlType.Q8_0 or GgmlType.Q8_1 or GgmlType.IQ4_NL or GgmlType.MXFP4 => 32,
         GgmlType.NVFP4 or GgmlType.Q2_0 => 64,
-        GgmlType.Q1_0 => 128,
+        GgmlType.Q1_0 or GgmlType.PTQ1_0 => 128,
         _ => 256,
     };
+
+    /// <summary>Size in bytes of one quantization block, verbatim from <c>ggml-common.h</c>.</summary>
+    /// <param name="type">The tensor type.</param>
+    /// <returns>Block size in bytes, or zero when the type is unknown.</returns>
+    public static ulong TypeSize(GgmlType type) => type switch
+    {
+        GgmlType.I8 or GgmlType.F8_E4M3 => 1,
+        GgmlType.F16 or GgmlType.BF16 or GgmlType.I16 => 2,
+        GgmlType.F32 or GgmlType.I32 => 4,
+        GgmlType.I64 or GgmlType.F64 => 8,
+        GgmlType.MXFP4 => 17,
+        GgmlType.Q4_0 or GgmlType.IQ4_NL or GgmlType.Q1_0 or GgmlType.Q2_0 => 18,
+        GgmlType.Q4_1 => 20,
+        GgmlType.Q5_0 => 22,
+        GgmlType.Q5_1 => 24,
+        GgmlType.PTQ1_0 => 28,
+        GgmlType.Q8_0 => 34,
+        GgmlType.Q8_1 or GgmlType.NVFP4 => 36,
+        GgmlType.IQ1_S => 50,
+        GgmlType.TQ1_0 => 54,
+        GgmlType.IQ1_M => 56,
+        GgmlType.IQ2_XXS or GgmlType.TQ2_0 => 66,
+        GgmlType.IQ2_XS => 74,
+        GgmlType.IQ2_S => 82,
+        GgmlType.Q2_K => 84,
+        GgmlType.IQ3_XXS => 98,
+        GgmlType.Q3_K or GgmlType.IQ3_S => 110,
+        GgmlType.IQ4_XS => 136,
+        GgmlType.Q4_K => 144,
+        GgmlType.Q5_K => 176,
+        GgmlType.Q6_K => 210,
+        GgmlType.Q8_K => 292,
+        _ => 0,
+    };
+
+    /// <summary>Computes the encoded byte size of a tensor with the given element count.</summary>
+    /// <param name="type">The tensor type.</param>
+    /// <param name="elements">Total element count.</param>
+    /// <returns>Encoded size in bytes, or zero when the type size is unknown.</returns>
+    public static ulong TensorBytes(GgmlType type, ulong elements)
+    {
+        var typeSize = TypeSize(type);
+        if (typeSize == 0 || elements == 0)
+        {
+            return 0;
+        }
+
+        var blockSize = BlockSize(type);
+        return checked((elements / blockSize) * typeSize);
+    }
 
     /// <summary>Names the quantization a <c>general.file_type</c> value denotes.</summary>
     /// <param name="fileType">The declared file type.</param>
@@ -131,6 +181,7 @@ internal static class GgmlTypeInfo
         40 => "Q1_0",
         41 => "Q2_0",
         42 => "F8_E4M3",
+        143 => "PTQ1_0",
         _ => null,
     };
 }

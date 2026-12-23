@@ -190,7 +190,8 @@ none, and the Node SDK's accumulator throws on any event type it does not recogn
 - `max_output_tokens`, `temperature`, `top_p`
 - `stream`, and the complete response
 - `tools`, in the flat Responses shape
-- `tool_choice` of `auto` and `none`
+- `tool_choice` of `auto`, `none`, `required`, and named `{"type": "function", "name": "..."}`
+- `reasoning.effort` and `reasoning_budget_tokens` forwarded to `llama-server`
 - `text.format` of `text`, `json_object` and `json_schema`
 - `Authorization: Bearer` when `--api-key` is set
 
@@ -203,7 +204,6 @@ retention are refused rather than accepted and quietly dropped.
 | --- | --- |
 | `previous_response_id` | Refused with 400. Honouring it needs a response store; ignoring it drops the entire prior conversation with nothing said. Send the prior turn's items in `input`. |
 | `background: true` | Refused with 400. It promises the response can be fetched later, and there is no later. |
-| `tool_choice: "required"`, or a named tool | Refused with 400. It cannot be enforced here, and a caller who demanded a tool call and silently received prose has nothing pointing at the cause. |
 | `text.format` of any other type | Refused with 400. |
 | `input` items of any other type | Refused with 400, naming the type. |
 | `store` | Accepted and ignored. It is a request-only field with no place on the response, so there is nothing to report; the consequence surfaces where it matters, as the refusal of a later `previous_response_id`. |

@@ -703,13 +703,76 @@ public sealed class OpenAiChatTranslatorTests
     [DataRow("{\"type\":\"function\",\"function\":{\"name\":\"get_weather\"}}")]
     [DataRow("\"unknown\"")]
     [DataRow("42")]
-    public void ToInferenceRequest_RefusesUnsupportedToolChoiceInsteadOfDowngrading(string choice)
+    public void ToInferenceRequest_RefusesInvalidOrUnmatchedToolChoice(string choice)
     {
         var dto = Simple(body => body.ToolChoice = System.Text.Json.JsonDocument.Parse(choice).RootElement);
         var (request, rejection) = OpenAiChatTranslator.ToInferenceRequest(dto);
 
         Assert.IsNull(request);
-        StringAssert.Contains(rejection!, "only 'auto' and 'none'");
+        StringAssert.Contains(rejection!, "'tool_choice'");
+    }
+
+    [TestMethod]
+    public void ToInferenceRequest_TranslatesRequiredAndNamedToolChoiceAndReasoningControls()
+    {
+        var requiredDto = Simple(body =>
+        {
+            body.Tools = [new RequestToolDto { Function = new RequestFunctionDto { Name = "get_weather" } }];
+            body.ToolChoice = System.Text.Json.JsonDocument.Parse("\"required\"").RootElement;
+            body.ReasoningEffort = "xhigh";
+            body.ReasoningBudgetTokens = 4096;
+        });
+        var (requiredReq, requiredErr) = OpenAiChatTranslator.ToInferenceRequest(requiredDto);
+        Assert.IsNull(requiredErr);
+        Assert.IsInstanceOfType<ToolChoice.Required>(requiredReq!.ToolChoice);
+        Assert.AreEqual("xhigh", requiredReq.Sampling!.ReasoningEffort);
+        Assert.AreEqual(4096, requiredReq.Sampling.ReasoningBudgetTokens);
+
+        var namedDto = Simple(body =>
+        {
+            body.Tools =
+            [
+                new RequestToolDto { Function = new RequestFunctionDto { Name = "get_weather" } },
+                new RequestToolDto { Function = new RequestFunctionDto { Name = "get_time" } },
+            ];
+            body.ToolChoice = System.Text.Json.JsonDocument.Parse("{\"type\":\"function\",\"function\":{\"name\":\"get_weather\"}}").RootElement;
+        });
+        var (namedReq, namedErr) = OpenAiChatTranslator.ToInferenceRequest(namedDto);
+        Assert.IsNull(namedErr);
+        Assert.AreEqual(new ToolChoice.Named("get_weather"), namedReq!.ToolChoice);
+
+        var workerPayload = System.Text.Json.JsonSerializer.Serialize(
+            Rodel.Inference.Runtime.LlamaCpp.LlamaServerWorker.BuildRequest(namedReq with { Sampling = requiredReq.Sampling }),
+            Rodel.Inference.Runtime.LlamaCpp.LlamaServerRequestContext.Default.ChatRequestDto);
+        StringAssert.Contains(workerPayload, "\"tool_choice\":\"required\"");
+        StringAssert.Contains(workerPayload, "\"name\":\"get_weather\"");
+        Assert.IsFalse(workerPayload.Contains("\"name\":\"get_time\"", StringComparison.Ordinal));
+        StringAssert.Contains(workerPayload, "\"reasoning_effort\":\"xhigh\"");
+        StringAssert.Contains(workerPayload, "\"reasoning_budget_tokens\":4096");
+
+        // Duplicate tool names are rejected regardless of tool_choice (omitted, auto, required, or named).
+        var duplicateAutoDto = Simple(body =>
+        {
+            body.Tools =
+            [
+                new RequestToolDto { Function = new RequestFunctionDto { Name = "get_weather" } },
+                new RequestToolDto { Function = new RequestFunctionDto { Name = "get_weather" } },
+            ];
+        });
+        Assert.IsNotNull(OpenAiChatTranslator.ToInferenceRequest(duplicateAutoDto).Rejection);
+        Assert.ThrowsExactly<ArgumentException>(() => Rodel.Inference.Runtime.LlamaCpp.LlamaServerWorker.BuildRequest(
+            new InferenceRequest(
+                [ChatMessage.FromText(ChatRole.User, "hi")],
+                Tools:
+                [
+                    new ToolDefinition("lookup", "a", "{}"),
+                    new ToolDefinition("lookup", "b", "{}"),
+                ])));
+        Assert.ThrowsExactly<ArgumentException>(() => Rodel.Inference.Runtime.LlamaCpp.LlamaServerWorker.BuildRequest(
+            new InferenceRequest([ChatMessage.FromText(ChatRole.User, "hi")]) { ToolChoice = new ToolChoice.Required() }));
+
+        Assert.IsNotNull(OpenAiChatTranslator.ToInferenceRequest(Simple(b => b.ReasoningEffort = "   ")).Rejection);
+        Assert.IsNotNull(OpenAiChatTranslator.ToInferenceRequest(Simple(b => b.ReasoningBudgetTokens = -2)).Rejection);
     }
 
     [TestMethod]

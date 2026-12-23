@@ -132,6 +132,7 @@ Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.GetInt64OrMax(string! key) -> long
 Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.GetString(string! key) -> string?
 Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.HasRerankHead.get -> bool
 Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.KeysStartingWith(string! prefix) -> System.Collections.Generic.IReadOnlyList<string!>!
+Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.LazyWeightsBytes.get -> ulong
 Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.TensorElementCount.get -> ulong
 Rodel.Inference.Runtime.LlamaCpp.GgufMetadata.Version.get -> uint
 Rodel.Inference.Runtime.LlamaCpp.GgufModelInspector

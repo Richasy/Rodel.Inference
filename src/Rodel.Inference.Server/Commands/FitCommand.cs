@@ -167,7 +167,7 @@ internal static class FitCommand
         }
 
         reporter.Failure($"does not fit {glyphs.Separator} {plan.Estimate.GpuLayers}/{model.BlockCount} layers "
-            + $"on device {glyphs.Separator} {ConsoleReporter.Format((long)plan.Estimate.HostBytes)} spills to host");
+            + $"on device {glyphs.Separator} {ConsoleReporter.Format((long)plan.Estimate.SpilledHostBytes)} spills to host");
 
         reporter.Blank();
         reporter.Section("What you can do", null);

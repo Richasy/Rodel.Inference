@@ -54,15 +54,17 @@ var chat = await engine.GetChatClientWithOptionsAsync(model, new ModelLoadOption
 
 ## 独立草稿模型与 MTP
 
-llama.cpp v1.0 支持以下显式算法。原生 worker 会验证兼容性，Rodel 还会检查上述 slot 能力；
-选择两个文件不代表它们兼容。
+llama.cpp v1.0+ 支持以下显式算法（其中 `draft-dflash2` 与 `draft-lilicorr` 需要 llama.cpp v1.1+ / 更新构建）。
+原生 worker 会验证兼容性，Rodel 还会检查上述 slot 能力；选择两个文件不代表它们兼容。
 
 | `speculation` | 草稿输入 |
 | --- | --- |
 | `draft-simple` | 兼容的较小独立 GGUF 模型。 |
 | `draft-eagle3` | 为目标模型训练的 EAGLE3 head。 |
 | `draft-dflash` | 为目标模型训练的 DFlash head。 |
+| `draft-dflash2` | 为目标模型训练的 DFlash2 head。 |
 | `draft-dspark` | 为目标模型训练的 DSpark head。 |
+| `draft-lilicorr` | 为目标模型训练的 LiliCorr head。 |
 | `draft-mtp` | 目标自带的 MTP head，或显式指定的兼容 sidecar。 |
 
 b12359 CUDA 原生验证覆盖了 simple 草稿和内置 MTP。EAGLE3、DFlash、DSpark、独立 MTP 完成了参数和契约测试，
@@ -144,11 +146,14 @@ moeCpuShare: 0.5
 ---
 ```
 
-`moeCacheMiB` 必须为正数。`moeCpuLayers` 默认为 `all`，也可以指定前多少层的专家保留在 CPU，数量必须为正数。
-`moeCpuShare` 接受 0–1，默认零。稠密模型和显式纯 CPU 卸载会被拒绝。
-选中的 payload 必须实际报告 GPU，且启动日志必须报告非零的目标 MoE cache 分配；健康但关闭缓存的 worker 会被拒绝。
+`moeCacheMiB` 接受正数 MiB 上限或 `auto`（`--moe-cache-fit`，让 llama.cpp 根据实时可用显存与 CPU 核数自动选择
+未指定的专家放置、缓存大小和 CPU 占比）。在固定 `moeCacheMiB` 模式下，`moeCpuLayers` 默认为 `all`；在 `auto`
+模式下，省略 `moeCpuLayers` 由 llama.cpp 自动决定留在 CPU 的层数，显式填写 `all` 则传入 `--cpu-moe`，填写正数则固定
+前若干层专家留在 CPU。固定容量模式下 `moeCpuShare` 接受 0–1，默认零。稠密模型和显式纯 CPU 卸载会被拒绝。
+选中的 payload 必须实际报告 GPU，且启动日志必须报告非零的目标 MoE cache 分配（在 `auto` 模式下，如果整个模型
+已完全装入显存、无需将专家留在 CPU，同样视为有效）；健康但关闭缓存的 worker 会被拒绝。
 
 MiB 数值是容量上限，不是已分配内存。它与已知内存下界分开展示，下界不给出能否放下的结论或数字补救方案。
 实际占用和性能取决于专家复用、放置与后端支持。Embedded 调用使用
-`ModelLoadOptions.MoeExpertCache = new MoeExpertCacheOptions { CacheMiB = 1024, CpuShare = 0.5f }`。
+`ModelLoadOptions.MoeExpertCache = new MoeExpertCacheOptions { AutoFit = true }` 或显式指定 `CacheMiB`。
 ONNX Runtime GenAI 和 audio.cpp 在下载后端或启动 worker 前拒绝该设置。

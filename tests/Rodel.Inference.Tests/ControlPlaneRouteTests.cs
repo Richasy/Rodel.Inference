@@ -203,7 +203,9 @@ public sealed class ControlPlaneRouteTests
     [DataRow(true, "\"required\"")]
     [DataRow(false, "{\"type\":\"function\",\"function\":{\"name\":\"get_weather\"}}")]
     [DataRow(true, "{\"type\":\"function\",\"function\":{\"name\":\"get_weather\"}}")]
-    public async Task ChatRoute_RejectsUnsupportedToolChoiceBeforeModelResolution(bool stream, string choice)
+    [DataRow(false, "\"unknown\"")]
+    [DataRow(true, "\"unknown\"")]
+    public async Task ChatRoute_RejectsInvalidToolChoiceBeforeModelResolution(bool stream, string choice)
     {
         var root = Path.Combine(Path.GetTempPath(), "rodel-tool-choice-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -233,7 +235,76 @@ public sealed class ControlPlaneRouteTests
             Assert.AreEqual(400, http.Response.StatusCode);
             using var body = JsonDocument.Parse(output.ToArray());
             Assert.AreEqual("invalid_request_error", body.RootElement.GetProperty("error").GetProperty("type").GetString());
-            StringAssert.Contains(body.RootElement.GetProperty("error").GetProperty("message").GetString()!, "only 'auto' and 'none'");
+            StringAssert.Contains(body.RootElement.GetProperty("error").GetProperty("message").GetString()!, "'tool_choice'");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ChatRoute_RejectsMediaBeforeAcquisitionWhenProfileDisablesProjector(bool stream)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "rodel-proj-off-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            using var context = await CommandContext.CreateAsync(Path.Combine(root, "models"), Path.Combine(root, "runtimes"));
+            var modelBytes = GgufBuilder.Model().Build();
+            var modelDigest = "sha256:" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(modelBytes));
+            var projBytes = GgufBuilder.Model("clip").BoolValue("clip.has_vision_encoder", true).Build();
+            var projDigest = "sha256:" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(projBytes));
+            Directory.CreateDirectory(context.Store.Layout.BlobsPath);
+            await File.WriteAllBytesAsync(context.Store.Layout.GetBlobPath(modelDigest), modelBytes);
+            await File.WriteAllBytesAsync(context.Store.Layout.GetBlobPath(projDigest), projBytes);
+
+            var reference = ModelReference.Parse("hf:fixture/vision:Q4_0");
+            await context.Store.WriteAsync(reference, new ModelManifest
+            {
+                Source = ModelSourceId.HuggingFace,
+                Repository = "fixture/vision",
+                Revision = "rev1",
+                Quantization = "Q4_0",
+                PulledAt = DateTimeOffset.UtcNow,
+                Layers =
+                [
+                    new ModelLayer(ModelLayerRole.Model, "vision-Q4_0.gguf", modelDigest, modelBytes.Length),
+                    new ModelLayer(ModelLayerRole.Projector, "mmproj-vision.gguf", projDigest, projBytes.Length),
+                ],
+            });
+
+            Directory.CreateDirectory(context.Profiles.Root);
+            await File.WriteAllTextAsync(
+                context.Profiles.GetPath("text-only"),
+                "---\nmodel: hf:fixture/vision:Q4_0\nprojector: off\n---\n");
+
+            var runtime = new LlamaCppRuntime(context.Payloads,
+                new LlamaCppRuntimeOptions { PayloadRootPath = context.Paths.LlamaCppPayloads });
+            await using var scheduler = new ModelScheduler(runtime);
+            await using var app = WebApplication.CreateSlimBuilder().Build();
+            ControlPlane.MapRoutes(app, scheduler, runtime, context);
+            var route = ((IEndpointRouteBuilder)app).DataSources.SelectMany(source => source.Endpoints)
+                .OfType<RouteEndpoint>().Single(endpoint => endpoint.RoutePattern.RawText == "/v1/chat/completions");
+
+            var json = "{\"model\":\"text-only\",\"stream\":" + (stream ? "true" : "false")
+                + ",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,iVBORw0KGgo=\"}}]}]}";
+            using var input = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(json));
+            using var output = new MemoryStream();
+            var http = new DefaultHttpContext { RequestServices = app.Services };
+            http.Request.Method = "POST";
+            http.Request.Path = "/v1/chat/completions";
+            http.Request.ContentType = "application/json";
+            http.Request.Body = input;
+            http.Response.Body = output;
+            await route.RequestDelegate!(http);
+
+            Assert.AreEqual(400, http.Response.StatusCode);
+            using var body = JsonDocument.Parse(output.ToArray());
+            Assert.AreEqual("invalid_request_error", body.RootElement.GetProperty("error").GetProperty("type").GetString());
+            StringAssert.Contains(body.RootElement.GetProperty("error").GetProperty("message").GetString()!, "projector: off");
         }
         finally
         {

@@ -57,6 +57,27 @@ internal sealed class AnthropicMessagesRequestDto
 
     [JsonPropertyName("tool_choice")]
     public AnthropicToolChoiceDto? ToolChoice { get; set; }
+
+    [JsonPropertyName("thinking")]
+    public AnthropicThinkingDto? Thinking { get; set; }
+
+    [JsonPropertyName("output_config")]
+    public AnthropicOutputConfigDto? OutputConfig { get; set; }
+}
+
+internal sealed class AnthropicThinkingDto
+{
+    [JsonPropertyName("type")]
+    public string? Type { get; set; }
+
+    [JsonPropertyName("budget_tokens")]
+    public int? BudgetTokens { get; set; }
+}
+
+internal sealed class AnthropicOutputConfigDto
+{
+    [JsonPropertyName("effort")]
+    public string? Effort { get; set; }
 }
 
 internal sealed class AnthropicRequestMessageDto

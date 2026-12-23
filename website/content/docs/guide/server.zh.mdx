@@ -149,8 +149,9 @@ data: [DONE]
 
 回传上一轮 assistant 消息时，把同一个 `reasoning_content` 字段与 `content`、`tool_calls` 一起发回。
 服务会把它传给模型模板，不再丢弃，也不会向可见答案中插入思考标签。请求还接受 `top_k`、`repeat_penalty`
-和 `frequency_penalty`；llama.cpp 会分别收到原值。省略它们时继续采用 profile／后端默认值。
-这一转换层尚未暴露 `chat_template_kwargs`、`reasoning_effort` 等思考控制参数。
+和 `frequency_penalty`；llama.cpp 会分别收到原值。省略它们时继续采用 profile／后端默认值。请求同样接受 `reasoning_effort`（例如 `none`、`low`、`medium`、
+`high`、`xhigh` 或 `max`）与 `reasoning_budget_tokens`（`-1` 无限制、`0` 关闭或正数上限），并转发给
+`llama-server` 供支持该选项的模型模板使用；任意 `chat_template_kwargs` 仍不通过这一层暴露。
 
 `usage` 帧只在请求用 `stream_options: {"include_usage": true}` 明确要了才会出现，并且它带一个空的
 `choices` 数组 —— 规范就是这么写的。
@@ -187,10 +188,13 @@ Chat Completions 和 Responses 使用相同的规则：
 |---|---|
 | 省略、`null` 或 `"auto"` | 提供传入的工具；模型可以调用工具，也可以直接回答。 |
 | `"none"` | 本轮不提供新的工具定义，同时保留对话中此前的调用与结果。 |
-| `"required"`、指定函数或其他不支持的值 | 返回 400 `invalid_request_error`，并说明支持的选项。 |
+| `"required"` | 要求至少调用一个传入工具（若 `tools` 为空则返回 400）。 |
+| 指定函数（Chat 中为 `{"type":"function","function":{"name":"..."}}`，Responses 中为 `{"type":"function","name":"..."}`） | 要求调用指定的已声明工具（若名称不在 `tools` 中则返回 400）。 |
+| 其他无效值 | 返回 400 `invalid_request_error`。 |
 
-Rodel.Inference 目前无法保证强制调用工具，因此不会把显式选择静默改成 `auto`。这些选项只控制当前请求，
-不会执行工具，也不会替应用判断更大范围的任务是否已经完成。
+显式工具选择会在模型解析前校验并转发给 `llama-server`；不支持工具调用的后端（例如 ONNX Runtime GenAI）
+会直接拒绝，而不会静默降级为 `auto`。这些选项只控制当前请求，不会执行工具，也不会替应用判断更大范围的
+任务是否已经完成。
 
 ## 受约束的输出
 

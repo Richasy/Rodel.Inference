@@ -218,8 +218,14 @@ var response = await chat.GetResponseAsync("What is the weather in Paris?", opti
 
 `ChatOptions.ToolMode` 默认为 `Auto`：模型可以使用提供的工具，也可以直接回答。
 设置 `ChatToolMode.None` 可在本轮撤下新的工具定义；此前的工具调用与结果仍保留在对话里。
-Embedded 和 Client 模式均遵循这一规则。`ChatToolMode.RequireAny` 和 `RequireSpecific(...)`
-会在请求发出前抛出 `NotSupportedException`，因为 SDK 无法保证这两种约束，不会静默按 `Auto` 处理。
+`ChatToolMode.RequireAny` 和 `ChatToolMode.RequireSpecific(...)` 要求 `ChatOptions.Tools` 中
+存在至少一个（或唯一匹配的）函数工具声明，在 Embedded 和 Client 模式下均由 llama.cpp 执行；不支持工具的
+后端会直接拒绝，不会静默降级为 `Auto`。
+
+`ChatOptions.Reasoning.Effort`（`None`、`Low`、`Medium`、`High`、`ExtraHigh`）会映射为
+`reasoning_effort`（`none`、`low`、`medium`、`high`、`xhigh`），整数形式的
+`AdditionalProperties["reasoning_budget_tokens"]`（`>= -1`）也会在 Embedded 和 Client 模式下
+透传思考 token 预算。
 
 ## 有哪些模型可用
 
