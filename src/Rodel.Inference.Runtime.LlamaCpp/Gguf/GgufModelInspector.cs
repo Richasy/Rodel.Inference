@@ -16,6 +16,8 @@ namespace Rodel.Inference.Runtime.LlamaCpp;
 /// </remarks>
 public static partial class GgufModelInspector
 {
+    internal const int MaxBlockCount = 65_536;
+    private const int MaxShardCount = 99_999;
     /// <summary>
     /// Reads a model's metadata without loading its weights.
     /// </summary>
@@ -78,6 +80,7 @@ public static partial class GgufModelInspector
         {
             if (draft.Format != ModelArtifactFormat.Gguf || draft.HasProjector || draft.Draft is not null)
                 throw new ArgumentException("Draft artifacts must be standalone GGUF weights or heads.", nameof(artifacts));
+            RejectTrailingShard(draft.ModelPath);
             using var draftStream = File.OpenRead(draft.ModelPath);
             var draftMetadata = GgufMetadata.Read(draftStream);
             var draftSize = MeasureShards(draft.ModelPath, draftMetadata);
@@ -106,9 +109,21 @@ public static partial class GgufModelInspector
     {
         ArgumentNullException.ThrowIfNull(metadata);
 
+        // Validate block_count and embedding_length BEFORE allocating any per-block arrays so a
+        // corrupt or hostile header cannot trigger unbounded allocations or silent integer wrap.
         var blockCount = Required(metadata, "block_count");
+        Positive(metadata, "block_count", blockCount);
+        if (blockCount > MaxBlockCount)
+        {
+            throw new GgufFormatException(
+                $"The model declares '{metadata.Architecture}.block_count' as {blockCount}, which "
+                + $"exceeds the maximum supported block count of {MaxBlockCount}.");
+        }
+
         var embeddingLength = Required(metadata, "embedding_length");
-        var attentionLayers = AttentionLayerCount(metadata, (int)blockCount);
+        Positive(metadata, "embedding_length", embeddingLength);
+
+        var (isAttention, attentionLayers) = BuildAttentionMask(metadata, (int)blockCount);
 
         // The query head count only appears here as the divisor upstream uses when a model omits the
         // explicit key and value widths.
@@ -122,11 +137,6 @@ public static partial class GgufModelInspector
         var keyLength = metadata.GetInt64("attention.key_length") ?? defaultHeadDimension;
         var valueLength = metadata.GetInt64("attention.value_length") ?? defaultHeadDimension;
 
-        // Every quantity below is multiplied into a memory prediction, so a zero, a negative or a
-        // value too large for the contract silently produces a nonsense estimate rather than an
-        // error. Rejecting here is the only place that can tell the difference.
-        Positive(metadata, "block_count", blockCount);
-        Positive(metadata, "embedding_length", embeddingLength);
         if (attentionLayers > 0)
         {
             Positive(metadata, "attention.head_count_kv", headCountKv);
@@ -141,7 +151,7 @@ public static partial class GgufModelInspector
             metadata,
             (int)embeddingLength,
             (int)blockCount - attentionLayers);
-        var cache = KvGeometry.Read(metadata, (int)blockCount, attentionLayers, keyLength, valueLength);
+        var cache = KvGeometry.Read(metadata, (int)blockCount, isAttention, keyLength, valueLength);
 
         var parameterCount = metadata.GetInt64("general.parameter_count")
             ?? (metadata.TensorElementCount <= long.MaxValue ? (long)metadata.TensorElementCount : null);
@@ -208,14 +218,16 @@ public static partial class GgufModelInspector
     /// newly under-estimating — the direction that turns a refusal into an out-of-memory failure.
     /// </para>
     /// </remarks>
-    private static int AttentionLayerCount(GgufMetadata metadata, int blockCount)
+    private static (bool[] IsAttention, int AttentionCount) BuildAttentionMask(GgufMetadata metadata, int blockCount)
     {
+        var mask = new bool[blockCount];
+
         // llama.cpp initializes every block of these architectures as recurrent. Their converters
         // deliberately write attention.head_count = 0 because there is no attention geometry to
         // describe; treating that zero as malformed rejects a model the worker can load.
         if (IsFullyRecurrentArchitecture(metadata.Architecture))
         {
-            return 0;
+            return (mask, 0);
         }
 
         // An array shorter than the block count says nothing about the blocks it omits. Upstream
@@ -223,7 +235,17 @@ public static partial class GgufModelInspector
         if (metadata.GetInt64Array("attention.recurrent_layers") is { } recurrent
             && recurrent.Count >= blockCount)
         {
-            return Sanity(Count(blockCount, i => recurrent[i] == 0), blockCount);
+            var matched = 0;
+            for (var i = 0; i < blockCount; i++)
+            {
+                if (recurrent[i] == 0)
+                {
+                    mask[i] = true;
+                    matched++;
+                }
+            }
+
+            return ApplySanityFallback(mask, matched);
         }
 
         var declared = metadata.GetInt64("full_attention_interval");
@@ -240,15 +262,36 @@ public static partial class GgufModelInspector
             var effective = blockCount - (int)Math.Clamp(
                 metadata.GetInt64("nextn_predict_layers") ?? 0, 0, blockCount);
 
-            return Sanity(Count(blockCount, i => i >= effective || ((i + 1) % interval) == 0), blockCount);
+            var matched = 0;
+            for (var i = 0; i < blockCount; i++)
+            {
+                if (i >= effective || ((i + 1) % interval) == 0)
+                {
+                    mask[i] = true;
+                    matched++;
+                }
+            }
+
+            return ApplySanityFallback(mask, matched);
         }
 
         if (metadata.GetInt64Array("attention.head_count_kv") is { } heads && heads.Count >= blockCount)
         {
-            return Sanity(Count(blockCount, i => heads[i] > 0), blockCount);
+            var matched = 0;
+            for (var i = 0; i < blockCount; i++)
+            {
+                if (heads[i] > 0)
+                {
+                    mask[i] = true;
+                    matched++;
+                }
+            }
+
+            return ApplySanityFallback(mask, matched);
         }
 
-        return blockCount;
+        Array.Fill(mask, true);
+        return (mask, blockCount);
     }
 
     /// <summary>
@@ -265,34 +308,25 @@ public static partial class GgufModelInspector
         architecture is "qwen35" or "qwen35moe" or "qwen3next";
 
     /// <summary>
-    /// Refuses a count of zero, which would predict a model needing no attention cache at all.
+    /// Refuses a mask with zero attending blocks on a non-recurrent architecture, falling back to
+    /// an ordinary transformer so contradictory metadata stays in the over-estimating direction.
     /// </summary>
-    /// <remarks>
-    /// Reachable only from metadata that contradicts itself — a declared positive
-    /// <c>head_count_kv</c> alongside a rule that leaves no block attending. Reading it as an
-    /// ordinary transformer keeps the failure in the over-estimating direction.
-    /// </remarks>
-    private static int Sanity(int attending, int blockCount) => attending > 0 ? attending : blockCount;
+    private static (bool[] IsAttention, int AttentionCount) ApplySanityFallback(bool[] mask, int attending)
+    {
+        if (attending > 0)
+        {
+            return (mask, attending);
+        }
+
+        Array.Fill(mask, true);
+        return (mask, mask.Length);
+    }
 
     private static bool IsFullyRecurrentArchitecture(string architecture) =>
         architecture is "mamba" or "mamba2" or "rwkv6" or "rwkv6qwen2" or "rwkv7" or "arwkv7";
 
     private static bool IsRwkvArchitecture(string architecture) =>
         architecture is "rwkv6" or "rwkv6qwen2" or "rwkv7" or "arwkv7";
-
-    private static int Count(int blockCount, Func<int, bool> attends)
-    {
-        var matched = 0;
-        for (var i = 0; i < blockCount; i++)
-        {
-            if (attends(i))
-            {
-                matched++;
-            }
-        }
-
-        return matched;
-    }
 
     /// <summary>
     /// Sizes the state the non-attention blocks hold, for one sequence.
@@ -326,59 +360,69 @@ public static partial class GgufModelInspector
             return 0;
         }
 
-        if (IsRwkvArchitecture(metadata.Architecture))
+        try
         {
-            var headSize = Required(metadata, "wkv.head_size");
-            var tokenShiftCount = metadata.GetInt64("token_shift_count") ?? 2;
-            Positive(metadata, "wkv.head_size", headSize);
-            Positive(metadata, "token_shift_count", tokenShiftCount);
-
-            var recurrent = checked((ulong)tokenShiftCount * (ulong)embeddingLength);
-            var rwkvState = checked((ulong)embeddingLength * (ulong)headSize);
-            return checked((recurrent + rwkvState) * (ulong)recurrentLayers * sizeof(float));
-        }
-
-        var convKernel = metadata.GetInt64("ssm.conv_kernel") ?? 0;
-        var innerSize = metadata.GetInt64("ssm.inner_size") ?? 0;
-        var stateSize = metadata.GetInt64("ssm.state_size") ?? 0;
-        var groupCount = metadata.GetInt64("ssm.group_count") ?? 0;
-
-        if (metadata.Architecture is "mamba" or "mamba2")
-        {
-            Positive(metadata, "ssm.conv_kernel", convKernel);
-            Positive(metadata, "ssm.inner_size", innerSize);
-            Positive(metadata, "ssm.state_size", stateSize);
-            if (metadata.Architecture is "mamba2")
+            if (IsRwkvArchitecture(metadata.Architecture))
             {
-                Positive(metadata, "ssm.group_count", groupCount);
+                var headSize = Required(metadata, "wkv.head_size");
+                var tokenShiftCount = metadata.GetInt64("token_shift_count") ?? 2;
+                Positive(metadata, "wkv.head_size", headSize);
+                Positive(metadata, "token_shift_count", tokenShiftCount);
+
+                checked
+                {
+                    var recurrent = (ulong)tokenShiftCount * (ulong)embeddingLength;
+                    var rwkvState = (ulong)embeddingLength * (ulong)headSize;
+                    return (recurrent + rwkvState) * (ulong)recurrentLayers * sizeof(float);
+                }
+            }
+
+            var convKernel = metadata.GetInt64("ssm.conv_kernel") ?? 0;
+            var innerSize = metadata.GetInt64("ssm.inner_size") ?? 0;
+            var stateSize = metadata.GetInt64("ssm.state_size") ?? 0;
+            var groupCount = metadata.GetInt64("ssm.group_count") ?? 0;
+
+            if (metadata.Architecture is "mamba" or "mamba2")
+            {
+                Positive(metadata, "ssm.conv_kernel", convKernel);
+                Positive(metadata, "ssm.inner_size", innerSize);
+                Positive(metadata, "ssm.state_size", stateSize);
+                if (metadata.Architecture is "mamba2")
+                {
+                    Positive(metadata, "ssm.group_count", groupCount);
+                }
+            }
+            else
+            {
+                if (convKernel < 0 || innerSize < 0 || stateSize < 0 || groupCount < 0)
+                {
+                    throw new GgufFormatException(
+                        $"The model declares negative SSM recurrent-state geometry for '{metadata.Architecture}'.");
+                }
+
+                if (innerSize == 0 || stateSize == 0)
+                {
+                    return 0;
+                }
+            }
+
+            checked
+            {
+                var convolution = convKernel > 0
+                    ? ((ulong)convKernel - 1UL) * ((ulong)innerSize + (2UL * (ulong)groupCount * (ulong)stateSize))
+                    : 0UL;
+
+                var state = (ulong)stateSize * (ulong)innerSize;
+
+                return (convolution + state) * (ulong)recurrentLayers * sizeof(float);
             }
         }
-        else if (innerSize <= 0 || stateSize <= 0)
+        catch (OverflowException exception)
         {
-            return 0;
+            throw new GgufFormatException(
+                $"The model's recurrent state geometry for '{metadata.Architecture}' overflows.",
+                exception);
         }
-
-        var convolution = convKernel > 0
-            ? (convKernel - 1) * (innerSize + (2 * groupCount * stateSize))
-            : 0;
-
-        var state = stateSize * innerSize;
-
-        return checked((ulong)(convolution + state) * (ulong)recurrentLayers * sizeof(float));
-    }
-
-    private static int CountWithin(IReadOnlyList<long> values, int blockCount, Func<long, bool> predicate)
-    {
-        var matched = 0;
-        for (var i = 0; i < blockCount && i < values.Count; i++)
-        {
-            if (predicate(values[i]))
-            {
-                matched++;
-            }
-        }
-
-        return matched;
     }
 
     /// <summary>
@@ -399,10 +443,9 @@ public static partial class GgufModelInspector
         ArgumentNullException.ThrowIfNull(metadata);
 
         var first = new FileInfo(modelPath);
-        var shardCount = metadata.GetInt64("split.count") ?? 0;
-        var match = ShardSuffix().Match(first.Name);
+        var shardCount = ResolveAndValidateSplitCount(first.Name, metadata, out var match);
 
-        if (shardCount <= 1 || !match.Success)
+        if (shardCount <= 1 || match is null)
         {
             return (ulong)first.Length;
         }
@@ -411,7 +454,7 @@ public static partial class GgufModelInspector
         var stem = first.Name[..match.Index];
         var total = 0UL;
 
-        for (var shard = 1L; shard <= shardCount; shard++)
+        for (var shard = 1; shard <= shardCount; shard++)
         {
             var name = string.Create(
                 CultureInfo.InvariantCulture,
@@ -424,18 +467,80 @@ public static partial class GgufModelInspector
                     $"'{first.Name}' declares {shardCount} shards but '{name}' is missing.");
             }
 
-            total += (ulong)new FileInfo(path).Length;
+            total = checked(total + (ulong)new FileInfo(path).Length);
         }
 
         return total;
     }
 
+    private static int ResolveAndValidateSplitCount(string fileName, GgufMetadata metadata, out Match? match)
+    {
+        if (metadata.GetInt64("split.no") is { } splitNo && splitNo != 0)
+        {
+            throw new GgufFormatException(
+                $"'{fileName}' declares split.no={splitNo}; only the first shard (split.no=0) carries model metadata.");
+        }
+
+        var declaredSplitCount = metadata.GetInt64("split.count");
+        if (declaredSplitCount is { } rawCount && (rawCount <= 0 || rawCount > MaxShardCount))
+        {
+            throw new GgufFormatException(
+                $"'{fileName}' declares an invalid split.count of {rawCount}.");
+        }
+
+        var candidate = ShardSuffix().Match(fileName);
+        if (!candidate.Success)
+        {
+            match = null;
+            if (declaredSplitCount is > 1)
+            {
+                throw new GgufFormatException(
+                    $"'{fileName}' declares split.count={declaredSplitCount}, but its filename does not "
+                    + $"follow the '-00001-of-{declaredSplitCount:00000}.gguf' split naming convention.");
+            }
+
+            return 1;
+        }
+
+        var fileIndex = int.Parse(candidate.Groups[1].ValueSpan, CultureInfo.InvariantCulture);
+        var fileTotal = int.Parse(candidate.Groups[2].ValueSpan, CultureInfo.InvariantCulture);
+        if (fileTotal <= 0 || fileIndex <= 0 || fileIndex > fileTotal)
+        {
+            throw new GgufFormatException(
+                $"'{fileName}' has an invalid split shard suffix ({fileIndex} of {fileTotal}).");
+        }
+
+        if (fileIndex != 1)
+        {
+            throw new GgufFormatException(
+                $"'{fileName}' is shard {fileIndex} of a split model. Only the first shard "
+                + $"carries the metadata; open the '-00001-of-{candidate.Groups[2].Value}.gguf' shard instead.");
+        }
+
+        if (declaredSplitCount is { } metaCount)
+        {
+            if (metaCount != fileTotal)
+            {
+                throw new GgufFormatException(
+                    $"'{fileName}' declares split.count={metaCount}, which disagrees with the filename "
+                    + $"claiming {fileTotal} shards.");
+            }
+        }
+        else if (fileTotal > 1)
+        {
+            throw new GgufFormatException(
+                $"'{fileName}' is named as shard 1 of {fileTotal}, but declares no 'split.count' metadata.");
+        }
+
+        match = candidate;
+        return fileTotal;
+    }
+
     private static ulong MeasureTrailingShardLazyWeights(string modelPath, GgufMetadata metadata)
     {
         var first = new FileInfo(modelPath);
-        var shardCount = metadata.GetInt64("split.count") ?? 0;
-        var match = ShardSuffix().Match(first.Name);
-        if (shardCount <= 1 || !match.Success)
+        var shardCount = ResolveAndValidateSplitCount(first.Name, metadata, out var match);
+        if (shardCount <= 1 || match is null)
         {
             return 0;
         }
@@ -444,7 +549,7 @@ public static partial class GgufModelInspector
         var stem = first.Name[..match.Index];
         var lazy = 0UL;
 
-        for (var shard = 2L; shard <= shardCount; shard++)
+        for (var shard = 2; shard <= shardCount; shard++)
         {
             var name = string.Create(
                 CultureInfo.InvariantCulture,
@@ -465,22 +570,30 @@ public static partial class GgufModelInspector
 
     private static void RejectTrailingShard(string modelPath)
     {
-        var match = ShardSuffix().Match(Path.GetFileName(modelPath));
+        var fileName = Path.GetFileName(modelPath);
+        var match = ShardSuffix().Match(fileName);
         if (!match.Success)
         {
             return;
         }
 
         var index = int.Parse(match.Groups[1].ValueSpan, CultureInfo.InvariantCulture);
+        var total = int.Parse(match.Groups[2].ValueSpan, CultureInfo.InvariantCulture);
+        if (total <= 0 || index <= 0 || index > total)
+        {
+            throw new GgufFormatException(
+                $"'{fileName}' has an invalid split shard suffix ({index} of {total}).");
+        }
+
         if (index == 1)
         {
             return;
         }
 
-        var total = match.Groups[2].Value;
+        var totalText = match.Groups[2].Value;
         throw new GgufFormatException(
-            $"'{Path.GetFileName(modelPath)}' is shard {index} of a split model. Only the first shard "
-            + $"carries the metadata; open the '-00001-of-{total}.gguf' shard instead.");
+            $"'{fileName}' is shard {index} of a split model. Only the first shard "
+            + $"carries the metadata; open the '-00001-of-{totalText}.gguf' shard instead.");
     }
 
     /// <summary>
@@ -564,7 +677,7 @@ public static partial class GgufModelInspector
 
         return new RopeScaling(
             type,
-            metadata.GetInt64("rope.scaling.factor"),
+            metadata.GetDouble("rope.scaling.factor"),
             metadata.GetInt64("rope.scaling.original_context_length") is { } original
                 ? (int)original
                 : null);

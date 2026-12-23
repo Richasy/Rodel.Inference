@@ -1,6 +1,9 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
+using System.Diagnostics;
+using System.Text;
+
 namespace Rodel.Inference.Runtime.LlamaCpp;
 
 /// <summary>What decided which llama.cpp build a worker is launched from.</summary>
@@ -119,26 +122,54 @@ public static class LocalBackendBuild
         string serverPath,
         CancellationToken cancellationToken)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(ProbeTimeout);
+        const int MaxCapturedChars = 64 * 1024;
 
-        using var process = new System.Diagnostics.Process
+        var startInfo = new ProcessStartInfo(serverPath)
         {
-            StartInfo = new System.Diagnostics.ProcessStartInfo(serverPath)
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WorkingDirectory = Path.GetDirectoryName(serverPath) ?? string.Empty,
-            },
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = Path.GetDirectoryName(serverPath) ?? string.Empty,
         };
+        startInfo.ArgumentList.Add("--version");
 
-        process.StartInfo.ArgumentList.Add("--version");
+        var outputGate = new Lock();
+        var captured = new StringBuilder(256);
 
+        void AppendLine(string line)
+        {
+            lock (outputGate)
+            {
+                if (captured.Length >= MaxCapturedChars)
+                {
+                    return;
+                }
+
+                var remaining = MaxCapturedChars - captured.Length;
+                if (line.Length < remaining)
+                {
+                    captured.AppendLine(line);
+                }
+                else
+                {
+                    captured.Append(line.AsSpan(0, remaining));
+                }
+            }
+        }
+
+        SupervisedChildProcess process;
         try
         {
-            process.Start();
+            process = SupervisedChildProcess.Start(
+                startInfo,
+                new SupervisedChildProcessOptions
+                {
+                    DrainStandardOutput = true,
+                    DrainStandardError = true,
+                    StdoutObserver = AppendLine,
+                    StderrObserver = AppendLine,
+                });
         }
         catch (Exception failure) when (failure is System.ComponentModel.Win32Exception or IOException)
         {
@@ -146,23 +177,36 @@ public static class LocalBackendBuild
                 $"'{serverPath}' could not be started: {failure.Message}", failure);
         }
 
-        // Both pipes drained together. Reading one to the end before starting the other deadlocks
-        // as soon as the child fills the pipe nobody is reading.
-        var outText = process.StandardOutput.ReadToEndAsync(timeout.Token);
-        var errText = process.StandardError.ReadToEndAsync(timeout.Token);
-
-        try
+        await using (process.ConfigureAwait(false))
         {
-            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            KillTree(process);
-            throw new InvalidOperationException(
-                $"'{serverPath}' did not report a version within {ProbeTimeout.TotalSeconds:N0}s.");
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(ProbeTimeout);
+
+            try
+            {
+                await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+                await Task.WhenAll(
+                    process.StdoutDrain!.Completion,
+                    process.StderrDrain!.Completion).WaitAsync(timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                await process.DisposeAsync().ConfigureAwait(false);
+                throw new InvalidOperationException(
+                    $"'{serverPath}' did not report a version within {ProbeTimeout.TotalSeconds:N0}s.");
+            }
+            catch (OperationCanceledException)
+            {
+                await process.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
         }
 
-        var text = await outText.ConfigureAwait(false) + await errText.ConfigureAwait(false);
+        string text;
+        lock (outputGate)
+        {
+            text = captured.ToString();
+        }
 
         return ParseBuild(text)
             ?? throw new InvalidOperationException(
@@ -205,18 +249,5 @@ public static class LocalBackendBuild
         }
 
         return trimmed.Length <= 200 ? trimmed : trimmed[..200] + "…";
-    }
-
-    private static void KillTree(System.Diagnostics.Process process)
-    {
-        try
-        {
-            process.Kill(entireProcessTree: true);
-        }
-        catch (Exception failure) when (failure is InvalidOperationException or NotSupportedException
-            or System.ComponentModel.Win32Exception)
-        {
-            // It exited on its own between the timeout and this call.
-        }
     }
 }

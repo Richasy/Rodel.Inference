@@ -175,6 +175,25 @@ public sealed class GgufDescriptionTests
         Assert.AreEqual(32768, scaled.Rope.OriginalContextLength);
     }
 
+    [TestMethod]
+    public void Rope_ReadsFloat32AndFloat64ScalingFactors()
+    {
+        var float32 = Describe(builder =>
+        {
+            builder.String("qwen3.rope.scaling.type", "yarn");
+            builder.Float32Value("qwen3.rope.scaling.factor", 2.5f);
+        });
+
+        var float64 = Describe(builder =>
+        {
+            builder.String("qwen3.rope.scaling.type", "linear");
+            builder.Float64Value("qwen3.rope.scaling.factor", 4.25d);
+        });
+
+        Assert.AreEqual(2.5, float32.Rope!.Factor!.Value, 1e-6);
+        Assert.AreEqual(4.25, float64.Rope!.Factor!.Value, 1e-9);
+    }
+
     // ---- Identity ------------------------------------------------------------------------------
 
     [TestMethod]

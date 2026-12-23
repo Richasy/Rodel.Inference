@@ -603,6 +603,76 @@ public sealed class BackendSelectionTests
         }
     }
 
+    // ---- Read-only installed selection has zero network/install side effects -------------------
+
+    [TestMethod]
+    public async Task TrySelectInstalledAsync_ReturnsNullWithoutNetworkWhenNothingOrPinIsMissing()
+    {
+        var root = TempRoot();
+        try
+        {
+            var handler = new CountingHandler();
+            using var http = new HttpClient(handler);
+
+            // Empty store, unpinned -> null with zero network traffic.
+            var unpinnedEmpty = await Runtime(root, http: http)
+                .TrySelectInstalledAsync(Candidates, CancellationToken.None);
+            Assert.IsNull(unpinnedEmpty);
+            Assert.AreEqual(0, handler.Requests);
+
+            // Another build installed, pinned build missing -> null (never substitutes, zero network).
+            Install(root, "b10145", "win-cpu-x64");
+            var pinnedMissing = await Runtime(root, build: "b10176", http: http)
+                .TrySelectInstalledAsync(Candidates, CancellationToken.None);
+            Assert.IsNull(pinnedMissing);
+            Assert.AreEqual(0, handler.Requests);
+
+            // Installed pinned build -> Pinned with zero network.
+            var pinnedPresent = await Runtime(root, build: "b10145", http: http)
+                .TrySelectInstalledAsync(Candidates, CancellationToken.None);
+            Assert.IsNotNull(pinnedPresent);
+            Assert.AreEqual(BackendOrigin.Pinned, pinnedPresent.Origin);
+            Assert.AreEqual("b10145", pinnedPresent.Payload.Build);
+            Assert.AreEqual(0, handler.Requests);
+
+            // Installed unpinned build -> Installed with zero network.
+            var unpinnedPresent = await Runtime(root, http: http)
+                .TrySelectInstalledAsync(Candidates, CancellationToken.None);
+            Assert.IsNotNull(unpinnedPresent);
+            Assert.AreEqual(BackendOrigin.Installed, unpinnedPresent.Origin);
+            Assert.AreEqual("b10145", unpinnedPresent.Payload.Build);
+            Assert.AreEqual(0, handler.Requests);
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
+    [TestMethod]
+    public void ListInstalledIds_ReturnsDistinctIdsWithoutMeasuringSizes()
+    {
+        var root = TempRoot();
+        try
+        {
+            Install(root, "b10145", "win-cpu-x64");
+            Install(root, "b10176", "win-cpu-x64");
+            Install(root, "b10176", "win-vulkan-x64");
+
+            using var http = new HttpClient(new CountingHandler());
+            var store = new LlamaCppPayloadStore(http, root);
+
+            var ids = store.ListInstalledIds();
+            Assert.AreEqual(2, ids.Count);
+            CollectionAssert.Contains(ids.ToArray(), new LlamaCppPayloadId("win", "cpu", "x64"));
+            CollectionAssert.Contains(ids.ToArray(), new LlamaCppPayloadId("win", "vulkan", "x64"));
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
     // ---- Helpers ------------------------------------------------------------------------------
 
     private static readonly IReadOnlyList<LlamaCppPayloadId> Candidates =

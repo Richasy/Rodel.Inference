@@ -773,4 +773,63 @@ public sealed class LlamaCppMemoryEstimatorTests
         Assert.AreEqual(0UL, estimate.HostBytes);
         Assert.IsTrue(estimate.FitsFullyOnDevices);
     }
+
+    [TestMethod]
+    public void Estimate_ChargesComputeBufferToFirstDeviceThatFitsComputePlusAtLeastOneLayer()
+    {
+        var model = FitFixtures.Model(fileSizeBytes: 4 * FitFixtures.Gib, blockCount: 32);
+        var options = new ModelLoadOptions { ContextLength = 2048, BatchSize = 512 };
+
+        var kv = LlamaCppMemoryEstimator.KvCacheBytes(model, options, 2048);
+        var compute = LlamaCppMemoryEstimator.ComputeBufferBytes(model, 512);
+        var perLayer = (model.FileSizeBytes / 32UL) + (kv / 32UL);
+
+        // Give CUDA1 enough free memory for PerDeviceOverhead + 32 full layers, but NOT compute too.
+        // If an empty/tiny CUDA0 wrongly consumed the compute-buffer flag, CUDA1 would appear to fit
+        // all 32 layers without paying for compute.
+        var cuda1ExactWithoutCompute = LlamaCppMemoryEstimator.PerDeviceOverheadBytes + (perLayer * 32UL);
+
+        // Case 1: CUDA0 has less free memory than compute after overhead.
+        var hardwareEmptyFirst = new HardwareProfile(
+            [
+                new DeviceInfo("CUDA0", "Tiny", "cuda", 1 * FitFixtures.Gib, LlamaCppMemoryEstimator.PerDeviceOverheadBytes + (compute / 2), false),
+                new DeviceInfo("CUDA1", "Main", "cuda", 24 * FitFixtures.Gib, cuda1ExactWithoutCompute, false),
+            ],
+            64 * FitFixtures.Gib,
+            32 * FitFixtures.Gib,
+            "win-cuda-13.3-x64");
+
+        var estimate1 = LlamaCppMemoryEstimator.Estimate(model, options, hardwareEmptyFirst);
+        Assert.IsFalse(estimate1.FitsFullyOnDevices);
+        Assert.IsLessThan(32, estimate1.GpuLayers);
+
+        // Case 2: CUDA0 fits compute alone, but NOT compute + 1 layer. It still takes 0 layers and
+        // MUST NOT consume the compute charge from CUDA1.
+        var hardwareComputeOnlyFirst = new HardwareProfile(
+            [
+                new DeviceInfo("CUDA0", "Almost", "cuda", 2 * FitFixtures.Gib, LlamaCppMemoryEstimator.PerDeviceOverheadBytes + compute + (perLayer / 2), false),
+                new DeviceInfo("CUDA1", "Main", "cuda", 24 * FitFixtures.Gib, cuda1ExactWithoutCompute, false),
+            ],
+            64 * FitFixtures.Gib,
+            32 * FitFixtures.Gib,
+            "win-cuda-13.3-x64");
+
+        var estimate2 = LlamaCppMemoryEstimator.Estimate(model, options, hardwareComputeOnlyFirst);
+        Assert.IsFalse(estimate2.FitsFullyOnDevices);
+        Assert.IsLessThan(32, estimate2.GpuLayers);
+
+        // Adding compute room on CUDA1 makes all 32 layers fit cleanly.
+        var hardwareWithComputeRoom = new HardwareProfile(
+            [
+                new DeviceInfo("CUDA0", "Tiny", "cuda", 1 * FitFixtures.Gib, LlamaCppMemoryEstimator.PerDeviceOverheadBytes + (compute / 2), false),
+                new DeviceInfo("CUDA1", "Main", "cuda", 24 * FitFixtures.Gib, cuda1ExactWithoutCompute + compute, false),
+            ],
+            64 * FitFixtures.Gib,
+            32 * FitFixtures.Gib,
+            "win-cuda-13.3-x64");
+
+        var estimate3 = LlamaCppMemoryEstimator.Estimate(model, options, hardwareWithComputeRoom);
+        Assert.IsTrue(estimate3.FitsFullyOnDevices);
+        Assert.AreEqual(32, estimate3.GpuLayers);
+    }
 }

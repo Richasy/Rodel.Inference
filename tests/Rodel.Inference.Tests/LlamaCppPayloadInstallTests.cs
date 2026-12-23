@@ -3,7 +3,9 @@
 
 using Rodel.Inference.Payloads;
 using Rodel.Inference.Runtime.LlamaCpp;
+using System.IO.Compression;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace Rodel.Inference.Tests;
@@ -140,6 +142,101 @@ public sealed class LlamaCppPayloadInstallTests
         finally
         {
             Cleanup(root);
+        }
+    }
+
+    [TestMethod]
+    public async Task InstallAsync_DeduplicatesConcurrentInstallsThroughPayloadInstallTransaction()
+    {
+        var archive = CreateValidArchive();
+        var digest = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(archive));
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var downloadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new GatedReleaseHandler(digest, archive, downloadStarted, gate);
+        using var http = new HttpClient(handler);
+
+        var root = TempRoot();
+        try
+        {
+            var store = new LlamaCppPayloadStore(http, root);
+
+            var first = store.InstallAsync(Payload, "b10107").AsTask();
+            await downloadStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            var second = store.InstallAsync(Payload, "b10107").AsTask();
+            gate.TrySetResult();
+
+            var results = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.AreEqual(1, handler.DownloadCount, "Second concurrent installer must reuse committed payload after lock.");
+            Assert.AreEqual(results[0].ServerPath, results[1].ServerPath);
+            Assert.IsTrue(File.Exists(results[0].ServerPath));
+            Assert.IsNotNull(PayloadRecord.Read(results[0].Directory));
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
+    private static byte[] CreateValidArchive()
+    {
+        using var output = new MemoryStream();
+        using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
+        using (var writer = new StreamWriter(zip.CreateEntry(LlamaCppPayloadStore.ServerFileName).Open(), Encoding.UTF8))
+        {
+            writer.Write("server fixture");
+        }
+
+        return output.ToArray();
+    }
+
+    private sealed class GatedReleaseHandler(
+        string digest,
+        byte[] archive,
+        TaskCompletionSource downloadStarted,
+        TaskCompletionSource releaseGate) : HttpMessageHandler
+    {
+        private int _downloads;
+
+        public int DownloadCount => Volatile.Read(ref _downloads);
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var asset = Payload.ToAssetName("b10107");
+
+            if (request.RequestUri!.Host == "api.github.com")
+            {
+                var json = $$"""
+                    {
+                      "tag_name": "b10107",
+                      "assets": [
+                        {
+                          "name": "{{asset}}",
+                          "browser_download_url": "https://objects.example/{{asset}}",
+                          "size": {{archive.Length}},
+                          "digest": "{{digest}}"
+                        }
+                      ]
+                    }
+                    """;
+
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(json, Encoding.UTF8, "application/json"),
+                };
+            }
+
+            Interlocked.Increment(ref _downloads);
+            downloadStarted.TrySetResult();
+            await releaseGate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(archive),
+            };
         }
     }
 

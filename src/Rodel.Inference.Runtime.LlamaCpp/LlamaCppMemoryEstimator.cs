@@ -437,19 +437,29 @@ public static class LlamaCppMemoryEstimator
         var perLayer = PerLayerBytes(weights, kvCache, layers);
         if (perLayer == 0)
         {
-            return requested;
+            return budgets.Any(budget => budget >= compute) ? requested : 0;
         }
 
         var placed = 0;
-        var first = true;
+        var computeCharged = false;
 
         foreach (var budget in budgets)
         {
             var available = budget;
-            if (first)
+            if (!computeCharged)
             {
-                available = available > compute ? available - compute : 0;
-                first = false;
+                if (available <= compute)
+                {
+                    continue;
+                }
+
+                available -= compute;
+                if (available < perLayer)
+                {
+                    continue;
+                }
+
+                computeCharged = true;
             }
 
             placed += (int)Math.Min((ulong)(requested - placed), available / perLayer);

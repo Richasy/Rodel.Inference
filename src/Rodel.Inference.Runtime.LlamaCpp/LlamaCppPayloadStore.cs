@@ -176,24 +176,17 @@ public sealed class LlamaCppPayloadStore
     public sealed record InstalledPayload(LlamaCppPayload Payload, long SizeBytes);
 
     /// <summary>
-    /// Lists every payload installed under the root, newest build first.
+    /// Lists every payload installed under the root, newest build first, without measuring directory
+    /// sizes on disk.
     /// </summary>
-    /// <remarks>
-    /// Unlike <see cref="FindAllInstalled"/> this is not filtered by what this machine could run:
-    /// an inventory exists to show what is taking up space, including a payload for hardware that
-    /// has since been removed. Nothing here reclaims anything — LM Studio
-    /// <see href="https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/2089">#2089</see> is
-    /// somebody asking for exactly this list and being unable to see it.
-    /// </remarks>
-    /// <returns>The installed payloads, newest build first.</returns>
-    public IReadOnlyList<InstalledPayload> ListInstalled()
+    internal IReadOnlyList<LlamaCppPayload> ListInstalledPayloads()
     {
         if (!Directory.Exists(_rootPath))
         {
             return [];
         }
 
-        var found = new List<(long Build, InstalledPayload Entry)>();
+        var found = new List<(long Build, LlamaCppPayload Payload)>();
 
         foreach (var directory in Directory.EnumerateDirectories(_rootPath))
         {
@@ -212,13 +205,49 @@ public sealed class LlamaCppPayloadStore
 
             found.Add((
                 build,
-                new InstalledPayload(
-                    new LlamaCppPayload(ParseId(id), name[..Math.Max(separator, 0)], directory, server),
-                    MeasureDirectory(directory))));
+                new LlamaCppPayload(ParseId(id), name[..Math.Max(separator, 0)], directory, server)));
         }
 
-        return [.. found.OrderByDescending(entry => entry.Build).Select(entry => entry.Entry)];
+        return [.. found.OrderByDescending(entry => entry.Build).Select(entry => entry.Payload)];
     }
+
+    /// <summary>
+    /// Lists distinct payload identifiers installed under the root without walking file sizes.
+    /// </summary>
+    internal IReadOnlyList<LlamaCppPayloadId> ListInstalledIds()
+    {
+        if (!Directory.Exists(_rootPath))
+        {
+            return [];
+        }
+
+        var ids = new HashSet<LlamaCppPayloadId>();
+        var ordered = new List<LlamaCppPayloadId>();
+
+        foreach (var payload in ListInstalledPayloads())
+        {
+            if (ids.Add(payload.Id))
+            {
+                ordered.Add(payload.Id);
+            }
+        }
+
+        return ordered;
+    }
+
+    /// <summary>
+    /// Lists every payload installed under the root, newest build first.
+    /// </summary>
+    /// <remarks>
+    /// Unlike <see cref="FindAllInstalled"/> this is not filtered by what this machine could run:
+    /// an inventory exists to show what is taking up space, including a payload for hardware that
+    /// has since been removed. Nothing here reclaims anything — LM Studio
+    /// <see href="https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/2089">#2089</see> is
+    /// somebody asking for exactly this list and being unable to see it.
+    /// </remarks>
+    /// <returns>The installed payloads, newest build first.</returns>
+    public IReadOnlyList<InstalledPayload> ListInstalled() =>
+        [.. ListInstalledPayloads().Select(payload => new InstalledPayload(payload, MeasureDirectory(payload.Directory)))];
 
     /// <summary>Reads a rendered payload identifier back into its parts.</summary>
     /// <param name="id">The rendered identifier, for example <c>win-cuda-13.3-x64</c>.</param>
@@ -367,7 +396,7 @@ public sealed class LlamaCppPayloadStore
     /// this installs is a native executable that the daemon then runs, so an archive that failed
     /// verification must never reach a directory that anything later treats as installed.
     /// </remarks>
-    public async ValueTask<LlamaCppPayload> InstallAsync(
+    public ValueTask<LlamaCppPayload> InstallAsync(
         LlamaCppPayloadId id,
         string build,
         IProgress<PayloadProgress>? progress = null,
@@ -375,75 +404,70 @@ public sealed class LlamaCppPayloadStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(build);
 
-        if (Find(id, build) is { } existing)
-        {
-            return existing;
-        }
-
-        var release = await _releases.GetByTagAsync(build, cancellationToken).ConfigureAwait(false);
+        var directory = GetInstallDirectory(id, build);
         var assetName = id.ToAssetName(build);
 
-        var asset = release.Find(assetName)
-            ?? throw new InvalidOperationException(
-                $"Release {build} publishes no asset named '{assetName}'. "
-                + $"Available: {release.DescribeAssets()}");
-
-        var directory = GetInstallDirectory(id, build);
-        var staging = directory + ".partial";
-
-        await PayloadStaging.PrepareAsync(staging, cancellationToken).ConfigureAwait(false);
-
-        var installed = new List<PayloadAssetRecord>();
-        try
-        {
-            installed.Add(await _fetcher
-                .InstallAsync(asset, staging, progress, cancellationToken)
-                .ConfigureAwait(false));
-            var stagedServer = FindServerExecutable(staging)
-                ?? throw new InvalidOperationException($"Payload '{assetName}' contains no {ServerFileName}.");
-            var companion = release.Find("cudart-" + assetName)
-                ?? release.Find("cudart-" + assetName.Replace("llama-" + build + "-", "llama-", StringComparison.Ordinal));
-            if (id.Backend.StartsWith("cuda-", StringComparison.Ordinal) && companion is not null)
+        return PayloadInstallTransaction.ExecuteAsync(
+            directory,
+            tryFindInstalled: dir => FindInDirectory(id, build, dir),
+            stageAndValidateAsync: async (context, ct) =>
             {
-                var companionStage = Path.Combine(staging, ".cudart-stage");
-                await PayloadStaging.PrepareAsync(companionStage, cancellationToken).ConfigureAwait(false);
-                installed.Add(await _fetcher.InstallAsync(companion, companionStage, progress, cancellationToken)
-                    .ConfigureAwait(false));
-                FlattenCompanionInto(companionStage, Path.GetDirectoryName(stagedServer)!);
-                PayloadStaging.Discard(companionStage);
-            }
+                var release = await _releases.GetByTagAsync(build, ct).ConfigureAwait(false);
+                var asset = release.Find(assetName)
+                    ?? throw new InvalidOperationException(
+                        $"Release {build} publishes no asset named '{assetName}'. "
+                        + $"Available: {release.DescribeAssets()}");
 
-            await PayloadRecord.WriteAsync(staging, installed, cancellationToken).ConfigureAwait(false);
-        }
-        catch
-        {
-            // The archive goes with it. Leaving a rejected download on disk invites a later run, or
-            // a person, to treat it as a cache.
-            PayloadStaging.Discard(staging);
-            throw;
-        }
+                var installed = new List<PayloadAssetRecord>
+                {
+                    await context.FetchAndVerifyAsync(_fetcher, asset, progress, ct).ConfigureAwait(false),
+                };
 
-        // Extraction happens under a staging name and is renamed once complete, so an interrupted
-        // install can never be mistaken for a usable payload by the next run.
-        await PayloadStaging.PublishAsync(staging, directory, cancellationToken).ConfigureAwait(false);
+                var stagedServer = FindServerExecutable(context.StagingDirectory)
+                    ?? throw new InvalidOperationException($"Payload '{assetName}' contains no {ServerFileName}.");
 
-        var server = FindServerExecutable(directory)
-            ?? throw new InvalidOperationException(
-                $"Payload '{assetName}' verified and extracted, but contains no {ServerFileName}. "
-                + "Anti-virus software quarantining the extracted binary is the usual cause; "
-                + "check its quarantine before re-downloading.");
+                if (!OperatingSystem.IsWindows())
+                {
+                    // Archive entries do not always carry the execute bit through extraction.
+                    File.SetUnixFileMode(
+                        stagedServer,
+                        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+                        | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
+                        | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+                }
 
-        if (!OperatingSystem.IsWindows())
-        {
-            // Archive entries do not always carry the execute bit through extraction.
-            File.SetUnixFileMode(
-                server,
-                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
-                | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
-                | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
-        }
+                var companion = release.Find("cudart-" + assetName)
+                    ?? release.Find("cudart-" + assetName.Replace("llama-" + build + "-", "llama-", StringComparison.Ordinal));
+                if (id.Backend.StartsWith("cuda-", StringComparison.Ordinal) && companion is not null)
+                {
+                    const string CompanionSubdir = ".cudart-stage";
+                    installed.Add(await context
+                        .FetchAndVerifyAsync(_fetcher, companion, CompanionSubdir, progress, ct)
+                        .ConfigureAwait(false));
+                    var companionStage = Path.Combine(context.StagingDirectory, CompanionSubdir);
+                    FlattenCompanionInto(companionStage, Path.GetDirectoryName(stagedServer)!);
+                    PayloadStaging.Discard(companionStage);
+                }
 
-        return new LlamaCppPayload(id, build, directory, server);
+                return installed;
+            },
+            resolveInstalled: dir =>
+            {
+                var server = FindServerExecutable(dir)
+                    ?? throw new InvalidOperationException(
+                        $"Payload '{assetName}' verified and extracted, but contains no {ServerFileName}. "
+                        + "Anti-virus software quarantining the extracted binary is the usual cause; "
+                        + "check its quarantine before re-downloading.");
+
+                return new LlamaCppPayload(id, build, dir, server);
+            },
+            cancellationToken);
+    }
+
+    private static LlamaCppPayload? FindInDirectory(LlamaCppPayloadId id, string build, string directory)
+    {
+        var server = FindServerExecutable(directory);
+        return server is null ? null : new LlamaCppPayload(id, build, directory, server);
     }
 
     /// <summary>

@@ -228,6 +228,68 @@ public sealed class GgufModelInspectorTests
         // And the width still comes from the maximum, because the zeros describe which blocks have
         // a cache and never how wide the ones that do are.
         Assert.AreEqual(8, info.HeadCountKv);
+
+        // Blocks 3 and 7 each have 8 KV heads with key_length=128, value_length=128:
+        // 2 * 8 * (128 + 128) = 4096 elements/token -> 4096 * 8192 * 2 (F16) = 64 MiB exact.
+        Assert.AreEqual(4096UL, info.KvElementsPerToken);
+        Assert.AreEqual(
+            64UL * 1024 * 1024,
+            LlamaCppMemoryEstimator.KvCacheBytes(info, new ModelLoadOptions(), 8192));
+    }
+
+    [TestMethod]
+    public void Describe_IntersectsPerBlockHybridMaskWithSlidingWindowLayout()
+    {
+        var builder = new GgufBuilder();
+        builder.String("general.architecture", "granitehybrid");
+        builder.UInt32Value("granitehybrid.block_count", 8);
+        builder.UInt32Value("granitehybrid.embedding_length", 4096);
+        builder.UInt32Value("granitehybrid.context_length", 8192);
+        builder.UInt32Value("granitehybrid.attention.head_count", 32);
+        builder.UInt32Array("granitehybrid.attention.head_count_kv", 0, 0, 0, 8, 0, 0, 0, 4);
+        builder.UInt32Value("granitehybrid.attention.sliding_window", 1024);
+        builder.BoolArray("granitehybrid.attention.sliding_window_pattern", true, true, true, true, true, true, true, false);
+
+        var info = Describe(builder);
+
+        // Block 3 attends + slides (8 heads * 256 = 2048); block 7 attends + full (4 heads * 256 = 1024).
+        Assert.AreEqual(2, info.AttentionLayerCount);
+        Assert.AreEqual(1, info.SlidingLayerCount);
+        Assert.AreEqual(1024UL, info.KvElementsPerToken);
+        Assert.AreEqual(2048UL, info.SwaKvElementsPerToken);
+    }
+
+    [TestMethod]
+    public void Describe_RejectsInvalidOrExcessiveBlockCountBeforeAllocatingArrays()
+    {
+        foreach (var badCount in new long[] { 0, -5, 100_000, (1L << 32) + 1 })
+        {
+            var builder = new GgufBuilder();
+            builder.String("general.architecture", "llama");
+            builder.Int64Value("llama.block_count", badCount);
+            builder.UInt32Value("llama.embedding_length", 4096);
+            builder.UInt32Value("llama.context_length", 8192);
+            builder.UInt32Value("llama.attention.head_count", 32);
+            builder.UInt32Value("llama.attention.head_count_kv", 8);
+
+            var error = Assert.ThrowsExactly<GgufFormatException>(() => Describe(builder));
+            StringAssert.Contains(error.Message, "block_count");
+        }
+    }
+
+    [TestMethod]
+    public void Describe_RejectsOverflowingOrNegativeRecurrentStateArithmetic()
+    {
+        var overflow = Qwen35();
+        overflow.Int64Value("qwen35.ssm.inner_size", 1_000_000_000);
+        overflow.Int64Value("qwen35.ssm.state_size", 1_000_000_000);
+        var overflowError = Assert.ThrowsExactly<GgufFormatException>(() => Describe(overflow));
+        StringAssert.Contains(overflowError.Message, "overflow");
+
+        var negative = Qwen35();
+        negative.Int32Value("qwen35.ssm.group_count", -4);
+        var negativeError = Assert.ThrowsExactly<GgufFormatException>(() => Describe(negative));
+        StringAssert.Contains(negativeError.Message, "negative");
     }
 
     [TestMethod]
@@ -703,6 +765,56 @@ public sealed class GgufModelInspectorTests
             var info = GgufModelInspector.Inspect(new ModelArtifacts(path));
 
             Assert.AreEqual((ulong)bytes.Length, info.FileSizeBytes);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void Inspect_RejectsInconsistentSplitMetadataAndFilenames()
+    {
+        var directory = Directory.CreateTempSubdirectory("rin-split-consistency");
+        try
+        {
+            // 1. split.count > 1 on an unsplit filename.
+            var unsplitName = Path.Combine(directory.FullName, "model.gguf");
+            File.WriteAllBytes(unsplitName, GgufBuilder.Model().UInt32Value("split.count", 3).Build());
+            var missingSuffix = Assert.ThrowsExactly<GgufFormatException>(() =>
+                GgufModelInspector.Inspect(new ModelArtifacts(unsplitName)));
+            StringAssert.Contains(missingSuffix.Message, "split.count=3");
+
+            // 2. split.count disagrees with filename shard total.
+            var mismatchName = Path.Combine(directory.FullName, "mismatch-00001-of-00003.gguf");
+            File.WriteAllBytes(mismatchName, GgufBuilder.Model().UInt32Value("split.count", 2).Build());
+            var mismatch = Assert.ThrowsExactly<GgufFormatException>(() =>
+                GgufModelInspector.Inspect(new ModelArtifacts(mismatchName)));
+            StringAssert.Contains(mismatch.Message, "disagrees");
+
+            // 3. Split filename claiming 3 shards without split.count metadata.
+            var missingCountName = Path.Combine(directory.FullName, "nocount-00001-of-00003.gguf");
+            File.WriteAllBytes(missingCountName, GgufBuilder.Model().Build());
+            var missingCount = Assert.ThrowsExactly<GgufFormatException>(() =>
+                GgufModelInspector.Inspect(new ModelArtifacts(missingCountName)));
+            StringAssert.Contains(missingCount.Message, "split.count");
+
+            // 4. split.no != 0 on a file named as shard 1.
+            var badSplitNoName = Path.Combine(directory.FullName, "badno-00001-of-00002.gguf");
+            File.WriteAllBytes(badSplitNoName, GgufBuilder.Model()
+                .UInt32Value("split.count", 2)
+                .UInt32Value("split.no", 1)
+                .Build());
+            var badSplitNo = Assert.ThrowsExactly<GgufFormatException>(() =>
+                GgufModelInspector.Inspect(new ModelArtifacts(badSplitNoName)));
+            StringAssert.Contains(badSplitNo.Message, "split.no=1");
+
+            // 5. Invalid split.count = 0.
+            var zeroCountName = Path.Combine(directory.FullName, "zero.gguf");
+            File.WriteAllBytes(zeroCountName, GgufBuilder.Model().UInt32Value("split.count", 0).Build());
+            var zeroCount = Assert.ThrowsExactly<GgufFormatException>(() =>
+                GgufModelInspector.Inspect(new ModelArtifacts(zeroCountName)));
+            StringAssert.Contains(zeroCount.Message, "split.count");
         }
         finally
         {

@@ -312,4 +312,174 @@ public sealed class GgufMetadataTests
         var error = Assert.ThrowsExactly<GgufFormatException>(() => GgufMetadata.Read(stream));
         StringAssert.Contains(error.Message, "elements");
     }
+
+    [TestMethod]
+    public void Read_RejectsZeroTensorExtents()
+    {
+        foreach (var dims in new[] { new ulong[] { 0, 4096 }, new ulong[] { 4096, 0 } })
+        {
+            var builder = GgufBuilder.Model();
+            builder.Tensor("blk.0.attn_q.weight", 0, dims);
+
+            using var stream = builder.Stream();
+
+            var error = Assert.ThrowsExactly<GgufFormatException>(() => GgufMetadata.Read(stream));
+            StringAssert.Contains(error.Message, "zero extent");
+        }
+    }
+
+    [TestMethod]
+    public void Read_ValidatesAlignmentBeforeNarrowing()
+    {
+        // High bits set above uint32 with low 32 bits equal to 32 (would falsely look like 32 if narrowed first).
+        var highBits = GgufBuilder.Model().UInt64Value("general.alignment", (1UL << 32) + 32UL);
+        using (var stream = highBits.Stream())
+        {
+            var error = Assert.ThrowsExactly<GgufFormatException>(() => GgufMetadata.Read(stream));
+            StringAssert.Contains(error.Message, "power of two");
+        }
+
+        // int.MinValue casts to 0x80000000 (a power of two in uint32!) if narrowed without sign check.
+        var negativePower = GgufBuilder.Model().Int32Value("general.alignment", int.MinValue);
+        using (var stream = negativePower.Stream())
+        {
+            var error = Assert.ThrowsExactly<GgufFormatException>(() => GgufMetadata.Read(stream));
+            StringAssert.Contains(error.Message, "power of two");
+        }
+
+        // Non-integer alignment must not silently fall back to default 32.
+        var wrongType = GgufBuilder.Model().String("general.alignment", "32");
+        using (var stream = wrongType.Stream())
+        {
+            var error = Assert.ThrowsExactly<GgufFormatException>(() => GgufMetadata.Read(stream));
+            StringAssert.Contains(error.Message, "power of two");
+        }
+    }
+
+    [TestMethod]
+    public void Read_EnforcesVersion1NulTerminatorOnScalarAndArrayStrings()
+    {
+        // Scalar v1 string of length 5 without trailing NUL ("llama").
+        var scalarBuilder = new GgufBuilder { Version = 1 };
+        scalarBuilder.RawValue("general.architecture", 8, [5, 0, 0, 0, 0, 0, 0, 0, (byte)'l', (byte)'l', (byte)'a', (byte)'m', (byte)'a']);
+        using (var stream = scalarBuilder.Stream())
+        {
+            var error = Assert.ThrowsExactly<GgufFormatException>(() => GgufMetadata.Read(stream));
+            StringAssert.Contains(error.Message, "NUL terminator");
+        }
+
+        // Array of v1 strings where element 0 lacks trailing NUL ("abc").
+        var arrayBuilder = new GgufBuilder { Version = 1 };
+        arrayBuilder.String("general.architecture", "llama");
+        arrayBuilder.RawValue(
+            "tokenizer.ggml.tokens",
+            9,
+            [
+                8, 0, 0, 0,                         // element type = String (8)
+                1, 0, 0, 0, 0, 0, 0, 0,             // array length = 1
+                3, 0, 0, 0, 0, 0, 0, 0,             // string length = 3
+                (byte)'a', (byte)'b', (byte)'c',    // missing trailing 0
+            ]);
+        using (var stream = arrayBuilder.Stream())
+        {
+            var error = Assert.ThrowsExactly<GgufFormatException>(() => GgufMetadata.Read(stream));
+            StringAssert.Contains(error.Message, "NUL terminator");
+        }
+    }
+
+    [TestMethod]
+    public void Read_Skips131kVocabularyAndNumericArraysUnderOneMegabyteAllocation()
+    {
+        const int VocabSize = 131_072;
+        var tokens = new string[VocabSize];
+        for (var i = 0; i < VocabSize; i++)
+        {
+            tokens[i] = "tok_" + (i % 100);
+        }
+
+        var builder = GgufBuilder.Model("qwen3");
+        builder.StringArray("tokenizer.ggml.tokens", tokens);
+        builder.Float32Array("tokenizer.ggml.scores", VocabSize, 0.0f);
+        builder.Int32Array("tokenizer.ggml.token_type", VocabSize, 1);
+        builder.UInt32Value("tokenizer.ggml.eos_token_id", 151645);
+        var bytes = builder.Build();
+
+        // Warm up JIT and ArrayPool.
+        using (var warm = new MemoryStream(bytes, writable: false))
+        {
+            var warmed = GgufMetadata.Read(warm);
+            Assert.AreEqual(VocabSize, warmed.GetArrayLength("tokenizer.ggml.tokens"));
+            Assert.AreEqual(151645, warmed.GetInt64("tokenizer.ggml.eos_token_id"));
+        }
+
+        var beforeSeekable = GC.GetAllocatedBytesForCurrentThread();
+        using (var seekable = new MemoryStream(bytes, writable: false))
+        {
+            var meta = GgufMetadata.Read(seekable);
+            Assert.AreEqual(VocabSize, meta.GetArrayLength("tokenizer.ggml.tokens"));
+            Assert.AreEqual(VocabSize, meta.GetArrayLength("tokenizer.ggml.scores"));
+            Assert.AreEqual(VocabSize, meta.GetArrayLength("tokenizer.ggml.token_type"));
+            Assert.AreEqual(151645, meta.GetInt64("tokenizer.ggml.eos_token_id"));
+        }
+
+        var seekableAllocated = GC.GetAllocatedBytesForCurrentThread() - beforeSeekable;
+        Assert.IsLessThan(
+            1024L * 1024L,
+            seekableAllocated,
+            $"Seekable 131k-vocab header read allocated {seekableAllocated:N0} bytes (budget < 1 MB).");
+
+        // Also verify non-seekable bulk skipping stays under the 1 MB budget.
+        var beforeNonSeekable = GC.GetAllocatedBytesForCurrentThread();
+        using (var nonSeekable = new NonSeekableReadStream(new MemoryStream(bytes, writable: false)))
+        {
+            var meta = GgufMetadata.Read(nonSeekable);
+            Assert.AreEqual(VocabSize, meta.GetArrayLength("tokenizer.ggml.tokens"));
+            Assert.AreEqual(151645, meta.GetInt64("tokenizer.ggml.eos_token_id"));
+        }
+
+        var nonSeekableAllocated = GC.GetAllocatedBytesForCurrentThread() - beforeNonSeekable;
+        Assert.IsLessThan(
+            1024L * 1024L,
+            nonSeekableAllocated,
+            $"Non-seekable 131k-vocab header read allocated {nonSeekableAllocated:N0} bytes (budget < 1 MB).");
+    }
+
+    private sealed class NonSeekableReadStream(Stream inner) : Stream
+    {
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+
+        public override int Read(Span<byte> buffer) => inner.Read(buffer);
+
+        public override void Flush() => inner.Flush();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                inner.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
+    }
 }
