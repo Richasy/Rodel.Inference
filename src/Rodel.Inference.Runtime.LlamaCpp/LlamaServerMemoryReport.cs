@@ -37,6 +37,7 @@ public sealed partial class LlamaServerMemoryReport
     private bool _moeFitKeptAllOnDevice;
     internal bool ExpectMoeCache { get; init; }
     internal bool AllowZeroMoeCacheWhenFits { get; init; }
+    internal IReadOnlyDictionary<string, string>? DeviceIdMap { get; init; }
 
     /// <summary>Identifies one allocation, so a later report of it replaces the earlier one.</summary>
     /// <remarks>
@@ -127,10 +128,12 @@ public sealed partial class LlamaServerMemoryReport
 
         if (MoeLine().Match(line) is { Success: true } moe)
         {
-            var bytes = (ulong)(double.Parse(moe.Groups["mib"].ValueSpan, CultureInfo.InvariantCulture) * 1024 * 1024);
-            lock (_gate)
+            if (TryParseMibToBytes(moe.Groups["mib"].ValueSpan, out var bytes))
             {
-                _buffers[new BufferKey("moe_cache", moe.Groups["backend"].Value, "MoE", string.Empty, _owner)] = bytes;
+                lock (_gate)
+                {
+                    _buffers[new BufferKey("moe_cache", moe.Groups["backend"].Value, "MoE", string.Empty, _owner)] = bytes;
+                }
             }
 
             return;
@@ -176,21 +179,23 @@ public sealed partial class LlamaServerMemoryReport
 
         if (BufferLine().Match(line) is { Success: true } buffer)
         {
-            var mib = double.Parse(buffer.Groups["mib"].ValueSpan, CultureInfo.InvariantCulture);
-            var kind = buffer.Groups["kind"].Value;
-
-            lock (_gate)
+            if (TryParseMibToBytes(buffer.Groups["mib"].ValueSpan, out var bytes))
             {
-                // Only a KV buffer needs the discriminator: it is the only kind a model allocates
-                // more than one of on the same device under the same component name.
-                var key = new BufferKey(
-                    buffer.Groups["component"].Value,
-                    buffer.Groups["backend"].Value,
-                    kind,
-                    kind is "KV" ? _cache : string.Empty,
-                    _owner);
+                var kind = buffer.Groups["kind"].Value;
 
-                _buffers[key] = (ulong)(mib * 1024 * 1024);
+                lock (_gate)
+                {
+                    // Only a KV buffer needs the discriminator: it is the only kind a model allocates
+                    // more than one of on the same device under the same component name.
+                    var key = new BufferKey(
+                        buffer.Groups["component"].Value,
+                        buffer.Groups["backend"].Value,
+                        kind,
+                        kind is "KV" ? _cache : string.Empty,
+                        _owner);
+
+                    _buffers[key] = bytes;
+                }
             }
 
             return;
@@ -198,10 +203,15 @@ public sealed partial class LlamaServerMemoryReport
 
         if (DeviceLine().Match(line) is { Success: true } device)
         {
-            var mib = ulong.Parse(device.Groups["mib"].ValueSpan, CultureInfo.InvariantCulture);
-            lock (_gate)
+            if (TryParseWholeMibToBytes(device.Groups["mib"].ValueSpan, out var freeBytes))
             {
-                if (_owner == "target") _freeAtLoad[device.Groups["id"].Value] = mib * 1024 * 1024;
+                lock (_gate)
+                {
+                    if (_owner == "target")
+                    {
+                        _freeAtLoad[device.Groups["id"].Value] = freeBytes;
+                    }
+                }
             }
 
             return;
@@ -209,12 +219,16 @@ public sealed partial class LlamaServerMemoryReport
 
         if (OffloadLine().Match(line) is { Success: true } offload)
         {
-            lock (_gate)
+            if (int.TryParse(offload.Groups["placed"].ValueSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var placed)
+                && int.TryParse(offload.Groups["total"].ValueSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var total))
             {
-                if (_owner == "target")
+                lock (_gate)
                 {
-                    OffloadedLayers = int.Parse(offload.Groups["placed"].ValueSpan, CultureInfo.InvariantCulture);
-                    TotalLayers = int.Parse(offload.Groups["total"].ValueSpan, CultureInfo.InvariantCulture);
+                    if (_owner == "target")
+                    {
+                        OffloadedLayers = placed;
+                        TotalLayers = total;
+                    }
                 }
             }
         }
@@ -237,7 +251,7 @@ public sealed partial class LlamaServerMemoryReport
                     continue;
                 }
 
-                var device = DeviceOf(key.Backend);
+                var device = RemapDevice(DeviceOf(key.Backend));
                 totals[device] = totals.GetValueOrDefault(device) + bytes;
             }
         }
@@ -274,10 +288,57 @@ public sealed partial class LlamaServerMemoryReport
     /// </remarks>
     public IReadOnlyDictionary<string, ulong> FreeAtLoadBytes()
     {
+        var result = new Dictionary<string, ulong>(StringComparer.Ordinal);
+
         lock (_gate)
         {
-            return new Dictionary<string, ulong>(_freeAtLoad, StringComparer.Ordinal);
+            foreach (var (device, bytes) in _freeAtLoad)
+            {
+                result[RemapDevice(device)] = bytes;
+            }
         }
+
+        return result;
+    }
+
+    private string RemapDevice(string device) =>
+        DeviceIdMap is not null && DeviceIdMap.TryGetValue(device, out var mapped)
+            ? mapped
+            : device;
+
+    private static bool TryParseMibToBytes(ReadOnlySpan<char> value, out ulong bytes)
+    {
+        bytes = 0;
+        if (!double.TryParse(value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var mib)
+            || !double.IsFinite(mib)
+            || mib < 0)
+        {
+            return false;
+        }
+
+        var scaled = mib * (1024.0 * 1024.0);
+        if (!double.IsFinite(scaled) || scaled >= ulong.MaxValue)
+        {
+            return false;
+        }
+
+        bytes = (ulong)scaled;
+        return true;
+    }
+
+    private static bool TryParseWholeMibToBytes(ReadOnlySpan<char> value, out ulong bytes)
+    {
+        const ulong BytesPerMib = 1024UL * 1024UL;
+        bytes = 0;
+
+        if (!ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var mib)
+            || mib > ulong.MaxValue / BytesPerMib)
+        {
+            return false;
+        }
+
+        bytes = mib * BytesPerMib;
+        return true;
     }
 
     /// <summary>

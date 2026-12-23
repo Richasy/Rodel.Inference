@@ -43,11 +43,89 @@ internal sealed class GgufBuilder
         return this;
     }
 
+    public GgufBuilder Int32Value(string key, int value)
+    {
+        WriteKey(key);
+        WriteUInt32(_keyValues, 5);
+        Span<byte> buffer = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(buffer, value);
+        _keyValues.AddRange(buffer);
+        _keyValueCount++;
+        return this;
+    }
+
+    public GgufBuilder Float32Value(string key, float value)
+    {
+        WriteKey(key);
+        WriteUInt32(_keyValues, 6);
+        Span<byte> buffer = stackalloc byte[4];
+        BinaryPrimitives.WriteSingleLittleEndian(buffer, value);
+        _keyValues.AddRange(buffer);
+        _keyValueCount++;
+        return this;
+    }
+
+    public GgufBuilder Float64Value(string key, double value)
+    {
+        WriteKey(key);
+        WriteUInt32(_keyValues, 12);
+        Span<byte> buffer = stackalloc byte[8];
+        BinaryPrimitives.WriteDoubleLittleEndian(buffer, value);
+        _keyValues.AddRange(buffer);
+        _keyValueCount++;
+        return this;
+    }
+
+    public GgufBuilder Int64Value(string key, long value)
+    {
+        WriteKey(key);
+        WriteUInt32(_keyValues, 11);
+        Span<byte> buffer = stackalloc byte[8];
+        BinaryPrimitives.WriteInt64LittleEndian(buffer, value);
+        _keyValues.AddRange(buffer);
+        _keyValueCount++;
+        return this;
+    }
+
     public GgufBuilder UInt64Value(string key, ulong value)
     {
         WriteKey(key);
         WriteUInt32(_keyValues, 10);
         WriteUInt64(_keyValues, value);
+        _keyValueCount++;
+        return this;
+    }
+
+    public GgufBuilder Float32Array(string key, int count, float value)
+    {
+        WriteKey(key);
+        WriteUInt32(_keyValues, 9);
+        WriteUInt32(_keyValues, 6);
+        WriteUInt64(_keyValues, (ulong)count);
+        Span<byte> buffer = stackalloc byte[4];
+        BinaryPrimitives.WriteSingleLittleEndian(buffer, value);
+        for (var i = 0; i < count; i++)
+        {
+            _keyValues.AddRange(buffer);
+        }
+
+        _keyValueCount++;
+        return this;
+    }
+
+    public GgufBuilder Int32Array(string key, int count, int value)
+    {
+        WriteKey(key);
+        WriteUInt32(_keyValues, 9);
+        WriteUInt32(_keyValues, 5);
+        WriteUInt64(_keyValues, (ulong)count);
+        Span<byte> buffer = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(buffer, value);
+        for (var i = 0; i < count; i++)
+        {
+            _keyValues.AddRange(buffer);
+        }
+
         _keyValueCount++;
         return this;
     }

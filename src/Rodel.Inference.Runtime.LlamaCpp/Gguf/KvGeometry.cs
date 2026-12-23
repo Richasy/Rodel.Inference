@@ -48,24 +48,40 @@ internal readonly record struct KvGeometryResult(
 internal static class KvGeometry
 {
     /// <summary>
-    /// Reads the per-token cost of each cache.
+    /// Reads the per-token cost of each cache by intersecting the per-block attention mask with the
+    /// sliding-window and cached-block layout.
     /// </summary>
     /// <param name="metadata">The parsed header.</param>
     /// <param name="blockCount">The model's block count.</param>
-    /// <param name="attentionLayers">How many blocks hold a KV cache rather than a recurrent state.</param>
+    /// <param name="isAttention">One flag per block indicating whether that block holds a KV cache.</param>
     /// <param name="keyLength">Per-head key width of the full-attention blocks.</param>
     /// <param name="valueLength">Per-head value width of the full-attention blocks.</param>
     /// <returns>The per-token costs.</returns>
     public static KvGeometryResult Read(
         GgufMetadata metadata,
         int blockCount,
-        int attentionLayers,
+        ReadOnlySpan<bool> isAttention,
         long keyLength,
         long valueLength)
     {
         ArgumentNullException.ThrowIfNull(metadata);
 
-        if (attentionLayers <= 0)
+        if (blockCount <= 0 || isAttention.Length < blockCount)
+        {
+            return default;
+        }
+
+        var hasAnyAttention = false;
+        for (var i = 0; i < blockCount; i++)
+        {
+            if (isAttention[i])
+            {
+                hasAnyAttention = true;
+                break;
+            }
+        }
+
+        if (!hasAnyAttention)
         {
             return default;
         }
@@ -76,8 +92,14 @@ internal static class KvGeometry
         // which is what llama.cpp's n_embd_head_k(il) falls back to.
         var swaKeyLength = metadata.GetInt64("attention.key_length_swa") ?? keyLength;
         var swaValueLength = metadata.GetInt64("attention.value_length_swa") ?? valueLength;
+        if (layout.Any && (swaKeyLength <= 0 || swaValueLength <= 0))
+        {
+            throw new GgufFormatException(
+                $"The model declares non-positive SWA head widths ({swaKeyLength}, {swaValueLength}).");
+        }
 
         var heads = metadata.GetInt64Array("attention.head_count_kv");
+        var usePerBlockHeads = heads is not null && heads.Count >= blockCount;
         var uniformHeads = metadata.GetInt64OrMax("attention.head_count_kv")
             ?? metadata.GetInt64OrMax("attention.head_count")
             ?? 0;
@@ -87,34 +109,47 @@ internal static class KvGeometry
         var slidingLayers = 0;
         var fullHeads = 0L;
 
-        // A hybrid model's recurrent blocks are the ones without a cache, and they are the trailing
-        // ones only by convention — but the count is all this has, so it takes the leading blocks.
-        // For a model that is both hybrid and sliding the two would have to be intersected per
-        // block, which no artifact available here exhibits.
-        var cachedLayers = Math.Min(attentionLayers, layout.CachedBlocks);
+        // Intersect the per-block attention mask with the cached-block limit and SWA pattern.
+        // Hybrid models place attention blocks anywhere in the stack (e.g. [0,0,0,8,0,0,0,8]), so
+        // walking every block up to layout.CachedBlocks rather than assuming leading indices keeps
+        // both hybrid-only and hybrid+SWA layouts exact.
+        var cachedBlocks = Math.Min(blockCount, layout.CachedBlocks);
 
-        for (var i = 0; i < blockCount && i < cachedLayers; i++)
+        try
         {
-            var blockHeads = heads is not null && i < heads.Count ? heads[i] : uniformHeads;
-            if (blockHeads <= 0)
+            checked
             {
-                // Zero KV heads is how a hybrid model marks a recurrent block; it holds no cache and
-                // is already excluded from the attention count.
-                continue;
-            }
+                for (var i = 0; i < cachedBlocks; i++)
+                {
+                    if (!isAttention[i])
+                    {
+                        continue;
+                    }
 
-            var slides = layout.Any && i < layout.IsSliding.Count && layout.IsSliding[i];
+                    var blockHeads = usePerBlockHeads ? heads![i] : uniformHeads;
+                    if (blockHeads <= 0)
+                    {
+                        continue;
+                    }
 
-            if (slides)
-            {
-                sliding = checked(sliding + ((ulong)(swaKeyLength + swaValueLength) * (ulong)blockHeads));
-                slidingLayers++;
+                    var slides = layout.Any && i < layout.IsSliding.Count && layout.IsSliding[i];
+
+                    if (slides)
+                    {
+                        sliding += ((ulong)swaKeyLength + (ulong)swaValueLength) * (ulong)blockHeads;
+                        slidingLayers++;
+                    }
+                    else
+                    {
+                        full += ((ulong)keyLength + (ulong)valueLength) * (ulong)blockHeads;
+                        fullHeads = Math.Max(fullHeads, blockHeads);
+                    }
+                }
             }
-            else
-            {
-                full = checked(full + ((ulong)(keyLength + valueLength) * (ulong)blockHeads));
-                fullHeads = Math.Max(fullHeads, blockHeads);
-            }
+        }
+        catch (OverflowException exception)
+        {
+            throw new GgufFormatException("The model's KV cache geometry overflows.", exception);
         }
 
         return new KvGeometryResult(

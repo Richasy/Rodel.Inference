@@ -267,4 +267,43 @@ public static class LlamaServerArguments
 
         return environment;
     }
+
+    /// <summary>
+    /// Builds the worker-local to host device ID reverse map corresponding to the visibility
+    /// environment overrides produced by <see cref="BuildEnvironment"/>.
+    /// </summary>
+    /// <remarks>
+    /// Setting <c>CUDA_VISIBLE_DEVICES=2,0</c> makes the child process see host <c>CUDA2</c> as
+    /// <c>CUDA0</c> and host <c>CUDA0</c> as <c>CUDA1</c>. Translating reported IDs back keeps
+    /// multi-GPU scheduler accounting keyed by real host devices.
+    /// </remarks>
+    internal static IReadOnlyDictionary<string, string> BuildDeviceIdMap(IReadOnlyList<string> deviceIds)
+    {
+        ArgumentNullException.ThrowIfNull(deviceIds);
+
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (deviceIds.Count == 0)
+        {
+            return map;
+        }
+
+        var cudaIndex = 0;
+        var rocmIndex = 0;
+
+        foreach (var id in deviceIds)
+        {
+            if (id.StartsWith("CUDA", StringComparison.OrdinalIgnoreCase))
+            {
+                map[string.Create(CultureInfo.InvariantCulture, $"CUDA{cudaIndex}")] = id;
+                cudaIndex++;
+            }
+            else if (id.StartsWith("ROCm", StringComparison.OrdinalIgnoreCase))
+            {
+                map[string.Create(CultureInfo.InvariantCulture, $"ROCm{rocmIndex}")] = id;
+                rocmIndex++;
+            }
+        }
+
+        return map;
+    }
 }

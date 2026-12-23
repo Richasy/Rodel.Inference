@@ -185,6 +185,23 @@ public sealed class LlamaServerArgumentsTests
         Assert.Throws<ArgumentException>(() =>
             LlamaServerArguments.Build("m.gguf", 1, string.Empty, new ModelLoadOptions()));
     }
+
+    [TestMethod]
+    public void BuildDeviceIdMap_MapsWorkerLocalIndicesBackToHostDevices()
+    {
+        var cuda = LlamaServerArguments.BuildDeviceIdMap(["CUDA2", "CUDA0"]);
+        Assert.AreEqual(2, cuda.Count);
+        Assert.AreEqual("CUDA2", cuda["CUDA0"]);
+        Assert.AreEqual("CUDA0", cuda["CUDA1"]);
+
+        var rocm = LlamaServerArguments.BuildDeviceIdMap(["ROCm1", "ROCm3"]);
+        Assert.AreEqual(2, rocm.Count);
+        Assert.AreEqual("ROCm1", rocm["ROCm0"]);
+        Assert.AreEqual("ROCm3", rocm["ROCm1"]);
+
+        Assert.AreEqual(0, LlamaServerArguments.BuildDeviceIdMap(["Vulkan1"]).Count);
+        Assert.AreEqual(0, LlamaServerArguments.BuildDeviceIdMap([]).Count);
+    }
 }
 
 [TestClass]
