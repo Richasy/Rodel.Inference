@@ -53,7 +53,7 @@ internal sealed partial class ProcessJob : IDisposable
     private const uint LimitKillOnJobClose = 0x2000;
 
     private readonly nint _handle;
-    private bool _disposed;
+    private int _disposed;
 
     private ProcessJob(nint handle) => _handle = handle;
 
@@ -107,7 +107,7 @@ internal sealed partial class ProcessJob : IDisposable
     /// <returns>Null when the process was enrolled, or the reason it was not.</returns>
     public string? Assign(nint processHandle)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
         if (!OperatingSystem.IsWindows())
         {
@@ -119,6 +119,29 @@ internal sealed partial class ProcessJob : IDisposable
             : LastError("AssignProcessToJobObject");
     }
 
+    /// <summary>
+    /// Terminates every process currently enrolled in the job, including descendants.
+    /// </summary>
+    /// <param name="exitCode">Exit code assigned to terminated processes.</param>
+    /// <returns>
+    /// <see langword="true"/> when termination succeeded or was unnecessary on this platform;
+    /// <see langword="false"/> if the job was already disposed or the OS call failed.
+    /// </returns>
+    public bool Terminate(uint exitCode = 1)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return false;
+        }
+
+        if (!OperatingSystem.IsWindows() || _handle == nint.Zero)
+        {
+            return true;
+        }
+
+        return TerminateJobObject(_handle, exitCode);
+    }
+
     private static string LastError(string call) => string.Create(
         System.Globalization.CultureInfo.InvariantCulture,
         $"{call} failed: {Marshal.GetLastPInvokeErrorMessage()} (0x{Marshal.GetLastPInvokeError():X8})");
@@ -126,16 +149,16 @@ internal sealed partial class ProcessJob : IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
-        _disposed = true;
-
         if (OperatingSystem.IsWindows() && _handle != nint.Zero)
         {
-            // Closing the last handle terminates every member, which is the entire point.
+            // Explicit TerminateJobObject before closing the last handle guarantees descendants
+            // begin tearing down immediately even before handle close completes.
+            _ = TerminateJobObject(_handle, 1);
             CloseHandle(_handle);
         }
     }
@@ -190,6 +213,10 @@ internal sealed partial class ProcessJob : IDisposable
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool AssignProcessToJobObject(nint job, nint process);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool TerminateJobObject(nint job, uint exitCode);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
