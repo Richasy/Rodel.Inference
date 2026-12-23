@@ -20,17 +20,31 @@ namespace Rodel.Inference.Markdown;
 /// </remarks>
 internal static class MarkdownParser
 {
-    public static MarkdownDocument Parse(string source, MarkdownParseOptions options)
+    /// <summary>
+    /// Maximum recursive container nesting depth (block quotes, lists, containers, definition lists)
+    /// before remaining nested lines degrade to literal paragraphs.
+    /// </summary>
+    internal const int MaxBlockDepth = 64;
+
+    public static MarkdownDocument Parse(string source, MarkdownParseOptions options) =>
+        ParseCore(source, new ParseContext(options));
+
+    internal static MarkdownDocument ParseBlock(
+        string source,
+        MarkdownParseOptions options,
+        MarkdownReferenceScope referenceScope,
+        List<DefinedLinkReference> newlyDefinedReferences) =>
+        ParseCore(source, new ParseContext(options, referenceScope, newlyDefinedReferences));
+
+    private static MarkdownDocument ParseCore(string source, ParseContext context)
     {
-        // Normalize line endings; a tab counts as up to 4 columns for indentation only (left otherwise intact).
+        // Normalize line endings and fuse line splitting with byte-offset indexing in one scan.
         var normalized = NormalizeLineEndings(source);
-        List<string> lines = [.. normalized.Split('\n')];
-        var lineStarts = BuildLineStarts(normalized);
+        (var lines, var lineStarts) = SplitLinesWithStarts(normalized);
 
         // Two-pass: the block pass collects link reference + footnote definitions, the inline pass resolves references.
-        var context = new ParseContext(options);
         var root = new MarkdownBlock(MarkdownBlockKind.Document) { Span = new SourceSpan(0, normalized.Length) };
-        foreach (var block in ParseBlocks(lines, context, lineStarts, normalized.Length))
+        foreach (var block in ParseBlocks(lines, context, 0, lineStarts, normalized.Length))
         {
             root.Add(block);
         }
@@ -45,21 +59,59 @@ internal static class MarkdownParser
         return new MarkdownDocument(normalized, root, hasDocumentGlobalDependencies);
     }
 
-    internal static string NormalizeLineEndings(string source) =>
-        source.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
-
-    private static List<int> BuildLineStarts(string source)
+    internal static string NormalizeLineEndings(string source)
     {
-        List<int> starts = [0];
-        for (var i = 0; i < source.Length; i++)
+        var firstCr = source.IndexOf('\r');
+        if (firstCr < 0)
         {
-            if (source[i] == '\n')
+            return source;
+        }
+
+        var builder = new System.Text.StringBuilder(source.Length);
+        builder.Append(source, 0, firstCr);
+        for (var i = firstCr; i < source.Length; i++)
+        {
+            var c = source[i];
+            if (c == '\r')
             {
-                starts.Add(i + 1);
+                if (i + 1 < source.Length && source[i + 1] == '\n')
+                {
+                    i++;
+                }
+
+                builder.Append('\n');
+            }
+            else
+            {
+                builder.Append(c);
             }
         }
 
-        return starts;
+        return builder.ToString();
+    }
+
+    private static (List<string> Lines, List<int> LineStarts) SplitLinesWithStarts(string normalized)
+    {
+        var lines = new List<string>();
+        var lineStarts = new List<int>();
+        var span = normalized.AsSpan();
+        var start = 0;
+
+        while (true)
+        {
+            lineStarts.Add(start);
+            var rel = span[start..].IndexOf('\n');
+            if (rel < 0)
+            {
+                lines.Add(start == 0 ? normalized : normalized[start..]);
+                break;
+            }
+
+            lines.Add(normalized.Substring(start, rel));
+            start += rel + 1;
+        }
+
+        return (lines, lineStarts);
     }
 
     // Assigns each heading a deduplicated GitHub-style slug (foo / foo-1 / foo-2) in document order when anchors are on.
@@ -93,9 +145,15 @@ internal static class MarkdownParser
     private static List<MarkdownBlock> ParseBlocks(
         List<string> lines,
         ParseContext context,
-        IReadOnlyList<int>? lineStarts = null,
-        int sourceLength = 0)
+        int depth,
+        IReadOnlyList<int>? lineStarts,
+        int sourceLength)
     {
+        if (depth >= MaxBlockDepth)
+        {
+            return ParseLiteralFallbackBlocks(lines, lineStarts, sourceLength);
+        }
+
         List<MarkdownBlock> blocks = [];
         var i = 0;
         while (i < lines.Count)
@@ -131,7 +189,7 @@ internal static class MarkdownParser
             // A generic ::: container (markdown-it-container), opt-in via the registered MarkdownParseOptions.Containers
             // set. Only a `:::name` whose first word is a registered type is claimed; an unregistered / nameless `:::`
             // line falls through to a paragraph (literal), matching markdown-it's "validate claims it" fallback.
-            if (context.HasContainers && TryParseContainer(lines, ref i, context, out var container))
+            if (context.HasContainers && TryParseContainer(lines, ref i, context, depth, out var container))
             {
                 AddParsedBlock(blocks, container, startLine, i, lineStarts, sourceLength);
                 continue;
@@ -191,14 +249,14 @@ internal static class MarkdownParser
 
             if (IsBlockQuote(line))
             {
-                var quote = ParseBlockQuote(lines, ref i, context);
+                var quote = ParseBlockQuote(lines, ref i, context, depth);
                 AddParsedBlock(blocks, quote, startLine, i, lineStarts, sourceLength);
                 continue;
             }
 
             if (IsListMarker(line, out _))
             {
-                var list = ParseList(lines, ref i, context);
+                var list = ParseList(lines, ref i, context, depth);
                 AddParsedBlock(blocks, list, startLine, i, lineStarts, sourceLength);
                 continue;
             }
@@ -211,7 +269,7 @@ internal static class MarkdownParser
 
             // A Pandoc definition list (markdown-it-deflist, opt-in): a term line then a ": def" line. It is below the
             // table check (a header+delimiter pair is a table) and above the paragraph fallback.
-            if (context.DefinitionLists && TryParseDefinitionList(lines, ref i, context, out var deflist))
+            if (context.DefinitionLists && TryParseDefinitionList(lines, ref i, context, depth, out var deflist))
             {
                 AddParsedBlock(blocks, deflist, startLine, i, lineStarts, sourceLength);
                 continue;
@@ -230,6 +288,42 @@ internal static class MarkdownParser
             {
                 AddParsedBlock(blocks, paragraph, startLine, i, lineStarts, sourceLength);
             }
+        }
+
+        return blocks;
+    }
+
+    private static List<MarkdownBlock> ParseLiteralFallbackBlocks(
+        List<string> lines,
+        IReadOnlyList<int>? lineStarts,
+        int sourceLength)
+    {
+        List<MarkdownBlock> blocks = [];
+        var i = 0;
+        while (i < lines.Count)
+        {
+            if (IsBlank(lines[i]))
+            {
+                i++;
+                continue;
+            }
+
+            var startLine = i;
+            var firstLine = lines[i];
+            List<string>? extraLines = null;
+            i++;
+
+            while (i < lines.Count && !IsBlank(lines[i]))
+            {
+                extraLines ??= [firstLine];
+                extraLines.Add(lines[i]);
+                i++;
+            }
+
+            var text = extraLines is null ? firstLine : string.Join('\n', extraLines);
+            var paragraph = new MarkdownBlock(MarkdownBlockKind.Paragraph);
+            paragraph.SetInlines([new MarkdownInline(MarkdownInlineKind.Text, text)]);
+            AddParsedBlock(blocks, paragraph, startLine, i, lineStarts, sourceLength);
         }
 
         return blocks;
@@ -326,7 +420,9 @@ internal static class MarkdownParser
 
     private static MarkdownBlock? ParseParagraph(List<string> lines, ref int i, ParseContext context)
     {
-        List<string> collected = [];
+        string? firstLine = null;
+        List<string>? extraLines = null;
+
         while (i < lines.Count)
         {
             var line = lines[i];
@@ -338,11 +434,12 @@ internal static class MarkdownParser
             // A setext underline turns the paragraph collected so far into a heading (CommonMark §4.3). It takes
             // precedence over a thematic break when it follows paragraph text, so it is checked before the interrupt
             // set; a standalone `---` (with no preceding paragraph text) is a thematic break, handled in ParseBlocks.
-            if (collected.Count > 0 && IsSetextUnderline(line, out var level))
+            if (firstLine is not null && IsSetextUnderline(line, out var level))
             {
                 i++;
+                var headingText = extraLines is null ? firstLine : string.Join('\n', extraLines);
                 var heading = new MarkdownBlock(MarkdownBlockKind.Heading) { HeadingLevel = level };
-                heading.SetInlines([new MarkdownInline(MarkdownInlineKind.Text, string.Join("\n", collected))]);
+                heading.SetInlines([new MarkdownInline(MarkdownInlineKind.Text, headingText)]);
                 return heading;
             }
 
@@ -350,11 +447,24 @@ internal static class MarkdownParser
             // matching delimiter row, the table begins at the header (GFM tables terminate a preceding paragraph even
             // with no blank line between). End the paragraph before the header and let ParseBlocks parse the table from
             // there. The check mirrors TryParseTable, so a non-table delimiter / column mismatch keeps the paragraph.
-            if (context.Gfm && collected.Count > 0
+            if (context.Gfm && firstLine is not null
                 && GfmTables.TryParseDelimiterRow(line, out var tableAlignments)
-                && GfmTables.SplitCells(collected[^1]).Count == tableAlignments.Count)
+                && GfmTables.SplitCells(extraLines is null ? firstLine : extraLines[^1]).Count == tableAlignments.Count)
             {
-                collected.RemoveAt(collected.Count - 1);
+                if (extraLines is null)
+                {
+                    firstLine = null;
+                }
+                else
+                {
+                    extraLines.RemoveAt(extraLines.Count - 1);
+                    if (extraLines.Count == 1)
+                    {
+                        firstLine = extraLines[0];
+                        extraLines = null;
+                    }
+                }
+
                 i--;
                 break;
             }
@@ -369,7 +479,7 @@ internal static class MarkdownParser
             // copy of the cursor so this only breaks when a REAL math block starts here — an unclosed `$$` is not math,
             // so it stays paragraph text. Opt-in (context.Math) and only mid-paragraph (the first line was already
             // offered to TryParseMathBlock by ParseBlocks).
-            if (context.Math && collected.Count > 0)
+            if (context.Math && firstLine is not null)
             {
                 var peek = i;
                 if (TryParseMathBlock(lines, ref peek, out _))
@@ -383,7 +493,7 @@ internal static class MarkdownParser
             // Only a REGISTERED name claims it — an unregistered / nameless ::: stays paragraph text — so the break
             // mirrors TryParseContainer's claim test. IsContainerStart does not mutate i, so we just end the paragraph
             // here and let ParseBlocks parse the container from this line.
-            if (context.HasContainers && collected.Count > 0
+            if (context.HasContainers && firstLine is not null
                 && IsContainerStart(line, out _, out var containerName, out _)
                 && containerName.Length > 0 && context.IsRegisteredContainer(containerName))
             {
@@ -392,19 +502,35 @@ internal static class MarkdownParser
 
             // A `[[toc]]` line interrupts a running paragraph (terminates it with no blank line between, like the other
             // block interruptors); opt-in and only mid-paragraph (the first line was already offered by ParseBlocks).
-            if (context.Toc && collected.Count > 0 && IsTocLine(line))
+            if (context.Toc && firstLine is not null && IsTocLine(line))
             {
                 break;
             }
 
             // Strip only LEADING indentation; trailing spaces are preserved because two of them signal a hard break.
-            collected.Add(line.TrimStart());
+            var trimmed = line.TrimStart();
+            if (firstLine is null)
+            {
+                firstLine = trimmed;
+            }
+            else
+            {
+                extraLines ??= [firstLine];
+                extraLines.Add(trimmed);
+            }
+
             i++;
+        }
+
+        if (firstLine is null)
+        {
+            return null;
         }
 
         // A paragraph may begin with link reference definitions; they are peeled (and registered) and the remainder is
         // the paragraph. A paragraph that was nothing but definitions contributes no block (the caller skips a null).
-        var text = LinkReferenceDefinitions.Extract(string.Join("\n", collected), context.Definitions);
+        var raw = extraLines is null ? firstLine : string.Join('\n', extraLines);
+        var text = LinkReferenceDefinitions.Extract(raw, context.Definitions, context.NewlyDefinedReferences);
         if (text.Length == 0)
         {
             return null;
@@ -450,7 +576,7 @@ internal static class MarkdownParser
     private static bool IsInterruptingBlockStart(string line) =>
         TryParseAtxHeading(line, out _)
         || IsThematicBreak(line)
-        || IsFenceStart(line, out _, out _, out _, out _)
+        || MarkdownFence.TryParseStart(line, out _, out _, out _, out _)
         || HtmlScanner.MatchBlockStart(line, interruptingParagraph: true) != 0
         || IsBlockQuote(line)
         || IsInterruptingListMarker(line);
@@ -511,13 +637,7 @@ internal static class MarkdownParser
         while (i < lines.Count && !IsBlank(lines[i]) && !IsInterruptingBlockStart(lines[i]))
         {
             var cells = GfmTables.SplitCells(lines[i]);
-            var padded = new List<string>(alignments.Count);
-            for (var c = 0; c < alignments.Count; c++)
-            {
-                padded.Add(c < cells.Count ? cells[c] : string.Empty);
-            }
-
-            node.Add(BuildTableRow(padded, alignments, isHeader: false));
+            node.Add(BuildTableRow(cells, alignments, isHeader: false));
             i++;
         }
 
@@ -528,14 +648,20 @@ internal static class MarkdownParser
     private static MarkdownBlock BuildTableRow(List<string> cells, List<MarkdownTableAlignment> alignments, bool isHeader)
     {
         var row = new MarkdownBlock(MarkdownBlockKind.TableRow) { IsTableHeader = isHeader };
-        for (var c = 0; c < cells.Count; c++)
+        var count = Math.Min(cells.Count, alignments.Count);
+        for (var c = 0; c < count; c++)
         {
             var cell = new MarkdownBlock(MarkdownBlockKind.TableCell)
             {
                 Alignment = alignments[c],
                 IsTableHeader = isHeader,
             };
-            cell.SetInlines([MarkdownInline.TextRun(cells[c])]);
+
+            if (cells[c].Length > 0)
+            {
+                cell.SetInlines([MarkdownInline.TextRun(cells[c])]);
+            }
+
             row.Add(cell);
         }
 
@@ -581,17 +707,18 @@ internal static class MarkdownParser
     private static bool TryParseFence(List<string> lines, ref int i, out MarkdownBlock code)
     {
         code = null!;
-        if (!IsFenceStart(lines[i], out var fenceChar, out var fenceLength, out var info, out var fenceIndent))
+        if (!MarkdownFence.TryParseStart(lines[i], out var fenceChar, out var fenceLength, out var infoSpan, out var fenceIndent))
         {
             return false;
         }
 
+        var info = infoSpan.IsEmpty ? null : infoSpan.ToString();
         i++;
         List<string> content = [];
         while (i < lines.Count)
         {
             var line = lines[i];
-            if (IsFenceClose(line, fenceChar, fenceLength))
+            if (MarkdownFence.IsClose(line, fenceChar, fenceLength))
             {
                 i++;
                 break;
@@ -604,7 +731,7 @@ internal static class MarkdownParser
 
         code = new MarkdownBlock(MarkdownBlockKind.CodeBlock)
         {
-            Info = info.Length == 0 ? null : info,
+            Info = info,
             Literal = string.Join("\n", content),
         };
         return true;
@@ -619,7 +746,7 @@ internal static class MarkdownParser
     // markdown-it-container documents. An unclosed container auto-closes at the end of the input. Only a registered name
     // is claimed; an unregistered / nameless `:::` line returns false and falls through to a paragraph (literal),
     // matching markdown-it's default `validate` fallback.
-    private static bool TryParseContainer(List<string> lines, ref int i, ParseContext context, out MarkdownBlock container)
+    private static bool TryParseContainer(List<string> lines, ref int i, ParseContext context, int depth, out MarkdownBlock container)
     {
         container = null!;
         if (!IsContainerStart(lines[i], out var openCount, out var name, out var title))
@@ -649,7 +776,7 @@ internal static class MarkdownParser
             ContainerName = name,
             ContainerTitle = title,
         };
-        foreach (var block in ParseBlocks(body, context))
+        foreach (var block in ParseBlocks(body, context, depth + 1, null, 0))
         {
             container.Add(block);
         }
@@ -788,49 +915,6 @@ internal static class MarkdownParser
     private static MarkdownBlock MathBlock(string latex) =>
         new(MarkdownBlockKind.CodeBlock) { Info = "math", Literal = latex };
 
-    private static bool IsFenceStart(string line, out char fenceChar, out int fenceLength, out string info, out int indent)
-    {
-        fenceChar = '\0';
-        fenceLength = 0;
-        info = string.Empty;
-        var start = LeadingSpaces(line, 3);
-        indent = start;
-        if (start >= line.Length || (line[start] != '`' && line[start] != '~'))
-        {
-            return false;
-        }
-
-        fenceChar = line[start];
-        var j = start;
-        while (j < line.Length && line[j] == fenceChar)
-        {
-            j++;
-        }
-
-        fenceLength = j - start;
-        if (fenceLength < 3)
-        {
-            return false;
-        }
-
-        info = line[j..].Trim();
-
-        // A backtick info string may not itself contain a backtick (it would be ambiguous with a code span).
-        return fenceChar != '`' || !info.Contains('`', StringComparison.Ordinal);
-    }
-
-    private static bool IsFenceClose(string line, char fenceChar, int openLength)
-    {
-        var start = LeadingSpaces(line, 3);
-        var j = start;
-        while (j < line.Length && line[j] == fenceChar)
-        {
-            j++;
-        }
-
-        return j - start >= openLength && line[j..].Trim().Length == 0;
-    }
-
     private static MarkdownBlock ParseIndentedCode(List<string> lines, ref int i)
     {
         List<string> content = [];
@@ -866,7 +950,7 @@ internal static class MarkdownParser
 
     // ---- Block quotes -------------------------------------------------------------------------------------------
 
-    private static MarkdownBlock ParseBlockQuote(List<string> lines, ref int i, ParseContext context)
+    private static MarkdownBlock ParseBlockQuote(List<string> lines, ref int i, ParseContext context, int depth)
     {
         List<string> inner = [];
         while (i < lines.Count && IsBlockQuote(lines[i]))
@@ -888,7 +972,7 @@ internal static class MarkdownParser
         }
 
         var body = bodyStart == 0 ? inner : inner.GetRange(1, inner.Count - 1);
-        foreach (var block in ParseBlocks(body, context))
+        foreach (var block in ParseBlocks(body, context, depth + 1, null, 0))
         {
             quote.Add(block);
         }
@@ -916,7 +1000,7 @@ internal static class MarkdownParser
 
     // ---- Lists --------------------------------------------------------------------------------------------------
 
-    private static MarkdownBlock ParseList(List<string> lines, ref int i, ParseContext context)
+    private static MarkdownBlock ParseList(List<string> lines, ref int i, ParseContext context, int depth)
     {
         _ = IsListMarker(lines[i], out var first);
         var list = new MarkdownBlock(MarkdownBlockKind.List)
@@ -928,7 +1012,7 @@ internal static class MarkdownParser
         var loose = false;
         while (i < lines.Count && IsListMarker(lines[i], out var marker) && marker.Ordered == first.Ordered)
         {
-            list.Add(ParseListItem(lines, ref i, marker, context, out var interiorBlank, out var trailingBlank));
+            list.Add(ParseListItem(lines, ref i, marker, context, depth, out var interiorBlank, out var trailingBlank));
 
             // The list is loose if an item holds a blank-separated block (interiorBlank), or a blank line separates this
             // item from the next (trailingBlank + a following item of the same kind — CommonMark §5.3).
@@ -940,7 +1024,7 @@ internal static class MarkdownParser
         return list;
     }
 
-    private static MarkdownBlock ParseListItem(List<string> lines, ref int i, ListMarker marker, ParseContext context, out bool interiorBlank, out bool trailingBlank)
+    private static MarkdownBlock ParseListItem(List<string> lines, ref int i, ListMarker marker, ParseContext context, int depth, out bool interiorBlank, out bool trailingBlank)
     {
         // The item's content column: the marker's indent + its width (bullet/digits + delimiter + following spaces).
         // The FIRST line strips that many leading characters (the marker prefix); continuation lines strip that many
@@ -993,7 +1077,7 @@ internal static class MarkdownParser
         }
 
         var item = new MarkdownBlock(MarkdownBlockKind.ListItem);
-        foreach (var block in ParseBlocks(itemLines, context))
+        foreach (var block in ParseBlocks(itemLines, context, depth + 2, null, 0))
         {
             item.Add(block);
         }
@@ -1136,6 +1220,11 @@ internal static class MarkdownParser
     {
         if (block.Kind is MarkdownBlockKind.Heading or MarkdownBlockKind.Paragraph or MarkdownBlockKind.TableCell or MarkdownBlockKind.DefinitionTerm)
         {
+            if (block.Inlines.Count == 0)
+            {
+                return;
+            }
+
             var raw = block.Inlines.Count == 1 ? block.Inlines[0].Text ?? string.Empty : string.Empty;
             block.SetInlines(InlineParser.Parse(raw, context));
             return;
@@ -1152,7 +1241,7 @@ internal static class MarkdownParser
     // A definition list: one or more term lines, then one or more ": definition" lines, optionally repeated. Each term
     // is a <dt> (inline), each definition a <dd> (its first-line content + lazily-continued lines, parsed as blocks).
     // Returns false (leaving i untouched) unless the first term is immediately followed by a ": " definition.
-    private static bool TryParseDefinitionList(List<string> lines, ref int i, ParseContext context, out MarkdownBlock list)
+    private static bool TryParseDefinitionList(List<string> lines, ref int i, ParseContext context, int depth, out MarkdownBlock list)
     {
         list = null!;
         var j = i;
@@ -1190,7 +1279,7 @@ internal static class MarkdownParser
                 }
 
                 var dd = new MarkdownBlock(MarkdownBlockKind.DefinitionDetail);
-                foreach (var child in ParseBlocks(body, context))
+                foreach (var child in ParseBlocks(body, context, depth + 2, null, 0))
                 {
                     dd.Add(child);
                 }
@@ -1378,7 +1467,7 @@ internal static class MarkdownParser
         {
             var label = context.Footnotes.Order[idx];
             var definition = new MarkdownBlock(MarkdownBlockKind.FootnoteDefinition) { FootnoteNumber = idx + 1 };
-            foreach (var block in ParseBlocks([.. context.Footnotes.ContentOf(label)], context))
+            foreach (var block in ParseBlocks([.. context.Footnotes.ContentOf(label)], context, 1, null, 0))
             {
                 ParseInlinesIn(block, context);
                 definition.Add(block);

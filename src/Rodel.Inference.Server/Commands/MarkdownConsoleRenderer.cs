@@ -23,21 +23,26 @@ namespace Rodel.Inference.Server;
 /// </remarks>
 internal static class MarkdownConsoleRenderer
 {
+    // Spectre.Console measures nested Grid columns exponentially (2^N), so cap nested Grid
+    // wrappers for pathological block-quote / list nesting and flatten deeper levels into Rows.
+    private const int MaxGridNestingDepth = 6;
+
     /// <summary>Renders one document to a sequence of console renderables.</summary>
     /// <param name="document">The parsed document.</param>
+    /// <param name="supportsLinks">Whether the target console supports OSC 8 clickable hyperlinks.</param>
     /// <returns>One renderable per top-level block, in document order.</returns>
-    public static IReadOnlyList<IRenderable> Render(MarkdownDocument document)
+    public static IReadOnlyList<IRenderable> Render(MarkdownDocument document, bool supportsLinks)
     {
         ArgumentNullException.ThrowIfNull(document);
-        return RenderBlocks(document.Root.Children);
+        return RenderBlocks(document.Root.Children, supportsLinks, gridDepth: 0);
     }
 
-    private static List<IRenderable> RenderBlocks(IReadOnlyList<MarkdownBlock> blocks)
+    private static List<IRenderable> RenderBlocks(IReadOnlyList<MarkdownBlock> blocks, bool supportsLinks, int gridDepth)
     {
         var rendered = new List<IRenderable>(blocks.Count);
         foreach (var block in blocks)
         {
-            if (RenderBlock(block) is { } renderable)
+            if (RenderBlock(block, supportsLinks, gridDepth) is { } renderable)
             {
                 rendered.Add(renderable);
             }
@@ -46,17 +51,17 @@ internal static class MarkdownConsoleRenderer
         return rendered;
     }
 
-    private static IRenderable? RenderBlock(MarkdownBlock block) => block.Kind switch
+    private static IRenderable? RenderBlock(MarkdownBlock block, bool supportsLinks, int gridDepth) => block.Kind switch
     {
-        MarkdownBlockKind.Heading => Heading(block),
-        MarkdownBlockKind.Paragraph => new Markup(Inlines(block.Inlines)),
+        MarkdownBlockKind.Heading => Heading(block, supportsLinks),
+        MarkdownBlockKind.Paragraph => new Markup(Inlines(block.Inlines, supportsLinks)),
         MarkdownBlockKind.CodeBlock => CodeBlock(block),
-        MarkdownBlockKind.List => List(block),
-        MarkdownBlockKind.BlockQuote => Quote(block),
-        MarkdownBlockKind.Table => Table(block),
+        MarkdownBlockKind.List => List(block, supportsLinks, gridDepth),
+        MarkdownBlockKind.BlockQuote => Quote(block, supportsLinks, gridDepth),
+        MarkdownBlockKind.Table => Table(block, supportsLinks, gridDepth),
         MarkdownBlockKind.ThematicBreak => new Rule { Style = Style.Parse("grey") },
         MarkdownBlockKind.HtmlBlock => null,
-        _ => Fallback(block),
+        _ => Fallback(block, supportsLinks, gridDepth),
     };
 
     /// <summary>
@@ -66,14 +71,14 @@ internal static class MarkdownConsoleRenderer
     /// A container, a definition list or a footnote group still carries the author's words, and
     /// dropping it silently would lose part of an answer. Its children are rendered in place.
     /// </remarks>
-    private static IRenderable? Fallback(MarkdownBlock block)
+    private static IRenderable? Fallback(MarkdownBlock block, bool supportsLinks, int gridDepth)
     {
         if (block.Inlines.Count > 0)
         {
-            return new Markup(Inlines(block.Inlines));
+            return new Markup(Inlines(block.Inlines, supportsLinks));
         }
 
-        var children = RenderBlocks(block.Children);
+        var children = RenderBlocks(block.Children, supportsLinks, gridDepth);
         return children.Count == 0 ? null : new Rows(children);
     }
 
@@ -84,9 +89,9 @@ internal static class MarkdownConsoleRenderer
     /// A rule rather than large text, because a terminal has one font size. The line is what
     /// separates sections when an answer scrolls past.
     /// </remarks>
-    private static IRenderable Heading(MarkdownBlock block)
+    private static IRenderable Heading(MarkdownBlock block, bool supportsLinks)
     {
-        var text = Inlines(block.Inlines);
+        var text = Inlines(block.Inlines, supportsLinks);
         return block.HeadingLevel <= 2
             ? new Rule($"[bold]{text}[/]") { Justification = Justify.Left, Style = Style.Parse("grey") }
             : new Markup($"[bold]{text}[/]");
@@ -114,10 +119,11 @@ internal static class MarkdownConsoleRenderer
             : panel.Header($"[grey]{Markup.Escape(block.Info)}[/]");
     }
 
-    private static Rows List(MarkdownBlock block)
+    private static Rows List(MarkdownBlock block, bool supportsLinks, int gridDepth)
     {
         var rows = new List<IRenderable>(block.Children.Count);
         var number = block.ListStart;
+        var useGrid = gridDepth < MaxGridNestingDepth;
 
         foreach (var item in block.Children)
         {
@@ -125,21 +131,29 @@ internal static class MarkdownConsoleRenderer
                 ? item.IsChecked ? "[green]x[/]" : "[grey]o[/]"
                 : block.Ordered ? $"[grey]{number}.[/]" : "[grey]-[/]";
 
-            var content = RenderBlocks(item.Children);
+            var content = RenderBlocks(item.Children, supportsLinks, useGrid ? gridDepth + 1 : gridDepth);
             var body = content.Count switch
             {
-                0 => new Markup(Inlines(item.Inlines)),
+                0 => new Markup(Inlines(item.Inlines, supportsLinks)),
                 1 => content[0],
                 _ => new Rows(content),
             };
 
-            // A grid rather than string concatenation: it keeps a wrapped continuation line aligned
-            // under the text instead of under the marker.
-            var grid = new Grid();
-            grid.AddColumn(new GridColumn().NoWrap().PadRight(1));
-            grid.AddColumn();
-            grid.AddRow(new Markup(marker), body);
-            rows.Add(grid);
+            if (useGrid)
+            {
+                // A grid rather than string concatenation: it keeps a wrapped continuation line aligned
+                // under the text instead of under the marker.
+                var grid = new Grid();
+                grid.AddColumn(new GridColumn().NoWrap().PadRight(1));
+                grid.AddColumn();
+                grid.AddRow(new Markup(marker), body);
+                rows.Add(grid);
+            }
+            else
+            {
+                rows.Add(body);
+            }
+
             number++;
         }
 
@@ -149,13 +163,19 @@ internal static class MarkdownConsoleRenderer
     /// <summary>
     /// Renders a block quote, and a GitHub alert as a coloured panel.
     /// </summary>
-    private static IRenderable Quote(MarkdownBlock block)
+    private static IRenderable Quote(MarkdownBlock block, bool supportsLinks, int gridDepth)
     {
-        var body = RenderBlocks(block.Children);
+        var useGrid = block.Alert is null && gridDepth < MaxGridNestingDepth;
+        var body = RenderBlocks(block.Children, supportsLinks, useGrid ? gridDepth + 1 : gridDepth);
         var content = body.Count == 1 ? body[0] : new Rows(body);
 
         if (block.Alert is not { } severity)
         {
+            if (!useGrid)
+            {
+                return content;
+            }
+
             var grid = new Grid();
             grid.AddColumn(new GridColumn().NoWrap().PadRight(1));
             grid.AddColumn();
@@ -182,7 +202,7 @@ internal static class MarkdownConsoleRenderer
         };
     }
 
-    private static IRenderable Table(MarkdownBlock block)
+    private static IRenderable Table(MarkdownBlock block, bool supportsLinks, int gridDepth)
     {
         var table = new Table { Border = TableBorder.Rounded, BorderStyle = Style.Parse("grey") };
         var header = block.Children.FirstOrDefault(r => r.IsTableHeader);
@@ -191,12 +211,12 @@ internal static class MarkdownConsoleRenderer
         {
             // A GFM table always has a header row; without one there is nothing to key columns on,
             // so the rows are better shown as text than dropped.
-            return new Rows(RenderBlocks(block.Children));
+            return new Rows(RenderBlocks(block.Children, supportsLinks, gridDepth));
         }
 
         foreach (var cell in header.Children)
         {
-            table.AddColumn(new TableColumn($"[bold]{Inlines(cell.Inlines)}[/]")
+            table.AddColumn(new TableColumn($"[bold]{Inlines(cell.Inlines, supportsLinks)}[/]")
             {
                 Alignment = cell.Alignment switch
                 {
@@ -214,7 +234,7 @@ internal static class MarkdownConsoleRenderer
             var cells = new List<IRenderable>(table.Columns.Count);
             foreach (var cell in row.Children.Take(table.Columns.Count))
             {
-                cells.Add(new Markup(Inlines(cell.Inlines)));
+                cells.Add(new Markup(Inlines(cell.Inlines, supportsLinks)));
             }
 
             while (cells.Count < table.Columns.Count)
@@ -232,15 +252,16 @@ internal static class MarkdownConsoleRenderer
     /// Flattens an inline tree into one Spectre markup string.
     /// </summary>
     /// <param name="inlines">The runs to flatten.</param>
+    /// <param name="supportsLinks">Whether the target console supports OSC 8 hyperlinks.</param>
     /// <returns>Markup safe to hand to <see cref="Markup"/>.</returns>
-    private static string Inlines(IReadOnlyList<MarkdownInline> inlines)
+    private static string Inlines(IReadOnlyList<MarkdownInline> inlines, bool supportsLinks)
     {
         var builder = new System.Text.StringBuilder();
-        Append(builder, inlines);
+        Append(builder, inlines, supportsLinks);
         return builder.ToString();
     }
 
-    private static void Append(System.Text.StringBuilder builder, IReadOnlyList<MarkdownInline> inlines)
+    private static void Append(System.Text.StringBuilder builder, IReadOnlyList<MarkdownInline> inlines, bool supportsLinks)
     {
         foreach (var inline in inlines)
         {
@@ -255,27 +276,27 @@ internal static class MarkdownConsoleRenderer
                     break;
 
                 case MarkdownInlineKind.Strong:
-                    Wrap(builder, "bold", inline.Children);
+                    Wrap(builder, "bold", inline.Children, supportsLinks);
                     break;
 
                 case MarkdownInlineKind.Emphasis:
-                    Wrap(builder, "italic", inline.Children);
+                    Wrap(builder, "italic", inline.Children, supportsLinks);
                     break;
 
                 case MarkdownInlineKind.Strikethrough:
-                    Wrap(builder, "strikethrough", inline.Children);
+                    Wrap(builder, "strikethrough", inline.Children, supportsLinks);
                     break;
 
                 case MarkdownInlineKind.Highlight:
-                    Wrap(builder, "black on yellow", inline.Children);
+                    Wrap(builder, "black on yellow", inline.Children, supportsLinks);
                     break;
 
                 case MarkdownInlineKind.Insertion:
-                    Wrap(builder, "underline", inline.Children);
+                    Wrap(builder, "underline", inline.Children, supportsLinks);
                     break;
 
                 case MarkdownInlineKind.Link:
-                    Link(builder, inline);
+                    Link(builder, inline, supportsLinks);
                     break;
 
                 case MarkdownInlineKind.Image:
@@ -306,7 +327,7 @@ internal static class MarkdownConsoleRenderer
                 default:
                     if (inline.Children.Count > 0)
                     {
-                        Append(builder, inline.Children);
+                        Append(builder, inline.Children, supportsLinks);
                     }
                     else
                     {
@@ -318,26 +339,26 @@ internal static class MarkdownConsoleRenderer
         }
     }
 
-    private static void Wrap(System.Text.StringBuilder builder, string style, IReadOnlyList<MarkdownInline> children)
+    private static void Wrap(
+        System.Text.StringBuilder builder,
+        string style,
+        IReadOnlyList<MarkdownInline> children,
+        bool supportsLinks)
     {
         builder.Append('[').Append(style).Append(']');
-        Append(builder, children);
+        Append(builder, children, supportsLinks);
         builder.Append("[/]");
     }
 
     /// <summary>
-    /// Writes a link as an OSC 8 hyperlink where the terminal supports it.
+    /// Writes a link as an OSC 8 hyperlink where the terminal supports it, or appends the
+    /// destination beside the label when the terminal cannot render clickable hyperlinks.
     /// </summary>
-    /// <remarks>
-    /// Spectre emits the escape only when the terminal advertises support, and falls back to plain
-    /// text otherwise — so a redirected run still writes no escape bytes. The URL is appended when
-    /// it is not already the link's own text, because a hyperlink nobody can click is a dead end.
-    /// </remarks>
-    private static void Link(System.Text.StringBuilder builder, MarkdownInline inline)
+    private static void Link(System.Text.StringBuilder builder, MarkdownInline inline, bool supportsLinks)
     {
         var destination = inline.Destination ?? string.Empty;
         var text = new System.Text.StringBuilder();
-        Append(text, inline.Children);
+        Append(text, inline.Children, supportsLinks);
         var label = text.ToString();
 
         if (destination.Length == 0)
@@ -346,8 +367,49 @@ internal static class MarkdownConsoleRenderer
             return;
         }
 
-        builder.Append("[link=").Append(Markup.Escape(destination)).Append(']')
-            .Append(label.Length == 0 ? Markup.Escape(destination) : label)
-            .Append("[/]");
+        if (supportsLinks)
+        {
+            builder.Append("[link=").Append(Markup.Escape(destination)).Append(']')
+                .Append(label.Length == 0 ? Markup.Escape(destination) : label)
+                .Append("[/]");
+            return;
+        }
+
+        if (label.Length == 0)
+        {
+            builder.Append(Markup.Escape(destination));
+            return;
+        }
+
+        builder.Append(label);
+        var plainLabel = PlainText(inline.Children);
+        if (!string.Equals(plainLabel, destination, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals("mailto:" + plainLabel, destination, StringComparison.OrdinalIgnoreCase))
+        {
+            builder.Append(" [grey](").Append(Markup.Escape(destination)).Append(")[/]");
+        }
+    }
+
+    private static string PlainText(IReadOnlyList<MarkdownInline> inlines)
+    {
+        var builder = new System.Text.StringBuilder();
+        AppendPlainText(builder, inlines);
+        return builder.ToString();
+    }
+
+    private static void AppendPlainText(System.Text.StringBuilder builder, IReadOnlyList<MarkdownInline> inlines)
+    {
+        foreach (var inline in inlines)
+        {
+            if (inline.Text is { Length: > 0 } text)
+            {
+                builder.Append(text);
+            }
+
+            if (inline.Children.Count > 0)
+            {
+                AppendPlainText(builder, inline.Children);
+            }
+        }
     }
 }

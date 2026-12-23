@@ -210,6 +210,10 @@ internal static class GfmAutolink
 
     private static int TrimTrailing(string text, int start, int end)
     {
+        var parensCounted = false;
+        var open = 0;
+        var close = 0;
+
         while (end > start)
         {
             var c = text[end - 1];
@@ -221,22 +225,26 @@ internal static class GfmAutolink
 
             if (c == ')')
             {
-                var open = 0;
-                var close = 0;
-                for (var k = start; k < end; k++)
+                if (!parensCounted)
                 {
-                    if (text[k] == '(')
+                    for (var k = start; k < end; k++)
                     {
-                        open++;
+                        if (text[k] == '(')
+                        {
+                            open++;
+                        }
+                        else if (text[k] == ')')
+                        {
+                            close++;
+                        }
                     }
-                    else if (text[k] == ')')
-                    {
-                        close++;
-                    }
+
+                    parensCounted = true;
                 }
 
                 if (close > open)
                 {
+                    close--;
                     end--;
                     continue;
                 }

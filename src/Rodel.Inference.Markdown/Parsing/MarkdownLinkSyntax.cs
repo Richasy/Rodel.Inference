@@ -156,9 +156,10 @@ internal static class MarkdownLinkSyntax
     }
 
     /// <summary>Parses a link title at <paramref name="i"/> (<c>"…"</c> / <c>'…'</c> / <c>(…)</c>); may span lines, no blank line.</summary>
-    public static bool TryParseTitle(string text, ref int i, out string title)
+    public static bool TryParseTitle(string text, ref int i, out string title, out bool reachedEndOfText)
     {
         title = string.Empty;
+        reachedEndOfText = false;
         if (i >= text.Length)
         {
             return false;
@@ -204,6 +205,7 @@ internal static class MarkdownLinkSyntax
             j++;
         }
 
+        reachedEndOfText = true;
         return false;
     }
 

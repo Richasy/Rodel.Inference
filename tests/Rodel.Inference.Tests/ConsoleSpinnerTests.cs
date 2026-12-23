@@ -21,11 +21,14 @@ public sealed class ConsoleSpinnerTests
     {
         // The redirect rule, enforced by construction rather than by a check at each write: a null
         // writer cannot be drawn to. A spinner reaching a file is ollama#4686.
-        using var spinner = new ConsoleSpinner(writer: null, "thinking", unicode: true);
+        var clock = new SpinnerTimeProvider();
+        using var spinner = new ConsoleSpinner(writer: null, "thinking", unicode: true, ansi: false, clock);
 
         spinner.Start();
-        Thread.Sleep(ConsoleSpinner.TickMilliseconds * 3);
+        clock.Advance(TimeSpan.FromMilliseconds(ConsoleSpinner.TickMilliseconds * 3));
         spinner.Stop();
+
+        Assert.AreEqual(0, clock.CreatedTimerCount);
     }
 
     [TestMethod]
@@ -34,11 +37,30 @@ public sealed class ConsoleSpinnerTests
         // A fast answer should still show that something was asked. Waiting for the first tick
         // would leave the first tenth of a second blank, which is most of a short local turn.
         var output = new StringWriter();
-        using var spinner = new ConsoleSpinner(output, "thinking", unicode: true);
+        var clock = new SpinnerTimeProvider();
+        using var spinner = new ConsoleSpinner(output, "thinking", unicode: true, ansi: false, clock);
 
         spinner.Start();
 
         Assert.IsTrue(output.ToString().Contains("thinking", StringComparison.Ordinal), output.ToString());
+    }
+
+    [TestMethod]
+    public void Tick_AdvancesFramesDeterministically_AsTimeAdvances()
+    {
+        var output = new StringWriter();
+        var clock = new SpinnerTimeProvider();
+        using var spinner = new ConsoleSpinner(output, "thinking", unicode: false, ansi: false, clock);
+
+        spinner.Start();
+        var afterStart = output.ToString();
+        StringAssert.Contains(afterStart, "| thinking");
+
+        clock.Advance(TimeSpan.FromMilliseconds(ConsoleSpinner.TickMilliseconds));
+        StringAssert.Contains(output.ToString(), "/ thinking");
+
+        clock.Advance(TimeSpan.FromMilliseconds(ConsoleSpinner.TickMilliseconds));
+        StringAssert.Contains(output.ToString(), "- thinking");
     }
 
     [TestMethod]
@@ -51,7 +73,8 @@ public sealed class ConsoleSpinnerTests
         // The fallback blanks the columns rather than truncating them, so what it guarantees is
         // that nothing is left *visible*; the ANSI path below is the one that leaves nothing at all.
         var output = new StringWriter();
-        using var spinner = new ConsoleSpinner(output, "generating", unicode: false);
+        var clock = new SpinnerTimeProvider();
+        using var spinner = new ConsoleSpinner(output, "generating", unicode: false, ansi: false, clock);
 
         spinner.Start();
         spinner.Stop();
@@ -67,7 +90,8 @@ public sealed class ConsoleSpinnerTests
         // still present in a copied line. Measured before this: the reasoning header came out as
         // `thinking  `.
         var output = new StringWriter();
-        using var spinner = new ConsoleSpinner(output, "thinking", unicode: true, ansi: true);
+        var clock = new SpinnerTimeProvider();
+        using var spinner = new ConsoleSpinner(output, "thinking", unicode: true, ansi: true, clock);
 
         spinner.Start();
         spinner.Stop();
@@ -81,7 +105,8 @@ public sealed class ConsoleSpinnerTests
     public void Stop_UsesNoEscapeSequence_WhenTheTerminalDoesNotUnderstandOne()
     {
         var output = new StringWriter();
-        using var spinner = new ConsoleSpinner(output, "thinking", unicode: true, ansi: false);
+        var clock = new SpinnerTimeProvider();
+        using var spinner = new ConsoleSpinner(output, "thinking", unicode: true, ansi: false, clock);
 
         spinner.Start();
         spinner.Stop();
@@ -95,7 +120,8 @@ public sealed class ConsoleSpinnerTests
         // Called from Text, Tool, Complete and Dispose, so it is reached several times in every
         // turn. ollama#16409 and #16201 are both a spinner dereferenced after it had been stopped.
         var output = new StringWriter();
-        using var spinner = new ConsoleSpinner(output, "thinking", unicode: true);
+        var clock = new SpinnerTimeProvider();
+        using var spinner = new ConsoleSpinner(output, "thinking", unicode: true, ansi: false, clock);
 
         spinner.Start();
         spinner.Stop();
@@ -111,16 +137,21 @@ public sealed class ConsoleSpinnerTests
     public void Stop_PreventsAnyLaterFrame()
     {
         // The race ollama#17181 and #17445 report: a ticker thread and the thread printing the
-        // answer share one line, and a frame arriving after the answer began corrupts it. Waiting
-        // several ticks is what makes the absence meaningful.
+        // answer share one line, and a frame arriving after the answer began corrupts it. Both
+        // advancing the clock and firing an already-captured stale callback must write nothing.
         var output = new StringWriter();
-        using var spinner = new ConsoleSpinner(output, "thinking", unicode: true);
+        var clock = new SpinnerTimeProvider();
+        using var spinner = new ConsoleSpinner(output, "thinking", unicode: true, ansi: false, clock);
 
         spinner.Start();
+        clock.Advance(TimeSpan.FromMilliseconds(ConsoleSpinner.TickMilliseconds));
         spinner.Stop();
         var afterStop = output.ToString();
 
-        Thread.Sleep(ConsoleSpinner.TickMilliseconds * 4);
+        Assert.AreEqual(0, clock.ActiveTimerCount);
+
+        clock.Advance(TimeSpan.FromMilliseconds(ConsoleSpinner.TickMilliseconds * 4));
+        clock.InvokeAllCapturedCallbacks();
 
         Assert.AreEqual(afterStop, output.ToString());
     }
@@ -131,12 +162,14 @@ public sealed class ConsoleSpinnerTests
         // A turn is over once the answer has been written; a spinner that could be revived would
         // outlive the line it was drawing on.
         var output = new StringWriter();
-        using var spinner = new ConsoleSpinner(output, "thinking", unicode: true);
+        var clock = new SpinnerTimeProvider();
+        using var spinner = new ConsoleSpinner(output, "thinking", unicode: true, ansi: false, clock);
 
         spinner.Stop();
         spinner.Start();
 
         Assert.AreEqual(string.Empty, output.ToString());
+        Assert.AreEqual(0, clock.CreatedTimerCount);
     }
 
     [TestMethod]
@@ -145,14 +178,147 @@ public sealed class ConsoleSpinnerTests
         // Same rule the rest of this CLI follows: a glyph the terminal cannot draw is a question
         // mark, and a spinner made of question marks is worse than one made of slashes.
         var output = new StringWriter();
-        using var spinner = new ConsoleSpinner(output, "thinking", unicode: false);
+        var clock = new SpinnerTimeProvider();
+        using var spinner = new ConsoleSpinner(output, "thinking", unicode: false, ansi: false, clock);
 
         spinner.Start();
+        clock.Advance(TimeSpan.FromMilliseconds(ConsoleSpinner.TickMilliseconds * 4));
         spinner.Stop();
 
         Assert.IsFalse(
             output.ToString().Any(character => character > '\u007f'),
             output.ToString());
+    }
+
+    internal sealed class SpinnerTimeProvider : TimeProvider
+    {
+        private readonly Lock _sync = new();
+        private readonly List<PeriodicTestTimer> _allTimers = [];
+        private DateTimeOffset _now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        public int CreatedTimerCount
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _allTimers.Count;
+                }
+            }
+        }
+
+        public int ActiveTimerCount
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _allTimers.Count(timer => !timer.IsDisposed);
+                }
+            }
+        }
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            lock (_sync)
+            {
+                return _now;
+            }
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            lock (_sync)
+            {
+                var timer = new PeriodicTestTimer(callback, state, _now + dueTime, period);
+                _allTimers.Add(timer);
+                return timer;
+            }
+        }
+
+        public void Advance(TimeSpan by)
+        {
+            DateTimeOffset target;
+            lock (_sync)
+            {
+                _now += by;
+                target = _now;
+            }
+
+            while (true)
+            {
+                PeriodicTestTimer? next = null;
+                lock (_sync)
+                {
+                    foreach (var timer in _allTimers)
+                    {
+                        if (!timer.IsDisposed && timer.NextDue <= target && (next is null || timer.NextDue < next.NextDue))
+                        {
+                            next = timer;
+                        }
+                    }
+
+                    if (next is null)
+                    {
+                        return;
+                    }
+
+                    next.NextDue = next.Period > TimeSpan.Zero && next.Period != Timeout.InfiniteTimeSpan
+                        ? next.NextDue + next.Period
+                        : DateTimeOffset.MaxValue;
+                }
+
+                next.Invoke();
+            }
+        }
+
+        public void InvokeAllCapturedCallbacks()
+        {
+            List<PeriodicTestTimer> snapshot;
+            lock (_sync)
+            {
+                snapshot = [.. _allTimers];
+            }
+
+            foreach (var timer in snapshot)
+            {
+                timer.Invoke();
+            }
+        }
+
+        internal sealed class PeriodicTestTimer(
+            TimerCallback callback,
+            object? state,
+            DateTimeOffset nextDue,
+            TimeSpan period) : ITimer
+        {
+            public DateTimeOffset NextDue { get; set; } = nextDue;
+
+            public TimeSpan Period { get; private set; } = period;
+
+            public bool IsDisposed { get; private set; }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                if (IsDisposed)
+                {
+                    return false;
+                }
+
+                Period = period;
+                return true;
+            }
+
+            public void Invoke() => callback(state);
+
+            public void Dispose() => IsDisposed = true;
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
     }
 
     /// <summary>
