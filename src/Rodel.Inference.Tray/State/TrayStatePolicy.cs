@@ -179,6 +179,32 @@ internal static class TrayStatePolicy
     public const bool ExitStopsTheDaemon = false;
 
     /// <summary>
+    /// Initial view before the first observation completes, avoiding any fabricated claim about
+    /// service installation or daemon state.
+    /// </summary>
+    public static TrayView Pending { get; } = new(
+        TrayCondition.Stopped,
+        "Checking service status...",
+        Endpoint: null,
+        ResidencyState.Unavailable,
+        Disabled("Start service", "checking service status"),
+        Disabled("Stop service", "checking service status"),
+        "Exit tray");
+
+    /// <summary>
+    /// Honest view rendered when the user opens the menu before any observation has completed and
+    /// the menu-refresh budget expires or the initial probe fails.
+    /// </summary>
+    public static TrayView PendingUnavailable { get; } = new(
+        TrayCondition.Stopped,
+        "Status unavailable — checking service...",
+        Endpoint: null,
+        ResidencyState.Unavailable,
+        Disabled("Start service", "service status is unavailable while checking"),
+        Disabled("Stop service", "service status is unavailable while checking"),
+        "Exit tray");
+
+    /// <summary>
     /// Describes the tray for one observation.
     /// </summary>
     /// <param name="observation">What was observed.</param>

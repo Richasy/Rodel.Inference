@@ -260,16 +260,22 @@ public static class ModelLocator
         ModelManifest manifest)
     {
         var canonical = ModelDirectory.GetDirectory(layout, manifest);
-        if (Directory.Exists(canonical)
-            && ArtifactMaterializer.VerifyPresentation(ArtifactMaterializer.BuildDirectoryEntries(canonical, blobs, manifest)))
+        if (IsVerifiedPresentationReadOnly(
+            canonical,
+            manifest,
+            static (dir, b, m) => ArtifactMaterializer.BuildDirectoryEntries(dir, b, m),
+            blobs))
         {
             return canonical;
         }
 
         var legacy = ModelDirectory.GetLegacyDirectory(layout, manifest);
         if (!string.Equals(legacy, canonical, StringComparison.OrdinalIgnoreCase)
-            && Directory.Exists(legacy)
-            && ArtifactMaterializer.VerifyPresentation(ArtifactMaterializer.BuildDirectoryEntries(legacy, blobs, manifest)))
+            && IsVerifiedPresentationReadOnly(
+                legacy,
+                manifest,
+                static (dir, b, m) => ArtifactMaterializer.BuildDirectoryEntries(dir, b, m),
+                blobs))
         {
             return legacy;
         }
@@ -283,8 +289,11 @@ public static class ModelLocator
         ModelManifest manifest)
     {
         var canonical = SplitModel.GetDirectory(layout, manifest);
-        if (Directory.Exists(canonical)
-            && ArtifactMaterializer.VerifyPresentation(ArtifactMaterializer.BuildSplitEntries(canonical, blobs, manifest)))
+        if (IsVerifiedPresentationReadOnly(
+            canonical,
+            manifest,
+            static (dir, b, m) => ArtifactMaterializer.BuildSplitEntries(dir, b, m),
+            blobs))
         {
             return canonical;
         }
@@ -292,13 +301,32 @@ public static class ModelLocator
         var legacy = ArtifactIdentity.GetLegacySplitDirectory(layout, manifest);
         if (legacy is not null
             && !string.Equals(legacy, canonical, StringComparison.OrdinalIgnoreCase)
-            && Directory.Exists(legacy)
-            && ArtifactMaterializer.VerifyPresentation(ArtifactMaterializer.BuildSplitEntries(legacy, blobs, manifest)))
+            && IsVerifiedPresentationReadOnly(
+                legacy,
+                manifest,
+                static (dir, b, m) => ArtifactMaterializer.BuildSplitEntries(dir, b, m),
+                blobs))
         {
             return legacy;
         }
 
         return null;
+    }
+
+    private static bool IsVerifiedPresentationReadOnly(
+        string directory,
+        ModelManifest manifest,
+        Func<string, BlobStore, ModelManifest, IReadOnlyList<PresentationFile>> buildEntries,
+        BlobStore blobs)
+    {
+        if (!Directory.Exists(directory))
+        {
+            return false;
+        }
+
+        var entries = buildEntries(directory, blobs, manifest);
+        return ArtifactMaterializer.TryValidateStampReadOnly(directory, manifest, entries)
+            || ArtifactMaterializer.VerifyPresentation(entries);
     }
 
     /// <summary>

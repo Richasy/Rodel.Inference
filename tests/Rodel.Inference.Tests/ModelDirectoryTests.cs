@@ -602,4 +602,114 @@ public sealed class ModelDirectoryTests
             Directory.Delete(root, recursive: true);
         }
     }
+
+    [TestMethod]
+    public async Task TryResolveExistingArtifactsReadOnly_UsesStampWithoutReadingBytesAndNeverWrites()
+    {
+        var root = TempRoot();
+        try
+        {
+            var store = new ModelStore(root);
+
+            // 1. Stamped copied ONNX directory: repeated read-only lookup must validate via the
+            //    O(1) PresentationStamp without opening or reading presentation/blob weight bytes.
+            var onnxManifest = StandardManifest();
+            WriteEveryBlob(store, onnxManifest);
+
+            var onnxMaterialized = ArtifactMaterializer.MaterializeDirectory(
+                store.Layout,
+                store.Blobs,
+                onnxManifest,
+                tryLink: static (_, _) => false);
+            Assert.IsTrue(onnxMaterialized.All(kind => kind == MaterializedPresentation.Copied));
+
+            var onnxDir = ModelDirectory.GetDirectory(store.Layout, onnxManifest);
+            var onnxStampPath = ArtifactMaterializer.GetStampPath(onnxDir);
+            Assert.IsTrue(File.Exists(onnxStampPath));
+
+            ArtifactMaterializer.ClearStampCache();
+
+            var onnxWeightsPath = Path.Combine(onnxDir, "model.onnx.data");
+            var onnxBlobPath = store.Blobs.GetPath(Digest('c'));
+
+            using (new FileStream(onnxWeightsPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            using (new FileStream(onnxBlobPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var first = ModelLocator.TryResolveExistingArtifactsReadOnly(store, onnxManifest);
+                var second = ModelLocator.TryResolveExistingArtifactsReadOnly(store, onnxManifest);
+
+                Assert.IsNotNull(first);
+                Assert.IsNotNull(second);
+                Assert.AreEqual(onnxDir, first.ModelPath);
+                Assert.AreEqual(onnxDir, second.ModelPath);
+            }
+
+            // 2. Stamped copied split GGUF presentation: repeated read-only lookup must likewise
+            //    validate via PresentationStamp without reading shard or blob bytes.
+            var splitManifest = new ModelManifest
+            {
+                Source = ModelSourceId.HuggingFace,
+                Repository = "org/split-model",
+                Revision = "rev1",
+                Quantization = "Q4_0",
+                PulledAt = DateTimeOffset.UnixEpoch,
+                Layers =
+                [
+                    new ModelLayer(ModelLayerRole.Model, "split-00001-of-00002.gguf", Digest('e'), 64),
+                    new ModelLayer(ModelLayerRole.Model, "split-00002-of-00002.gguf", Digest('f'), 64),
+                ],
+            };
+            WriteEveryBlob(store, splitManifest);
+
+            var splitMaterialized = ArtifactMaterializer.MaterializeSplit(
+                store.Layout,
+                store.Blobs,
+                splitManifest,
+                tryLink: static (_, _) => false);
+            Assert.IsTrue(splitMaterialized.All(kind => kind == MaterializedPresentation.Copied));
+
+            var splitDir = SplitModel.GetDirectory(store.Layout, splitManifest);
+            var splitStampPath = ArtifactMaterializer.GetStampPath(splitDir);
+            Assert.IsTrue(File.Exists(splitStampPath));
+
+            ArtifactMaterializer.ClearStampCache();
+
+            var shardTwoPath = Path.Combine(splitDir, "split-00002-of-00002.gguf");
+            var shardTwoBlobPath = store.Blobs.GetPath(Digest('f'));
+            var expectedSplitEntry = Path.Combine(splitDir, "split-00001-of-00002.gguf");
+
+            using (new FileStream(shardTwoPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            using (new FileStream(shardTwoBlobPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var first = ModelLocator.TryResolveExistingArtifactsReadOnly(store, splitManifest);
+                var second = ModelLocator.TryResolveExistingArtifactsReadOnly(store, splitManifest);
+
+                Assert.IsNotNull(first);
+                Assert.IsNotNull(second);
+                Assert.AreEqual(expectedSplitEntry, first.ModelPath);
+                Assert.AreEqual(expectedSplitEntry, second.ModelPath);
+            }
+
+            // 3. Unstamped presentation falls back to read-only byte comparison and writes ZERO stamp files.
+            File.Delete(onnxStampPath);
+            ArtifactMaterializer.ClearStampCache();
+
+            var unstamped = ModelLocator.TryResolveExistingArtifactsReadOnly(store, onnxManifest);
+            Assert.IsNotNull(unstamped);
+            Assert.AreEqual(onnxDir, unstamped.ModelPath);
+            Assert.IsFalse(File.Exists(onnxStampPath), "read-only lookup must never write a stamp file to disk.");
+
+            // 4. Tampered stamped presentation returns null and never heals or overwrites files.
+            await File.WriteAllBytesAsync(shardTwoPath, [9, 9, 9]);
+            File.SetLastWriteTimeUtc(shardTwoPath, DateTime.UtcNow.AddSeconds(5));
+
+            var tampered = ModelLocator.TryResolveExistingArtifactsReadOnly(store, splitManifest);
+            Assert.IsNull(tampered);
+            Assert.AreEqual(3, new FileInfo(shardTwoPath).Length, "read-only lookup must never rematerialize tampered files.");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 }

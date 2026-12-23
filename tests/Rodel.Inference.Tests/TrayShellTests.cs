@@ -776,6 +776,138 @@ public sealed class TrayApplicationConcurrencyTests
     }
 
     [TestMethod]
+    public async Task ShowMenu_ColdStartRightClickBeforeFirstObservation_TimesOutWithHonestUnavailableStatus()
+    {
+        var shell = new RecordingTrayShell();
+        var window = new FakeTrayWindow();
+        var icon = new NotifyIcon(shell, 1, "test-cold-start-timeout");
+        var time = new TrayTestTimeProvider();
+        var calls = new ConcurrentQueue<(bool IncludeResidents, TaskCompletionSource<TrayObservation> Gate)>();
+        var started = new SemaphoreSlim(0);
+
+        using var app = CreateApp(
+            window,
+            icon,
+            (includeResidents, _) =>
+            {
+                var gate = new TaskCompletionSource<TrayObservation>(TaskCreationOptions.RunContinuationsAsynchronously);
+                calls.Enqueue((includeResidents, gate));
+                started.Release();
+                return gate.Task;
+            },
+            time);
+
+        // Startup observation is still in flight; no real observation has ever been applied.
+        Assert.IsTrue(await started.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.IsTrue(calls.TryDequeue(out var firstObservation));
+        Assert.IsFalse(
+            app.CurrentView.Summary.Contains("Not running, no service installed", StringComparison.OrdinalIgnoreCase),
+            "initial cold-start view must not fabricate a 'Not running, no service installed' claim.");
+
+        // User right-clicks immediately on cold start before the first observation finishes.
+        window.RaiseNotified(new TrayCallback(Win32.WM_CONTEXTMENU, 1, 64, 96, HasPosition: true));
+        Assert.AreEqual(0, window.ShownMenus.Count);
+        Assert.AreEqual(0, calls.Count, "cold-start click must coalesce onto the in-flight initial observation.");
+
+        // Advance past the 300ms menu-refresh budget while the first observation is still pending.
+        time.Advance(TrayApplication.MenuRefreshTimeout);
+        await window.WaitForPostedMenuReadyAsync(TimeSpan.FromSeconds(5));
+        window.DispatchPostedMenuReady();
+
+        Assert.AreEqual(1, window.ShownMenus.Count);
+        Assert.AreEqual((64, 96), window.ShownMenuPositions[0]);
+
+        var coldStartMenu = window.ShownMenus[0];
+        Assert.AreEqual("Status unavailable — checking service...", coldStartMenu[0].Text);
+        Assert.IsFalse(
+            coldStartMenu.Any(row => row.Text?.Contains("Not running", StringComparison.OrdinalIgnoreCase) == true),
+            "cold-start timed-out menu must not claim the service is not running.");
+        Assert.IsFalse(
+            coldStartMenu.Any(row => row.Text?.Contains("no service installed", StringComparison.OrdinalIgnoreCase) == true),
+            "cold-start timed-out menu must not claim no service is installed.");
+        Assert.IsFalse(
+            coldStartMenu.Any(row => row.Text?.Contains("rin service install", StringComparison.OrdinalIgnoreCase) == true),
+            "cold-start timed-out menu must not instruct installing a service before SCM is observed.");
+
+        var startRow = coldStartMenu.Single(row => row.Command == TrayApplication.CommandStart);
+        var stopRow = coldStartMenu.Single(row => row.Command == TrayApplication.CommandStop);
+        Assert.IsFalse(startRow.Enabled, "Start service must stay disabled while status is unavailable.");
+        Assert.IsFalse(stopRow.Enabled, "Stop service must stay disabled while status is unavailable.");
+
+        // When the first real observation finally arrives later, it updates state silently without opening a second menu.
+        firstObservation.Gate.SetResult(new TrayObservation(
+            ServicePresence.Running,
+            DaemonPresence.Ours,
+            DefaultEndpoint,
+            ResidencyState.Empty,
+            []));
+        await window.WaitForPostedObservationAsync(TimeSpan.FromSeconds(5));
+        window.DispatchPostedObservations();
+        window.DispatchPostedMenuReady();
+
+        Assert.AreEqual(1, window.ShownMenus.Count, "late first observation must not pop a second menu.");
+        Assert.AreEqual(TrayCondition.Running, app.CurrentView.Condition);
+        Assert.AreEqual("Running as a service", app.CurrentView.Summary);
+
+        // Subsequent right-click after the real observation shows the real observed status.
+        window.RaiseNotified(new TrayCallback(Win32.WM_CONTEXTMENU, 1, 70, 100, HasPosition: true));
+        Assert.IsTrue(await started.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.IsTrue(calls.TryDequeue(out var secondObservation));
+        secondObservation.Gate.SetResult(new TrayObservation(
+            ServicePresence.Running,
+            DaemonPresence.Ours,
+            DefaultEndpoint,
+            ResidencyState.Empty,
+            []));
+        await window.WaitForPostedObservationAsync(TimeSpan.FromSeconds(5));
+        window.DispatchPostedObservations();
+        await window.WaitForPostedMenuReadyAsync(TimeSpan.FromSeconds(5));
+        window.DispatchPostedMenuReady();
+
+        Assert.AreEqual(2, window.ShownMenus.Count);
+        Assert.AreEqual("Running as a service", window.ShownMenus[1][0].Text);
+        Assert.IsTrue(window.ShownMenus[1].Single(row => row.Command == TrayApplication.CommandStop).Enabled);
+    }
+
+    [TestMethod]
+    public async Task ShowMenu_ColdStartInitialObservationFailure_RendersHonestUnavailableStatus()
+    {
+        var shell = new RecordingTrayShell();
+        var window = new FakeTrayWindow();
+        var icon = new NotifyIcon(shell, 1, "test-cold-start-failure");
+        var time = new TrayTestTimeProvider();
+        var gate = new TaskCompletionSource<TrayObservation>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new SemaphoreSlim(0);
+
+        using var app = CreateApp(
+            window,
+            icon,
+            (_, _) =>
+            {
+                started.Release();
+                return gate.Task;
+            },
+            time);
+
+        Assert.IsTrue(await started.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        window.RaiseNotified(new TrayCallback(Win32.WM_CONTEXTMENU, 1, 20, 30, HasPosition: true));
+        gate.SetException(new InvalidOperationException("SCM temporarily unavailable"));
+
+        await window.WaitForPostedObservationAsync(TimeSpan.FromSeconds(5));
+        window.DispatchPostedObservations();
+        await window.WaitForPostedMenuReadyAsync(TimeSpan.FromSeconds(5));
+        window.DispatchPostedMenuReady();
+
+        Assert.AreEqual(1, window.ShownMenus.Count);
+        var menu = window.ShownMenus[0];
+        Assert.AreEqual("Status unavailable — checking service...", menu[0].Text);
+        Assert.IsFalse(menu.Any(row => row.Text?.Contains("no service installed", StringComparison.OrdinalIgnoreCase) == true));
+        Assert.IsFalse(menu.Single(row => row.Command == TrayApplication.CommandStart).Enabled);
+        Assert.IsFalse(menu.Single(row => row.Command == TrayApplication.CommandStop).Enabled);
+    }
+
+    [TestMethod]
     public async Task ShowMenu_DisposalWhileMenuRefreshPending_NeverOpensMenuPostDispose()
     {
         var shell = new RecordingTrayShell();

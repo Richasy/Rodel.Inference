@@ -120,6 +120,8 @@ internal static class OpenAiChunkParser
                     return;
                 }
 
+                ValidateEscapedToken(ref reader);
+
                 if (reader.ValueTextEquals("error"u8))
                 {
                     ReadValue(ref reader);
@@ -251,21 +253,64 @@ internal static class OpenAiChunkParser
         }
     }
 
+    private static void ValidateEscapedToken(ref Utf8JsonReader reader)
+    {
+        if (reader.ValueIsEscaped)
+        {
+            _ = reader.GetString();
+        }
+    }
+
     private static void SkipValue(ref Utf8JsonReader reader)
     {
         ReadValue(ref reader);
-        reader.Skip();
+        SkipCurrentValue(ref reader);
+    }
+
+    private static void SkipCurrentValue(ref Utf8JsonReader reader)
+    {
+        if (reader.TokenType is not (JsonTokenType.StartObject or JsonTokenType.StartArray))
+        {
+            if (reader.TokenType == JsonTokenType.String)
+            {
+                ValidateEscapedToken(ref reader);
+            }
+
+            return;
+        }
+
+        var depth = 1;
+        while (depth > 0)
+        {
+            if (!reader.Read())
+            {
+                throw new JsonException("Unexpected end of JSON while skipping value.");
+            }
+
+            switch (reader.TokenType)
+            {
+                case JsonTokenType.StartObject:
+                case JsonTokenType.StartArray:
+                    depth++;
+                    break;
+                case JsonTokenType.EndObject:
+                case JsonTokenType.EndArray:
+                    depth--;
+                    break;
+                case JsonTokenType.String:
+                case JsonTokenType.PropertyName:
+                    ValidateEscapedToken(ref reader);
+                    break;
+            }
+        }
     }
 
     private static void ReadDeferredStringCoordinates(ref Utf8JsonReader reader, ref int start, ref int length)
     {
         if (reader.TokenType == JsonTokenType.String)
         {
-            // Eagerly validate escaped strings (e.g. lone UTF-16 surrogates) without allocating on normal ASCII tokens.
-            if (reader.ValueSpan.IndexOf((byte)'\\') >= 0)
-            {
-                _ = reader.GetString();
-            }
+            // Eagerly validate escaped strings (e.g. lone UTF-16 surrogates) without allocating on normal tokens.
+            ValidateEscapedToken(ref reader);
 
             start = (int)reader.TokenStartIndex;
             length = (int)(reader.BytesConsumed - reader.TokenStartIndex);
@@ -317,6 +362,8 @@ internal static class OpenAiChunkParser
                 throw new JsonException("Expected property name in error object.");
             }
 
+            ValidateEscapedToken(ref reader);
+
             if (reader.ValueTextEquals("message"u8))
             {
                 message = ReadTolerantStringOrNull(ref reader);
@@ -345,6 +392,8 @@ internal static class OpenAiChunkParser
             {
                 throw new JsonException("Expected property name in usage object.");
             }
+
+            ValidateEscapedToken(ref reader);
 
             if (reader.ValueTextEquals("prompt_tokens"u8))
             {
@@ -382,6 +431,8 @@ internal static class OpenAiChunkParser
                 throw new JsonException("Expected property name in prompt_tokens_details object.");
             }
 
+            ValidateEscapedToken(ref reader);
+
             if (reader.ValueTextEquals("cached_tokens"u8))
             {
                 scratch.CachedTokens = ReadInt32OrDefault(ref reader, scratch.CachedTokens);
@@ -401,6 +452,8 @@ internal static class OpenAiChunkParser
             {
                 throw new JsonException("Expected property name in timings object.");
             }
+
+            ValidateEscapedToken(ref reader);
 
             if (reader.ValueTextEquals("prompt_n"u8))
             {
@@ -459,6 +512,8 @@ internal static class OpenAiChunkParser
                     throw new JsonException("Expected property name in choice object.");
                 }
 
+                ValidateEscapedToken(ref reader);
+
                 if (reader.ValueTextEquals("delta"u8))
                 {
                     ReadValue(ref reader);
@@ -482,7 +537,16 @@ internal static class OpenAiChunkParser
                     ReadValue(ref reader);
                     if (reader.TokenType == JsonTokenType.String)
                     {
-                        if (reader.ValueSpan.Length > 0)
+                        if (reader.ValueIsEscaped)
+                        {
+                            var reason = reader.GetString();
+                            if (!string.IsNullOrEmpty(reason))
+                            {
+                                hasFinishReason = true;
+                                finishReason = ParseFinishReason(reason);
+                            }
+                        }
+                        else if (reader.ValueSpan.Length > 0)
                         {
                             hasFinishReason = true;
                             finishReason = ParseFinishReason(ref reader);
@@ -540,12 +604,22 @@ internal static class OpenAiChunkParser
                 throw new JsonException("Expected property name in delta object.");
             }
 
+            ValidateEscapedToken(ref reader);
+
             if (reader.ValueTextEquals("role"u8))
             {
                 ReadValue(ref reader);
                 if (reader.TokenType == JsonTokenType.String)
                 {
-                    hasRole |= reader.ValueSpan.Length > 0;
+                    if (reader.ValueIsEscaped)
+                    {
+                        var role = reader.GetString();
+                        hasRole |= !string.IsNullOrEmpty(role);
+                    }
+                    else
+                    {
+                        hasRole |= reader.ValueSpan.Length > 0;
+                    }
                 }
                 else if (reader.TokenType != JsonTokenType.Null)
                 {
@@ -608,6 +682,8 @@ internal static class OpenAiChunkParser
                     throw new JsonException("Expected property name in tool_call object.");
                 }
 
+                ValidateEscapedToken(ref reader);
+
                 if (reader.ValueTextEquals("index"u8))
                 {
                     index = ReadInt32OrDefault(ref reader, index);
@@ -650,6 +726,8 @@ internal static class OpenAiChunkParser
                 throw new JsonException("Expected property name in function object.");
             }
 
+            ValidateEscapedToken(ref reader);
+
             if (reader.ValueTextEquals("name"u8))
             {
                 name = ReadStringOrNull(ref reader);
@@ -673,7 +751,7 @@ internal static class OpenAiChunkParser
             return reader.GetString();
         }
 
-        reader.Skip();
+        SkipCurrentValue(ref reader);
         return null;
     }
 
@@ -759,6 +837,13 @@ internal static class OpenAiChunkParser
 
         return InferenceFinishReason.Stop;
     }
+
+    private static InferenceFinishReason ParseFinishReason(string reason) => reason switch
+    {
+        "length" => InferenceFinishReason.Length,
+        "tool_calls" => InferenceFinishReason.ToolCalls,
+        _ => InferenceFinishReason.Stop,
+    };
 
     private static InferenceError Malformed(ReadOnlySpan<byte> payload)
     {

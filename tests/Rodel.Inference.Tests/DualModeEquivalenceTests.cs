@@ -630,6 +630,13 @@ public sealed class DualModeEquivalenceTests
     [DataRow("""{"id":"c1","model":"m","created":1,"choices":[{"delta":{"content":"\uD800"}}]}""")]
     [DataRow("""{"id":"\uDC00","model":"m","created":1,"choices":[{"delta":{"role":"assistant","content":"hi"}}]}""")]
     [DataRow("""{"id":"\uD800","model":"m","created":1,"choices":[{"delta":{"content":"hi"}}]}""")]
+    [DataRow("""{"id":"c1","model":"\uD800","created":1,"choices":[{"delta":{"content":"hi"}}]}""")]
+    [DataRow("""{"id":"c1","model":"m","created":1,"choices":[{"delta":{"role":"\uD800"}}]}""")]
+    [DataRow("""{"id":"c1","model":"m","created":1,"choices":[{"delta":{"role":"\uD800","content":"hi"}}]}""")]
+    [DataRow("""{"id":"c1","model":"m","created":1,"choices":[{"delta":{},"finish_reason":"stop\uD800"}]}""")]
+    [DataRow("""{"id":"c1","model":"m","created":1,"choices":[{"delta":{"content":"hi"},"finish_reason":"stop\uD800"}]}""")]
+    [DataRow("""{"id":"c1","object":"chunk\uD800","model":"m","created":1,"choices":[{"delta":{"content":"hi"}}]}""")]
+    [DataRow("""{"id":"c1","model":"m","created":1,"\uD800":1,"choices":[{"delta":{"content":"hi"}}]}""")]
     public async Task OpenAiEventReader_OutOfRangeTimestampAndInvalidUnicodeEscapesEmitSingleTerminalFailed(
         string malformedPayload)
     {
@@ -663,6 +670,27 @@ public sealed class DualModeEquivalenceTests
         Assert.AreEqual(InferenceErrorKind.Internal, asyncFailed[0].Error.Kind);
         Assert.IsFalse(asyncEvents.Exists(evt => evt is InferenceEvent.Completed));
         Assert.IsFalse(asyncEvents.Exists(evt => evt is InferenceEvent.TextDelta));
+    }
+
+    [TestMethod]
+    public async Task OpenAiEventReader_ValidEscapedRoleAndFinishReasonDecodeAccurately()
+    {
+        const string Wire = "data: {\"id\":\"c1\",\"model\":\"m\",\"created\":1,\"choices\":[{\"delta\":{\"role\":\"\\u0061ssistant\",\"content\":\"hi\"}}]}\n\n"
+            + "data: {\"id\":\"c1\",\"model\":\"m\",\"created\":1,\"choices\":[{\"delta\":{},\"finish_reason\":\"\\u006cength\"}]}\n\n"
+            + "data: [DONE]\n\n";
+
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(Wire));
+        var events = new List<InferenceEvent>();
+        await foreach (var evt in OpenAiEventReader.ReadAsync(stream))
+        {
+            events.Add(evt);
+        }
+
+        Assert.HasCount(3, events);
+        Assert.IsInstanceOfType<InferenceEvent.Started>(events[0]);
+        Assert.AreEqual("hi", ((InferenceEvent.TextDelta)events[1]).Text);
+        var completed = Assert.IsInstanceOfType<InferenceEvent.Completed>(events[2]);
+        Assert.AreEqual(InferenceFinishReason.Length, completed.Reason);
     }
 
     [TestMethod]
