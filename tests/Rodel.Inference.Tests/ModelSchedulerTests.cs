@@ -16,6 +16,7 @@ namespace Rodel.Inference.Tests;
 public sealed class ModelSchedulerTests
 {
     private static readonly ModelArtifacts Small = new(@"C:\models\small.gguf");
+    private static readonly ModelArtifacts Tiny = new(@"C:\models\tiny.gguf");
     private static readonly ModelArtifacts Large = new(@"C:\models\large.gguf");
 
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
@@ -28,6 +29,7 @@ public sealed class ModelSchedulerTests
         };
 
         runtime.Register(Small.ModelPath, SchedulerFixtures.Model(2 * SchedulerFixtures.Gib));
+        runtime.Register(Tiny.ModelPath, SchedulerFixtures.Model(1 * SchedulerFixtures.Gib));
         runtime.Register(Large.ModelPath, SchedulerFixtures.Model(23 * SchedulerFixtures.Gib));
         return runtime;
     }
@@ -425,5 +427,431 @@ public sealed class ModelSchedulerTests
 
         Assert.AreEqual(AdmissionOutcome.Load, lease.Plan.Outcome);
         StringAssert.Contains(lease.Plan.Explanation, "without a memory plan");
+    }
+
+    // ---- Lifecycle, ownership, identity, and edge-case regressions ---------------------------
+
+    [TestMethod]
+    public async Task DisposeAsync_ConcurrentlyCancelsWaitingAndQueuedAcquisitionsDrainsInFlightAndRejectsPostStoppingPublication()
+    {
+        var largeEstimated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var inFlightLaunchStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowInFlightLaunchFinish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var runtime = Runtime();
+        runtime.OnEstimate = (info, _, _) =>
+        {
+            if (info.FileSizeBytes == 23 * SchedulerFixtures.Gib)
+            {
+                largeEstimated.TrySetResult();
+            }
+        };
+        runtime.BeforeStartWorkerAsync = (model, _, _) =>
+        {
+            if (model.Name == "inflight")
+            {
+                inFlightLaunchStarted.TrySetResult();
+
+                // Deliberately ignore cancellationToken to prove post-Stopping publication is
+                // rejected atomically and the unowned worker is disposed before shutdown finishes.
+                return new ValueTask(allowInFlightLaunchFinish.Task);
+            }
+
+            return ValueTask.CompletedTask;
+        };
+
+        var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
+
+        var busyLease = await scheduler.AcquireAsync(SchedulerFixtures.Id("small"), Small, new ModelLoadOptions());
+        var smallWorker = (FakeWorker)busyLease.Worker;
+
+        runtime.Hardware = SchedulerFixtures.Gpu(22 * SchedulerFixtures.Gib, totalBytes: 24 * SchedulerFixtures.Gib);
+
+        // 1. Waiting acquisition parked on _idle (outside admission gate).
+        var waitingOnIdle = scheduler.AcquireAsync(SchedulerFixtures.Id("large"), Large, new ModelLoadOptions());
+        await largeEstimated.Task.WaitAsync(Patience);
+
+        // 2. In-flight acquisition holding admission gate inside StartWorkerAsync.
+        var inFlightLaunch = scheduler.AcquireAsync(SchedulerFixtures.Id("inflight"), Tiny, new ModelLoadOptions());
+        await inFlightLaunchStarted.Task.WaitAsync(Patience);
+
+        // 3. Queued acquisition waiting on the admission gate behind inFlightLaunch.
+        var queuedOnAdmission = scheduler.AcquireAsync(SchedulerFixtures.Id("queued"), Tiny, new ModelLoadOptions());
+
+        // Concurrent DisposeAsync callers must share one shutdown task.
+        var dispose1 = scheduler.DisposeAsync().AsTask();
+        var dispose2 = scheduler.DisposeAsync().AsTask();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => waitingOnIdle.WaitAsync(Patience));
+        await Assert.ThrowsAsync<OperationCanceledException>(() => queuedOnAdmission.WaitAsync(Patience));
+        await Assert.ThrowsExactlyAsync<ObjectDisposedException>(() =>
+            scheduler.AcquireAsync(SchedulerFixtures.Id("late"), Tiny, new ModelLoadOptions()));
+        await Assert.ThrowsExactlyAsync<ObjectDisposedException>(() =>
+            scheduler.UnloadAsync(SchedulerFixtures.Id("small")).AsTask());
+
+        Assert.IsFalse(dispose1.IsCompleted, "shutdown must drain in-flight acquisitions before completing");
+        Assert.IsFalse(dispose2.IsCompleted, "concurrent shutdown callers must share the same completion");
+
+        allowInFlightLaunchFinish.TrySetResult();
+
+        await Assert.ThrowsExactlyAsync<ObjectDisposedException>(() => inFlightLaunch.WaitAsync(Patience));
+        await Task.WhenAll(dispose1, dispose2).WaitAsync(Patience);
+
+        var unownedWorker = runtime.Launched.Single(w => w.Model.Name == "inflight");
+        await unownedWorker.Disposed.WaitAsync(Patience);
+        await smallWorker.Disposed.WaitAsync(Patience);
+        Assert.AreEqual(1, unownedWorker.DisposeCount);
+        Assert.AreEqual(1, smallWorker.DisposeCount);
+
+        // Subsequent DisposeAsync and late lease release must remain idempotent and safe.
+        await scheduler.DisposeAsync();
+        busyLease.Dispose();
+    }
+
+    [TestMethod]
+    public async Task AcquireAsync_DisposesStartedWorkerWhenCollectMetricsCancels()
+    {
+        var metricsEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runtime = Runtime();
+        runtime.OnCollectMetricsAsync = async (_, ct) =>
+        {
+            metricsEntered.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
+        };
+
+        await using var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
+        using var cts = new CancellationTokenSource();
+
+        var acquiring = scheduler.AcquireAsync(SchedulerFixtures.Id("a"), Small, new ModelLoadOptions(), cts.Token);
+        await metricsEntered.Task.WaitAsync(Patience);
+
+        await cts.CancelAsync();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => acquiring.WaitAsync(Patience));
+
+        Assert.AreEqual(1, runtime.Launched.Count);
+        await runtime.Launched[0].Disposed.WaitAsync(Patience);
+        Assert.AreEqual(1, runtime.Launched[0].DisposeCount);
+        Assert.AreEqual(0, scheduler.Residents.Count);
+    }
+
+    [TestMethod]
+    public async Task AcquireAsync_DisposesRetriedWorkerWhenCollectMetricsCancels()
+    {
+        var metricsEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runtime = Runtime();
+        runtime.FailNextLaunch();
+        runtime.OnCollectMetricsAsync = async (_, ct) =>
+        {
+            metricsEntered.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
+        };
+
+        await using var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
+        using var cts = new CancellationTokenSource();
+
+        var acquiring = scheduler.AcquireAsync(
+            SchedulerFixtures.Id("a"),
+            Small,
+            new ModelLoadOptions { ContextLength = 8192 },
+            cts.Token);
+
+        await metricsEntered.Task.WaitAsync(Patience);
+        await cts.CancelAsync();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => acquiring.WaitAsync(Patience));
+
+        Assert.AreEqual(2, runtime.Attempts.Count);
+        Assert.AreEqual(1, runtime.Launched.Count);
+        await runtime.Launched[0].Disposed.WaitAsync(Patience);
+        Assert.AreEqual(1, runtime.Launched[0].DisposeCount);
+        Assert.AreEqual(0, scheduler.Residents.Count);
+    }
+
+    [TestMethod]
+    public async Task AcquireAsync_EvictsResidentWhoseKeepAliveChangedOnReuse()
+    {
+        var runtime = Runtime();
+        await using var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
+        var smallId = SchedulerFixtures.Id("small");
+
+        var first = await scheduler.AcquireAsync(
+            smallId,
+            Small,
+            new ModelLoadOptions { KeepAlive = TimeSpan.FromMinutes(5) });
+        var smallWorker = (FakeWorker)first.Worker;
+        first.Dispose();
+
+        // Reuse updates KeepAlive on the resident without restarting the worker.
+        var reused = await scheduler.AcquireAsync(
+            smallId,
+            Small,
+            new ModelLoadOptions { KeepAlive = TimeSpan.FromHours(24) });
+        Assert.AreSame(smallWorker, reused.Worker);
+        reused.Dispose();
+
+        runtime.Hardware = SchedulerFixtures.Gpu(22 * SchedulerFixtures.Gib, totalBytes: 24 * SchedulerFixtures.Gib);
+
+        using var large = await scheduler.AcquireAsync(SchedulerFixtures.Id("large"), Large, new ModelLoadOptions());
+
+        Assert.AreEqual(AdmissionOutcome.Evict, large.Plan.Outcome);
+        await smallWorker.Disposed.WaitAsync(Patience);
+        Assert.AreEqual(1, scheduler.Residents.Count);
+        Assert.AreEqual("large", scheduler.Residents[0].Model.Name);
+    }
+
+    [TestMethod]
+    public async Task AcquireAsync_RefusesBackoffBeforeProbingHardwareOrEvictingHealthyResidents()
+    {
+        var runtime = Runtime();
+        var time = new TestTimeProvider();
+        await using var scheduler = new ModelScheduler(runtime, time);
+
+        // Place model "broken" into crash backoff while no residents exist.
+        runtime.FailNextLaunch();
+        await Assert.ThrowsExactlyAsync<ModelLoadException>(() =>
+            scheduler.AcquireAsync(SchedulerFixtures.Id("broken"), Large, new ModelLoadOptions()));
+
+        // Load a healthy resident that would have to be evicted if "broken" planned admission.
+        var healthy = await scheduler.AcquireAsync(SchedulerFixtures.Id("healthy"), Small, new ModelLoadOptions());
+        var healthyWorker = (FakeWorker)healthy.Worker;
+        healthy.Dispose();
+
+        runtime.Hardware = SchedulerFixtures.Gpu(22 * SchedulerFixtures.Gib, totalBytes: 24 * SchedulerFixtures.Gib);
+        var probesBefore = runtime.ProbeCalls;
+
+        var refused = await Assert.ThrowsExactlyAsync<ModelLoadException>(() =>
+            scheduler.AcquireAsync(SchedulerFixtures.Id("broken"), Large, new ModelLoadOptions()));
+
+        StringAssert.Contains(refused.Message, "not retrying");
+        Assert.AreEqual(probesBefore, runtime.ProbeCalls, "backoff must reject before probing hardware");
+        Assert.IsFalse(healthyWorker.Disposed.IsCompleted, "backoff must not evict healthy residents");
+        Assert.AreEqual(1, scheduler.Residents.Count);
+    }
+
+    [TestMethod]
+    public async Task KeepAlive_IgnoresStaleExpiryCallbackAfterReuseAndRelease()
+    {
+        var runtime = Runtime();
+        var clock = new ManualTimerTimeProvider();
+        await using var scheduler = new ModelScheduler(runtime, clock);
+        var model = SchedulerFixtures.Id("a");
+        var options = new ModelLoadOptions { KeepAlive = TimeSpan.FromMinutes(5) };
+
+        var first = await scheduler.AcquireAsync(model, Small, options);
+        var worker = (FakeWorker)first.Worker;
+        first.Dispose();
+
+        Assert.AreEqual(1, clock.Timers.Count);
+        var staleTimer = clock.Timers[0];
+
+        clock.Advance(TimeSpan.FromMinutes(4));
+        var second = await scheduler.AcquireAsync(model, Small, options);
+        Assert.IsTrue(staleTimer.IsDisposed);
+        second.Dispose();
+
+        Assert.AreEqual(2, clock.Timers.Count);
+        var currentTimer = clock.Timers[1];
+
+        // Simulate stale timer delivery after the original 5-minute deadline elapsed.
+        clock.Advance(TimeSpan.FromMinutes(1));
+        staleTimer.Fire();
+
+        Assert.IsFalse(worker.DisposeStarted.IsCompleted, "stale expiry generation must be ignored");
+        Assert.AreEqual(1, scheduler.Residents.Count);
+
+        // Advance to the refreshed deadline and fire the current generation timer.
+        clock.Advance(TimeSpan.FromMinutes(4));
+        currentTimer.Fire();
+
+        await worker.Disposed.WaitAsync(Patience);
+        Assert.AreEqual(0, scheduler.Residents.Count);
+    }
+
+    [TestMethod]
+    public async Task AcquireAsync_HonorsCallerCancellationBeforeFastReusePath()
+    {
+        var runtime = Runtime();
+        await using var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
+        var model = SchedulerFixtures.Id("a");
+
+        var initial = await scheduler.AcquireAsync(model, Small, new ModelLoadOptions());
+        initial.Dispose();
+
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            scheduler.AcquireAsync(model, Small, new ModelLoadOptions(), cancelled.Token));
+
+        Assert.AreEqual(1, scheduler.Residents.Count);
+        Assert.AreEqual(0, scheduler.Residents[0].ActiveLeases);
+
+        // Non-cancelled callers can still reuse the resident normally.
+        using var reused = await scheduler.AcquireAsync(model, Small, new ModelLoadOptions());
+        Assert.AreEqual(AdmissionOutcome.Reuse, reused.Plan.Outcome);
+        Assert.AreEqual(1, runtime.Launched.Count);
+    }
+
+    [TestMethod]
+    public async Task AcquireAsync_ReleasesAdmissionGateWhileWaitingForBusyModelSoUnrelatedFittingModelLoads()
+    {
+        var largeEstimated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runtime = Runtime();
+        runtime.OnEstimate = (info, _, _) =>
+        {
+            if (info.FileSizeBytes == 23 * SchedulerFixtures.Gib)
+            {
+                largeEstimated.TrySetResult();
+            }
+        };
+
+        await using var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
+
+        var busySmall = await scheduler.AcquireAsync(SchedulerFixtures.Id("small"), Small, new ModelLoadOptions());
+        runtime.Hardware = SchedulerFixtures.Gpu(22 * SchedulerFixtures.Gib, totalBytes: 24 * SchedulerFixtures.Gib);
+
+        // Large needs busySmall's memory and waits on _idle.
+        var largePending = scheduler.AcquireAsync(SchedulerFixtures.Id("large"), Large, new ModelLoadOptions());
+        await largeEstimated.Task.WaitAsync(Patience);
+
+        // Unrelated Tiny model fits in the 22 GiB free and must NOT block behind Large.
+        var tinyLease = await scheduler.AcquireAsync(SchedulerFixtures.Id("tiny"), Tiny, new ModelLoadOptions()).WaitAsync(Patience);
+        Assert.IsFalse(largePending.IsCompleted);
+        Assert.AreEqual(2, scheduler.Residents.Count);
+
+        // After Tiny and Small finish, Large recomputes admission against current residents and loads.
+        tinyLease.Dispose();
+        busySmall.Dispose();
+
+        using var largeLease = await largePending.WaitAsync(Patience);
+        Assert.AreEqual(AdmissionOutcome.Evict, largeLease.Plan.Outcome);
+    }
+
+    [TestMethod]
+    public async Task AcquireAsync_NormalizesSpeculationDefaultMaxDraftTokensAcrossReuseAndBackoff()
+    {
+        var runtime = Runtime();
+        var time = new TestTimeProvider();
+        await using var scheduler = new ModelScheduler(runtime, time);
+
+        var implicitNgram = new ModelLoadOptions
+        {
+            Speculation = new SpeculationOptions { Mode = SpeculativeMode.NgramSimple },
+        };
+        var explicitNgram = new ModelLoadOptions
+        {
+            Speculation = new SpeculationOptions { Mode = SpeculativeMode.NgramSimple, MaxDraftTokens = 48 },
+        };
+
+        using (var first = await scheduler.AcquireAsync(SchedulerFixtures.Id("spec"), Small, implicitNgram))
+        using (var second = await scheduler.AcquireAsync(SchedulerFixtures.Id("spec"), Small, explicitNgram))
+        {
+            Assert.AreSame(first.Worker, second.Worker);
+            Assert.AreEqual(AdmissionOutcome.Reuse, second.Plan.Outcome);
+        }
+
+        Assert.AreEqual(1, runtime.Launched.Count);
+
+        // Backoff also shares normalized WorkerKey between implicit and explicit default 48.
+        runtime.FailNextLaunch();
+        await Assert.ThrowsExactlyAsync<ModelLoadException>(() =>
+            scheduler.AcquireAsync(SchedulerFixtures.Id("failing-spec"), Small, implicitNgram));
+
+        var refused = await Assert.ThrowsExactlyAsync<ModelLoadException>(() =>
+            scheduler.AcquireAsync(SchedulerFixtures.Id("failing-spec"), Small, explicitNgram));
+
+        StringAssert.Contains(refused.Message, "not retrying");
+        Assert.AreEqual(2, runtime.Attempts.Count);
+    }
+
+    [TestMethod]
+    public async Task KeepAlive_ExtremeDurationRearmsWithinTimerBoundsAndWorksWithSystemTimeProvider()
+    {
+        var maxSystemDelay = TimeSpan.FromTicks((long)(uint.MaxValue - 1) * TimeSpan.TicksPerMillisecond);
+
+        // Verify TimeProvider.System accepts >49.7-day and TimeSpan.MaxValue KeepAlive without throwing.
+        var systemRuntime = Runtime();
+        await using (var systemScheduler = new ModelScheduler(systemRuntime, TimeProvider.System))
+        {
+            (await systemScheduler.AcquireAsync(
+                SchedulerFixtures.Id("hundred-days"),
+                Small,
+                new ModelLoadOptions { KeepAlive = TimeSpan.FromDays(100) })).Dispose();
+
+            (await systemScheduler.AcquireAsync(
+                SchedulerFixtures.Id("max-value"),
+                Tiny,
+                new ModelLoadOptions { KeepAlive = TimeSpan.MaxValue })).Dispose();
+
+            Assert.AreEqual(2, systemScheduler.Residents.Count);
+        }
+
+        // Verify bounded multi-leg rearming expires only after the full 100-day duration elapses.
+        var runtime = Runtime();
+        var clock = new ManualTimerTimeProvider();
+        await using var scheduler = new ModelScheduler(runtime, clock);
+
+        var lease = await scheduler.AcquireAsync(
+            SchedulerFixtures.Id("long-lived"),
+            Small,
+            new ModelLoadOptions { KeepAlive = TimeSpan.FromDays(100) });
+        var worker = (FakeWorker)lease.Worker;
+        lease.Dispose();
+
+        Assert.AreEqual(1, clock.Timers.Count);
+        Assert.IsLessThanOrEqualTo(maxSystemDelay, clock.Timers[0].DueTime);
+
+        clock.Advance(clock.Timers[0].DueTime);
+        clock.Timers[0].Fire();
+        Assert.IsFalse(worker.DisposeStarted.IsCompleted, "first bounded leg must rearm rather than expire early");
+        Assert.AreEqual(2, clock.Timers.Count);
+        Assert.IsLessThanOrEqualTo(maxSystemDelay, clock.Timers[1].DueTime);
+
+        clock.Advance(clock.Timers[1].DueTime);
+        clock.Timers[1].Fire();
+        Assert.IsFalse(worker.DisposeStarted.IsCompleted, "second bounded leg must rearm for remaining time");
+        Assert.AreEqual(3, clock.Timers.Count);
+        Assert.IsLessThanOrEqualTo(maxSystemDelay, clock.Timers[2].DueTime);
+
+        clock.Advance(clock.Timers[2].DueTime);
+        clock.Timers[2].Fire();
+        await worker.Disposed.WaitAsync(Patience);
+        Assert.AreEqual(0, scheduler.Residents.Count);
+    }
+
+    [TestMethod]
+    public async Task LeaseDispose_UpdatesAccountingAndSignalsIdleEvenWhenTimerSchedulingFails()
+    {
+        var largeEstimated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runtime = Runtime();
+        runtime.OnEstimate = (info, _, _) =>
+        {
+            if (info.FileSizeBytes == 23 * SchedulerFixtures.Gib)
+            {
+                largeEstimated.TrySetResult();
+            }
+        };
+
+        await using var scheduler = new ModelScheduler(runtime, new ThrowingTimerTimeProvider());
+
+        // First verify lease release updates ActiveLeases even when timer creation fails.
+        var standalone = await scheduler.AcquireAsync(SchedulerFixtures.Id("standalone"), Tiny, new ModelLoadOptions());
+        Assert.ThrowsExactly<InvalidOperationException>(() => standalone.Dispose());
+        Assert.AreEqual(0, scheduler.Residents.Single(r => r.Model.Name == "standalone").ActiveLeases);
+        Assert.AreEqual(1, await scheduler.UnloadAsync(SchedulerFixtures.Id("standalone")));
+
+        // Next verify _idle is still signaled when timer creation fails, unblocking a waiting acquisition.
+        var busySmall = await scheduler.AcquireAsync(SchedulerFixtures.Id("small"), Small, new ModelLoadOptions());
+        runtime.Hardware = SchedulerFixtures.Gpu(22 * SchedulerFixtures.Gib, totalBytes: 24 * SchedulerFixtures.Gib);
+
+        var largePending = scheduler.AcquireAsync(
+            SchedulerFixtures.Id("large"),
+            Large,
+            new ModelLoadOptions { KeepAlive = TimeSpan.FromSeconds(-1) });
+        await largeEstimated.Task.WaitAsync(Patience);
+
+        Assert.ThrowsExactly<InvalidOperationException>(() => busySmall.Dispose());
+
+        using var largeLease = await largePending.WaitAsync(Patience);
+        Assert.AreEqual(AdmissionOutcome.Evict, largeLease.Plan.Outcome);
     }
 }
