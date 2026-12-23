@@ -67,9 +67,11 @@ public sealed class OnnxPayloadStore
     /// <param name="id">Which payload.</param>
     /// <param name="version">Upstream version.</param>
     /// <returns>The payload, or null when it is not installed.</returns>
-    public OnnxPayload? Find(OnnxPayloadId id, string version)
+    public OnnxPayload? Find(OnnxPayloadId id, string version) =>
+        FindAtDirectory(id, version, GetInstallDirectory(id, version));
+
+    private static OnnxPayload? FindAtDirectory(OnnxPayloadId id, string version, string directory)
     {
-        var directory = GetInstallDirectory(id, version);
         var native = FindNativeDirectory(directory);
         return native is null ? null : new OnnxPayload(id, version, directory, native);
     }
@@ -156,7 +158,7 @@ public sealed class OnnxPayloadStore
     /// <returns>The installed payload.</returns>
     /// <exception cref="InvalidOperationException">The release publishes no matching asset.</exception>
     /// <exception cref="InvalidDataException">The archive is not what the release published.</exception>
-    public async ValueTask<OnnxPayload> InstallAsync(
+    public ValueTask<OnnxPayload> InstallAsync(
         OnnxPayloadId id,
         string version,
         IProgress<PayloadProgress>? progress = null,
@@ -164,48 +166,41 @@ public sealed class OnnxPayloadStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(version);
 
-        if (Find(id, version) is { } existing)
-        {
-            return existing;
-        }
-
-        var release = await _releases.GetByTagAsync("v" + version, cancellationToken).ConfigureAwait(false);
+        var directory = GetInstallDirectory(id, version);
         var assetName = id.ToAssetName(version);
 
-        var asset = release.Find(assetName)
-            ?? throw new InvalidOperationException(
-                $"ONNX Runtime {version} publishes no asset named '{assetName}'. "
-                + $"Available: {release.DescribeAssets()}");
+        return PayloadInstallTransaction.ExecuteAsync(
+            directory,
+            destination => FindAtDirectory(id, version, destination),
+            async (context, token) =>
+            {
+                var release = await _releases.GetByTagAsync("v" + version, token).ConfigureAwait(false);
+                var asset = release.Find(assetName)
+                    ?? throw new InvalidOperationException(
+                        $"ONNX Runtime {version} publishes no asset named '{assetName}'. "
+                        + $"Available: {release.DescribeAssets()}");
 
-        var directory = GetInstallDirectory(id, version);
-        var staging = directory + ".partial";
+                var installed = await context
+                    .FetchAndVerifyAsync(_fetcher, asset, progress, token)
+                    .ConfigureAwait(false);
 
-        await PayloadStaging.PrepareAsync(staging, cancellationToken).ConfigureAwait(false);
+                // Validate completeness inside staging before publishing so an archive missing its
+                // runtime DLL is never committed or left behind at the install path.
+                if (FindNativeDirectory(context.StagingDirectory) is null)
+                {
+                    throw new InvalidOperationException(
+                        $"Payload '{assetName}' verified and extracted, but contains no {RuntimeLibraryName}. "
+                        + "Anti-virus software quarantining the extracted library is the usual cause; "
+                        + "check its quarantine before re-downloading.");
+                }
 
-        PayloadAssetRecord installed;
-        try
-        {
-            installed = await _fetcher
-                .InstallAsync(asset, staging, progress, cancellationToken)
-                .ConfigureAwait(false);
-        }
-        catch
-        {
-            PayloadStaging.Discard(staging);
-            throw;
-        }
-
-        await PayloadStaging.PublishAsync(staging, directory, cancellationToken).ConfigureAwait(false);
-
-        var native = FindNativeDirectory(directory)
-            ?? throw new InvalidOperationException(
-                $"Payload '{assetName}' verified and extracted, but contains no {RuntimeLibraryName}. "
-                + "Anti-virus software quarantining the extracted library is the usual cause; "
-                + "check its quarantine before re-downloading.");
-
-        await PayloadRecord.WriteAsync(directory, [installed], cancellationToken).ConfigureAwait(false);
-
-        return new OnnxPayload(id, version, directory, native);
+                return [installed];
+            },
+            destination => FindAtDirectory(id, version, destination)
+                ?? throw new InvalidOperationException(
+                    $"Payload '{assetName}' was published but no longer contains {RuntimeLibraryName}, "
+                    + "which indicates the library was removed between validation and publish."),
+            cancellationToken);
     }
 
     /// <summary>

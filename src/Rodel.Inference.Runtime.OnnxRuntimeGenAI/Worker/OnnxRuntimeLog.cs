@@ -38,19 +38,4 @@ internal static partial class OnnxRuntimeLog
         Level = LogLevel.Error,
         Message = "ONNX Runtime GenAI worker for {Target} could not be started.")]
     public static partial void WorkerLaunchFailed(ILogger logger, string target, Exception failure);
-
-    /// <summary>
-    /// Reported when a worker could not be enrolled in the job that reaps it.
-    /// </summary>
-    /// <remarks>
-    /// A warning: the worker runs and the ordinary teardown still kills its tree. What is lost is the
-    /// guarantee that covers an abnormal death of the control plane, and losing it silently is what
-    /// this event exists to prevent — the same reason the llama.cpp backend records it.
-    /// </remarks>
-    [LoggerMessage(
-        EventId = 1304,
-        Level = LogLevel.Warning,
-        Message = "ONNX Runtime GenAI worker {ProcessId} is not held by a job object and will survive "
-            + "an abnormal exit of this process: {Reason}")]
-    public static partial void WorkerNotSupervised(ILogger logger, int processId, string reason);
 }

@@ -43,11 +43,20 @@ public sealed class OnnxGenAiRuntimeOptions
 /// </remarks>
 public sealed class OnnxGenAiRuntime : IInferenceRuntime
 {
+    private static readonly TimeSpan AdmissionCacheTtl = TimeSpan.FromSeconds(10);
+    private const int MaxCachedDescriptors = 8;
+
     private readonly OnnxGenAiPayloadStore _payloads;
     private readonly OnnxGenAiRuntimeOptions _options;
     private readonly ILogger _logger;
     private readonly IOnnxGenAiWorkerLauncher _launcher;
     private readonly Func<IReadOnlyList<OnnxGenAiPayloadTuple>> _candidates;
+    private readonly Func<string, OnnxGenAiModelDescriptor> _inspectModel;
+    private readonly TimeProvider _time;
+    private readonly Lock _cacheLock = new();
+    private readonly Dictionary<string, CachedDescriptor> _descriptorCache = new(
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private readonly Dictionary<(string TupleId, string PayloadDirectory), CachedProbe> _probeCache = new();
 
     /// <summary>Creates the runtime.</summary>
     /// <param name="payloads">Where payload tuples are installed.</param>
@@ -57,7 +66,7 @@ public sealed class OnnxGenAiRuntime : IInferenceRuntime
         OnnxGenAiPayloadStore payloads,
         OnnxGenAiRuntimeOptions options,
         ILogger? logger = null)
-        : this(payloads, options, logger, launcher: null, candidates: null)
+        : this(payloads, options, logger, launcher: null, candidates: null, inspectModel: null, timeProvider: null)
     {
     }
 
@@ -66,7 +75,9 @@ public sealed class OnnxGenAiRuntime : IInferenceRuntime
         OnnxGenAiRuntimeOptions options,
         ILogger? logger,
         IOnnxGenAiWorkerLauncher? launcher,
-        Func<IReadOnlyList<OnnxGenAiPayloadTuple>>? candidates)
+        Func<IReadOnlyList<OnnxGenAiPayloadTuple>>? candidates,
+        Func<string, OnnxGenAiModelDescriptor>? inspectModel,
+        TimeProvider? timeProvider)
     {
         ArgumentNullException.ThrowIfNull(payloads);
         ArgumentNullException.ThrowIfNull(options);
@@ -74,12 +85,14 @@ public sealed class OnnxGenAiRuntime : IInferenceRuntime
         _payloads = payloads;
         _options = options;
         _logger = logger ?? NullLogger.Instance;
+        _time = timeProvider ?? TimeProvider.System;
         _launcher = launcher ?? new OnnxGenAiProcessLauncher(
             options.Launch ?? OnnxGenAiWorkerLaunch.ForCurrentExecutable(),
             options.ReadyTimeout,
             _logger);
         _candidates = candidates
             ?? (() => OnnxGenAiPayloadResolver.Resolve(OnnxGenAiPayloadResolver.ProcessArchitecture));
+        _inspectModel = inspectModel ?? OnnxGenAiModelInspector.Read;
     }
 
     /// <inheritdoc />
@@ -97,7 +110,7 @@ public sealed class OnnxGenAiRuntime : IInferenceRuntime
         ArgumentNullException.ThrowIfNull(artifacts);
         RequireDirectory(artifacts);
 
-        var descriptor = OnnxGenAiModelInspector.Read(artifacts.ModelPath);
+        var descriptor = ReadDescriptor(artifacts.ModelPath);
         var (candidates, refusal) = OnnxGenAiProviderPolicy.Filter(
             descriptor.RequiredProvider,
             _candidates());
@@ -125,6 +138,7 @@ public sealed class OnnxGenAiRuntime : IInferenceRuntime
             }
 
             var outcome = await _launcher.ProbeAsync(payload, cancellationToken).ConfigureAwait(false);
+            StoreProbe(payload, outcome);
             if (outcome.Usable)
             {
                 return BuildProfile(candidate, outcome);
@@ -145,7 +159,7 @@ public sealed class OnnxGenAiRuntime : IInferenceRuntime
         cancellationToken.ThrowIfCancellationRequested();
         RequireDirectory(artifacts);
 
-        return ValueTask.FromResult(OnnxGenAiModelInspector.Read(artifacts.ModelPath).Info);
+        return ValueTask.FromResult(ReadDescriptor(artifacts.ModelPath).Info);
     }
 
     /// <inheritdoc />
@@ -168,10 +182,11 @@ public sealed class OnnxGenAiRuntime : IInferenceRuntime
         RequireDirectory(artifacts);
         ThrowIfUnsupported(options);
 
-        // Read the model's declared geometry once: the ONNX IR version (to reject a runtime too old
-        // to load it) and the required execution provider (to restrict the candidate family before a
-        // payload is fetched, and to refuse an NPU model outright).
-        var descriptor = OnnxGenAiModelInspector.Read(artifacts.ModelPath);
+        // Read the model's declared geometry (reusing a fresh admission descriptor when available):
+        // the ONNX IR version (to reject a runtime too old to load it) and the required execution
+        // provider (to restrict the candidate family before a payload is fetched, and to refuse an
+        // NPU model outright).
+        var descriptor = ReadDescriptor(artifacts.ModelPath);
         var declaredIrVersion = descriptor.DeclaredIrVersion;
 
         var (candidates, refusal) = OnnxGenAiProviderPolicy.Filter(descriptor.RequiredProvider, _candidates());
@@ -202,12 +217,14 @@ public sealed class OnnxGenAiRuntime : IInferenceRuntime
                 continue;
             }
 
-            // Probe the candidate before serving it: this loads its native runtime and generation
-            // library, confirms the execution provider comes up, and measures the IR ceiling. A
-            // candidate that cannot load, or whose runtime accepts a lower IR than the model declares,
-            // is rejected here - before Model construction - with an exact reason kept for the error
-            // raised when none serves.
-            var probe = await _launcher.ProbeAsync(payload, cancellationToken).ConfigureAwait(false);
+            // Reuse a fresh EP probe recorded during the same admission (ProbeModelHardwareAsync)
+            // instead of spawning a duplicate probe worker for the exact same installed payload.
+            if (!TryGetCachedProbe(payload, out var probe))
+            {
+                probe = await _launcher.ProbeAsync(payload, cancellationToken).ConfigureAwait(false);
+                StoreProbe(payload, probe);
+            }
+
             if (!probe.Usable)
             {
                 var reason = probe.Failure ?? "the execution provider did not load";
@@ -226,6 +243,10 @@ public sealed class OnnxGenAiRuntime : IInferenceRuntime
 
             OnnxRuntimeLog.WorkerLaunching(_logger, model.Name, candidate.Id);
 
+            // Serving mutates device memory, so invalidate cached probe snapshots before launching
+            // so the next admission measures fresh VRAM.
+            ClearProbeCache();
+
             var handshake = await _launcher
                 .ServeAsync(payload, artifacts.ModelPath, options, cancellationToken)
                 .ConfigureAwait(false);
@@ -238,7 +259,8 @@ public sealed class OnnxGenAiRuntime : IInferenceRuntime
                     options,
                     handshake.Channel!,
                     handshake.DeviceMemory,
-                    handshake.DeviceMemoryKnown);
+                    handshake.DeviceMemoryKnown,
+                    _time);
             }
 
             var failureReason = Describe(handshake.Failure);
@@ -250,6 +272,116 @@ public sealed class OnnxGenAiRuntime : IInferenceRuntime
             $"No ONNX Runtime GenAI payload could serve '{model.Name}'. "
             + (reasons.Count > 0 ? string.Join("; ", reasons) : "No candidate payloads were available."));
     }
+
+    private OnnxGenAiModelDescriptor ReadDescriptor(string modelPath)
+    {
+        var normalized = Path.GetFullPath(modelPath)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var now = _time.GetUtcNow();
+
+        lock (_cacheLock)
+        {
+            if (_descriptorCache.TryGetValue(normalized, out var cached)
+                && now - cached.CapturedAt <= AdmissionCacheTtl
+                && StampMatches(cached.Descriptor, cached.Stamp))
+            {
+                return cached.Descriptor;
+            }
+        }
+
+        var descriptor = _inspectModel(modelPath);
+        var stamp = CaptureStamp(descriptor);
+
+        lock (_cacheLock)
+        {
+            if (_descriptorCache.Count >= MaxCachedDescriptors && !_descriptorCache.ContainsKey(normalized))
+            {
+                _descriptorCache.Clear();
+            }
+
+            _descriptorCache[normalized] = new CachedDescriptor(descriptor, stamp, _time.GetUtcNow());
+        }
+
+        return descriptor;
+    }
+
+    private void StoreProbe(OnnxGenAiPayload payload, OnnxGenAiProbeOutcome outcome)
+    {
+        var key = (payload.Tuple.Id, payload.Directory);
+        lock (_cacheLock)
+        {
+            _probeCache[key] = new CachedProbe(outcome, _time.GetUtcNow());
+        }
+    }
+
+    private bool TryGetCachedProbe(OnnxGenAiPayload payload, out OnnxGenAiProbeOutcome outcome)
+    {
+        var key = (payload.Tuple.Id, payload.Directory);
+        var now = _time.GetUtcNow();
+
+        lock (_cacheLock)
+        {
+            if (_probeCache.TryGetValue(key, out var cached)
+                && now - cached.CapturedAt <= AdmissionCacheTtl)
+            {
+                outcome = cached.Outcome;
+                return true;
+            }
+
+            _probeCache.Remove(key);
+        }
+
+        outcome = default;
+        return false;
+    }
+
+    private void ClearProbeCache()
+    {
+        lock (_cacheLock)
+        {
+            _probeCache.Clear();
+        }
+    }
+
+    private static DescriptorStamp CaptureStamp(OnnxGenAiModelDescriptor descriptor)
+    {
+        var configInfo = TryReadFileStamp(descriptor.ConfigPath);
+        var decoderInfo = TryReadFileStamp(descriptor.DecoderPath);
+        var tokenizerPath = Path.Combine(descriptor.Directory, OnnxGenAiModelInspector.TokenizerConfigFileName);
+        var tokenizerInfo = TryReadFileStamp(tokenizerPath);
+        return new DescriptorStamp(configInfo, decoderInfo, tokenizerInfo);
+    }
+
+    private static bool StampMatches(OnnxGenAiModelDescriptor descriptor, DescriptorStamp previous) =>
+        CaptureStamp(descriptor) == previous;
+
+    private static FileStamp TryReadFileStamp(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists
+                ? new FileStamp(true, info.Length, info.LastWriteTimeUtc.Ticks)
+                : default;
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+        {
+            return default;
+        }
+    }
+
+    private readonly record struct FileStamp(bool Exists, long Length, long LastWriteUtcTicks);
+
+    private readonly record struct DescriptorStamp(FileStamp Config, FileStamp Decoder, FileStamp Tokenizer);
+
+    private readonly record struct CachedDescriptor(
+        OnnxGenAiModelDescriptor Descriptor,
+        DescriptorStamp Stamp,
+        DateTimeOffset CapturedAt);
+
+    private readonly record struct CachedProbe(
+        OnnxGenAiProbeOutcome Outcome,
+        DateTimeOffset CapturedAt);
 
     private static HardwareProfile BuildProfile(OnnxGenAiPayloadTuple tuple, OnnxGenAiProbeOutcome outcome)
     {
@@ -270,21 +402,8 @@ public sealed class OnnxGenAiRuntime : IInferenceRuntime
                 IsIntegrated: false));
         }
 
-        var (totalSystem, freeSystem) = ReadSystemMemory();
+        var (totalSystem, freeSystem) = SystemMemoryProbe.Read();
         return new HardwareProfile(devices, totalSystem, freeSystem, tuple.Id);
-    }
-
-    private static (ulong Total, ulong Free) ReadSystemMemory()
-    {
-        var info = GC.GetGCMemoryInfo();
-        if (info.TotalAvailableMemoryBytes <= 0)
-        {
-            return (0, 0);
-        }
-
-        var total = (ulong)info.TotalAvailableMemoryBytes;
-        var load = info.MemoryLoadBytes > 0 ? (ulong)info.MemoryLoadBytes : 0;
-        return (total, total > load ? total - load : 0);
     }
 
     private static string Describe(InferenceError? failure) => failure is null

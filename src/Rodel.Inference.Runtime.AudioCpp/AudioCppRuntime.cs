@@ -68,7 +68,7 @@ public sealed class AudioCppRuntime : IInferenceRuntime
         _payloads = payloads;
         _options = options;
         _logger = logger ?? NullLogger.Instance;
-        _launcher = launcher ?? new AudioCppProcessLauncher(options.ReadyTimeout, _logger);
+        _launcher = launcher ?? new AudioCppProcessLauncher(options.ReadyTimeout, _logger, TimeProvider.System);
         _candidates = candidates ?? AudioCppPayloadStore.Candidates;
     }
 
@@ -88,7 +88,7 @@ public sealed class AudioCppRuntime : IInferenceRuntime
         // audio.cpp exposes neither a device list nor trustworthy device-memory accounting. Host
         // memory is still measurable and useful for displaying the lower bound; an empty device
         // list keeps the scheduler from inventing an accelerator budget from driver presence.
-        var (total, free) = ReadSystemMemory();
+        var (total, free) = SystemMemoryProbe.Read();
         return ValueTask.FromResult<HardwareProfile?>(new HardwareProfile([], total, free, Id));
     }
 
@@ -246,17 +246,4 @@ public sealed class AudioCppRuntime : IInferenceRuntime
             or HttpRequestException
             or TimeoutException
             or Win32Exception;
-
-    private static (ulong Total, ulong Free) ReadSystemMemory()
-    {
-        var info = GC.GetGCMemoryInfo();
-        if (info.TotalAvailableMemoryBytes <= 0)
-        {
-            return (0, 0);
-        }
-
-        var total = (ulong)info.TotalAvailableMemoryBytes;
-        var load = info.MemoryLoadBytes > 0 ? (ulong)info.MemoryLoadBytes : 0;
-        return (total, total > load ? total - load : 0);
-    }
 }

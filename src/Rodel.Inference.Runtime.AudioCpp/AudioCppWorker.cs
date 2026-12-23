@@ -2,7 +2,7 @@
 // Licensed under the MIT License. See LICENSE in the repository root.
 
 using Microsoft.Extensions.Logging;
-using System.Diagnostics;
+using System.Buffers;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
@@ -11,54 +11,88 @@ using System.Text.Json;
 
 namespace Rodel.Inference.Runtime.AudioCpp;
 
+internal interface IAudioCppWorkerProcess : IAsyncDisposable
+{
+    int Id { get; }
+
+    bool HasExited { get; }
+
+    ulong ResidentBytes { get; }
+
+    string? DiagnosticSnapshot();
+
+    Task TerminateAndWaitAsync();
+}
+
+internal sealed class SupervisedAudioCppWorkerProcess(SupervisedChildProcess process) : IAudioCppWorkerProcess
+{
+    private readonly SupervisedChildProcess _process = process;
+
+    public int Id => _process.Id;
+
+    public bool HasExited => _process.HasExited;
+
+    public ulong ResidentBytes => _process.ResidentBytes;
+
+    public string? DiagnosticSnapshot()
+    {
+        var tail = _process.StderrTail?.Snapshot();
+        return string.IsNullOrWhiteSpace(tail) ? _process.StdoutTail?.Snapshot() : tail;
+    }
+
+    public Task TerminateAndWaitAsync() => _process.TerminateAndWaitAsync();
+
+    public ValueTask DisposeAsync() => _process.DisposeAsync();
+}
+
 internal sealed class AudioCppWorker : IInferenceWorker
 {
+    internal const int DefaultMaxResponseBytes = 128 * 1024 * 1024;
+    private const double MaxDurationMilliseconds = 900_000_000_000_000.0;
+
     private readonly AudioCppModelDescriptor _descriptor;
     private readonly string _workerModelId;
-    private readonly Process _process;
-    private readonly ProcessJob? _job;
+    private readonly IAudioCppWorkerProcess _process;
     private readonly HttpClient _http;
     private readonly string _workingDirectory;
-    private readonly AudioCppLogTail _stdout;
-    private readonly AudioCppLogTail _stderr;
-    private readonly Task _stdoutDrain;
-    private readonly Task _stderrDrain;
     private readonly ILogger _logger;
-    private readonly AudioCppRequestGate _requests = new();
+    private readonly int _maxResponseBytes;
+    private readonly TimeProvider _time;
+    private readonly WorkerRequestGate _requests = new();
+    private readonly CancellationTokenSource _shutdownCts = new();
     private readonly Lock _state = new();
+    private Task? _terminateTask;
+    private Task? _disposeTask;
     private int _activeRequests;
     private int _terminated;
-    private bool _disposed;
-    private DateTimeOffset? _idleSince = DateTimeOffset.UtcNow;
+    private int _disposed;
+    private DateTimeOffset? _idleSince;
 
     internal AudioCppWorker(
         ModelId model,
         ModelLoadOptions loadOptions,
         AudioCppModelDescriptor descriptor,
         string workerModelId,
-        Process process,
-        ProcessJob? job,
+        IAudioCppWorkerProcess process,
         HttpClient http,
         string workingDirectory,
-        AudioCppLogTail stdout,
-        AudioCppLogTail stderr,
-        Task stdoutDrain,
-        Task stderrDrain,
-        ILogger logger)
+        ILogger logger,
+        int maxResponseBytes,
+        TimeProvider timeProvider)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(maxResponseBytes, 0);
+
         Model = model;
         LoadOptions = loadOptions;
         _descriptor = descriptor;
         _workerModelId = workerModelId;
         _process = process;
-        _job = job;
         _http = http;
         _workingDirectory = workingDirectory;
-        _stdout = stdout;
-        _stderr = stderr;
-        _stdoutDrain = stdoutDrain;
-        _stderrDrain = stderrDrain;
         _logger = logger;
+        _maxResponseBytes = maxResponseBytes;
+        _time = timeProvider;
+        _idleSince = _time.GetUtcNow();
     }
 
     /// <inheritdoc />
@@ -68,7 +102,7 @@ internal sealed class AudioCppWorker : IInferenceWorker
     public ModelLoadOptions LoadOptions { get; }
 
     /// <inheritdoc />
-    public bool IsHealthy => !_disposed
+    public bool IsHealthy => Volatile.Read(ref _disposed) == 0
         && Volatile.Read(ref _terminated) == 0
         && !_process.HasExited;
 
@@ -98,7 +132,7 @@ internal sealed class AudioCppWorker : IInferenceWorker
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
         if (LoadOptions.Purpose is not WorkerPurpose.Synthesize)
         {
@@ -130,9 +164,10 @@ internal sealed class AudioCppWorker : IInferenceWorker
         }
 
         string? referencePath = null;
+        using var callCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownCts.Token);
         try
         {
-            referencePath = await WriteReferenceAsync(request.VoiceReference, cancellationToken).ConfigureAwait(false);
+            referencePath = await WriteReferenceAsync(request.VoiceReference, callCts.Token).ConfigureAwait(false);
             var dto = ToDto(request, referencePath, _descriptor);
             dto.Model = _workerModelId;
 
@@ -146,12 +181,12 @@ internal sealed class AudioCppWorker : IInferenceWorker
             try
             {
                 response = await _http
-                    .SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                    .SendAsync(message, HttpCompletionOption.ResponseHeadersRead, callCts.Token)
                     .ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
-                await TerminateAsync(cancelled: true).ConfigureAwait(false);
+                await TerminateAsync(cancelled: cancellationToken.IsCancellationRequested).ConfigureAwait(false);
                 throw;
             }
             catch (HttpRequestException failure)
@@ -163,7 +198,7 @@ internal sealed class AudioCppWorker : IInferenceWorker
             {
                 if (!response.IsSuccessStatusCode)
                 {
-                    throw await ReadErrorAsync(response, cancellationToken).ConfigureAwait(false);
+                    throw await ReadErrorAsync(response, callCts.Token).ConfigureAwait(false);
                 }
 
                 var mediaType = response.Content.Headers.ContentType?.MediaType;
@@ -173,18 +208,19 @@ internal sealed class AudioCppWorker : IInferenceWorker
                         $"audio.cpp returned content type '{mediaType ?? "(missing)"}' instead of audio/wav.");
                 }
 
-                byte[] audio;
+                ReadOnlyMemory<byte> audio;
                 try
                 {
-                    audio = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+                    audio = await ReadBoundedResponseAsync(response.Content, _maxResponseBytes, callCts.Token)
+                        .ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
-                    await TerminateAsync(cancelled: true).ConfigureAwait(false);
+                    await TerminateAsync(cancelled: cancellationToken.IsCancellationRequested).ConfigureAwait(false);
                     throw;
                 }
 
-                ValidateWave(audio);
+                ValidateWave(audio.Span);
 
                 return new SpeechSynthesisResult(
                     audio,
@@ -197,20 +233,14 @@ internal sealed class AudioCppWorker : IInferenceWorker
         {
             if (referencePath is not null)
             {
-                try
-                {
-                    File.Delete(referencePath);
-                }
-                catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
-                {
-                }
+                TryDeleteReferenceFile(referencePath);
             }
 
             if (Interlocked.Decrement(ref _activeRequests) == 0)
             {
                 lock (_state)
                 {
-                    _idleSince = DateTimeOffset.UtcNow;
+                    _idleSince = _time.GetUtcNow();
                 }
             }
         }
@@ -221,18 +251,7 @@ internal sealed class AudioCppWorker : IInferenceWorker
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        ulong workingSet = 0;
-        if (!_process.HasExited)
-        {
-            try
-            {
-                _process.Refresh();
-                workingSet = checked((ulong)_process.WorkingSet64);
-            }
-            catch (InvalidOperationException)
-            {
-            }
-        }
+        var workingSet = _process.HasExited ? 0UL : _process.ResidentBytes;
 
         DateTimeOffset? idle;
         lock (_state)
@@ -249,22 +268,32 @@ internal sealed class AudioCppWorker : IInferenceWorker
     }
 
     /// <inheritdoc />
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (_disposed)
+        Task disposeTask;
+        lock (_state)
         {
-            return;
+            Volatile.Write(ref _disposed, 1);
+            _disposeTask ??= DisposeCoreAsync();
+            disposeTask = _disposeTask;
         }
 
-        _disposed = true;
+        return new ValueTask(disposeTask);
+    }
+
+    private async Task DisposeCoreAsync()
+    {
+        // Reject new callers and cancel queued waiters first, abort any in-flight HTTP call and
+        // terminate the worker process, and await active lease cleanup BEFORE disposing HTTP,
+        // process handles, and the temp working directory.
+        var drainTask = _requests.ShutdownAndDrainAsync();
+        await _shutdownCts.CancelAsync().ConfigureAwait(false);
         await TerminateAsync(cancelled: false).ConfigureAwait(false);
-        await _stdoutDrain.ConfigureAwait(false);
-        await _stderrDrain.ConfigureAwait(false);
-        _requests.Dispose();
+        await drainTask.ConfigureAwait(false);
+        _shutdownCts.Dispose();
         _http.Dispose();
-        _job?.Dispose();
-        _process.Dispose();
-        AudioCppProcessLauncher.TryDelete(_workingDirectory);
+        await _process.DisposeAsync().ConfigureAwait(false);
+        AudioCppProcessLauncher.TryDelete(_workingDirectory, _logger);
     }
 
     internal static StringContent CreateSpeechContent(AudioCppSpeechRequestDto request) =>
@@ -273,7 +302,7 @@ internal sealed class AudioCppWorker : IInferenceWorker
             Encoding.UTF8,
             "application/json");
 
-    private async ValueTask<string?> WriteReferenceAsync(
+    internal async ValueTask<string?> WriteReferenceAsync(
         SpeechVoiceReference? reference,
         CancellationToken cancellationToken)
     {
@@ -288,9 +317,50 @@ internal sealed class AudioCppWorker : IInferenceWorker
                 $"audio.cpp voice references currently require audio/wav, not '{reference.MediaType}'.");
         }
 
+        if (!AudioCppWaveValidator.TryValidate(reference.Audio.Span, out var waveError))
+        {
+            throw new ArgumentException($"Speech voice reference data is not a valid WAV file: {waveError}");
+        }
+
         var path = Path.Combine(_workingDirectory, "voice-" + Guid.NewGuid().ToString("N") + ".wav");
-        await File.WriteAllBytesAsync(path, reference.Audio.ToArray(), cancellationToken).ConfigureAwait(false);
-        return path;
+        try
+        {
+            await using (var stream = new FileStream(
+                path,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None,
+                bufferSize: 65536,
+                useAsync: true))
+            {
+                await stream.WriteAsync(reference.Audio, cancellationToken).ConfigureAwait(false);
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            return path;
+        }
+        catch
+        {
+            // Stream is already closed here; clean up any partial reference file before propagating.
+            TryDeleteReferenceFile(path);
+            throw;
+        }
+    }
+
+    private void TryDeleteReferenceFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+        {
+            // Log structured failure type/HResult without path or audio data.
+            AudioCppRuntimeLog.ReferenceCleanupFailed(_logger, failure.GetType().Name, failure.HResult);
+        }
     }
 
     internal static AudioCppSpeechRequestDto ToDto(
@@ -334,6 +404,52 @@ internal sealed class AudioCppWorker : IInferenceWorker
         };
     }
 
+    private static async ValueTask<ReadOnlyMemory<byte>> ReadBoundedResponseAsync(
+        HttpContent content,
+        int maxBytes,
+        CancellationToken cancellationToken)
+    {
+        if (content.Headers.ContentLength is { } declared && declared > maxBytes)
+        {
+            throw new InvalidDataException(
+                $"audio.cpp response length {declared} bytes exceeds the {maxBytes}-byte limit.");
+        }
+
+        await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        var initialCapacity = content.Headers.ContentLength is > 0 and <= int.MaxValue
+            ? (int)Math.Min(content.Headers.ContentLength.Value, Math.Min(maxBytes, 1024 * 1024))
+            : 0;
+        using var output = new MemoryStream(initialCapacity);
+        var buffer = ArrayPool<byte>.Shared.Rent(Math.Min(65536, Math.Max(4096, maxBytes)));
+        try
+        {
+            long totalRead = 0;
+            while (true)
+            {
+                var read = await stream.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                totalRead += read;
+                if (totalRead > maxBytes)
+                {
+                    throw new InvalidDataException(
+                        $"audio.cpp response exceeded the {maxBytes}-byte limit.");
+                }
+
+                output.Write(buffer, 0, read);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+
+        return output.ToArray();
+    }
+
     private static async ValueTask<Exception> ReadErrorAsync(
         HttpResponseMessage response,
         CancellationToken cancellationToken)
@@ -363,11 +479,7 @@ internal sealed class AudioCppWorker : IInferenceWorker
 
     private IOException WorkerConnectionFailure(HttpRequestException failure)
     {
-        var tail = _stderr.Snapshot();
-        if (string.IsNullOrWhiteSpace(tail))
-        {
-            tail = _stdout.Snapshot();
-        }
+        var tail = _process.DiagnosticSnapshot();
 
         return new IOException(
             string.IsNullOrWhiteSpace(tail)
@@ -376,71 +488,69 @@ internal sealed class AudioCppWorker : IInferenceWorker
             failure);
     }
 
-    private async Task TerminateAsync(bool cancelled)
+    private Task TerminateAsync(bool cancelled)
     {
-        if (Interlocked.Exchange(ref _terminated, 1) != 0)
+        Task terminateTask;
+        var shouldLogCancel = false;
+
+        lock (_state)
         {
-            return;
+            if (Interlocked.Exchange(ref _terminated, 1) == 0 && cancelled)
+            {
+                shouldLogCancel = true;
+            }
+
+            _terminateTask ??= _process.TerminateAndWaitAsync();
+            terminateTask = _terminateTask;
         }
 
-        if (cancelled)
+        if (shouldLogCancel)
         {
             AudioCppRuntimeLog.WorkerCancelled(_logger, _process.Id);
         }
 
-        try
+        return terminateTask;
+    }
+
+    internal static void ValidateWave(ReadOnlySpan<byte> audio)
+    {
+        if (!AudioCppWaveValidator.TryValidate(audio, out var error))
         {
-            if (!_process.HasExited)
-            {
-                _process.Kill(entireProcessTree: true);
-                await _process.WaitForExitAsync().ConfigureAwait(false);
-            }
-        }
-        catch (InvalidOperationException)
-        {
+            throw new InvalidDataException($"audio.cpp returned malformed WAV audio: {error}");
         }
     }
 
-    private static void ValidateWave(byte[] audio)
+    internal static TimeSpan? ReadDuration(HttpResponseMessage response, string name)
     {
-        if (audio.Length < 12
-            || !audio.AsSpan(0, 4).SequenceEqual("RIFF"u8)
-            || !audio.AsSpan(8, 4).SequenceEqual("WAVE"u8))
+        if (!response.Headers.TryGetValues(name, out var values))
         {
-            throw new InvalidDataException("audio.cpp returned malformed WAV audio.");
+            return null;
         }
-    }
 
-    private static TimeSpan? ReadDuration(HttpResponseMessage response, string name)
-    {
-        if (!response.Headers.TryGetValues(name, out var values)
-            || !double.TryParse(values.FirstOrDefault(), NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
+        using var enumerator = values.GetEnumerator();
+        if (!enumerator.MoveNext())
+        {
+            return null;
+        }
+
+        var raw = enumerator.Current;
+        if (enumerator.MoveNext())
+        {
+            return null;
+        }
+
+        if (!double.TryParse(
+                raw,
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out var value)
             || !double.IsFinite(value)
-            || value < 0)
+            || value < 0
+            || value > MaxDurationMilliseconds)
         {
             return null;
         }
 
         return TimeSpan.FromMilliseconds(value);
-    }
-}
-
-internal sealed class AudioCppRequestGate : IDisposable
-{
-    private readonly SemaphoreSlim _gate = new(1, 1);
-
-    internal async ValueTask<IDisposable> EnterAsync(CancellationToken cancellationToken)
-    {
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        return new Releaser(_gate);
-    }
-
-    public void Dispose() => _gate.Dispose();
-
-    private sealed class Releaser(SemaphoreSlim gate) : IDisposable
-    {
-        private SemaphoreSlim? _gate = gate;
-
-        public void Dispose() => Interlocked.Exchange(ref _gate, null)?.Release();
     }
 }
