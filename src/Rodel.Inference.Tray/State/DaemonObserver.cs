@@ -3,6 +3,7 @@
 
 using Rodel.Inference.Core;
 using System.ComponentModel;
+using System.Net.Http.Headers;
 using System.Runtime.Versioning;
 using System.Text.Json;
 
@@ -13,32 +14,90 @@ namespace Rodel.Inference.Tray;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The daemon is looked for exactly the way the SDK looks for it — the note it leaves in
-/// <c>%ProgramData%</c>, then the well-known endpoint — and it is recognised the same way, by
-/// asking <c>/health</c> who is answering. Neither is re-implemented here:
-/// <see cref="DaemonRegistration"/> and <see cref="DaemonEndpoint"/> already carry the rules,
-/// including the one that says a bind address is not a connect address.
+/// The daemon is looked for exactly the way the SDK and CLI look for it — <c>RODEL_INFERENCE_ENDPOINT</c>,
+/// then the note it leaves in <c>%ProgramData%</c>, then the well-known endpoint — and it is recognised
+/// through <see cref="DaemonHealthProbe"/> so authentication required, foreign listeners, and
+/// unreachable endpoints are never collapsed into one bucket.
 /// </para>
 /// <para>
-/// The two questions are asked at different rates on purpose. Whether a daemon is answering
-/// decides the icon, so it is asked on a timer and the icon can never be stale for long — a status
-/// display that is only correct once you click it is the failure in Jan
-/// <a href="https://github.com/janhq/jan/issues/8517">#8517</a>. What it is holding only appears
-/// inside the menu, so it is asked when the menu opens and never otherwise; polling <c>/ps</c>
-/// continuously would wake the daemon several times a minute for nobody.
+/// Every observation runs under a single overall deadline covering registration lookup, <c>/health</c>,
+/// and <c>/ps</c>, plus a dedicated body-read deadline so a server that sends headers and stalls mid-body
+/// can never pin the observer.
 /// </para>
 /// </remarks>
-/// <remarks>Creates an observer.</remarks>
-/// <param name="serviceStatus">
-/// Reports a service's status text, or null when it is not registered. Injected so the whole
-/// observation can be exercised without a Service Control Manager.
-/// </param>
 [SupportedOSPlatform("windows")]
-internal sealed class DaemonObserver(Func<string, string?>? serviceStatus = null) : IDisposable
+internal sealed class DaemonObserver : IDisposable
 {
-    private readonly HttpClient _client = LoopbackHttp.Create(TimeSpan.FromSeconds(2));
-    private readonly Func<string, string?> _serviceStatus = serviceStatus ?? ServiceStatus;
+    private const string EndpointVariable = "RODEL_INFERENCE_ENDPOINT";
+    private const string ApiKeyVariable = "RODEL_INFERENCE_API_KEY";
+
+    internal static readonly TimeSpan DefaultOverallTimeout = TimeSpan.FromSeconds(2);
+    internal static readonly TimeSpan DefaultBodyReadTimeout = TimeSpan.FromSeconds(1);
+
+    private readonly HttpClient _client;
+    private readonly bool _ownsClient;
+    private readonly Func<string, string?> _serviceStatus;
+    private readonly Func<CancellationToken, ValueTask<Uri?>> _readRegistration;
+    private readonly Func<string, string?> _environment;
+    private readonly TimeProvider _timeProvider;
+    private readonly TimeSpan _overallTimeout;
+    private readonly TimeSpan _bodyReadTimeout;
     private bool _disposed;
+
+    /// <summary>Creates a production observer using system service, discovery, loopback HTTP, and clock defaults.</summary>
+    public DaemonObserver()
+        : this(
+            ServiceStatus,
+            httpClient: null,
+            token => DaemonRegistration.ReadAsync(cancellationToken: token),
+            Environment.GetEnvironmentVariable,
+            TimeProvider.System,
+            DefaultOverallTimeout,
+            DefaultBodyReadTimeout)
+    {
+    }
+
+    /// <summary>Creates an observer with explicit collaborators for deterministic testing.</summary>
+    /// <param name="serviceStatus">Reports a service's status text, or null when not registered.</param>
+    /// <param name="httpClient">Optional HTTP client; when null, a proxy-disabled loopback client is created and owned.</param>
+    /// <param name="readRegistration">Daemon registration reader.</param>
+    /// <param name="environment">Environment lookup.</param>
+    /// <param name="timeProvider">Clock and timer source.</param>
+    /// <param name="overallTimeout">Single overall deadline covering one observation.</param>
+    /// <param name="bodyReadTimeout">Dedicated body-read deadline after response headers arrive.</param>
+    internal DaemonObserver(
+        Func<string, string?> serviceStatus,
+        HttpClient? httpClient,
+        Func<CancellationToken, ValueTask<Uri?>> readRegistration,
+        Func<string, string?> environment,
+        TimeProvider timeProvider,
+        TimeSpan overallTimeout,
+        TimeSpan bodyReadTimeout)
+    {
+        ArgumentNullException.ThrowIfNull(serviceStatus);
+        ArgumentNullException.ThrowIfNull(readRegistration);
+        ArgumentNullException.ThrowIfNull(environment);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+
+        if (overallTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(overallTimeout), "Overall timeout must be positive.");
+        }
+
+        if (bodyReadTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(bodyReadTimeout), "Body-read timeout must be positive.");
+        }
+
+        _ownsClient = httpClient is null;
+        _client = httpClient ?? LoopbackHttp.Create(Timeout.InfiniteTimeSpan);
+        _serviceStatus = serviceStatus;
+        _readRegistration = readRegistration;
+        _environment = environment;
+        _timeProvider = timeProvider;
+        _overallTimeout = overallTimeout;
+        _bodyReadTimeout = bodyReadTimeout;
+    }
 
     /// <summary>
     /// Maps the Service Control Manager's status text onto what the tray needs to know.
@@ -68,20 +127,43 @@ internal sealed class DaemonObserver(Func<string, string?>? serviceStatus = null
         bool includeResidents,
         CancellationToken cancellationToken = default)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        using var overallTimer = new CancellationTokenSource(_overallTimeout, _timeProvider);
+        using var overallCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, overallTimer.Token);
+        var overallToken = overallCts.Token;
+
         var service = Interpret(_serviceStatus(DaemonEndpoint.WindowsServiceName));
+        var endpoint = await ResolveEndpointAsync(overallToken, cancellationToken).ConfigureAwait(false);
+        var apiKey = Trimmed(_environment(ApiKeyVariable));
 
-        var endpoint = await DaemonRegistration.ReadAsync(cancellationToken: cancellationToken)
-            .ConfigureAwait(false) ?? DaemonEndpoint.Default;
+        DaemonPresence daemon;
+        try
+        {
+            var health = await DaemonHealthProbe
+                .ProbeAsync(_client, endpoint, apiKey, timeout: null, cancellationToken: overallToken)
+                .ConfigureAwait(false);
 
-        endpoint = DaemonEndpoint.EnsureBase(endpoint);
+            daemon = MapHealth(health.Status);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            daemon = DaemonPresence.Unreachable;
+        }
 
-        var daemon = await ProbeAsync(endpoint, cancellationToken).ConfigureAwait(false);
+        if (daemon is not DaemonPresence.Ours || !includeResidents)
+        {
+            return new TrayObservation(service, daemon, endpoint, ResidencyState.NotQueried, []);
+        }
 
-        var residents = daemon is DaemonPresence.Ours && includeResidents
-            ? await ReadResidencyAsync(endpoint, cancellationToken).ConfigureAwait(false)
-            : [];
+        var (residency, residents) = await ReadResidencyAsync(
+            endpoint,
+            apiKey,
+            overallToken,
+            cancellationToken).ConfigureAwait(false);
 
-        return new TrayObservation(service, daemon, endpoint, residents);
+        return new TrayObservation(service, daemon, endpoint, residency, residents);
     }
 
     /// <inheritdoc/>
@@ -93,8 +175,45 @@ internal sealed class DaemonObserver(Func<string, string?>? serviceStatus = null
         }
 
         _disposed = true;
-        _client.Dispose();
+        if (_ownsClient)
+        {
+            _client.Dispose();
+        }
     }
+
+    private async ValueTask<Uri> ResolveEndpointAsync(
+        CancellationToken overallToken,
+        CancellationToken callerToken)
+    {
+        var configured = _environment(EndpointVariable);
+        if (!string.IsNullOrWhiteSpace(configured) && DaemonEndpoint.TryParse(configured, out var parsed))
+        {
+            return parsed;
+        }
+
+        Uri? registered;
+        try
+        {
+            registered = await _readRegistration(overallToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!callerToken.IsCancellationRequested)
+        {
+            registered = null;
+        }
+
+        return DaemonEndpoint.Normalize(registered ?? DaemonEndpoint.Default);
+    }
+
+    private static DaemonPresence MapHealth(DaemonHealthStatus status) => status switch
+    {
+        DaemonHealthStatus.Healthy => DaemonPresence.Ours,
+        DaemonHealthStatus.AuthRequired => DaemonPresence.AuthRequired,
+        DaemonHealthStatus.Unrecognized => DaemonPresence.Unrecognized,
+        _ => DaemonPresence.Unreachable,
+    };
+
+    private static string? Trimmed(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     private static string? ServiceStatus(string name)
     {
@@ -111,80 +230,63 @@ internal sealed class DaemonObserver(Func<string, string?>? serviceStatus = null
         }
     }
 
-    private async Task<DaemonPresence> ProbeAsync(Uri endpoint, CancellationToken cancellationToken)
+    private async Task<(ResidencyState State, IReadOnlyList<ResidentModelReport> Residents)> ReadResidencyAsync(
+        Uri endpoint,
+        string? apiKey,
+        CancellationToken overallToken,
+        CancellationToken callerToken)
     {
         try
         {
+            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(endpoint, "ps"));
+            if (apiKey is { Length: > 0 })
+            {
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+            }
+
             using var response = await _client
-                .GetAsync(new Uri(endpoint, "health"), cancellationToken)
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, overallToken)
                 .ConfigureAwait(false);
 
-            // Anything that answers at all is something. Whether it is *ours* is the handshake's
-            // question, and the two failures are not interchangeable: attaching to a stranger and
-            // reporting "nothing is running" while a process holds the port are both wrong, in
-            // opposite directions.
             if (!response.IsSuccessStatusCode)
             {
-                return DaemonPresence.Unrecognized;
+                return (ResidencyState.Unavailable, []);
             }
+
+            using var bodyTimer = new CancellationTokenSource(_bodyReadTimeout, _timeProvider);
+            using var bodyCts = CancellationTokenSource.CreateLinkedTokenSource(overallToken, bodyTimer.Token);
+            var bodyToken = bodyCts.Token;
 
             var stream = await response.Content
-                .ReadAsStreamAsync(cancellationToken)
-                .ConfigureAwait(false);
-
-            DaemonIdentity? identity;
-            await using (stream.ConfigureAwait(false))
-            {
-                identity = await JsonSerializer
-                    .DeserializeAsync(stream, DaemonJson.Identity, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-
-            return identity is { IsRodelInference: true }
-                ? DaemonPresence.Ours
-                : DaemonPresence.Unrecognized;
-        }
-        catch (Exception failure) when (failure is JsonException)
-        {
-            // A body that will not parse still came from a live process holding the endpoint. This
-            // machine has one: an older build answers /health with an empty body, from before the
-            // handshake existed.
-            return DaemonPresence.Unrecognized;
-        }
-        catch (Exception failure) when (failure is HttpRequestException or IOException or TaskCanceledException)
-        {
-            return DaemonPresence.None;
-        }
-    }
-
-    private async Task<IReadOnlyList<ResidentModelReport>> ReadResidencyAsync(
-        Uri endpoint,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            var stream = await _client
-                .GetStreamAsync(new Uri(endpoint, "ps"), cancellationToken)
+                .ReadAsStreamAsync(bodyToken)
                 .ConfigureAwait(false);
 
             DaemonResidency? residency;
             await using (stream.ConfigureAwait(false))
             {
                 residency = await JsonSerializer
-                    .DeserializeAsync(stream, DaemonJson.Residency, cancellationToken)
+                    .DeserializeAsync(stream, DaemonJson.Residency, bodyToken)
                     .ConfigureAwait(false);
             }
 
-            return residency?.Models ?? [];
+            if (residency is null)
+            {
+                return (ResidencyState.Unavailable, []);
+            }
+
+            return residency.Models.Count == 0
+                ? (ResidencyState.Empty, [])
+                : (ResidencyState.Loaded, residency.Models);
         }
-        catch (Exception failure) when (failure is HttpRequestException
-            or JsonException
-            or IOException
-            or TaskCanceledException)
+        catch (OperationCanceledException) when (!callerToken.IsCancellationRequested)
         {
-            // The daemon answered the handshake a moment ago and will not say what it holds. That
-            // is worth showing as "nothing reported", never as "nothing loaded".
-            return [];
+            return (ResidencyState.Unavailable, []);
+        }
+        catch (Exception failure) when (failure is HttpRequestException or JsonException or IOException)
+        {
+            // The daemon answered the handshake a moment ago and will not say what it holds. Report
+            // residency as unavailable rather than claiming nothing is loaded.
+            return (ResidencyState.Unavailable, []);
         }
     }
 }

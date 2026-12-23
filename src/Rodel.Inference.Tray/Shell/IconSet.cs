@@ -41,6 +41,7 @@ internal sealed unsafe class IconSet : IDisposable
         var set = new IconSet();
         set.Add(TrayCondition.Running, "running.ico", size);
         set.Add(TrayCondition.Stopped, "stopped.ico", size);
+        set.Add(TrayCondition.AuthRequired, "foreign.ico", size);
         set.Add(TrayCondition.Foreign, "foreign.ico", size);
         return set;
     }

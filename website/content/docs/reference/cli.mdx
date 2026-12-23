@@ -375,6 +375,8 @@ script, CI — it prints the same list, names `--variant` and exits non-zero ins
 and a directory holding no server are reported as different failures, because the remedies differ.
 
 Builds are never removed automatically — being able to go back to one is the reason several coexist.
+`rin backend ls` and `rin doctor` inspect installed payloads only and never trigger network downloads
+or installs as a side effect.
 
 ## `rin config`
 
@@ -533,8 +535,10 @@ rin service uninstall
 ```
 
 The service runs as `NT AUTHORITY\LocalService` and is pinned to the paths resolved at install time.
-There is no `start` or `stop`: `Start-Service RodelInference` and `Stop-Service RodelInference`
-already do that, and installation prints them. Service state is reported by `rin doctor`.
+Binding and `--api-key` rules (non-loopback bindings require `--api-key`, ports must be 1–65535) are
+validated before touching SCM or directory ACLs. There is no `start` or `stop`:
+`Start-Service RodelInference` and `Stop-Service RodelInference` already do that, and installation
+prints them. Service state is reported by `rin doctor`.
 
 ## `rin-tray`
 
@@ -561,12 +565,19 @@ Show what the running daemon has loaded.
 rin ps [--host <ip>] [--port <n>] [--api-key <token>]
 ```
 
+When `--host` and `--port` are omitted, `rin ps` checks `RODEL_INFERENCE_ENDPOINT`, then
+`daemon.json`, then the default loopback port. When `--api-key` is omitted, it forwards
+`RODEL_INFERENCE_API_KEY` as a Bearer token to both `/health` and `/ps`, distinguishing unreachable
+endpoints, authentication failures, and foreign listeners.
+
 ## Environment variables
 
 | Variable | Meaning |
 |---|---|
 | `RODEL_INFERENCE_MODELS` | Where models are stored. |
-| `RODEL_INFERENCE_RUNTIMES` | Where llama.cpp payloads are installed. |
+| `RODEL_INFERENCE_RUNTIMES` | Where backend payloads are installed. |
+| `RODEL_INFERENCE_ENDPOINT` | Explicit daemon endpoint used by `rin ps`, attached `rin run`, `rin-tray`, and the .NET SDK. |
+| `RODEL_INFERENCE_API_KEY` | Bearer token used when a daemon requires authentication. |
 
 ## Exit codes
 

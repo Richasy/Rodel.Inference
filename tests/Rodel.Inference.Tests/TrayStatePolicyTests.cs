@@ -3,7 +3,9 @@
 
 using Rodel.Inference.Core;
 using Rodel.Inference.Tray;
+using System.Net;
 using System.Runtime.Versioning;
+using System.Text;
 
 namespace Rodel.Inference.Tests;
 
@@ -49,7 +51,7 @@ public sealed class TrayStatePolicyTests
         }
 
         Assert.AreEqual(5, services.Length, "a new service state needs a row in this matrix.");
-        Assert.AreEqual(3, daemons.Length, "a new daemon state needs a row in this matrix.");
+        Assert.AreEqual(4, daemons.Length, "a new daemon state needs a row in this matrix.");
     }
 
     [TestMethod]
@@ -108,14 +110,17 @@ public sealed class TrayStatePolicyTests
     }
 
     [TestMethod]
-    public void Describe_ExitSaysTheDaemonSurvivesWheneverOneIsRunning()
+    public void Describe_ExitSaysTheDaemonSurvivesWheneverSomethingIsAnswering()
     {
         foreach (var service in Enum.GetValues<ServicePresence>())
         {
             var running = TrayStatePolicy.Describe(Observe(service, DaemonPresence.Ours));
             Assert.AreEqual("Exit tray (the daemon keeps running)", running.ExitLabel);
 
-            var stopped = TrayStatePolicy.Describe(Observe(service, DaemonPresence.None));
+            var authRequired = TrayStatePolicy.Describe(Observe(service, DaemonPresence.AuthRequired));
+            Assert.AreEqual("Exit tray (the daemon keeps running)", authRequired.ExitLabel);
+
+            var stopped = TrayStatePolicy.Describe(Observe(service, DaemonPresence.Unreachable));
             Assert.AreEqual("Exit tray", stopped.ExitLabel);
         }
     }
@@ -133,12 +138,36 @@ public sealed class TrayStatePolicyTests
 
             Assert.AreEqual(
                 TrayCondition.Stopped,
-                TrayStatePolicy.Describe(Observe(service, DaemonPresence.None)).Condition);
+                TrayStatePolicy.Describe(Observe(service, DaemonPresence.Unreachable)).Condition);
+
+            Assert.AreEqual(
+                TrayCondition.AuthRequired,
+                TrayStatePolicy.Describe(Observe(service, DaemonPresence.AuthRequired)).Condition);
 
             Assert.AreEqual(
                 TrayCondition.Foreign,
                 TrayStatePolicy.Describe(Observe(service, DaemonPresence.Unrecognized)).Condition);
         }
+    }
+
+    [TestMethod]
+    public void Describe_DistinguishesAuthRequiredFromForeignAndStopped()
+    {
+        var auth = TrayStatePolicy.Describe(Observe(ServicePresence.Running, DaemonPresence.AuthRequired));
+        var foreign = TrayStatePolicy.Describe(Observe(ServicePresence.Running, DaemonPresence.Unrecognized));
+        var stopped = TrayStatePolicy.Describe(Observe(ServicePresence.Stopped, DaemonPresence.Unreachable));
+
+        Assert.AreEqual(TrayCondition.AuthRequired, auth.Condition);
+        Assert.IsTrue(auth.Summary.Contains("Authentication required", StringComparison.Ordinal));
+        Assert.IsFalse(auth.Summary.Contains("Another process", StringComparison.Ordinal));
+        Assert.AreEqual(Endpoint.ToString(), auth.Endpoint);
+        Assert.IsTrue(auth.Stop.Enabled);
+
+        Assert.AreEqual(TrayCondition.Foreign, foreign.Condition);
+        Assert.IsTrue(foreign.Summary.Contains("Another process is answering", StringComparison.Ordinal));
+
+        Assert.AreEqual(TrayCondition.Stopped, stopped.Condition);
+        Assert.IsNull(stopped.Endpoint);
     }
 
     [TestMethod]
@@ -194,7 +223,7 @@ public sealed class TrayStatePolicyTests
     [TestMethod]
     public void Describe_NamesTheInstallCommandWhenNoServiceIsRegistered()
     {
-        var view = TrayStatePolicy.Describe(Observe(ServicePresence.NotInstalled, DaemonPresence.None));
+        var view = TrayStatePolicy.Describe(Observe(ServicePresence.NotInstalled, DaemonPresence.Unreachable));
 
         Assert.AreEqual("Not running, no service installed", view.Summary);
         Assert.IsTrue(
@@ -217,7 +246,7 @@ public sealed class TrayStatePolicyTests
     [TestMethod]
     public void Describe_SeparatesARunningServiceFromAnAnsweringDaemon()
     {
-        var view = TrayStatePolicy.Describe(Observe(ServicePresence.Running, DaemonPresence.None));
+        var view = TrayStatePolicy.Describe(Observe(ServicePresence.Running, DaemonPresence.Unreachable));
 
         Assert.AreEqual("Service is running, not answering yet", view.Summary);
         Assert.AreEqual(TrayCondition.Stopped, view.Condition);
@@ -233,7 +262,7 @@ public sealed class TrayStatePolicyTests
             (ServicePresence.Stopping, "Service is stopping"),
         })
         {
-            var view = TrayStatePolicy.Describe(Observe(service, DaemonPresence.None));
+            var view = TrayStatePolicy.Describe(Observe(service, DaemonPresence.Unreachable));
 
             Assert.AreEqual(expected, view.Summary);
             Assert.IsFalse(view.Start.Enabled);
@@ -245,14 +274,17 @@ public sealed class TrayStatePolicyTests
     public void Describe_ShowsNoEndpointWhenNothingIsAnswering()
     {
         // An endpoint printed under "not running" reads as somewhere to connect to.
-        Assert.IsNull(TrayStatePolicy.Describe(Observe(ServicePresence.Stopped, DaemonPresence.None)).Endpoint);
+        Assert.IsNull(TrayStatePolicy.Describe(Observe(ServicePresence.Stopped, DaemonPresence.Unreachable)).Endpoint);
         Assert.AreEqual(
             Endpoint.ToString(),
             TrayStatePolicy.Describe(Observe(ServicePresence.Running, DaemonPresence.Ours)).Endpoint);
     }
 
-    private static TrayObservation Observe(ServicePresence service, DaemonPresence daemon) =>
-        new(service, daemon, Endpoint, []);
+    private static TrayObservation Observe(
+        ServicePresence service,
+        DaemonPresence daemon,
+        ResidencyState residency = ResidencyState.NotQueried) =>
+        new(service, daemon, Endpoint, residency, []);
 }
 
 /// <summary>The menu the tray renders for a state.</summary>
@@ -266,7 +298,7 @@ public sealed class TrayMenuTests
         var residents = new[] { Resident("qwen3-0.6b", 1_288_490_188UL) };
 
         var running = TrayApplication.BuildMenu(
-            View(ServicePresence.Running, DaemonPresence.Ours),
+            View(ServicePresence.Running, DaemonPresence.Ours, ResidencyState.Loaded, residents),
             residents,
             LogonState.Off,
             notice: null);
@@ -274,7 +306,7 @@ public sealed class TrayMenuTests
         Assert.IsTrue(running.Any(row => row.Text?.Contains("qwen3-0.6b", StringComparison.Ordinal) == true));
 
         var foreign = TrayApplication.BuildMenu(
-            View(ServicePresence.Stopped, DaemonPresence.Unrecognized),
+            View(ServicePresence.Stopped, DaemonPresence.Unrecognized, ResidencyState.Loaded, residents),
             residents,
             LogonState.Off,
             notice: null);
@@ -283,22 +315,54 @@ public sealed class TrayMenuTests
     }
 
     [TestMethod]
-    public void BuildMenu_SaysNothingIsLoadedRatherThanShowingAnEmptySection()
+    public void BuildMenu_ShowsNoModelLoadedOnlyWhenResidencySucceededEmpty()
     {
-        var rows = TrayApplication.BuildMenu(
-            View(ServicePresence.Running, DaemonPresence.Ours),
+        var empty = TrayApplication.BuildMenu(
+            View(ServicePresence.Running, DaemonPresence.Ours, ResidencyState.Empty),
             [],
             LogonState.Off,
             notice: null);
 
-        Assert.IsTrue(rows.Any(row => row.Text == "No model loaded"));
+        Assert.IsTrue(empty.Any(row => row.Text == "No model loaded"));
+
+        var unavailable = TrayApplication.BuildMenu(
+            View(ServicePresence.Running, DaemonPresence.Ours, ResidencyState.Unavailable),
+            [],
+            LogonState.Off,
+            notice: null);
+
+        Assert.IsFalse(unavailable.Any(row => row.Text == "No model loaded"));
+        Assert.IsTrue(unavailable.Any(row => row.Text == "Loaded models unavailable"));
+
+        var notQueried = TrayApplication.BuildMenu(
+            View(ServicePresence.Running, DaemonPresence.Ours, ResidencyState.NotQueried),
+            [],
+            LogonState.Off,
+            notice: null);
+
+        Assert.IsFalse(notQueried.Any(row => row.Text == "No model loaded"));
+        Assert.IsTrue(notQueried.Any(row => row.Text == "Checking loaded models..."));
+    }
+
+    [TestMethod]
+    public void BuildMenu_AuthRequired_ShowsApiKeyGuidanceWithoutResidencySection()
+    {
+        var rows = TrayApplication.BuildMenu(
+            View(ServicePresence.Running, DaemonPresence.AuthRequired, ResidencyState.NotQueried),
+            [],
+            LogonState.Off,
+            notice: null);
+
+        Assert.IsTrue(rows.Any(row => row.Text?.Contains("RODEL_INFERENCE_API_KEY", StringComparison.Ordinal) == true));
+        Assert.IsFalse(rows.Any(row => row.Text == "No model loaded"));
+        Assert.IsFalse(rows.Any(row => row.Text == "Loaded"));
     }
 
     [TestMethod]
     public void BuildMenu_EveryCommandIsReachableAndSeparatorsCarryNone()
     {
         var rows = TrayApplication.BuildMenu(
-            View(ServicePresence.Running, DaemonPresence.Ours),
+            View(ServicePresence.Running, DaemonPresence.Ours, ResidencyState.Empty),
             [],
             LogonState.On,
             notice: null);
@@ -318,7 +382,7 @@ public sealed class TrayMenuTests
     {
         // The reason must reach the user. Keeping it out of the label keeps the row a normal width;
         // rendering it underneath is what stops the greyed item being a dead end.
-        var view = View(ServicePresence.NotInstalled, DaemonPresence.None);
+        var view = View(ServicePresence.NotInstalled, DaemonPresence.Unreachable, ResidencyState.NotQueried);
         var rows = TrayApplication.BuildMenu(view, [], LogonState.Off, notice: null);
 
         Assert.IsFalse(view.Start.Enabled);
@@ -335,7 +399,7 @@ public sealed class TrayMenuTests
     public void BuildMenu_ShowsNoReasonRowForAnEnabledAction()
     {
         var rows = TrayApplication.BuildMenu(
-            View(ServicePresence.Running, DaemonPresence.Ours),
+            View(ServicePresence.Running, DaemonPresence.Ours, ResidencyState.Empty),
             [],
             LogonState.Off,
             notice: null);
@@ -351,7 +415,7 @@ public sealed class TrayMenuTests
         // Windows leaves the Run value in place and records the user's choice separately, so a tray
         // that only read Run would tick a box for something Windows will not launch.
         var rows = TrayApplication.BuildMenu(
-            View(ServicePresence.Running, DaemonPresence.Ours),
+            View(ServicePresence.Running, DaemonPresence.Ours, ResidencyState.Empty),
             [],
             LogonState.BlockedByWindows,
             notice: null);
@@ -368,7 +432,7 @@ public sealed class TrayMenuTests
     public void BuildMenu_ChecksTheLogonEntryWhenItIsOn()
     {
         var rows = TrayApplication.BuildMenu(
-            View(ServicePresence.Running, DaemonPresence.Ours),
+            View(ServicePresence.Running, DaemonPresence.Ours, ResidencyState.Empty),
             [],
             LogonState.On,
             notice: null);
@@ -416,9 +480,18 @@ public sealed class TrayMenuTests
         return -1;
     }
 
-    private static TrayView View(ServicePresence service, DaemonPresence daemon) =>
+    private static TrayView View(
+        ServicePresence service,
+        DaemonPresence daemon,
+        ResidencyState residency,
+        IReadOnlyList<ResidentModelReport>? residents = null) =>
         TrayStatePolicy.Describe(
-            new TrayObservation(service, daemon, new Uri("http://127.0.0.1:11922/"), []));
+            new TrayObservation(
+                service,
+                daemon,
+                new Uri("http://127.0.0.1:11922/"),
+                residency,
+                residents ?? []));
 
     private static ResidentModelReport Resident(string model, ulong bytes) => new()
     {
@@ -426,4 +499,291 @@ public sealed class TrayMenuTests
         DeviceMemoryBytes = new Dictionary<string, ulong>(StringComparer.Ordinal) { ["CUDA0"] = bytes },
         KeepAliveSeconds = 300,
     };
+}
+
+/// <summary>HTTP observation classification and deadline enforcement for <see cref="DaemonObserver"/>.</summary>
+[SupportedOSPlatform("windows")]
+[TestClass]
+public sealed class DaemonObserverTests
+{
+    [TestMethod]
+    public async Task ObserveAsync_ClassifiesAuthRequiredForeignUnreachableAndResidencyStates()
+    {
+        static HttpResponseMessage JsonResponse(HttpStatusCode status, string json) =>
+            new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+        // 1. Healthy + empty /ps -> ResidencyState.Empty
+        using (var http = new HttpClient(new ScriptedHandler((req, _) => Task.FromResult(
+            req.RequestUri!.AbsolutePath == "/health"
+                ? JsonResponse(HttpStatusCode.OK, """{"service":"rodel-inference"}""")
+                : JsonResponse(HttpStatusCode.OK, """{"models":[]}""")))))
+        using (var observer = CreateObserver(http))
+        {
+            var obs = await observer.ObserveAsync(includeResidents: true);
+            Assert.AreEqual(DaemonPresence.Ours, obs.Daemon);
+            Assert.AreEqual(ResidencyState.Empty, obs.Residency);
+            Assert.AreEqual(0, obs.Residents.Count);
+        }
+
+        // 2. Healthy + /ps failure (500) -> ResidencyState.Unavailable (never Empty)
+        using (var http = new HttpClient(new ScriptedHandler((req, _) => Task.FromResult(
+            req.RequestUri!.AbsolutePath == "/health"
+                ? JsonResponse(HttpStatusCode.OK, """{"service":"rodel-inference"}""")
+                : new HttpResponseMessage(HttpStatusCode.InternalServerError)))))
+        using (var observer = CreateObserver(http))
+        {
+            var obs = await observer.ObserveAsync(includeResidents: true);
+            Assert.AreEqual(DaemonPresence.Ours, obs.Daemon);
+            Assert.AreEqual(ResidencyState.Unavailable, obs.Residency);
+        }
+
+        // 3. Healthy + /ps malformed JSON -> ResidencyState.Unavailable
+        using (var http = new HttpClient(new ScriptedHandler((req, _) => Task.FromResult(
+            req.RequestUri!.AbsolutePath == "/health"
+                ? JsonResponse(HttpStatusCode.OK, """{"service":"rodel-inference"}""")
+                : JsonResponse(HttpStatusCode.OK, "{not-json")))))
+        using (var observer = CreateObserver(http))
+        {
+            var obs = await observer.ObserveAsync(includeResidents: true);
+            Assert.AreEqual(DaemonPresence.Ours, obs.Daemon);
+            Assert.AreEqual(ResidencyState.Unavailable, obs.Residency);
+        }
+
+        // 4. 401/403 on /health -> AuthRequired (distinct from Unrecognized)
+        foreach (var status in new[] { HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden })
+        {
+            using var http = new HttpClient(new ScriptedHandler((_, _) => Task.FromResult(new HttpResponseMessage(status))));
+            using var observer = CreateObserver(http);
+
+            var obs = await observer.ObserveAsync(includeResidents: true);
+            Assert.AreEqual(DaemonPresence.AuthRequired, obs.Daemon);
+            Assert.AreEqual(ResidencyState.NotQueried, obs.Residency);
+        }
+
+        // 5. Foreign listener (wrong service or non-JSON 200) -> Unrecognized
+        using (var http = new HttpClient(new ScriptedHandler((_, _) => Task.FromResult(
+            JsonResponse(HttpStatusCode.OK, """{"service":"other-service"}""")))))
+        using (var observer = CreateObserver(http))
+        {
+            var obs = await observer.ObserveAsync(includeResidents: true);
+            Assert.AreEqual(DaemonPresence.Unrecognized, obs.Daemon);
+        }
+
+        // 6. Connection error -> Unreachable
+        using (var http = new HttpClient(new ScriptedHandler((_, _) => throw new HttpRequestException("refused"))))
+        using (var observer = CreateObserver(http))
+        {
+            var obs = await observer.ObserveAsync(includeResidents: true);
+            Assert.AreEqual(DaemonPresence.Unreachable, obs.Daemon);
+        }
+    }
+
+    [TestMethod]
+    public async Task ObserveAsync_ForwardsBearerApiKeyAndHonorsConfiguredEndpoint()
+    {
+        var seenAuth = new List<(string Path, string? Auth)>();
+
+        using var http = new HttpClient(new ScriptedHandler((req, _) =>
+        {
+            seenAuth.Add((req.RequestUri!.ToString(), req.Headers.Authorization?.ToString()));
+            var json = req.RequestUri.AbsolutePath == "/health"
+                ? """{"service":"rodel-inference"}"""
+                : """{"models":[{"model":"hf:org/m:Q4_0","device_memory_bytes":{"CUDA0":1024},"keep_alive_seconds":60}]}""";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json"),
+            });
+        }));
+
+        using var observer = new DaemonObserver(
+            serviceStatus: _ => "Running",
+            httpClient: http,
+            readRegistration: _ => ValueTask.FromResult<Uri?>(null),
+            environment: name => name switch
+            {
+                "RODEL_INFERENCE_ENDPOINT" => "http://[::]:12345",
+                "RODEL_INFERENCE_API_KEY" => "secret-token",
+                _ => null,
+            },
+            timeProvider: TimeProvider.System,
+            overallTimeout: DaemonObserver.DefaultOverallTimeout,
+            bodyReadTimeout: DaemonObserver.DefaultBodyReadTimeout);
+
+        var obs = await observer.ObserveAsync(includeResidents: true);
+
+        Assert.AreEqual(DaemonPresence.Ours, obs.Daemon);
+        Assert.AreEqual(ResidencyState.Loaded, obs.Residency);
+        Assert.AreEqual(1, obs.Residents.Count);
+        Assert.AreEqual("http://[::1]:12345/", obs.Endpoint?.ToString());
+        Assert.AreEqual(2, seenAuth.Count);
+        Assert.AreEqual("Bearer secret-token", seenAuth[0].Auth);
+        Assert.AreEqual("Bearer secret-token", seenAuth[1].Auth);
+    }
+
+    [TestMethod]
+    public async Task ObserveAsync_EnforcesSingleOverallDeadlineAcrossHealthAndResidency()
+    {
+        var time = new TrayTestTimeProvider();
+        var psStarted = new SemaphoreSlim(0);
+
+        using var http = new HttpClient(new ScriptedHandler(async (req, token) =>
+        {
+            if (req.RequestUri!.AbsolutePath == "/health")
+            {
+                // Consume 1.5s of the 2s overall budget during /health.
+                time.Advance(TimeSpan.FromMilliseconds(1500));
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"service":"rodel-inference"}""", Encoding.UTF8, "application/json"),
+                };
+            }
+
+            psStarted.Release();
+            var tcs = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var registration = token.Register(() => tcs.TrySetCanceled(token));
+            return await tcs.Task.ConfigureAwait(false);
+        }));
+
+        using var observer = new DaemonObserver(
+            serviceStatus: _ => "Running",
+            httpClient: http,
+            readRegistration: _ => ValueTask.FromResult<Uri?>(null),
+            environment: _ => null,
+            timeProvider: time,
+            overallTimeout: TimeSpan.FromSeconds(2),
+            bodyReadTimeout: TimeSpan.FromSeconds(10));
+
+        var observeTask = observer.ObserveAsync(includeResidents: true);
+        Assert.IsTrue(await psStarted.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.IsFalse(observeTask.IsCompleted);
+
+        // Advancing by only 500ms hits the 2s overall deadline (1500ms + 500ms), aborting /ps.
+        time.Advance(TimeSpan.FromMilliseconds(500));
+        var observation = await observeTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.AreEqual(DaemonPresence.Ours, observation.Daemon);
+        Assert.AreEqual(ResidencyState.Unavailable, observation.Residency);
+    }
+
+    [TestMethod]
+    public async Task ObserveAsync_EnforcesBodyReadDeadlineWhenResidencyBodyStalls()
+    {
+        var time = new TrayTestTimeProvider();
+        var bodyReadStarted = new SemaphoreSlim(0);
+
+        using var http = new HttpClient(new ScriptedHandler((req, _) =>
+        {
+            if (req.RequestUri!.AbsolutePath == "/health")
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"service":"rodel-inference"}""", Encoding.UTF8, "application/json"),
+                });
+            }
+
+            // Headers arrive immediately, then the response body stream stalls indefinitely.
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new StallingStream(bodyReadStarted)),
+            });
+        }));
+
+        using var observer = new DaemonObserver(
+            serviceStatus: _ => "Running",
+            httpClient: http,
+            readRegistration: _ => ValueTask.FromResult<Uri?>(null),
+            environment: _ => null,
+            timeProvider: time,
+            overallTimeout: TimeSpan.FromSeconds(10),
+            bodyReadTimeout: TimeSpan.FromSeconds(1));
+
+        var observeTask = observer.ObserveAsync(includeResidents: true);
+        Assert.IsTrue(await bodyReadStarted.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.IsFalse(observeTask.IsCompleted);
+
+        // Advancing 1s fires the body-read deadline well before the 10s overall deadline.
+        time.Advance(TimeSpan.FromSeconds(1));
+        var observation = await observeTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.AreEqual(DaemonPresence.Ours, observation.Daemon);
+        Assert.AreEqual(ResidencyState.Unavailable, observation.Residency);
+    }
+
+    [TestMethod]
+    public async Task ObserveAsync_PropagatesCallerCancellation()
+    {
+        var healthStarted = new SemaphoreSlim(0);
+        using var cts = new CancellationTokenSource();
+
+        using var http = new HttpClient(new ScriptedHandler(async (_, token) =>
+        {
+            healthStarted.Release();
+            var tcs = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var registration = token.Register(() => tcs.TrySetCanceled(token));
+            return await tcs.Task.ConfigureAwait(false);
+        }));
+
+        using var observer = CreateObserver(http);
+        var observeTask = observer.ObserveAsync(includeResidents: false, cts.Token);
+
+        Assert.IsTrue(await healthStarted.WaitAsync(TimeSpan.FromSeconds(5)));
+        cts.Cancel();
+
+        _ = await Assert.ThrowsExactlyAsync<TaskCanceledException>(() => observeTask);
+    }
+
+    private static DaemonObserver CreateObserver(HttpClient http) => new(
+        serviceStatus: _ => "Running",
+        httpClient: http,
+        readRegistration: _ => ValueTask.FromResult<Uri?>(null),
+        environment: _ => null,
+        timeProvider: TimeProvider.System,
+        overallTimeout: DaemonObserver.DefaultOverallTimeout,
+        bodyReadTimeout: DaemonObserver.DefaultBodyReadTimeout);
+
+    private sealed class ScriptedHandler(
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            handler(request, cancellationToken);
+    }
+
+    private sealed class StallingStream(SemaphoreSlim readStarted) : Stream
+    {
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            readStarted.Release();
+            var tcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var registration = cancellationToken.Register(() => tcs.TrySetCanceled(cancellationToken));
+            return await tcs.Task.ConfigureAwait(false);
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 }

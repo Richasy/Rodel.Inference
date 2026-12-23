@@ -215,6 +215,6 @@ short.output_text         # 'Rivers are among the most vital natural resources o
 ## 错误
 
 流开启之前的错误使用 OpenAI 信封和 HTTP 状态码，与
-[Chat Completions 协议面](/docs/guide/server) 完全一致。响应头发出**之后**的失败没法再变成状态码，
+[Chat Completions 协议面](/zh/docs/guide/server) 完全一致。响应头发出**之后**的失败没法再变成状态码，
 所以它以 `response.failed` 到达，携带整个响应且 `error` 已填好——而不是一个裸的 `error` 事件，因为那里面
 没有响应对象可供客户端收敛。

@@ -72,7 +72,7 @@ Program.cs:1 - assignment in a condition; `=` should be `==`.
 | `ctx` | 上下文长度（token）。 | 加载 |
 | `gpuLayers` | 卸载到加速器的层数；`0` 强制 CPU。 | 加载 |
 | `kvCache` | `f16`、`q8_0`、`q4_0` 或 `f8_e4m3`。 | 加载 |
-| `speculation` | `ngram-simple`、`draft-simple`、`draft-eagle3`、`draft-dflash`、`draft-dflash2`、`draft-dspark`、`draft-lilicorr` 或 `draft-mtp`，参见[解码配置](/docs/guide/decoding)。 | 加载 |
+| `speculation` | `ngram-simple`、`draft-simple`、`draft-eagle3`、`draft-dflash`、`draft-dflash2`、`draft-dspark`、`draft-lilicorr` 或 `draft-mtp`，参见[解码配置](/zh/docs/guide/decoding)。 | 加载 |
 | `speculationMaxTokens` | 正数草稿长度；ngram-simple 接受 1–1024，默认 48；draft 系列默认 3。 | 加载 |
 | `draftModel` | 已存储的完整草稿引用；内置 MTP 省略。 | 加载 |
 | `draftGpuLayers`、`draftMinProbability` | 独立草稿的卸载层数与置信度截断（0–1）。 | 加载 |
@@ -108,7 +108,8 @@ Anthropic 的 `system` 是一个顶层单值字段，Responses 的是 `instructi
 
 <Callout title="它做不到什么">
 配置档无法覆盖调用方**确实发送了**的值。如果你需要让调用方的 system 消息失效，那就不要把这条指令放进配置
-档——放进应用里。
+档——放进应用里。携带系统提示词或消息前缀的配置档在 embedding 与 rerank 请求中也会被直接拒绝，因为这些接口
+没有可应用对话提示词的通道。
 </Callout>
 
 ## 检查一个配置档
