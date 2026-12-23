@@ -5,6 +5,11 @@ using System.Text.Json;
 
 namespace Rodel.Inference.Core;
 
+internal sealed record StoreGarbageCollectionReport(
+    bool ScanComplete,
+    IReadOnlyList<string> RemovedBlobs,
+    IReadOnlyList<string> RemovedPresentations);
+
 /// <summary>
 /// The model store: mutable names in <c>manifests/</c> over immutable content in <c>blobs/</c>.
 /// </summary>
@@ -15,7 +20,6 @@ namespace Rodel.Inference.Core;
 /// </remarks>
 public sealed class ModelStore
 {
-
     /// <summary>Creates a store.</summary>
     /// <param name="layout">Where the store lives.</param>
     public ModelStore(ModelStoreLayout layout)
@@ -37,6 +41,8 @@ public sealed class ModelStore
 
     /// <summary>The layout this store uses.</summary>
     public ModelStoreLayout Layout { get; }
+
+    internal AcquisitionPinScope BeginAcquisition() => Blobs.BeginPinScope();
 
     /// <summary>
     /// Reads the manifest a name resolves to.
@@ -86,7 +92,12 @@ public sealed class ModelStore
         ArgumentNullException.ThrowIfNull(manifest);
 
         await using var lease = await StoreMutationLease.AcquireAsync(Layout.RootPath, cancellationToken).ConfigureAwait(false);
+        var existing = await TryReadExistingForReplacementAsync(reference, cancellationToken).ConfigureAwait(false);
         await WriteManifestAsync(reference, manifest, cancellationToken).ConfigureAwait(false);
+        if (existing is not null)
+        {
+            _ = await ReclaimCandidatesLockedAsync(existing, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     /// <summary>Publishes a verified model only while every blob, loader presentation and manifest are protected from concurrent garbage collection.</summary>
@@ -107,35 +118,70 @@ public sealed class ModelStore
         {
             throw new ArgumentException("An existing draft tag must keep its exact file and draft-only kind. Choose a separate tag.", nameof(reference));
         }
+
         foreach (var layer in manifest.Layers)
         {
             if (!Blobs.Contains(layer.Digest))
+            {
                 throw new FileNotFoundException($"Model content '{layer.Path}' was removed before publication. Retry the acquisition.");
+            }
         }
 
         var copied = manifest.IsDirectory
             ? ModelDirectory.Materialize(Layout, Blobs, manifest).Contains(ModelDirectory.Presentation.Copied)
             : SplitModel.Materialize(Layout, Blobs, manifest).Contains(SplitModel.Presentation.Copied);
         await WriteManifestAsync(reference, manifest, cancellationToken).ConfigureAwait(false);
+        if (existing is not null)
+        {
+            _ = await ReclaimCandidatesLockedAsync(existing, cancellationToken).ConfigureAwait(false);
+        }
+
         return copied;
+    }
+
+    private async ValueTask<ModelManifest?> TryReadExistingForReplacementAsync(
+        ModelReference reference,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await ReadAsync(reference, cancellationToken).ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     private async ValueTask WriteManifestAsync(ModelReference reference, ModelManifest manifest, CancellationToken cancellationToken)
     {
         var path = GetManifestPath(reference);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        Directory.CreateDirectory(Layout.ManifestStagingPath);
 
-        // Written to a temporary file and renamed so a crash mid-write cannot leave a truncated
-        // manifest that would read as a valid but wrong model.
-        var temporary = path + ".tmp";
-        await using (var file = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
+        // Stage outside manifests/ so temporary files can never collide with legitimate '.tmp' tags
+        // or hide stored manifests from listing and reachability scans.
+        var temporary = Path.Combine(Layout.ManifestStagingPath, Guid.NewGuid().ToString("N") + ".tmp");
+        try
         {
-            await JsonSerializer
-                .SerializeAsync(file, manifest, ManifestJsonContext.Default.ModelManifest, cancellationToken)
-                .ConfigureAwait(false);
-        }
+            await using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                await JsonSerializer
+                    .SerializeAsync(file, manifest, ManifestJsonContext.Default.ModelManifest, cancellationToken)
+                    .ConfigureAwait(false);
+            }
 
-        File.Move(temporary, path, overwrite: true);
+            File.Move(temporary, path, overwrite: true);
+        }
+        catch
+        {
+            if (File.Exists(temporary))
+            {
+                File.Delete(temporary);
+            }
+
+            throw;
+        }
     }
 
     /// <summary>Lists the stored model names.</summary>
@@ -150,11 +196,6 @@ public sealed class ModelStore
         var references = new List<ModelReference>();
         foreach (var path in Directory.EnumerateFiles(Layout.ManifestsPath, "*", SearchOption.AllDirectories))
         {
-            if (path.EndsWith(".tmp", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
             var relative = Path.GetRelativePath(Layout.ManifestsPath, path)
                 .Replace(Path.DirectorySeparatorChar, '/');
 
@@ -174,8 +215,9 @@ public sealed class ModelStore
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>The digests of blobs that were deleted.</returns>
     /// <remarks>
-    /// Reachability is recomputed from the surviving manifests rather than tracked with reference
-    /// counts, because a count that drifts silently deletes data that is still in use.
+    /// Reachability is recomputed from the surviving manifests and active acquisition pins rather
+    /// than tracked with reference counts. If the manifest scan is incomplete, sweeping aborts
+    /// fail-closed so no live data can ever be deleted.
     /// </remarks>
     public async ValueTask<IReadOnlyList<string>> RemoveAsync(
         ModelReference reference,
@@ -183,7 +225,11 @@ public sealed class ModelStore
     {
         ArgumentNullException.ThrowIfNull(reference);
 
-        if (!Directory.Exists(Layout.RootPath)) return [];
+        if (!Directory.Exists(Layout.RootPath))
+        {
+            return [];
+        }
+
         await using var lease = await StoreMutationLease.AcquireAsync(Layout.RootPath, cancellationToken).ConfigureAwait(false);
         var manifest = await ReadAsync(reference, cancellationToken).ConfigureAwait(false);
         if (manifest is null)
@@ -195,50 +241,226 @@ public sealed class ModelStore
         File.Delete(path);
         PruneEmptyDirectories(Path.GetDirectoryName(path)!);
 
-        var stillReachable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var remaining = new List<ModelManifest>();
-        foreach (var other in List())
+        return await ReclaimCandidatesLockedAsync(manifest, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async ValueTask<StoreGarbageCollectionReport> CollectGarbageAsync(
+        CancellationToken cancellationToken = default)
+    {
+        if (!Directory.Exists(Layout.RootPath))
         {
-            var otherManifest = await ReadAsync(other, cancellationToken).ConfigureAwait(false);
-            if (otherManifest is null)
+            return new StoreGarbageCollectionReport(true, [], []);
+        }
+
+        await using var lease = await StoreMutationLease.AcquireAsync(Layout.RootPath, cancellationToken).ConfigureAwait(false);
+        var scan = await ScanReachabilityLockedAsync(cancellationToken).ConfigureAwait(false);
+        if (!scan.ScanComplete)
+        {
+            return new StoreGarbageCollectionReport(false, [], []);
+        }
+
+        var removedBlobs = new List<string>();
+        foreach (var digest in Blobs.List())
+        {
+            if (!scan.ReachableDigests.Contains(digest) && Blobs.Remove(digest))
+            {
+                removedBlobs.Add(digest);
+            }
+        }
+
+        var livePresentations = CollectLivePresentationDirectories(scan.Remaining);
+        var removedPresentations = new List<string>();
+        SweepUnreferencedDirectories(Layout.SplitPath, livePresentations, removedPresentations);
+        SweepUnreferencedDirectories(Layout.OnnxPath, livePresentations, removedPresentations);
+        SweepUnreferencedDirectories(Layout.DirectoryModelsPath, livePresentations, removedPresentations);
+        SweepOrphanedStagingManifests();
+
+        return new StoreGarbageCollectionReport(true, removedBlobs, removedPresentations);
+    }
+
+    private async ValueTask<IReadOnlyList<string>> ReclaimCandidatesLockedAsync(
+        ModelManifest candidate,
+        CancellationToken cancellationToken)
+    {
+        var scan = await ScanReachabilityLockedAsync(cancellationToken).ConfigureAwait(false);
+        if (!scan.ScanComplete)
+        {
+            return [];
+        }
+
+        var removed = new List<string>();
+        foreach (var layer in candidate.Layers)
+        {
+            if (!ModelStoreLayout.TryNormalizeDigest(layer.Digest, out _))
             {
                 continue;
             }
 
-            remaining.Add(otherManifest);
-            foreach (var layer in otherManifest.Layers)
-            {
-                stillReachable.Add(layer.Digest);
-            }
-        }
-
-        var removed = new List<string>();
-        foreach (var layer in manifest.Layers)
-        {
-            if (!stillReachable.Contains(layer.Digest) && Blobs.Remove(layer.Digest))
+            if (!scan.ReachableDigests.Contains(layer.Digest) && Blobs.Remove(layer.Digest))
             {
                 removed.Add(layer.Digest);
             }
         }
 
-        // The presented directory is removed only once nothing points at the weights any more.
-        // Another name for the same shards shares it, so removing it eagerly would break a model
-        // this command was not asked to touch.
-        if (manifest.IsSplit && !remaining.Any(other => other.IsSplit
-            && string.Equals(SplitModel.GetDirectory(Layout, other), SplitModel.GetDirectory(Layout, manifest), StringComparison.OrdinalIgnoreCase)))
+        if (candidate.IsSplit)
         {
-            SplitModel.Remove(Layout, manifest);
+            SplitModel.Remove(Layout, candidate, scan.Remaining);
         }
 
-        // A model directory is shared by identity — the set of files, not one
-        // digest — so its removal is decided against every surviving manifest rather than a single
-        // reachability check.
-        if (manifest.IsDirectory)
+        if (candidate.IsDirectory)
         {
-            ModelDirectory.Remove(Layout, manifest, remaining);
+            ModelDirectory.Remove(Layout, candidate, scan.Remaining);
         }
 
         return removed;
+    }
+
+    private async ValueTask<ReachabilityScan> ScanReachabilityLockedAsync(CancellationToken cancellationToken)
+    {
+        var reachable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var remaining = new List<ModelManifest>();
+
+        if (Directory.Exists(Layout.ManifestsPath))
+        {
+            try
+            {
+                foreach (var manifestPath in Directory.EnumerateFiles(
+                    Layout.ManifestsPath,
+                    "*",
+                    SearchOption.AllDirectories))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    var relative = Path.GetRelativePath(Layout.ManifestsPath, manifestPath)
+                        .Replace(Path.DirectorySeparatorChar, '/');
+                    if (!TryParseManifestPath(relative, out _))
+                    {
+                        return ReachabilityScan.Incomplete;
+                    }
+
+                    ModelManifest? otherManifest;
+                    try
+                    {
+                        await using var file = new FileStream(
+                            manifestPath,
+                            FileMode.Open,
+                            FileAccess.Read,
+                            FileShare.Read | FileShare.Delete);
+                        otherManifest = await JsonSerializer
+                            .DeserializeAsync(file, ManifestJsonContext.Default.ModelManifest, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException)
+                    {
+                        return ReachabilityScan.Incomplete;
+                    }
+
+                    if (otherManifest is null)
+                    {
+                        return ReachabilityScan.Incomplete;
+                    }
+
+                    remaining.Add(otherManifest);
+                    foreach (var layer in otherManifest.Layers)
+                    {
+                        reachable.Add(layer.Digest);
+                    }
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                return ReachabilityScan.Incomplete;
+            }
+        }
+
+        var pinned = BlobPinRegistry.CollectActivePinnedDigests(Layout, out var pinsComplete);
+        if (!pinsComplete)
+        {
+            return ReachabilityScan.Incomplete;
+        }
+
+        reachable.UnionWith(pinned);
+        return new ReachabilityScan(true, reachable, remaining);
+    }
+
+    private HashSet<string> CollectLivePresentationDirectories(IReadOnlyList<ModelManifest> manifests)
+    {
+        var live = new HashSet<string>(
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+        foreach (var manifest in manifests)
+        {
+            if (manifest.IsDirectory)
+            {
+                live.Add(Path.GetFullPath(ModelDirectory.GetDirectory(Layout, manifest)));
+                live.Add(Path.GetFullPath(ModelDirectory.GetLegacyDirectory(Layout, manifest)));
+            }
+            else if (manifest.IsSplit)
+            {
+                live.Add(Path.GetFullPath(SplitModel.GetDirectory(Layout, manifest)));
+                if (ArtifactIdentity.GetLegacySplitDirectory(Layout, manifest) is { } legacy)
+                {
+                    live.Add(Path.GetFullPath(legacy));
+                }
+            }
+        }
+
+        return live;
+    }
+
+    private static void SweepUnreferencedDirectories(
+        string root,
+        HashSet<string> livePresentations,
+        List<string> removedPresentations)
+    {
+        if (!Directory.Exists(root))
+        {
+            return;
+        }
+
+        foreach (var directory in Directory.EnumerateDirectories(root))
+        {
+            var full = Path.GetFullPath(directory);
+            if (!livePresentations.Contains(full))
+            {
+                Directory.Delete(full, recursive: true);
+                removedPresentations.Add(full);
+            }
+        }
+    }
+
+    private void SweepOrphanedStagingManifests()
+    {
+        if (!Directory.Exists(Layout.ManifestStagingPath))
+        {
+            return;
+        }
+
+        foreach (var file in Directory.EnumerateFiles(Layout.ManifestStagingPath, "*.tmp"))
+        {
+            _ = TryDeleteOrphanFile(file);
+        }
+    }
+
+    private static bool TryDeleteOrphanFile(string path)
+    {
+        try
+        {
+            File.Delete(path);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private readonly record struct ReachabilityScan(
+        bool ScanComplete,
+        HashSet<string> ReachableDigests,
+        List<ModelManifest> Remaining)
+    {
+        public static ReachabilityScan Incomplete => new(false, [], []);
     }
 
     /// <summary>

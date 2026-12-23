@@ -111,6 +111,50 @@ public sealed class LocalModelFilesTests
         finally { Directory.Delete(root, recursive: true); }
     }
 
+    [TestMethod]
+    public async Task LocalSplitWithProjector_MatchesStoredManifestCompositeDigest()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "rin-local-identity-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            byte[] shard1Bytes = [10, 20, 30];
+            byte[] shard2Bytes = [40, 50, 60];
+            byte[] projectorBytes = [70, 80];
+
+            var shard1Path = Path.Combine(root, "qwen-Q4_K_M-00001-of-00002.gguf");
+            var shard2Path = Path.Combine(root, "qwen-Q4_K_M-00002-of-00002.gguf");
+            var projectorPath = Path.Combine(root, "mmproj-F16.gguf");
+            await File.WriteAllBytesAsync(shard1Path, shard1Bytes, TestContext.CancellationToken);
+            await File.WriteAllBytesAsync(shard2Path, shard2Bytes, TestContext.CancellationToken);
+            await File.WriteAllBytesAsync(projectorPath, projectorBytes, TestContext.CancellationToken);
+
+            var local = await LocalModelFiles.ResolveAsync(
+                new ModelArtifacts(shard1Path, projectorPath),
+                TestContext.CancellationToken);
+
+            var manifest = new ModelManifest
+            {
+                Source = ModelSourceId.HuggingFace,
+                Repository = "owner/qwen-GGUF",
+                Revision = "rev1",
+                PulledAt = DateTimeOffset.UnixEpoch,
+                Layers =
+                [
+                    new ModelLayer(ModelLayerRole.Model, "Q4_K_M/qwen-Q4_K_M-00001-of-00002.gguf", "sha256:" + Convert.ToHexStringLower(SHA256.HashData(shard1Bytes)), shard1Bytes.Length),
+                    new ModelLayer(ModelLayerRole.Model, "Q4_K_M/qwen-Q4_K_M-00002-of-00002.gguf", "sha256:" + Convert.ToHexStringLower(SHA256.HashData(shard2Bytes)), shard2Bytes.Length),
+                    new ModelLayer(ModelLayerRole.Projector, "mmproj-F16.gguf", "sha256:" + Convert.ToHexStringLower(SHA256.HashData(projectorBytes)), projectorBytes.Length),
+                ],
+            };
+
+            Assert.AreEqual(manifest.ModelDigest, local.Id.Digest);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     /// <summary>Gets or sets the cancellation boundary for owned temporary artifact reads.</summary>
     public TestContext TestContext { get; set; } = null!;
 }

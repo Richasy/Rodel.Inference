@@ -85,11 +85,13 @@ public sealed class ModelIndexCache
 
     private const string CacheFileName = "model-index.json";
     private const string ETagFileName = "model-index.etag";
+    private const string ValidatedFileName = "model-index.validated";
 
     private readonly HttpClient _http;
     private readonly Uri _endpoint;
     private readonly string _directory;
     private readonly TimeProvider _time;
+    private DateTimeOffset? _lastValidatedAt;
 
     /// <summary>Creates a cache.</summary>
     /// <param name="http">Client used to refresh.</param>
@@ -122,7 +124,7 @@ public sealed class ModelIndexCache
     {
         var cached = ReadCached();
 
-        if (!force && cached is not null && Age(cached) <= RefreshInterval)
+        if (!force && cached is not null && IsFresh(cached))
         {
             return new IndexState(cached, IndexOrigin.Cache, Age(cached), null);
         }
@@ -136,16 +138,19 @@ public sealed class ModelIndexCache
                 return new IndexState(refreshed, IndexOrigin.Network, Age(refreshed), null);
             }
 
-            // Not modified: the cached copy is current, whatever its crawl timestamp says.
+            // Not modified: record validation freshness so subsequent calls do not hit the network
+            // again until RefreshInterval elapses, while keeping Age honest to GeneratedAt.
             if (cached is not null)
             {
+                RecordValidatedAt(_time.GetUtcNow());
                 return new IndexState(cached, IndexOrigin.Cache, Age(cached), null);
             }
 
             failure = "the publisher reported no change but nothing is cached";
         }
         catch (Exception error) when (error is HttpRequestException or JsonException or IOException
-            or TaskCanceledException or UnauthorizedAccessException)
+            or UnauthorizedAccessException
+            || (error is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
             failure = error.Message;
         }
@@ -213,13 +218,70 @@ public sealed class ModelIndexCache
         }
 
         Write(payload, response.Headers.ETag?.ToString());
+        RecordValidatedAt(_time.GetUtcNow());
         return index;
+    }
+
+    private bool IsFresh(ModelIndex cached)
+    {
+        var validatedAt = ReadValidatedAt();
+        var freshnessAnchor = validatedAt is { } checkedAt && checkedAt > cached.GeneratedAt
+            ? checkedAt
+            : cached.GeneratedAt;
+
+        var sinceAnchor = _time.GetUtcNow() - freshnessAnchor;
+        if (sinceAnchor < TimeSpan.Zero)
+        {
+            sinceAnchor = TimeSpan.Zero;
+        }
+
+        return sinceAnchor <= RefreshInterval;
     }
 
     private TimeSpan Age(ModelIndex index)
     {
         var age = _time.GetUtcNow() - index.GeneratedAt;
         return age < TimeSpan.Zero ? TimeSpan.Zero : age;
+    }
+
+    private DateTimeOffset? ReadValidatedAt()
+    {
+        var path = Path.Combine(_directory, ValidatedFileName);
+        try
+        {
+            if (File.Exists(path)
+                && DateTimeOffset.TryParse(
+                    File.ReadAllText(path).Trim(),
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.RoundtripKind,
+                    out var parsed))
+            {
+                return parsed;
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return _lastValidatedAt;
+        }
+
+        return _lastValidatedAt;
+    }
+
+    private void RecordValidatedAt(DateTimeOffset validatedAt)
+    {
+        _lastValidatedAt = validatedAt;
+        try
+        {
+            Directory.CreateDirectory(_directory);
+            var target = Path.Combine(_directory, ValidatedFileName);
+            var temporary = target + ".partial";
+            File.WriteAllText(temporary, validatedAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+            File.Move(temporary, target, overwrite: true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // Caching is an optimisation; in-memory _lastValidatedAt still protects this instance.
+        }
     }
 
     private ModelIndex? ReadCached()

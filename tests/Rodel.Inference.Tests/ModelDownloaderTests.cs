@@ -434,4 +434,127 @@ public sealed class ModelDownloaderTests
         Assert.IsNull(manifest.Layers.Single().SourceDigest);
         Assert.AreEqual(ModelArtifactFormat.Gguf, manifest.Format);
     }
+
+    [TestMethod]
+    public async Task FetchAsync_SerializesConcurrentSameDigestDownloadsAndSkipsRedundantNetwork()
+    {
+        var firstRequestEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirstRequest = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var networkCalls = 0;
+
+        using var handler = new GatedPayloadHandler(Payload, async () =>
+        {
+            if (Interlocked.Increment(ref networkCalls) == 1)
+            {
+                firstRequestEntered.TrySetResult();
+                await releaseFirstRequest.Task.ConfigureAwait(false);
+            }
+        });
+
+        var blobs = new BlobStore(new ModelStoreLayout(_root));
+        var downloaderA = new ModelDownloader(new HttpClient(handler), blobs);
+        var downloaderB = new ModelDownloader(new HttpClient(handler), blobs);
+        var uri = new Uri("https://example.test/shared.gguf");
+
+        var taskA = downloaderA.FetchAsync(uri, PayloadDigest, "shared.gguf").AsTask();
+        await firstRequestEntered.Task;
+
+        // Second concurrent downloader targets the exact same digest while the first is mid-transfer.
+        var taskB = downloaderB.FetchAsync(uri, PayloadDigest, "shared.gguf").AsTask();
+        releaseFirstRequest.TrySetResult();
+
+        var results = await Task.WhenAll(taskA, taskB);
+
+        Assert.AreEqual(1, Volatile.Read(ref networkCalls), "second caller should observe published blob after acquiring per-digest lock");
+        Assert.AreEqual(results[0], results[1]);
+        CollectionAssert.AreEqual(Payload, await File.ReadAllBytesAsync(results[0]));
+    }
+
+    [TestMethod]
+    public async Task FetchModelAsync_PinsCompletedLayersAgainstConcurrentGcDuringMultiLayerDownload()
+    {
+        var layer1Bytes = Encoding.UTF8.GetBytes("shard-one-bytes");
+        var layer2Bytes = Encoding.UTF8.GetBytes("shard-two-bytes");
+        var layer1Hex = Convert.ToHexStringLower(SHA256.HashData(layer1Bytes));
+        var layer2Hex = Convert.ToHexStringLower(SHA256.HashData(layer2Bytes));
+        var layer1Digest = "sha256:" + layer1Hex;
+
+        var layer2Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseLayer2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var handler = new PathRoutingHandler(async request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("shard2.gguf", StringComparison.Ordinal))
+            {
+                layer2Entered.TrySetResult();
+                await releaseLayer2.Task.ConfigureAwait(false);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(layer2Bytes) };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(layer1Bytes) };
+        });
+
+        var store = new ModelStore(_root);
+        var downloader = new ModelDownloader(new HttpClient(handler), store.Blobs);
+        var source = new HuggingFaceSource(new HttpClient(handler));
+        var artifact = new ModelArtifact(
+            ModelSourceId.HuggingFace,
+            "owner/split",
+            "rev1",
+            null,
+            ModelRelation.None,
+            null,
+            1,
+            []);
+
+        var reference = ModelReference.Parse("hf:owner/split:Q4_K_M");
+        using var tx = store.BeginAcquisition();
+
+        var fetchTask = downloader.FetchModelAsync(
+            source,
+            artifact,
+            [
+                (ModelLayerRole.Model, new ModelFile("shard1.gguf", layer1Bytes.Length, layer1Hex)),
+                (ModelLayerRole.Model, new ModelFile("shard2.gguf", layer2Bytes.Length, layer2Hex)),
+            ],
+            "Q4_K_M").AsTask();
+
+        await layer2Entered.Task;
+        Assert.IsTrue(store.Blobs.Contains(layer1Digest), "layer 1 should already be published while layer 2 transfers");
+
+        // Concurrent GC runs while layer 1 has no manifest yet.
+        var gc = await store.CollectGarbageAsync();
+        Assert.IsTrue(gc.ScanComplete);
+        Assert.IsTrue(store.Blobs.Contains(layer1Digest), "layer 1 must stay pinned during active multi-layer download");
+
+        releaseLayer2.TrySetResult();
+        var manifest = await fetchTask;
+
+        // Even between FetchModelAsync completion and CommitAsync, transaction scope protects both layers.
+        _ = await store.CollectGarbageAsync();
+        Assert.IsTrue(store.Blobs.Contains(layer1Digest));
+
+        _ = await store.CommitAsync(reference, manifest);
+        Assert.IsNotNull(await store.ReadAsync(reference));
+    }
+
+    private sealed class GatedPayloadHandler(byte[] payload, Func<Task> onRequest) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            await onRequest().ConfigureAwait(false);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) };
+        }
+    }
+
+    private sealed class PathRoutingHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            respond(request);
+    }
 }

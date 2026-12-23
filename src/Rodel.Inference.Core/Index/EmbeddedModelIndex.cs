@@ -1,7 +1,6 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
-using System.Reflection;
 using System.Text.Json;
 
 namespace Rodel.Inference.Core;
@@ -25,22 +24,18 @@ public static class EmbeddedModelIndex
 {
     private const string ResourceName = "Rodel.Inference.Core.model-index.json";
 
-    private static ModelIndex? _loaded;
-    private static bool _attempted;
+    private static readonly Lazy<ModelIndex?> Snapshot = new(
+        LoadSnapshot,
+        LazyThreadSafetyMode.ExecutionAndPublication);
 
     /// <summary>
     /// Reads the built-in snapshot.
     /// </summary>
     /// <returns>The snapshot, or null when this build carries none.</returns>
-    public static ModelIndex? Load()
+    public static ModelIndex? Load() => Snapshot.Value;
+
+    private static ModelIndex? LoadSnapshot()
     {
-        if (_attempted)
-        {
-            return _loaded;
-        }
-
-        _attempted = true;
-
         using var stream = typeof(EmbeddedModelIndex).Assembly
             .GetManifestResourceStream(ResourceName);
 
@@ -51,13 +46,11 @@ public static class EmbeddedModelIndex
 
         try
         {
-            _loaded = JsonSerializer.Deserialize(stream, ModelIndexJsonContext.Default.ModelIndex);
+            return JsonSerializer.Deserialize(stream, ModelIndexJsonContext.Default.ModelIndex);
         }
         catch (JsonException)
         {
-            _loaded = null;
+            return null;
         }
-
-        return _loaded;
     }
 }

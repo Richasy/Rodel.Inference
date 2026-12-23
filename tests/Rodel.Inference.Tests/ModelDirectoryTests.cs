@@ -81,34 +81,104 @@ public sealed class ModelDirectoryTests
     public void Materialize_PreservesNestedSubdirectories()
     {
         var root = TempRoot();
-        var store = new ModelStore(root);
-        var manifest = Manifest(
-            "onnx",
-            new ModelLayer(ModelLayerRole.Model, "onnx/genai_config.json", Digest('a'), 10),
-            new ModelLayer(ModelLayerRole.Model, "onnx/weights/model.onnx.data", Digest('b'), 20));
-        WriteEveryBlob(store, manifest);
+        try
+        {
+            var store = new ModelStore(root);
+            var manifest = Manifest(
+                "onnx",
+                new ModelLayer(ModelLayerRole.Model, "onnx/genai_config.json", Digest('a'), 10),
+                new ModelLayer(ModelLayerRole.Model, "onnx/weights/nested/model.onnx.data", Digest('b'), 20));
+            WriteEveryBlob(store, manifest);
 
-        ModelDirectory.Materialize(store.Layout, store.Blobs, manifest);
-        var directory = ModelDirectory.GetDirectory(store.Layout, manifest);
+            ModelDirectory.Materialize(store.Layout, store.Blobs, manifest);
+            var directory = ModelDirectory.GetDirectory(store.Layout, manifest);
 
-        Assert.IsTrue(File.Exists(Path.Combine(directory, "weights", "model.onnx.data")));
-
-        Directory.Delete(root, recursive: true);
+            var nested = Path.Combine(directory, "weights", "nested", "model.onnx.data");
+            Assert.IsTrue(File.Exists(nested));
+            Assert.AreEqual(20, new FileInfo(nested).Length);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     [TestMethod]
     public void Materialize_UsesLinksNotCopiesOnNtfs()
     {
         var root = TempRoot();
-        var store = new ModelStore(root);
-        var manifest = StandardManifest();
-        WriteEveryBlob(store, manifest);
+        try
+        {
+            var store = new ModelStore(root);
+            var manifest = StandardManifest();
+            WriteEveryBlob(store, manifest);
 
-        var results = ModelDirectory.Materialize(store.Layout, store.Blobs, manifest);
+            var results = ModelDirectory.Materialize(store.Layout, store.Blobs, manifest);
 
-        CollectionAssert.DoesNotContain(results.ToArray(), ModelDirectory.Presentation.Copied);
+            if (SupportsHardLinks(root))
+            {
+                Assert.IsTrue(results.All(r => r == ModelDirectory.Presentation.Linked));
+            }
+            else
+            {
+                Assert.IsTrue(results.All(r => r == ModelDirectory.Presentation.Copied));
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 
-        Directory.Delete(root, recursive: true);
+    [TestMethod]
+    public void Materialize_FallsBackToCopyingWhenHardLinksAreUnavailable()
+    {
+        var root = TempRoot();
+        try
+        {
+            var store = new ModelStore(root);
+            var manifest = StandardManifest();
+            WriteEveryBlob(store, manifest);
+
+            var first = ArtifactMaterializer.MaterializeDirectory(
+                store.Layout,
+                store.Blobs,
+                manifest,
+                tryLink: static (_, _) => false);
+            Assert.IsTrue(first.All(r => r == MaterializedPresentation.Copied));
+
+            var directory = ModelDirectory.GetDirectory(store.Layout, manifest);
+            Assert.AreEqual(20, new FileInfo(Path.Combine(directory, "model.onnx")).Length);
+
+            var second = ArtifactMaterializer.MaterializeDirectory(
+                store.Layout,
+                store.Blobs,
+                manifest,
+                tryLink: static (_, _) => false);
+            Assert.IsTrue(second.All(r => r == MaterializedPresentation.AlreadyPresent));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static bool SupportsHardLinks(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return false;
+        }
+
+        var rootPath = Path.GetPathRoot(Path.GetFullPath(path));
+        if (string.IsNullOrEmpty(rootPath))
+        {
+            return false;
+        }
+
+        var format = new DriveInfo(rootPath).DriveFormat;
+        return string.Equals(format, "NTFS", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(format, "ReFS", StringComparison.OrdinalIgnoreCase);
     }
 
     [TestMethod]
@@ -185,22 +255,153 @@ public sealed class ModelDirectoryTests
     }
 
     [TestMethod]
-    public void Materialize_AcceptsANestedRelativePath()
+    public void Identity_DistinguishesFormatAndDirectoryMetadata()
+    {
+        var onnx = Manifest(
+            "v",
+            new ModelLayer(ModelLayerRole.Model, "v/config.json", Digest('a'), 10),
+            new ModelLayer(ModelLayerRole.Model, "v/weights.bin", Digest('b'), 20));
+        var audioQwen = onnx with
+        {
+            Format = ModelArtifactFormat.AudioCppDirectory,
+            DirectoryRoot = "v",
+            OnnxRoot = null,
+            RuntimeFamily = "qwen3_tts",
+        };
+        var audioIndex = audioQwen with { RuntimeFamily = "index_tts2" };
+
+        Assert.AreNotEqual(ModelDirectory.ComputeIdentity(onnx), ModelDirectory.ComputeIdentity(audioQwen));
+        Assert.AreNotEqual(ModelDirectory.ComputeIdentity(audioQwen), ModelDirectory.ComputeIdentity(audioIndex));
+    }
+
+    [TestMethod]
+    public async Task LocateAsync_UsesVerifiedLegacyPresentationWithoutWriting()
     {
         var root = TempRoot();
-        var store = new ModelStore(root);
-        var manifest = Manifest(
-            "v",
-            new ModelLayer(ModelLayerRole.Model, "v/genai_config.json", Digest('a'), 10),
-            new ModelLayer(ModelLayerRole.Model, "v/weights/model.onnx.data", Digest('b'), 20));
-        WriteEveryBlob(store, manifest);
+        try
+        {
+            var store = new ModelStore(root);
+            var manifest = StandardManifest();
+            var reference = ModelReference.Parse("hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32");
+            WriteEveryBlob(store, manifest);
+            await store.WriteAsync(reference, manifest);
 
-        ModelDirectory.Materialize(store.Layout, store.Blobs, manifest);
-        var directory = ModelDirectory.GetDirectory(store.Layout, manifest);
+            var legacyDir = ModelDirectory.GetLegacyDirectory(store.Layout, manifest);
+            var canonicalDir = ModelDirectory.GetDirectory(store.Layout, manifest);
+            Assert.AreNotEqual(legacyDir, canonicalDir);
 
-        Assert.IsTrue(File.Exists(Path.Combine(directory, "weights", "model.onnx.data")));
+            Directory.CreateDirectory(legacyDir);
+            foreach (var layer in manifest.Layers)
+            {
+                var rel = ModelDirectory.RelativePath(manifest.PresentationRoot, layer.Path);
+                File.Copy(store.Blobs.GetPath(layer.Digest), Path.Combine(legacyDir, rel));
+            }
 
-        Directory.Delete(root, recursive: true);
+            var located = await ModelLocator.LocateAsync(store, reference.ToString());
+
+            Assert.IsNotNull(located);
+            Assert.AreEqual(legacyDir, located.Value.Artifacts.ModelPath);
+            Assert.IsFalse(Directory.Exists(canonicalDir), "verified legacy presentation should not trigger rematerialization");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task LocateAsync_RematerializesMissingPresentationFromExistingBlobs()
+    {
+        var root = TempRoot();
+        try
+        {
+            var store = new ModelStore(root);
+            var manifest = StandardManifest();
+            var reference = ModelReference.Parse("hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32");
+            WriteEveryBlob(store, manifest);
+            await store.WriteAsync(reference, manifest);
+
+            var canonicalDir = ModelDirectory.GetDirectory(store.Layout, manifest);
+            Assert.IsFalse(Directory.Exists(canonicalDir));
+
+            var located = await ModelLocator.LocateAsync(store, reference.ToString());
+
+            Assert.IsNotNull(located);
+            Assert.AreEqual(canonicalDir, located.Value.Artifacts.ModelPath);
+            Assert.IsTrue(File.Exists(Path.Combine(canonicalDir, "genai_config.json")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task LocateAsync_ThrowsActionableErrorWhenRematerializationCannotWrite()
+    {
+        var root = TempRoot();
+        try
+        {
+            var store = new ModelStore(root);
+            var manifest = StandardManifest();
+            var reference = ModelReference.Parse("hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32");
+            WriteEveryBlob(store, manifest);
+            await store.WriteAsync(reference, manifest);
+
+            // Occupy the onnx presentation parent path with a regular file so directory creation fails
+            // deterministically without mutating OS ACLs.
+            await File.WriteAllTextAsync(store.Layout.OnnxPath, "read-only-blocker");
+
+            var error = await Assert.ThrowsExactlyAsync<ModelLoadException>(async () =>
+                await ModelLocator.LocateAsync(store, reference.ToString()));
+
+            Assert.AreEqual(InferenceErrorKind.ModelLoadFailed, error.Error.Kind);
+            StringAssert.Contains(error.Message, "rin pull");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task LocateAsync_CanonicalizesOmittedAndExplicitLatestWhilePreservingDisplaySpelling()
+    {
+        var root = TempRoot();
+        try
+        {
+            var store = new ModelStore(root);
+            var manifest = new ModelManifest
+            {
+                Source = ModelSourceId.HuggingFace,
+                Repository = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+                Revision = "abc123",
+                PulledAt = DateTimeOffset.UnixEpoch,
+                Format = ModelArtifactFormat.AudioCppDirectory,
+                RuntimeFamily = "qwen3_tts",
+                Layers =
+                [
+                    new ModelLayer(ModelLayerRole.Model, "config.json", Digest('a'), 10),
+                ],
+            };
+            WriteEveryBlob(store, manifest);
+            await store.CommitAsync(ModelReference.Parse("hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"), manifest);
+
+            var omitted = await ModelLocator.LocateAsync(store, "hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice");
+            var explicitLatest = await ModelLocator.LocateAsync(store, "hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice:latest");
+
+            Assert.IsNotNull(omitted);
+            Assert.IsNotNull(explicitLatest);
+            Assert.AreEqual(explicitLatest.Value.Id, omitted.Value.Id);
+            Assert.AreEqual("hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice:latest", omitted.Value.Id.Name);
+            Assert.AreEqual("hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice", omitted.Value.DisplayName);
+            Assert.AreEqual("hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice:latest", explicitLatest.Value.DisplayName);
+            Assert.AreEqual("hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice", new InferenceTarget(omitted.Value, null).Name);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     [TestMethod]
