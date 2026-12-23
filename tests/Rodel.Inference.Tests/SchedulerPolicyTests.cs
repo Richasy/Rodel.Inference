@@ -233,6 +233,70 @@ public sealed class SchedulerPolicyTests
     }
 
     [TestMethod]
+    public void CanReuse_DistinguishesDeviceIdOrder()
+    {
+        Assert.IsFalse(SchedulerPolicy.CanReuse(
+            new ModelLoadOptions { DeviceIds = ["CUDA0", "CUDA1"] },
+            new ModelLoadOptions { DeviceIds = ["CUDA1", "CUDA0"] },
+            out var reason));
+
+        StringAssert.Contains(reason, "devices");
+    }
+
+    [TestMethod]
+    public void CanReuse_TreatsImplicitAndExplicitSpeculationDefaultsAsEqual()
+    {
+        var ngramImplicit = new ModelLoadOptions
+        {
+            Speculation = new SpeculationOptions { Mode = SpeculativeMode.NgramSimple },
+        };
+        var ngramExplicit = new ModelLoadOptions
+        {
+            Speculation = new SpeculationOptions { Mode = SpeculativeMode.NgramSimple, MaxDraftTokens = 48 },
+        };
+
+        Assert.IsTrue(SchedulerPolicy.CanReuse(ngramImplicit, ngramExplicit, out var ngramReason));
+        Assert.AreEqual(string.Empty, ngramReason);
+
+        var draft = new ModelId { Name = "draft", Digest = "sha256:abc" };
+        var draftImplicit = new ModelLoadOptions
+        {
+            Speculation = new SpeculationOptions { Mode = SpeculativeMode.DraftSimple, DraftModel = draft },
+        };
+        var draftExplicit = new ModelLoadOptions
+        {
+            Speculation = new SpeculationOptions { Mode = SpeculativeMode.DraftSimple, DraftModel = draft, MaxDraftTokens = 3 },
+        };
+
+        Assert.IsTrue(SchedulerPolicy.CanReuse(draftImplicit, draftExplicit, out var draftReason));
+        Assert.AreEqual(string.Empty, draftReason);
+    }
+
+    [TestMethod]
+    public void Decide_DoesNotReuseResidentFromDifferentBackend()
+    {
+        var resident = new ResidentModel(
+            SchedulerFixtures.Id("shared"),
+            new ModelLoadOptions(),
+            new Dictionary<string, ulong>(StringComparer.Ordinal) { ["CUDA0"] = 4 * SchedulerFixtures.Gib },
+            0,
+            DateTimeOffset.UnixEpoch)
+        {
+            Backend = "llama.cpp",
+        };
+
+        var plan = SchedulerPolicy.Decide(
+            new ScriptedRuntime { Id = "onnxruntime-genai" },
+            new SchedulerSnapshot(SchedulerFixtures.Gpu(20 * SchedulerFixtures.Gib), [resident]),
+            SchedulerFixtures.Id("shared"),
+            SchedulerFixtures.Model(4 * SchedulerFixtures.Gib),
+            new ModelLoadOptions());
+
+        Assert.AreEqual(AdmissionOutcome.Load, plan.Outcome);
+        Assert.IsNull(plan.Reusable);
+    }
+
+    [TestMethod]
     [DataRow("context length")]
     [DataRow("parallel sequences")]
     [DataRow("gpu layers")]

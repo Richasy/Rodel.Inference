@@ -21,8 +21,7 @@ namespace Rodel.Inference.Core;
 /// </remarks>
 public sealed class ModelLease : IDisposable
 {
-    private readonly Action _release;
-    private bool _released;
+    private Action? _release;
 
     internal ModelLease(IInferenceWorker worker, AdmissionPlan plan, Action release)
     {
@@ -38,14 +37,5 @@ public sealed class ModelLease : IDisposable
     public AdmissionPlan Plan { get; }
 
     /// <inheritdoc />
-    public void Dispose()
-    {
-        if (_released)
-        {
-            return;
-        }
-
-        _released = true;
-        _release();
-    }
+    public void Dispose() => Interlocked.Exchange(ref _release, null)?.Invoke();
 }
