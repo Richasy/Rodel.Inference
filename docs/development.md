@@ -61,9 +61,9 @@ consumer with an isolated package cache. NuGet.org remains available for third-p
 Rodel packages must come from the generated local feed. Every native command's exit code is checked
 before inspecting outputs, so old artifacts cannot hide a failed build.
 
-Source consumers can instead reference `src/Rodel.Inference/Rodel.Inference.csproj`. For packaged
-consumers, configure the local feed alongside NuGet.org and add the generated preview version of
-`Rodel.Inference`. Only a separately published NuGet release is installable from a public feed.
+Source consumers can instead reference `src/Rodel.Inference/Rodel.Inference.csproj`. For local
+package testing before publishing to NuGet.org, configure the generated local feed alongside
+NuGet.org and add the preview version of `Rodel.Inference`.
 
 ## Documentation site
 
@@ -74,11 +74,13 @@ npm audit --audit-level=low
 npm run lint
 npm run types:check
 npm run build
+npm run check:static
 ```
 
-Use `npm run dev` for local editing. User documentation and the root README have matching English
-and Simplified Chinese content. Examples must match actual commands and API signatures; runtime
-output must come from real runs.
+Use `npm run dev` for local editing and `npm run package:static` to generate a clean Nginx static
+release bundle (see [`website/README.md`](../website/README.md)). User documentation and the root
+README have matching English and Simplified Chinese content. Examples must match actual commands and
+API signatures; runtime output must come from real runs.
 
 ## Repository checks
 

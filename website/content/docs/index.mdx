@@ -12,7 +12,8 @@ distribution, protocol and governance around them.
   protocol surfaces — OpenAI Chat Completions, OpenAI Responses and Anthropic Messages — with a
   scheduler behind them; and the NuGet package gives .NET applications both modes from one API.
   Windows service hosting, a CUDA-first ONNX backend and audio.cpp speech synthesis are implemented.
-  Build from source; native availability and validation vary by platform, hardware and model.
+  Install from GitHub Releases / NuGet or build from source; native availability and validation vary
+  by platform, hardware and model.
 </Callout>
 
 ## What makes it different
@@ -36,8 +37,10 @@ The gap it fills is a reliable local-model layer for .NET specifically:
 ## Get started
 
 <Cards>
+  <Card href="/docs/guide/install" title="Installation & requirements" description="Get rin from GitHub Releases, add the NuGet package, or build from source." />
   <Card href="/docs/guide/quickstart" title="Quickstart" description="From nothing to a conversation, in one command." />
   <Card href="/docs/guide/dotnet" title="The .NET package" description="Add one package and hold a local conversation, in either mode." />
-  <Card href="/docs/guide/storage" title="Storage" description="Where models live, and how to move them." />
-  <Card href="/docs/reference/cli" title="CLI reference" description="Every command and option." />
+  <Card href="/docs/guide/server" title="The server" description="Serve OpenAI and Anthropic clients from one shared scheduler." />
+  <Card href="/docs/reference/cli" title="CLI reference" description="Every command, option, environment variable, and exit code." />
+  <Card href="/docs/reference/http-api" title="HTTP API reference" description="All 13 endpoints, request guards, and wire examples." />
 </Cards>

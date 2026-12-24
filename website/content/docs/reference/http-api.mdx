@@ -1,0 +1,126 @@
+---
+title: HTTP API reference
+description: Complete endpoint table, request guards, authentication rules, and wire examples for rin serve.
+---
+
+`rin serve` listens on `http://127.0.0.1:11922` by default and renders OpenAI Chat Completions,
+OpenAI Responses, OpenAI Embeddings, OpenAI Audio Speech, Anthropic Messages, and cross-encoder
+reranking from one shared scheduler.
+
+## Endpoints
+
+| Method | Path | Surface | Notes |
+| --- | --- | --- | --- |
+| `GET` | `/health` | Control plane | Daemon identity (`service: "rodel-inference"`), version, visible accelerators, and enabled protocol names. |
+| `GET` | `/ps` | Control plane | Currently resident workers, measured VRAM/RAM, context length, keep-alive, and idle timestamp. |
+| `GET` | `/v1/models` | OpenAI | Stored models and profiles available to serve. Never triggers downloads. |
+| `GET` | `/v1/models/{*id}` | OpenAI | Single model metadata. Uses a catch-all segment so qualified IDs containing `/` and `:` resolve cleanly. |
+| `POST` | `/v1/chat/completions` | OpenAI Chat | Streaming (`text/event-stream` ending in `data: [DONE]`) and complete JSON; supports `reasoning_content`, tools, JSON schema, and `data:` media URIs. |
+| `POST` | `/v1/responses` | OpenAI Responses | Streaming and complete JSON. Stateless: refuses `previous_response_id` and `store: true`. See [OpenAI Responses](/docs/guide/responses). |
+| `POST` | `/v1/messages` | Anthropic Messages | Streaming and complete JSON; supports `thinking` blocks, tool use, and Anthropic error envelopes. See [Anthropic Messages](/docs/guide/anthropic). |
+| `POST` | `/v1/embeddings` | OpenAI Embeddings | `float` and `base64` encoding; index-ordered batches; refuses pre-tokenized integer arrays. |
+| `POST` | `/v1/audio/speech` | OpenAI Audio | Complete `audio/wav` synthesis via `audio.cpp v0.9.9` (Qwen3-TTS, IndexTTS 2.5, VoxCPM2, CosyVoice3). See [Speech synthesis](/docs/guide/speech). |
+| `POST` | `/v1/rerank` | Rerank (Jina / TEI) | Cross-encoder document scoring. Accepts either Jina (`documents`) or TEI (`texts`) request shapes; the payload field selects the response dialect. See [Reranking](/docs/guide/rerank). |
+| `POST` | `/rerank` | Rerank (Jina / TEI) | Alias of `/v1/rerank` with identical Jina (`documents`) and TEI (`texts`) dialect detection. |
+| `POST` | `/models/load` | Management | Pre-loads a stored model before the first inference call. |
+| `POST` | `/models/unload` | Management | Terminates the resident worker after active requests finish and reclaims memory immediately. |
+
+<Callout type="info" title="No Ollama native routes">
+  Rodel.Inference intentionally does not implement `/api/generate` or `/api/chat`. Clients connect
+  using standard OpenAI or Anthropic SDKs instead. See [The server](/docs/guide/server).
+</Callout>
+
+## Security guards & authentication
+
+Every request passes through request guards before body parsing or scheduling:
+
+1. **Loopback Host check (`403`)**: When listening on loopback (`127.0.0.1` / `::1`), the `Host`
+   header must be `localhost` or a loopback IP, blocking DNS rebinding attacks.
+2. **Same-origin browser guard (`403`)**: Requests carrying `Sec-Fetch-Site: cross-site` or a
+   non-same-origin `Origin` header are rejected. No general cross-origin browser API is exposed.
+3. **API key (`401`)**: Non-loopback bindings (`--host 0.0.0.0`, etc.) **require** `--api-key`.
+   When an API key is configured, both authentication headers are accepted via constant-time
+   comparison:
+   - `Authorization: Bearer <key>` (OpenAI SDKs, `curl`, `.NET SDK`)
+   - `x-api-key: <key>` (Anthropic SDKs)
+4. **JSON content type (`415`)**: Every `POST` endpoint requires `Content-Type: application/json`
+   (or `application/*+json`).
+5. **Protocol-native errors**: Refusals on `/v1/messages` return the Anthropic error envelope
+   (`type: "error"`), while all other routes return the OpenAI error envelope.
+
+<Callout type="warn" title="Remote access needs TLS">
+  An API key authenticates callers; it does not encrypt traffic. Place a TLS-terminating reverse
+  proxy or private network boundary in front of any non-loopback listener.
+</Callout>
+
+## Quick examples
+
+The PowerShell examples below use `Invoke-RestMethod` with `ConvertTo-Json`, which works identically
+on both Windows PowerShell 5.1 and PowerShell 7+ and sends `Content-Type: application/json`
+automatically.
+
+### Health & residency
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:11922/health
+Invoke-RestMethod http://127.0.0.1:11922/ps
+```
+
+### OpenAI Chat Completions
+
+```powershell
+$body = @{
+    model    = 'hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0'
+    messages = @(@{ role = 'user'; content = 'Reply with PONG.' })
+} | ConvertTo-Json -Depth 5
+
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:11922/v1/chat/completions `
+    -ContentType 'application/json' -Body $body
+```
+
+### Anthropic Messages
+
+```powershell
+$body = @{
+    model      = 'hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0'
+    max_tokens = 128
+    messages   = @(@{ role = 'user'; content = 'Reply with PONG.' })
+} | ConvertTo-Json -Depth 5
+
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:11922/v1/messages `
+    -Headers @{ 'anthropic-version' = '2023-06-01' } `
+    -ContentType 'application/json' -Body $body
+```
+
+### Embeddings
+
+```powershell
+$body = @{
+    model = 'hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0'
+    input = @('first text', 'second text')
+} | ConvertTo-Json
+
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:11922/v1/embeddings `
+    -ContentType 'application/json' -Body $body
+```
+
+### Warm load & immediate unload
+
+```powershell
+$body = @{ model = 'hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0' } | ConvertTo-Json
+
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:11922/models/load `
+    -ContentType 'application/json' -Body $body
+
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:11922/models/unload `
+    -ContentType 'application/json' -Body $body
+```
+
+## Deep dives
+
+<Cards>
+  <Card href="/docs/guide/server" title="The server" description="Streaming frames, reasoning_content, daemon.json, and client setup." />
+  <Card href="/docs/guide/responses" title="OpenAI Responses" description="Supported items, streaming events, and stateless refusals." />
+  <Card href="/docs/guide/anthropic" title="Anthropic Messages" description="Thinking blocks, tool use, and header behavior." />
+  <Card href="/docs/guide/speech" title="Speech synthesis" description="WAV audio generation, voice cloning, and language rules." />
+</Cards>

@@ -1,0 +1,85 @@
+---
+title: About & security boundaries
+description: Project design philosophy, preview validation boundaries, trust model, licensing, and contributor resources.
+---
+
+## What Rodel.Inference is
+
+Rodel.Inference is a **local model operating layer for .NET**. Native inference kernels
+(`llama.cpp`, ONNX Runtime GenAI, and `audio.cpp`) are treated as replaceable, out-of-process
+drivers, while the C# control plane owns:
+
+- **Content-addressed storage & provenance**: immutable commits, resumable downloads, SHA-256
+  verification, and recorded license acceptance.
+- **Process isolation & lifecycle**: native libraries never load into the daemon or host app;
+  Windows Job Objects guarantee clean process-tree teardown on unload, cancellation, or crash.
+- **Unified memory planning & scheduling**: predict before loading, reconcile against measured
+  device memory after loading, reuse warm workers across applications, and cap crash loops.
+- **Canonical wire protocols & .NET SDK**: OpenAI Chat Completions, OpenAI Responses, and Anthropic
+  Messages rendered from one canonical `InferenceEvent` stream, alongside dedicated Embeddings,
+  Rerank, and Audio Speech contracts, plus one `Microsoft.Extensions.AI` facade for both `Client`
+  and `Embedded` modes.
+
+## Validation boundaries
+
+Rodel.Inference is **preview software**. Be aware of the exact boundaries of what is validated:
+
+- **Windows x64 is the primary validation target.** Core managed libraries build cross-platform,
+  but Windows Service hosting, Job Object supervision, `rin-tray`, and the packaged ONNX generation
+  worker currently target Windows x64.
+- **Advanced decoding is opt-in.** FP8 KV cache, n-gram drafting, explicit draft models, MTP, and
+  MoE expert caching are disabled unless explicitly configured in a profile. Some trained
+  target/head pairs have contract coverage without performance benchmarks; see
+  [Cache precision & decoding](/docs/guide/decoding).
+- **NPU probing is not an execution promise.** `rin probe` reports installed neural processors and
+  ONNX execution providers honestly. ONNX GenAI CUDA and CPU models are separate target variants —
+  a CUDA-targeted ONNX model does not silently fall back to CPU; see [ONNX models](/docs/guide/onnx).
+- **Model compatibility belongs to the model and backend.** Passing a valid file or reference does
+  not guarantee every upstream architecture works on every driver or hardware tier.
+
+## Security & trust boundaries
+
+These invariants match the repository's [SECURITY.md](https://github.com/Richasy/Rodel.Inference/blob/main/SECURITY.md):
+
+- **Loopback by default**: `rin serve` binds `127.0.0.1:11922`. Non-loopback bindings are refused
+  unless `--api-key` is supplied. An API key does not replace TLS for remote access.
+- **Browser & DNS rebinding protection**: Loopback listeners enforce a `localhost` / loopback-IP
+  `Host` header, reject cross-site browser requests (`Origin` / `Sec-Fetch-Site`), and require
+  `application/json` on `POST` endpoints.
+- **Process isolation is not a security sandbox**: Supervising workers in child processes and
+  Windows Job Objects prevents crashes from taking down your app and prevents orphaned GPU
+  processes. It does **not** sandbox untrusted binaries or malicious model files — only run weights
+  and backends you trust.
+- **Integrity checks are not code signing**: SHA-256 verification against release metadata proves
+  the downloaded bytes match what the upstream release published; it does not audit upstream code.
+- **Model rights are separate**: Manifest provenance records source revisions and gated-model
+  license acceptance, but does not grant rights to third-party weights, voices, or outputs.
+
+To report a security vulnerability privately, use
+[GitHub Security Advisories](https://github.com/Richasy/Rodel.Inference/security/advisories/new).
+Do not include exploit instructions, credentials, or private model data in public issues.
+
+## License & acknowledgments
+
+Project-authored code and documentation are licensed under the
+[MIT License](https://github.com/Richasy/Rodel.Inference/blob/main/LICENSE). Third-party software
+retains its own licenses; see
+[NOTICE](https://github.com/Richasy/Rodel.Inference/blob/main/NOTICE) and
+[THIRD-PARTY-NOTICES.txt](https://github.com/Richasy/Rodel.Inference/blob/main/THIRD-PARTY-NOTICES.txt).
+
+Built with [.NET](https://dot.net/),
+[Microsoft.Extensions.AI](https://learn.microsoft.com/dotnet/ai/microsoft-extensions-ai/),
+[llama.cpp](https://github.com/ggml-org/llama.cpp),
+[ONNX Runtime GenAI](https://github.com/microsoft/onnxruntime-genai),
+[audio.cpp](https://github.com/0xShug0/audio.cpp),
+[Spectre.Console](https://github.com/spectreconsole/spectre.console), and
+[Fumadocs](https://fumadocs.dev/).
+
+## Contributor resources
+
+Engineering documents live in the GitHub repository (English):
+
+- [CONTRIBUTING.md](https://github.com/Richasy/Rodel.Inference/blob/main/CONTRIBUTING.md) — workflow, C# style, testing, and PR expectations.
+- [docs/development.md](https://github.com/Richasy/Rodel.Inference/blob/main/docs/development.md) — build, test, NativeAOT, and local NuGet packaging validation.
+- [docs/source-tree.md](https://github.com/Richasy/Rodel.Inference/blob/main/docs/source-tree.md) — project dependency graph and ownership boundaries.
+- [docs/decisions/](https://github.com/Richasy/Rodel.Inference/tree/main/docs/decisions) — Architecture Decision Records (`0001`–`0035`).

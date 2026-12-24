@@ -63,10 +63,10 @@ description: 把 rin 作为 OpenAI 兼容的常驻服务运行，以及这里的
 `GET /ps` 说明什么在驻留。它旁边的两条路由负责改变它：
 
 ```
-> curl -s http://127.0.0.1:11922/models/load -d '{"model":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0"}'
+> curl -s -H "Content-Type: application/json" http://127.0.0.1:11922/models/load -d '{"model":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0"}'
 { "model": "hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0", "loaded": true }
 
-> curl -s http://127.0.0.1:11922/models/unload -d '{"model":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0"}'
+> curl -s -H "Content-Type: application/json" http://127.0.0.1:11922/models/unload -d '{"model":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0"}'
 { "model": "hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0", "unloaded": true }
 ```
 
@@ -82,18 +82,21 @@ description: 把 rin 作为 OpenAI 兼容的常驻服务运行，以及这里的
 它们位于根路径而不是 `/v1` 下，因为 `/v1` 是 OpenAI 兼容面，而这两条都不在其中。OpenAI 自己的模型路由是只读的，
 每个本地服务端在这里都自创了一套形状；这里跟随 llama-server 的 router 模式 —— 那是最接近惯例的东西。
 
-运行中的 daemon 还会把自己可被访问的位置记录在 `config.json` 旁边的 `daemon.json` 里，这样即使端口是
-谁也猜不到的，客户端也能找到它：
+运行中的 daemon 还会尝试把自己可被访问的位置记录在全机共享的 `%ProgramData%\Rodel.Inference\daemon.json`
+里，这样即使使用非默认端口，同机客户端也能发现它：
 
 ```
 > rin serve --port 9999
 ...
-> type %LOCALAPPDATA%\Rodel.Inference\daemon.json
+> type %ProgramData%\Rodel.Inference\daemon.json
 
 {
   "endpoint": "http://127.0.0.1:9999/"
 }
 ```
+
+对于非提权的前台 `rin serve`，写入 `%ProgramData%` 属于尽力而为（best-effort）：如果当前账户没有写入权限，
+服务仍会正常监听，客户端可通过 `RODEL_INFERENCE_ENDPOINT` 或 `--port` 显式指向自定义端口。
 
 记录下来的地址总是客户端可以直接拨号的：即使绑定 `0.0.0.0`，记录里写的仍然是 `127.0.0.1` —— 因为
 未指定地址可以用来监听，却不能用来连接。
@@ -210,13 +213,13 @@ Chat Completions 和 Responses 使用相同的规则：
 grammar 是一直作用到采样器的，所以它真的在约束生成，而不只是提一个要求。同一个提示，加与不加的对比：
 
 ```
-> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{"model":"ms:Qwen/Qwen2.5-0.5B-Instruct-GGUF:q2_k","messages":[{"role":"user","content":"Is the sky blue? Explain in detail."}],"max_tokens":64}'
+> curl -s -H "Content-Type: application/json" http://127.0.0.1:11922/v1/chat/completions -d '{"model":"ms:Qwen/Qwen2.5-0.5B-Instruct-GGUF:q2_k","messages":[{"role":"user","content":"Is the sky blue? Explain in detail."}],"max_tokens":64}'
 
 {...,"message":{"role":"assistant","content":"No, the sky is not blue. The sky is typically a color that appears green or brown, depending on the part of the world where you are located. The sky is a reflection of the sun and the atmosphere above it. The sun is a large ball of light that gives us light and warmth, but it is"},"finish_reason":"length"}],"usage":{"prompt_tokens":38,"completion_tokens":64,"total_tokens":102,...}}
 ```
 
 ```
-> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{"model":"ms:Qwen/Qwen2.5-0.5B-Instruct-GGUF:q2_k","messages":[{"role":"user","content":"Is the sky blue? Explain in detail."}],"grammar":"root ::= \"yes\" | \"no\"","max_tokens":64}'
+> curl -s -H "Content-Type: application/json" http://127.0.0.1:11922/v1/chat/completions -d '{"model":"ms:Qwen/Qwen2.5-0.5B-Instruct-GGUF:q2_k","messages":[{"role":"user","content":"Is the sky blue? Explain in detail."}],"grammar":"root ::= \"yes\" | \"no\"","max_tokens":64}'
 
 {...,"message":{"role":"assistant","content":"yes"},"finish_reason":"stop"}],"usage":{"prompt_tokens":38,"completion_tokens":2,"total_tokens":40}}
 ```
@@ -234,13 +237,13 @@ grammar 是一直作用到采样器的，所以它真的在约束生成，而不
 | 解析不了的 `grammar` | 400，并带上 worker 自己那句话 |
 
 ```
-> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{...,"grammar":"root ::= \"yes\"","tools":[{"type":"function","function":{"name":"get_weather"}}]}'
+> curl -s -H "Content-Type: application/json" http://127.0.0.1:11922/v1/chat/completions -d '{...,"grammar":"root ::= \"yes\"","tools":[{"type":"function","function":{"name":"get_weather"}}]}'
 
 {"error":{"message":"'grammar' cannot be combined with 'tools': a grammar fixes the shape of the whole response, which leaves the model no way to emit a tool call.","type":"invalid_request_error","param":null,"code":null}}
 ```
 
 ```
-> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{...,"grammar":"root ::= <<<not a grammar"}'
+> curl -s -H "Content-Type: application/json" http://127.0.0.1:11922/v1/chat/completions -d '{...,"grammar":"root ::= <<<not a grammar"}'
 
 {"error":{"message":"Worker returned 400. Failed to initialize samplers: failed to parse grammar","type":"invalid_request_error","param":null,"code":null}}
 ```
@@ -283,7 +286,7 @@ data: {...,"choices":[{"index":0,"delta":{"content":"世界"},"finish_reason":nu
 `POST /v1/embeddings`接受单个字符串或一批，并为每个输入返回一个向量：
 
 ```
-> curl -s http://127.0.0.1:11922/v1/embeddings \
+> curl -s -H "Content-Type: application/json" http://127.0.0.1:11922/v1/embeddings \
     -d '{"model":"hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0","input":["hello world","你好世界"]}'
 
 {"object":"list","model":"hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0",
@@ -307,7 +310,7 @@ data: {...,"choices":[{"index":0,"delta":{"content":"世界"},"finish_reason":nu
 向量是小端 IEEE 754 float32 再做 base64 —— 768 个 float 变成 3072 字节，再变成 4096 个字符的字符串：
 
 ```
-> curl -s http://127.0.0.1:11922/v1/embeddings \
+> curl -s -H "Content-Type: application/json" http://127.0.0.1:11922/v1/embeddings \
     -d '{"model":"...","input":"hello world","encoding_format":"base64"}'
 
 {"data":[{"object":"embedding","index":0,"embedding":"5PJa..."}], ...}
@@ -378,7 +381,7 @@ token 数组输入（`"input": [[1,2,3]]`）是规范的一部分，这里会被
 失败使用 OpenAI 的错误信封，并配上这个状况应得的状态码：
 
 ```
-> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{"model":"nope:latest","messages":[{"role":"user","content":"hi"}]}'
+> curl -s -H "Content-Type: application/json" http://127.0.0.1:11922/v1/chat/completions -d '{"model":"nope:latest","messages":[{"role":"user","content":"hi"}]}'
 
 {"error":{"message":"'nope:latest' is not in the store. 'nope' is a short name, which is not executable. Find what it names with: rin search nope","type":"not_found_error","param":null,"code":null}}
 ```
