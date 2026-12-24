@@ -1,0 +1,274 @@
+name: Publish NuGet packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Pack and verify all 7 Rodel.Inference packages without requesting a NuGet OIDC token or pushing to nuget.org'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-nuget
+  cancel-in-progress: false
+
+# Two-stage Trusted Publishing workflow for the 7 Rodel.Inference NuGet packages:
+# 1. `verify` runs without OIDC write permissions: it runs the full .NET verification gate plus
+#    build/pack-onnx-worker.ps1 (NativeAOT rin-onnx-worker.exe + byte-for-byte icon/README/license
+#    checks + isolated external consumer restore/build), computes a SHA-256 manifest over the exact
+#    7 .nupkg files in topological dependency order, and uploads them as a short-lived artifact.
+# 2. `publish` runs only when `dry_run` is false, inside the `main`-only `nuget-publish` GitHub
+#    Environment with `id-token: write`. It re-verifies the manifest and every .nupkg SHA-256,
+#    exchanges a short-lived GitHub OIDC token via NuGet/login for a temporary API key, and pushes
+#    all 7 packages in dependency order to nuget.org.
+jobs:
+  verify:
+    name: Pack and Verify Rodel.Inference Packages
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    outputs:
+      package_version: ${{ steps.pack.outputs.package_version }}
+      manifest_sha256: ${{ steps.pack.outputs.manifest_sha256 }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, Node 24
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5, Node 24
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore Rodel.Inference.slnx
+
+      - name: Check dependency advisories
+        shell: pwsh
+        run: ./build/check-dependencies.ps1
+
+      - name: Verify C# conventions
+        shell: pwsh
+        run: ./build/check-style.ps1
+
+      - name: Build
+        run: dotnet build Rodel.Inference.slnx -c Release --no-restore
+
+      - name: Test
+        run: dotnet test Rodel.Inference.slnx -c Release --no-build
+
+      - name: Pack and verify all 7 packages
+        id: pack
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path -LiteralPath 'artifacts/packages') {
+            Remove-Item -LiteralPath 'artifacts/packages' -Recurse -Force
+          }
+
+          ./build/pack-onnx-worker.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $packageVersion = (& dotnet msbuild src/Rodel.Inference/Rodel.Inference.csproj -getProperty:PackageVersion | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($packageVersion)) {
+            throw 'Could not resolve PackageVersion from src/Rodel.Inference/Rodel.Inference.csproj.'
+          }
+
+          $orderedIds = @(
+            'Rodel.Inference.Abstractions',
+            'Rodel.Inference.Payloads',
+            'Rodel.Inference.Core',
+            'Rodel.Inference.Runtime.LlamaCpp',
+            'Rodel.Inference.Runtime.OnnxRuntimeGenAI',
+            'Rodel.Inference.Runtime.AudioCpp',
+            'Rodel.Inference'
+          )
+
+          $actualFiles = @(Get-ChildItem -LiteralPath 'artifacts/packages' -Filter '*.nupkg' -File)
+          if ($actualFiles.Count -ne $orderedIds.Count) {
+            throw "Expected exactly $($orderedIds.Count) .nupkg files in artifacts/packages, found $($actualFiles.Count)."
+          }
+
+          $entries = @()
+          foreach ($id in $orderedIds) {
+            $fileName = "$id.$packageVersion.nupkg"
+            $fullPath = Join-Path 'artifacts/packages' $fileName
+            if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
+              throw "Expected packed file '$fileName' was not found in artifacts/packages."
+            }
+
+            $sha256 = (Get-FileHash -LiteralPath $fullPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $entries += [ordered]@{
+              id     = $id
+              file   = $fileName
+              bytes  = (Get-Item -LiteralPath $fullPath).Length
+              sha256 = $sha256
+            }
+          }
+
+          $manifestPath = 'artifacts/packages/manifest.sha256.json'
+          $manifestObj = [ordered]@{
+            version  = $packageVersion
+            commit   = $env:GITHUB_SHA
+            packages = $entries
+          }
+          $manifestJson = $manifestObj | ConvertTo-Json -Depth 4
+          [IO.File]::WriteAllText($manifestPath, $manifestJson + "`n", [Text.UTF8Encoding]::new($false))
+          $manifestSha256 = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          "package_version=$packageVersion" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "manifest_sha256=$manifestSha256" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          Write-Host "Verified $($entries.Count) packages ($packageVersion), manifest SHA-256: $manifestSha256"
+
+          if ('${{ inputs.dry_run }}' -eq 'true') {
+            $lines = @(
+              '### Rodel.Inference NuGet Dry Run'
+              ''
+              "- **Version:** ``$packageVersion``"
+              "- **Commit:** ``$env:GITHUB_SHA``"
+              "- **Manifest SHA-256:** ``$manifestSha256``"
+              '- **Push:** skipped (`dry_run: true`)'
+              ''
+              '| Package | Bytes | SHA-256 |'
+              '| --- | ---: | --- |'
+            )
+            foreach ($e in $entries) {
+              $lines += "| ``$($e.file)`` | $($e.bytes) | ``$($e.sha256)`` |"
+            }
+            $lines | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+
+      - name: Upload verified NuGet packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rodel-inference-nupkgs
+          path: |
+            artifacts/packages/*.nupkg
+            artifacts/packages/manifest.sha256.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    name: Push to nuget.org (Trusted Publishing)
+    needs: verify
+    if: ${{ !inputs.dry_run }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    environment: nuget-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Validate release branch and NuGet account
+        shell: pwsh
+        env:
+          NUGET_USER: ${{ secrets.NUGET_USER }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REF -cne 'refs/heads/main') {
+            throw "Rodel.Inference public NuGet releases must run from refs/heads/main (got '$env:GITHUB_REF')."
+          }
+          if ([string]::IsNullOrWhiteSpace($env:NUGET_USER)) {
+            throw "Environment secret 'NUGET_USER' is empty in 'nuget-publish'. Set it to the nuget.org account username (profile name, not email)."
+          }
+          if ($env:NUGET_USER -match '@' -or $env:NUGET_USER -match '[\r\n]') {
+            throw "Environment secret 'NUGET_USER' must be a single-line nuget.org username (profile name), not an email address."
+          }
+
+      - name: Download verified NuGet packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: rodel-inference-nupkgs
+          path: nupkg
+
+      - name: Verify downloaded package integrity
+        shell: pwsh
+        env:
+          EXPECTED_VERSION: ${{ needs.verify.outputs.package_version }}
+          EXPECTED_MANIFEST_SHA256: ${{ needs.verify.outputs.manifest_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifestPath = 'nupkg/manifest.sha256.json'
+          if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+            throw 'Downloaded artifact is missing manifest.sha256.json.'
+          }
+
+          $actualManifestSha256 = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualManifestSha256 -cne $env:EXPECTED_MANIFEST_SHA256) {
+            throw "Manifest SHA-256 mismatch: expected '$env:EXPECTED_MANIFEST_SHA256', got '$actualManifestSha256'."
+          }
+
+          $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+          if ($manifest.version -cne $env:EXPECTED_VERSION) {
+            throw "Manifest version '$($manifest.version)' does not match verified version '$env:EXPECTED_VERSION'."
+          }
+
+          $downloaded = @(Get-ChildItem -LiteralPath 'nupkg' -Filter '*.nupkg' -File)
+          if ($downloaded.Count -ne $manifest.packages.Count) {
+            throw "Downloaded .nupkg count ($($downloaded.Count)) does not match manifest ($($manifest.packages.Count))."
+          }
+
+          foreach ($entry in $manifest.packages) {
+            $pkgPath = Join-Path 'nupkg' $entry.file
+            if (-not (Test-Path -LiteralPath $pkgPath -PathType Leaf)) {
+              throw "Missing downloaded package '$($entry.file)'."
+            }
+            $actualSha = (Get-FileHash -LiteralPath $pkgPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualSha -cne $entry.sha256) {
+              throw "SHA-256 mismatch for '$($entry.file)': expected '$($entry.sha256)', got '$actualSha'."
+            }
+            Write-Host "Verified $($entry.file): $actualSha"
+          }
+
+      - name: NuGet login (OIDC Trusted Publishing)
+        id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      - name: Push all 7 packages to nuget.org in dependency order
+        shell: pwsh
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+          PACKAGE_VERSION: ${{ needs.verify.outputs.package_version }}
+          MANIFEST_SHA256: ${{ needs.verify.outputs.manifest_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:NUGET_API_KEY)) {
+            throw 'NuGet/login did not return a temporary NUGET_API_KEY.'
+          }
+
+          $manifest = Get-Content -LiteralPath 'nupkg/manifest.sha256.json' -Raw | ConvertFrom-Json
+          foreach ($entry in $manifest.packages) {
+            $packagePath = Join-Path 'nupkg' $entry.file
+            Write-Host "==> Pushing $($entry.file)"
+            dotnet nuget push $packagePath `
+              --source https://api.nuget.org/v3/index.json `
+              --api-key $env:NUGET_API_KEY `
+              --skip-duplicate
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          $lines = @(
+            '### Published Rodel.Inference packages to nuget.org'
+            ''
+            "- **Version:** ``$env:PACKAGE_VERSION``"
+            "- **Commit:** ``$env:GITHUB_SHA``"
+            "- **Manifest SHA-256:** ``$env:MANIFEST_SHA256``"
+            "- **Install:** ``dotnet add package Rodel.Inference --version $env:PACKAGE_VERSION``"
+            ''
+            '| Package | Bytes | SHA-256 |'
+            '| --- | ---: | --- |'
+          )
+          foreach ($e in $manifest.packages) {
+            $lines += "| ``$($e.file)`` | $($e.bytes) | ``$($e.sha256)`` |"
+          }
+          $lines | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
