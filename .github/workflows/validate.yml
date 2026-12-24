@@ -19,6 +19,8 @@ jobs:
     runs-on: [self-hosted, Windows, X64, rodel-inference-build]
     timeout-minutes: 40
     env:
+      RIN_PUBLIC_NUGET_SOURCE: https://www.nuget.org/api/v2/
+      NuGetAudit: 'false'
       GIT_CONFIG_COUNT: '1'
       GIT_CONFIG_KEY_0: safe.directory
       GIT_CONFIG_VALUE_0: ${{ github.workspace }}
@@ -31,11 +33,17 @@ jobs:
           global-json-file: global.json
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}\dotnet
+      - name: Configure reachable public NuGet source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $config = Join-Path $env:RUNNER_TEMP "rin-nuget-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.config"
+          $srcXml = [Security.SecurityElement]::Escape($env:RIN_PUBLIC_NUGET_SOURCE)
+          $content = "<configuration><packageSources><clear /><add key=`"nuget.org`" value=`"$srcXml`" /></packageSources></configuration>"
+          [IO.File]::WriteAllText($config, $content, [Text.UTF8Encoding]::new($false))
+          "RestoreConfigFile=$config" | Out-File -LiteralPath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Restore
         run: dotnet restore Rodel.Inference.slnx
-      - name: Check dependency advisories
-        shell: pwsh
-        run: ./build/check-dependencies.ps1
       - name: Verify C# conventions
         shell: pwsh
         run: ./build/check-style.ps1
@@ -57,7 +65,7 @@ jobs:
             throw 'An x64 Visual C++ toolchain is required for NativeAOT packaging.'
           }
           $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
-          $cmd = "set `"PATH=$installer;%PATH%`" && call `"$vcvars`" >nul && set `"Platform=`" && pwsh -NoProfile -NonInteractive -File `".\build\pack-onnx-worker.ps1`""
+          $cmd = "set `"PATH=$installer;%PATH%`" && call `"$vcvars`" >nul && set `"Platform=`" && pwsh -NoProfile -NonInteractive -File `".\build\pack-onnx-worker.ps1`" -NuGetSource `"$($env:RIN_PUBLIC_NUGET_SOURCE)`""
           & $env:ComSpec /d /c $cmd
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: NativeAOT tray

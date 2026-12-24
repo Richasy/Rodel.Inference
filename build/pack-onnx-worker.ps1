@@ -21,7 +21,8 @@
 [CmdletBinding()]
 param(
     [string]$Configuration = 'Release',
-    [string]$Rid = 'win-x64'
+    [string]$Rid = 'win-x64',
+    [string]$NuGetSource = 'https://api.nuget.org/v3/index.json'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -162,9 +163,10 @@ foreach ($published in @($workerPublishDir, $serverPublishDir)) {
 $consumer = Join-Path ([IO.Path]::GetTempPath()) ('rin-package-consumer-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $consumer | Out-Null
 $feedXml = [Security.SecurityElement]::Escape($packOutput)
+$nugetSourceXml = [Security.SecurityElement]::Escape($NuGetSource)
 [IO.File]::WriteAllText((Join-Path $consumer 'nuget.config'), @"
 <configuration>
-  <packageSources><clear /><add key="local" value="$feedXml" /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources>
+  <packageSources><clear /><add key="local" value="$feedXml" /><add key="nuget.org" value="$nugetSourceXml" /></packageSources>
   <packageSourceMapping>
     <packageSource key="local"><package pattern="Rodel.Inference*" /></packageSource>
     <packageSource key="nuget.org"><package pattern="*" /></packageSource>
