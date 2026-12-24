@@ -1,0 +1,120 @@
+---
+title: 安装与环境要求
+description: 从 GitHub Releases 获取预编译的 rin CLI 与托盘，通过 NuGet 安装 Rodel.Inference 包，或从源码构建。
+---
+
+Rodel.Inference 提供两种互补的分发形态：
+
+- **命令行工具与推理服务**（`rin.exe`）及可选的 Windows 通知区域观察器（`rin-tray.exe`）：独立 NativeAOT 可执行文件，目标机器无须预装 .NET 运行时。
+- **.NET SDK**（`Rodel.Inference`）：NuGet 包，以统一的 `Microsoft.Extensions.AI` 接口同时提供 `Client` 与 `Embedded` 双模式。
+
+## 环境要求
+
+| 项目 | 说明 |
+| --- | --- |
+| **操作系统** | Windows 10 / 11（**Windows x64** 为主要验证目标）。核心托管库可跨平台编译，但 Windows Service、Job Object、托盘与打包的 ONNX 生成 Worker 面向 Windows。 |
+| **CLI 运行时** | 无须安装 .NET 运行时；预编译的 `rin.exe` 与 `rin-tray.exe` 为 NativeAOT 原生产物。 |
+| **.NET SDK（使用 NuGet 包时）** | [.NET 10](https://dotnet.microsoft.com/download/dotnet/10.0)（`net10.0`）。 |
+| **硬件** | 纯 CPU 开箱可用；自动检测 NVIDIA（CUDA / Vulkan）与 AMD / Intel（Vulkan）显卡；受支持的 Windows NPU 可通过 `rin probe` 检测。 |
+| **磁盘与网络** | 需预留模型权重与后端压缩包空间（默认位于 `%LOCALAPPDATA%\Rodel.Inference`）。首次拉取需要访问 Hugging Face 或 ModelScope。 |
+
+<Callout type="warn" title="预览版说明">
+  Rodel.Inference 当前处于预览阶段，`1.0` 之前 API 与打包形态仍可能调整。原生后端的可用性与验证覆盖取决于操作系统、显卡驱动与具体模型族。
+</Callout>
+
+## 方式一：从 GitHub Releases 安装 CLI
+
+1. 前往 [GitHub Releases](https://github.com/Richasy/Rodel.Inference/releases/latest) 下载最新的 Windows x64 预编译压缩包。
+2. 将 `rin.exe`（以及可选的 `rin-tray.exe`，连同 `LICENSE`、`NOTICE` 与 `THIRD-PARTY-NOTICES.txt`）解压到已加入 `PATH` 的目录，例如 `C:\Tools\rin\`。
+3. 验证安装并检查本机环境：
+
+```powershell
+rin --help
+rin doctor
+```
+
+`rin doctor` 会报告处理器、检测到的加速设备、Hugging Face 与 ModelScope 的实测延迟以及后端安装状态，且不会触发任何下载。
+
+原生后端（`llama.cpp`、ONNX Runtime GenAI、`audio.cpp`）会在首次需要时按需获取，并在解压前对照发布元数据校验 SHA-256 摘要。参见[后端与完整性校验](/zh/docs/guide/backend)。
+
+## 方式二：通过 NuGet 安装 .NET SDK
+
+在任意 `.NET 10` 项目中添加门面包：
+
+```powershell
+dotnet add package Rodel.Inference --prerelease
+```
+
+先用 `rin pull` 拉取所需模型（或在显式 `Embedded` 模式下直接传入调用方管理的本地 GGUF 路径），再创建 `InferenceEngine`。完整示例参见 [Rodel.Inference .NET 包](/zh/docs/guide/dotnet)。
+
+### NuGet 包分层
+
+安装 `Rodel.Inference` 会自动带入完整运行闭环；底层包同样独立发布，便于扩展与保持清晰的依赖边界：
+
+| 包名 | 职责 |
+| --- | --- |
+| `Rodel.Inference` | 面向应用开发者的门面包（`InferenceEngine`、`Embedded`/`Client` 会话、`Microsoft.Extensions.AI` 适配器；内置 `runtimes/win-x64/native/rin-onnx-worker.exe`）。 |
+| `Rodel.Inference.Abstractions` | 仅依赖 BCL 的稳定契约（`IInferenceRuntime`、`IInferenceWorker`、`InferenceEvent`、`ModelLoadOptions`）。 |
+| `Rodel.Inference.Payloads` | 仅依赖 BCL 的发布目录与 SHA-256 后端校验逻辑。 |
+| `Rodel.Inference.Core` | 内容寻址模型仓库、显存规划器、调度器与守护进程发现。 |
+| `Rodel.Inference.Runtime.LlamaCpp` | `llama.cpp` 后端驱动，支持 GGUF 生成、多模态、嵌入与重排序。 |
+| `Rodel.Inference.Runtime.OnnxRuntimeGenAI` | ONNX Runtime GenAI 后端驱动与 Windows NPU 探测。 |
+| `Rodel.Inference.Runtime.AudioCpp` | `audio.cpp v0.9.9` 后端驱动（CUDA、Vulkan、CPU），支持 Qwen3-TTS、IndexTTS 2.5、VoxCPM2 与 CosyVoice3 语音合成。 |
+
+## 方式三：从源码构建
+
+需要满足 `global.json` 版本的 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) 与 Git；在 Windows 上发布 NativeAOT 还需安装 Visual Studio **使用 C++ 的桌面开发**工作负载及 Windows SDK。
+
+```powershell
+git clone https://github.com/Richasy/Rodel.Inference.git
+cd Rodel.Inference
+dotnet publish src/Rodel.Inference.Server/Rodel.Inference.Server.csproj -c Release -r win-x64
+```
+
+生成的 CLI 位于：
+
+```text
+bin/Rodel.Inference.Server/Release/net10.0/win-x64/publish/rin.exe
+```
+
+如需同时构建通知区域托盘：
+
+```powershell
+dotnet publish src/Rodel.Inference.Tray/Rodel.Inference.Tray.csproj -c Release -r win-x64
+```
+
+完整的贡献者构建、代码风格、测试及 7 包本地 NuGet feed 校验步骤请见 [docs/development.md](https://github.com/Richasy/Rodel.Inference/blob/main/docs/development.md)。
+
+## 存储位置与卸载
+
+模型、后端负载、配置档、配置与日志默认位于：
+
+```text
+%LOCALAPPDATA%\Rodel.Inference
+```
+
+可随时使用 `rin config set --models-dir <路径>` 或 `rin config set --runtimes-dir <路径>` 分别修改目标目录
+（仅更新后续读写配置，不会自动搬运已有文件；详见[存储位置](/zh/docs/guide/storage)）。
+
+### 移除程序与服务
+
+1. 若安装过 Windows 服务，在管理员终端执行 `Stop-Service RodelInference` 与 `rin service uninstall`。
+2. 退出正在运行的 `rin-tray`，删除解压出来的 `rin.exe`、`rin-tray.exe` 及许可声明文件（或仅在确认为独立安装目录、未混放其他 `PATH` 工具时删除整个目录）。
+
+### 按需清理本地数据与缓存
+
+移除程序本身不会删除已下载的模型、后端缓存和你编写的配置档。如需进一步释放磁盘空间：
+
+- 你编写的配置档位于 `<models-dir>\profiles`（默认即 `%LOCALAPPDATA%\Rodel.Inference\models\profiles`）。
+  无论清理默认的 `%LOCALAPPDATA%\Rodel.Inference` 还是自定义 `--models-dir`，都请先备份需要保留的配置档。
+- 如果曾自定义 `--models-dir` 或 `--runtimes-dir`，删除前**务必确认目录内没有其他无关文件** ——
+  `rin config set` 允许指向任意已有可写目录，不主张对该目录的独占权；请只清理属于 Rodel.Inference 且确认废弃的内容。
+
+## 下一步
+
+<Cards>
+  <Card href="/zh/docs/guide/quickstart" title="快速开始" description="一条命令拉取并运行你的第一个本地模型。" />
+  <Card href="/zh/docs/guide/dotnet" title=".NET 包" description="通过 Microsoft.Extensions.AI 将本地推理接入 .NET 应用。" />
+  <Card href="/zh/docs/guide/server" title="HTTP 服务" description="启动 rin serve 并对接 OpenAI 或 Anthropic 客户端。" />
+  <Card href="/zh/docs/guide/storage" title="存储位置" description="将模型与后端目录迁移出 C 盘。" />
+</Cards>

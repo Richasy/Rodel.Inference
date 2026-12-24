@@ -93,6 +93,12 @@ which adds no NuGet dependency of its own on net10.
 The `rin` executable: ASP.NET Core control plane and CLI in one binary, published with
 NativeAOT. This is the only project that composes the object graph for a daemon.
 
+### `src/Rodel.Inference.Markdown`
+
+Non-packable CommonMark + GFM parser and AST helper vendored for terminal Markdown rendering in
+`Rodel.Inference.Server` without pulling GUI dependencies. Never referenced by packable library
+projects. See [`src/Rodel.Inference.Markdown/README.md`](../src/Rodel.Inference.Markdown/README.md).
+
 ### `src/Rodel.Inference.Tray`
 
 The `rin-tray` executable: a Windows notification-area icon that reports whether a daemon is

@@ -83,11 +83,15 @@ Rules:
   understands why the tool refuses to guess at a model name will not file an issue asking it to.
 - **Link the reasoning.** A surprising behaviour gets a `<Callout>` explaining what it prevents.
 
-Build the site before committing a docs change:
+Build and verify the static site before committing a docs change (and register any new page pair in
+`website/src/lib/navigation.ts`):
 
 ```powershell
 cd website
+npm run lint
+npm run types:check
 npm run build
+npm run check:static
 ```
 
 Engineering records stay in `docs/` — ADRs, source-tree rules and investigation notes are for

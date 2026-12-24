@@ -65,3 +65,4 @@ jobs:
       - run: npm run lint
       - run: npm run types:check
       - run: npm run build
+      - run: npm run check:static

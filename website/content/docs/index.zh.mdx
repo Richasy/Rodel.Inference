@@ -10,7 +10,7 @@ Rodel.Inference 不是推理引擎，而是引擎之上的**操作层**：llama.
   当前为预览版。模型可以被下载、校验、加载并对话；daemon 以调度器为后端提供三个协议面 —— OpenAI Chat
   Completions、OpenAI Responses 与 Anthropic Messages；NuGet 包让 .NET 应用用同一套 API 获得两种模式。
   Windows Service、CUDA 优先的 ONNX 后端和 audio.cpp 语音合成均已实现。
-  请从源码构建；原生后端可用性与验证范围取决于平台、硬件和模型。
+  可通过 GitHub Releases / NuGet 安装或从源码构建；原生后端可用性与验证范围取决于平台、硬件和模型。
 </Callout>
 
 ## 它的不同之处
@@ -33,8 +33,10 @@ C# 控制平面**监管原生 worker 进程**，而不是把推理内核加载�
 ## 开始使用
 
 <Cards>
+  <Card href="/zh/docs/guide/install" title="安装与环境要求" description="从 GitHub Releases 获取 rin、通过 NuGet 安装 SDK，或从源码构建。" />
   <Card href="/zh/docs/guide/quickstart" title="快速开始" description="一条命令，从零到对话。" />
   <Card href="/zh/docs/guide/dotnet" title=".NET 包" description="加一个包就能本地对话，两种模式通用。" />
-  <Card href="/zh/docs/guide/storage" title="存储位置" description="模型放在哪里，以及如何移动。" />
-  <Card href="/zh/docs/reference/cli" title="CLI 参考" description="全部命令与选项。" />
+  <Card href="/zh/docs/guide/server" title="HTTP 服务" description="用统一调度器向 OpenAI 与 Anthropic 客户端提供本地服务。" />
+  <Card href="/zh/docs/reference/cli" title="CLI 参考" description="全部命令、选项、环境变量与退出码。" />
+  <Card href="/zh/docs/reference/http-api" title="HTTP API 速查" description="全部 13 条端点、安全守卫与调用示例。" />
 </Cards>

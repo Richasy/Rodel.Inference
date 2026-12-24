@@ -2,8 +2,10 @@
 
 Rodel.Inference is the operating layer for local models in .NET applications. Native engines are
 replaceable workers; storage, lifecycle, scheduling, protocols and governance belong to the C# layer.
-The project is a source-buildable preview, not a promise of every model or accelerator working on
-every machine. The [README](../README.md) is the current entry point.
+The project is preview software distributed through GitHub Releases, NuGet, and source builds — not
+a promise of every model or accelerator working on every machine. The [README](../README.md) is the
+repository entry point, and [rin.richasy.net](https://rin.richasy.net/docs/) (source in
+[`website/`](../website/README.md)) is the canonical user guide.
 
 ## Implemented foundation
 
@@ -20,7 +22,8 @@ every machine. The [README](../README.md) is the current entry point.
 - Explicit FP8/speculative/MTP/MoE cache settings where the model and backend support them.
 
 See [architecture decisions](decisions/) and the [source map](source-tree.md) for ownership.
-Detailed usage and restrictions belong to the bilingual [user guide](../website/content/docs/index.mdx).
+Detailed usage and restrictions belong to the bilingual [user guide](https://rin.richasy.net/docs/)
+(source in [`website/`](../website/README.md)).
 
 ## Current boundaries
 
@@ -33,8 +36,9 @@ Detailed usage and restrictions belong to the bilingual [user guide](../website/
   security sandbox for arbitrary native binaries and model files.
 - Model weights and voice recordings have separate rights and terms. Provenance records do not
   grant those rights.
-- Public installers and NuGet releases are separate delivery steps. Source instructions do not
-  assume a published package exists.
+- Repository CI validates local NativeAOT binaries and isolated 7-package local-feed consumers;
+  public GitHub Releases and NuGet preview packages are published separately, and native
+  availability still depends on the target OS, driver, and accelerator.
 
 ## Follow-up areas
 

@@ -67,10 +67,10 @@ whether to attach or to host an engine of its own, and both wrong answers are ex
 `GET /ps` says what is resident. Two routes beside it change it:
 
 ```
-> curl -s http://127.0.0.1:11922/models/load -d '{"model":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0"}'
+> curl -s -H "Content-Type: application/json" http://127.0.0.1:11922/models/load -d '{"model":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0"}'
 { "model": "hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0", "loaded": true }
 
-> curl -s http://127.0.0.1:11922/models/unload -d '{"model":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0"}'
+> curl -s -H "Content-Type: application/json" http://127.0.0.1:11922/models/unload -d '{"model":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0"}'
 { "model": "hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0", "unloaded": true }
 ```
 
@@ -90,18 +90,23 @@ neither of these is in it. OpenAI's own model routes are read-only, and every lo
 its own shape here; this one follows llama-server's router mode, which is the closest thing to a
 convention that exists.
 
-A running daemon also records where it can be reached, in `daemon.json` beside `config.json`, so a
-client finds it even on a port nobody would guess:
+A running daemon also attempts to record where it can be reached in the machine-wide
+`%ProgramData%\Rodel.Inference\daemon.json`, so clients on the same machine can find it even on a
+non-default port:
 
 ```
 > rin serve --port 9999
 ...
-> type %LOCALAPPDATA%\Rodel.Inference\daemon.json
+> type %ProgramData%\Rodel.Inference\daemon.json
 
 {
   "endpoint": "http://127.0.0.1:9999/"
 }
 ```
+
+Writing to `%ProgramData%` is best-effort for an unprivileged foreground daemon: if the account
+cannot write there, `rin serve` still serves normally and clients can target a custom port
+explicitly via `RODEL_INFERENCE_ENDPOINT` or `--port`.
 
 The recorded address is always one a client can dial: bind `0.0.0.0` and the note still says
 `127.0.0.1`, because an unspecified address is valid to listen on and not to connect to.
@@ -227,13 +232,13 @@ A grammar reaches the sampler, so it constrains generation rather than merely as
 The same prompt, with and without one:
 
 ```
-> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{"model":"ms:Qwen/Qwen2.5-0.5B-Instruct-GGUF:q2_k","messages":[{"role":"user","content":"Is the sky blue? Explain in detail."}],"max_tokens":64}'
+> curl -s -H "Content-Type: application/json" http://127.0.0.1:11922/v1/chat/completions -d '{"model":"ms:Qwen/Qwen2.5-0.5B-Instruct-GGUF:q2_k","messages":[{"role":"user","content":"Is the sky blue? Explain in detail."}],"max_tokens":64}'
 
 {...,"message":{"role":"assistant","content":"No, the sky is not blue. The sky is typically a color that appears green or brown, depending on the part of the world where you are located. The sky is a reflection of the sun and the atmosphere above it. The sun is a large ball of light that gives us light and warmth, but it is"},"finish_reason":"length"}],"usage":{"prompt_tokens":38,"completion_tokens":64,"total_tokens":102,...}}
 ```
 
 ```
-> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{"model":"ms:Qwen/Qwen2.5-0.5B-Instruct-GGUF:q2_k","messages":[{"role":"user","content":"Is the sky blue? Explain in detail."}],"grammar":"root ::= \"yes\" | \"no\"","max_tokens":64}'
+> curl -s -H "Content-Type: application/json" http://127.0.0.1:11922/v1/chat/completions -d '{"model":"ms:Qwen/Qwen2.5-0.5B-Instruct-GGUF:q2_k","messages":[{"role":"user","content":"Is the sky blue? Explain in detail."}],"grammar":"root ::= \"yes\" | \"no\"","max_tokens":64}'
 
 {...,"message":{"role":"assistant","content":"yes"},"finish_reason":"stop"}],"usage":{"prompt_tokens":38,"completion_tokens":2,"total_tokens":40}}
 ```
@@ -251,13 +256,13 @@ It works the same way when streaming, one constrained token at a time.
 | a `grammar` that does not parse | 400, carrying the worker's own sentence |
 
 ```
-> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{...,"grammar":"root ::= \"yes\"","tools":[{"type":"function","function":{"name":"get_weather"}}]}'
+> curl -s -H "Content-Type: application/json" http://127.0.0.1:11922/v1/chat/completions -d '{...,"grammar":"root ::= \"yes\"","tools":[{"type":"function","function":{"name":"get_weather"}}]}'
 
 {"error":{"message":"'grammar' cannot be combined with 'tools': a grammar fixes the shape of the whole response, which leaves the model no way to emit a tool call.","type":"invalid_request_error","param":null,"code":null}}
 ```
 
 ```
-> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{...,"grammar":"root ::= <<<not a grammar"}'
+> curl -s -H "Content-Type: application/json" http://127.0.0.1:11922/v1/chat/completions -d '{...,"grammar":"root ::= <<<not a grammar"}'
 
 {"error":{"message":"Worker returned 400. Failed to initialize samplers: failed to parse grammar","type":"invalid_request_error","param":null,"code":null}}
 ```
@@ -303,7 +308,7 @@ data: {...,"choices":[{"index":0,"delta":{"content":"世界"},"finish_reason":nu
 `POST /v1/embeddings` takes one string or a batch, and returns one vector per input:
 
 ```
-> curl -s http://127.0.0.1:11922/v1/embeddings \
+> curl -s -H "Content-Type: application/json" http://127.0.0.1:11922/v1/embeddings \
     -d '{"model":"hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0","input":["hello world","你好世界"]}'
 
 {"object":"list","model":"hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0",
@@ -330,7 +335,7 @@ The vector is little-endian IEEE 754 float32, base64 encoded — 768 floats beco
 4096-character string:
 
 ```
-> curl -s http://127.0.0.1:11922/v1/embeddings \
+> curl -s -H "Content-Type: application/json" http://127.0.0.1:11922/v1/embeddings \
     -d '{"model":"...","input":"hello world","encoding_format":"base64"}'
 
 {"data":[{"object":"embedding","index":0,"embedding":"5PJa..."}], ...}
@@ -403,7 +408,7 @@ with nothing pointing at the cause.
 Failures use the OpenAI error envelope, with the status code the condition deserves:
 
 ```
-> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{"model":"nope:latest","messages":[{"role":"user","content":"hi"}]}'
+> curl -s -H "Content-Type: application/json" http://127.0.0.1:11922/v1/chat/completions -d '{"model":"nope:latest","messages":[{"role":"user","content":"hi"}]}'
 
 {"error":{"message":"'nope:latest' is not in the store. 'nope' is a short name, which is not executable. Find what it names with: rin search nope","type":"not_found_error","param":null,"code":null}}
 ```

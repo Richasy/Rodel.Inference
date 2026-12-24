@@ -53,9 +53,10 @@ Work in the worktree. Before every commit, the gate from `.github/instructions/v
 clean — format, build at 0 warnings / 0 errors, and tests.
 
 ```powershell
-dotnet format Rodel.Inference.slnx --verify-no-changes
+pwsh ./build/check-style.ps1
 dotnet build Rodel.Inference.slnx
 dotnet test Rodel.Inference.slnx
+pwsh ./build/check-dependencies.ps1
 ```
 
 > Do not pass `--nologo` to `dotnet test`; the .NET 10 SDK forwards it to the test application,
@@ -65,7 +66,10 @@ If the change alters user-visible behaviour, update `website/` in **both languag
 
 ```powershell
 cd website
+npm run lint
+npm run types:check
 npm run build
+npm run check:static
 ```
 
 ### 3. Open the PR
