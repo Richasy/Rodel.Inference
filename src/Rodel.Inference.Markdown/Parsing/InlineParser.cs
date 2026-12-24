@@ -1,27 +1,35 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
+using System.Buffers;
+
 namespace Rodel.Inference.Markdown;
 
 /// <summary>
 /// The pure-managed inline-level Markdown parser. It turns a leaf block's raw text into a sequence of inline runs
 /// (<see cref="MarkdownInline"/>), resolving backslash escapes, code spans, links, images, autolinks, hard/soft breaks,
 /// and emphasis / strong / strikethrough. Emphasis uses the CommonMark delimiter-stack approach (a linked list of
-/// delimiter runs paired closer-to-opener with the flanking rules), so common nesting like <c>**a *b* c**</c> parses
-/// correctly. The whole result merges into ONE rich-text widget per block, which is what makes the text selectable.
+/// delimiter runs paired closer-to-opener with the flanking rules and <c>openers_bottom</c> tracking), so common
+/// nesting like <c>**a *b* c**</c> parses cleanly in linear time.
 /// </summary>
 /// <remarks>
-/// Simplifications documented in the roadmap ADR (not silently wrong): the emphasis "rule of three" and the full
-/// openers-bottom optimization are omitted (they affect only pathological inputs). Numeric character references and the
-/// <b>complete</b> HTML5 named-entity set are decoded (an unrecognized reference is emitted literally — the CommonMark
-/// fallback). Backslash escapes, the GFM strikethrough, and the flanking rules ARE applied. The parser never throws —
-/// an unterminated construct falls back to literal text.
+/// Numeric character references and the <b>complete</b> HTML5 named-entity set are decoded (an unrecognized reference
+/// is emitted literally — the CommonMark fallback). Backslash escapes, GFM strikethrough, and flanking rules ARE
+/// applied. Recursive nesting (nested links/images and nested emphasis) is bounded by <see cref="MaxInlineDepth"/>
+/// with literal fallback so adversarial or malformed input never overflows the stack or rescans quadratically.
 /// </remarks>
 internal static class InlineParser
 {
+    /// <summary>
+    /// Maximum inline AST nesting depth (links + emphasis combined) before excess constructs stay literal text.
+    /// </summary>
+    internal const int MaxInlineDepth = 64;
+
+    private static readonly SearchValues<char>[] PlainTextTriggers = BuildPlainTextTriggers();
+
     public static IReadOnlyList<MarkdownInline> Parse(string text, ParseContext context)
     {
-        IReadOnlyList<MarkdownInline> inlines = ParseRaw(text, context);
+        IReadOnlyList<MarkdownInline> inlines = ParseRaw(text, context, 0).Inlines;
 
         // The smart-punctuation pass runs once on a block's TOP-LEVEL inline list, so a link / image label (parsed via
         // a nested ParseRaw below) is never rewritten — the whole link subtree is opaque to the typographer (fork: an
@@ -39,11 +47,68 @@ internal static class InlineParser
         return inlines;
     }
 
-    private static List<MarkdownInline> ParseRaw(string text, ParseContext context)
+    private static (List<MarkdownInline> Inlines, int MaxDepth) ParseRaw(string text, ParseContext context, int depth)
     {
-        (var head, var firstDelim) = Tokenize(text, context);
-        ProcessEmphasis(firstDelim);
-        return Fold(head, null);
+        if (text.Length == 0)
+        {
+            return ([], 0);
+        }
+
+        if (depth >= MaxInlineDepth || IsPlainText(text, context))
+        {
+            return ([MarkdownInline.TextRun(text)], 0);
+        }
+
+        var maxDepth = MaxInlineDepth - depth;
+        (var head, var firstDelim, var cappedOrders) = Tokenize(text, context, depth, maxDepth);
+        ProcessEmphasis(firstDelim, maxDepth, cappedOrders);
+        var folded = Fold(head, null, out var foldedDepth);
+        return (folded, foldedDepth);
+    }
+
+    private static SearchValues<char>[] BuildPlainTextTriggers()
+    {
+        var table = new SearchValues<char>[8];
+        for (var mask = 0; mask < 8; mask++)
+        {
+            var chars = "\\&`<[\n*_";
+            if ((mask & 1) != 0)
+            {
+                chars += "~@";
+            }
+
+            if ((mask & 2) != 0)
+            {
+                chars += "$";
+            }
+
+            if ((mask & 4) != 0)
+            {
+                chars += "~^+=";
+            }
+
+            table[mask] = SearchValues.Create(chars);
+        }
+
+        return table;
+    }
+
+    private static bool IsPlainText(string text, ParseContext context)
+    {
+        var mask = (context.Gfm ? 1 : 0) | (context.Math ? 2 : 0) | (context.ExtendedInline ? 4 : 0);
+        var span = text.AsSpan();
+        if (span.IndexOfAny(PlainTextTriggers[mask]) >= 0)
+        {
+            return false;
+        }
+
+        if (context.Gfm && (span.IndexOf("://", StringComparison.Ordinal) >= 0
+            || span.IndexOf("www.", StringComparison.OrdinalIgnoreCase) >= 0))
+        {
+            return false;
+        }
+
+        return true;
     }
 
     // A node of the inline working list: a literal-text run, a finished inline (code/link/image/break/emphasis), or a
@@ -52,6 +117,8 @@ internal static class InlineParser
     {
         public Seg? Prev;
         public Seg? Next;
+        public int Order;
+        public int Depth;
         public bool IsDelim;
         public char DelimChar;
         public int DelimCount;
@@ -63,30 +130,71 @@ internal static class InlineParser
         public Seg? NextDelim;
     }
 
+    private sealed class InlineScanState
+    {
+        public Dictionary<int, int>? BracketMap;
+        public int BracketMapStart = int.MaxValue;
+        public ulong FailedBacktickMask;
+        public HashSet<int>? FailedLargeBacktickLengths;
+        public bool NoClosingAngle;
+        public byte HtmlEofMask;
+        public byte FailedTitleAtEofMask;
+        public bool NoMoreDollar;
+
+        public bool IsBacktickLengthFailed(int fence) =>
+            fence < 64
+                ? (FailedBacktickMask & (1UL << fence)) != 0
+                : FailedLargeBacktickLengths is not null && FailedLargeBacktickLengths.Contains(fence);
+
+        public void MarkBacktickLengthFailed(int fence)
+        {
+            if (fence < 64)
+            {
+                FailedBacktickMask |= 1UL << fence;
+            }
+            else
+            {
+                (FailedLargeBacktickLengths ??= []).Add(fence);
+            }
+        }
+    }
+
     // ---- Tokenize -----------------------------------------------------------------------------------------------
 
-    private static (Seg? Head, Seg? FirstDelim) Tokenize(string text, ParseContext context)
+    private static (Seg? Head, Seg? FirstDelim, List<int>? CappedOrders) Tokenize(
+        string text,
+        ParseContext context,
+        int depth,
+        int maxDepth)
     {
         Seg? head = null;
         Seg? tail = null;
         Seg? firstDelim = null;
         Seg? lastDelim = null;
+        List<int>? cappedOrders = null;
+        var scan = new InlineScanState();
         var pending = new System.Text.StringBuilder();
+        var nextOrder = 0;
         var i = 0;
 
         void FlushText()
         {
             if (pending.Length > 0)
             {
-                Append(ref head, ref tail, new Seg { Text = pending.ToString() });
+                Append(ref head, ref tail, new Seg { Order = nextOrder++, Text = pending.ToString() });
                 pending.Clear();
             }
         }
 
-        void AppendInline(MarkdownInline inline)
+        void AppendInline(MarkdownInline inline, int inlineDepth = 0)
         {
             FlushText();
-            Append(ref head, ref tail, new Seg { Inline = inline });
+            var seg = new Seg { Order = nextOrder++, Depth = inlineDepth, Inline = inline };
+            Append(ref head, ref tail, seg);
+            if (inlineDepth >= maxDepth)
+            {
+                InsertSorted(ref cappedOrders, seg.Order);
+            }
         }
 
         while (i < text.Length)
@@ -125,12 +233,17 @@ internal static class InlineParser
 
             if (c == '`')
             {
-                if (TryReadCodeSpan(text, i, out var code, out var next))
+                if (TryReadCodeSpan(text, i, scan, out var code, out var next, out var fenceLength))
                 {
                     AppendInline(MarkdownInline.Code(code));
                     i = next;
                     continue;
                 }
+
+                // CommonMark §6.1: an unmatched backtick string is emitted literally as a whole run.
+                pending.Append(text, i, fenceLength);
+                i += fenceLength;
+                continue;
             }
 
             // Inline math ($…$) behind the math extension. The dollarmath / markdown-it-katex flanking rules guard
@@ -138,28 +251,32 @@ internal static class InlineParser
             // whitespace nor followed by a digit, and a '$$' is display math (the block parser's). A '\$' was already
             // turned into a literal '$' by the backslash-punctuation branch above, so an escaped dollar never reaches
             // here. With no inline-math extension registered the renderer degrades the node to its literal source.
-            if (c == '$' && context.Math && TryReadInlineMath(text, i, out var latex, out var afterMath))
+            if (c == '$' && context.Math && !scan.NoMoreDollar
+                && TryReadInlineMath(text, i, scan, out var latex, out var afterMath))
             {
                 AppendInline(MarkdownInline.InlineMath(latex));
                 i = afterMath;
                 continue;
             }
 
-            if (c == '<' && TryReadAutolink(text, i, out var autolink, out var afterAuto))
+            if (c == '<' && !scan.NoClosingAngle)
             {
-                AppendInline(autolink);
-                i = afterAuto;
-                continue;
-            }
-
-            if (c == '<')
-            {
-                var htmlLength = HtmlScanner.MatchInlineHtml(text, i);
-                if (htmlLength > 0)
+                if (TryReadAutolink(text, i, scan, out var autolink, out var afterAuto))
                 {
-                    AppendInline(MarkdownInline.RawHtml(text.Substring(i, htmlLength)));
-                    i += htmlLength;
+                    AppendInline(autolink);
+                    i = afterAuto;
                     continue;
+                }
+
+                if (!scan.NoClosingAngle)
+                {
+                    var htmlLength = HtmlScanner.MatchInlineHtml(text, i, ref scan.HtmlEofMask);
+                    if (htmlLength > 0)
+                    {
+                        AppendInline(MarkdownInline.RawHtml(text.Substring(i, htmlLength)));
+                        i += htmlLength;
+                        continue;
+                    }
                 }
             }
 
@@ -170,7 +287,7 @@ internal static class InlineParser
                 && GfmAutolink.TryMatchUrl(text, i, out var urlLength, out var urlHref))
             {
                 var display = text.Substring(i, urlLength);
-                AppendInline(MarkdownInline.LinkTo(urlHref, null, [MarkdownInline.TextRun(display)]));
+                AppendInline(MarkdownInline.LinkTo(urlHref, null, [MarkdownInline.TextRun(display)]), inlineDepth: 1);
                 i += urlLength;
                 continue;
             }
@@ -180,15 +297,15 @@ internal static class InlineParser
                 && TryRetractPending(pending, text, emailFrom, i))
             {
                 var display = text[emailFrom..emailTo];
-                AppendInline(MarkdownInline.LinkTo("mailto:" + display, null, [MarkdownInline.TextRun(display)]));
+                AppendInline(MarkdownInline.LinkTo("mailto:" + display, null, [MarkdownInline.TextRun(display)]), inlineDepth: 1);
                 i = emailTo;
                 continue;
             }
 
             if (c == '!' && i + 1 < text.Length && text[i + 1] == '['
-                && TryReadLink(text, i + 1, isImage: true, context, out var image, out var afterImage))
+                && TryReadLink(text, i + 1, isImage: true, context, depth, scan, out var image, out var imageDepth, out var afterImage))
             {
-                AppendInline(image);
+                AppendInline(image, imageDepth);
                 i = afterImage;
                 continue;
             }
@@ -201,9 +318,9 @@ internal static class InlineParser
                 continue;
             }
 
-            if (c == '[' && TryReadLink(text, i, isImage: false, context, out var link, out var afterLink))
+            if (c == '[' && TryReadLink(text, i, isImage: false, context, depth, scan, out var link, out var linkDepth, out var afterLink))
             {
-                AppendInline(link);
+                AppendInline(link, linkDepth);
                 i = afterLink;
                 continue;
             }
@@ -234,9 +351,11 @@ internal static class InlineParser
             if (context.ExtendedInline && (c == '~' || c == '^') && (c != '~' || i + 1 >= text.Length || text[i + 1] != '~')
                 && TryReadSubSup(text, i, c, out var subContent, out var afterSub))
             {
-                AppendInline(MarkdownInline.Group(
-                    c == '~' ? MarkdownInlineKind.Subscript : MarkdownInlineKind.Superscript,
-                    [MarkdownInline.TextRun(subContent)]));
+                AppendInline(
+                    MarkdownInline.Group(
+                        c == '~' ? MarkdownInlineKind.Subscript : MarkdownInlineKind.Superscript,
+                        [MarkdownInline.TextRun(subContent)]),
+                    inlineDepth: 1);
                 i = afterSub;
                 continue;
             }
@@ -256,6 +375,7 @@ internal static class InlineParser
                 (var canOpen, var canClose) = Flanking(c, before, after);
                 var delim = new Seg
                 {
+                    Order = nextOrder++,
                     IsDelim = true,
                     DelimChar = c,
                     DelimCount = count,
@@ -273,7 +393,7 @@ internal static class InlineParser
         }
 
         FlushText();
-        return (head, firstDelim);
+        return (head, firstDelim, cappedOrders);
     }
 
     private static void Append(ref Seg? head, ref Seg? tail, Seg seg)
@@ -304,8 +424,9 @@ internal static class InlineParser
 
     // ---- Emphasis -----------------------------------------------------------------------------------------------
 
-    private static void ProcessEmphasis(Seg? firstDelim)
+    private static void ProcessEmphasis(Seg? firstDelim, int maxDepth, List<int>? cappedOrders)
     {
+        Span<int> openersBottom = [-1, -1, -1, -1, -1];
         var closer = firstDelim;
         while (closer is not null)
         {
@@ -315,15 +436,48 @@ internal static class InlineParser
                 continue;
             }
 
-            var opener = FindOpener(closer);
+            var pairMark = closer.DelimChar is '~' or '+' or '=';
+            if (pairMark && closer.DelimCount < 2)
+            {
+                var next = closer.NextDelim;
+                if (!closer.CanOpen)
+                {
+                    RemoveDelim(closer);
+                }
+
+                closer = next;
+                continue;
+            }
+
+            var bucket = DelimBucket(closer.DelimChar);
+            var opener = FindOpener(closer, openersBottom[bucket]);
             if (opener is null)
             {
-                closer = closer.NextDelim;
+                openersBottom[bucket] = Math.Max(openersBottom[bucket], closer.Order - 1);
+                var next = closer.NextDelim;
+                if (!closer.CanOpen)
+                {
+                    RemoveDelim(closer);
+                }
+
+                closer = next;
+                continue;
+            }
+
+            if (maxDepth <= 0 || HasOrderBetween(cappedOrders, opener.Order, closer.Order))
+            {
+                openersBottom[bucket] = Math.Max(openersBottom[bucket], opener.Order);
+                var next = closer.NextDelim;
+                if (!closer.CanOpen)
+                {
+                    RemoveDelim(closer);
+                }
+
+                closer = next;
                 continue;
             }
 
             // Strong / ins / mark / strike consume two delimiters; emphasis consumes one.
-            var pairMark = closer.DelimChar is '~' or '+' or '=';
             var use = pairMark ? 2 : (opener.DelimCount >= 2 && closer.DelimCount >= 2 ? 2 : 1);
             var kind = closer.DelimChar switch
             {
@@ -333,8 +487,19 @@ internal static class InlineParser
                 _ => use == 2 ? MarkdownInlineKind.Strong : MarkdownInlineKind.Emphasis,
             };
 
-            var inner = Fold(opener.Next, closer);
-            var wrapped = new Seg { Inline = MarkdownInline.Group(kind, inner) };
+            var wrappedOrder = opener.Next is not null && opener.Next != closer ? opener.Next.Order : opener.Order;
+            var inner = Fold(opener.Next, closer, out var innerMaxDepth);
+            var wrappedDepth = innerMaxDepth + 1;
+            var wrapped = new Seg
+            {
+                Order = wrappedOrder,
+                Depth = wrappedDepth,
+                Inline = MarkdownInline.Group(kind, inner),
+            };
+            if (wrappedDepth >= maxDepth)
+            {
+                InsertSorted(ref cappedOrders, wrappedOrder);
+            }
 
             // Splice the wrapped inline in place of everything strictly between the opener and closer.
             opener.Next = wrapped;
@@ -346,14 +511,16 @@ internal static class InlineParser
             UnlinkDelimitersBetween(opener, closer);
 
             opener.DelimCount -= use;
-            opener.Text = opener.Text[use..];
             closer.DelimCount -= use;
-            closer.Text = closer.Text[..closer.DelimCount];
 
             if (opener.DelimCount == 0)
             {
                 RemoveSeg(opener);
                 RemoveDelim(opener);
+            }
+            else
+            {
+                opener.Text = opener.Text[use..];
             }
 
             if (closer.DelimCount == 0)
@@ -363,13 +530,52 @@ internal static class InlineParser
                 RemoveDelim(closer);
                 closer = next;
             }
+            else
+            {
+                closer.Text = closer.Text[..closer.DelimCount];
+            }
         }
     }
 
-    private static Seg? FindOpener(Seg closer)
+    private static int DelimBucket(char c) => c switch
+    {
+        '*' => 0,
+        '_' => 1,
+        '~' => 2,
+        '+' => 3,
+        _ => 4,
+    };
+
+    private static void InsertSorted(ref List<int>? orders, int order)
+    {
+        orders ??= [];
+        var idx = orders.BinarySearch(order);
+        if (idx < 0)
+        {
+            orders.Insert(~idx, order);
+        }
+    }
+
+    private static bool HasOrderBetween(List<int>? orders, int openerOrder, int closerOrder)
+    {
+        if (orders is null || orders.Count == 0)
+        {
+            return false;
+        }
+
+        var idx = orders.BinarySearch(openerOrder + 1);
+        if (idx < 0)
+        {
+            idx = ~idx;
+        }
+
+        return idx < orders.Count && orders[idx] < closerOrder;
+    }
+
+    private static Seg? FindOpener(Seg closer, int bottomOrder)
     {
         var opener = closer.PrevDelim;
-        while (opener is not null)
+        while (opener is not null && opener.Order > bottomOrder)
         {
             if (opener.CanOpen && opener.DelimChar == closer.DelimChar && opener.DelimCount > 0
                 && !(closer.DelimChar is '~' or '+' or '=' && (opener.DelimCount < 2 || closer.DelimCount < 2)))
@@ -415,10 +621,11 @@ internal static class InlineParser
 
     // Builds the inline list from the seg chain [first, stop): text segs and leftover delimiter segs become Text runs
     // (merging adjacent text), finished inline segs pass through.
-    private static List<MarkdownInline> Fold(Seg? first, Seg? stop)
+    private static List<MarkdownInline> Fold(Seg? first, Seg? stop, out int maxDepth)
     {
         List<MarkdownInline> result = [];
         var run = new System.Text.StringBuilder();
+        maxDepth = 0;
 
         void FlushRun()
         {
@@ -435,6 +642,10 @@ internal static class InlineParser
             {
                 FlushRun();
                 result.Add(inline);
+                if (seg.Depth > maxDepth)
+                {
+                    maxDepth = seg.Depth;
+                }
             }
             else
             {
@@ -448,7 +659,13 @@ internal static class InlineParser
 
     // ---- Tokens -------------------------------------------------------------------------------------------------
 
-    private static bool TryReadCodeSpan(string text, int start, out string code, out int next)
+    private static bool TryReadCodeSpan(
+        string text,
+        int start,
+        InlineScanState scan,
+        out string code,
+        out int next,
+        out int fenceLength)
     {
         code = string.Empty;
         next = start;
@@ -458,6 +675,12 @@ internal static class InlineParser
         {
             fence++;
             i++;
+        }
+
+        fenceLength = fence;
+        if (scan.IsBacktickLengthFailed(fence))
+        {
+            return false;
         }
 
         var contentStart = i;
@@ -493,6 +716,7 @@ internal static class InlineParser
             }
         }
 
+        scan.MarkBacktickLengthFailed(fence);
         return false;
     }
 
@@ -501,7 +725,7 @@ internal static class InlineParser
     // (the first unescaped, single '$') is not preceded by whitespace and not followed by an ASCII digit, the content
     // is non-empty and single-line, and '$$' is display math (declined here). Returns the raw LaTeX (with any inner
     // '\$' kept verbatim) and the index past the closing '$'.
-    private static bool TryReadInlineMath(string text, int start, out string latex, out int next)
+    private static bool TryReadInlineMath(string text, int start, InlineScanState scan, out string latex, out int next)
     {
         latex = string.Empty;
         next = start;
@@ -569,6 +793,7 @@ internal static class InlineParser
             return true;
         }
 
+        scan.NoMoreDollar = true;
         return false;
     }
 
@@ -674,18 +899,34 @@ internal static class InlineParser
         return true;
     }
 
-    private static bool TryReadAutolink(string text, int start, out MarkdownInline autolink, out int next)
+    private static bool TryReadAutolink(string text, int start, InlineScanState scan, out MarkdownInline autolink, out int next)
     {
         autolink = null!;
         next = start;
-        var close = text.IndexOf('>', start + 1);
+        var close = -1;
+        for (var i = start + 1; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c == '>')
+            {
+                close = i;
+                break;
+            }
+
+            if (c is '<' or ' ' or '\t' or '\n' or '\r')
+            {
+                return false;
+            }
+        }
+
         if (close < 0)
         {
+            scan.NoClosingAngle = true;
             return false;
         }
 
         var inner = text[(start + 1)..close];
-        if (inner.Length == 0 || inner.Contains(' ', StringComparison.Ordinal) || inner.Contains('<', StringComparison.Ordinal))
+        if (inner.Length == 0)
         {
             return false;
         }
@@ -703,20 +944,29 @@ internal static class InlineParser
         return true;
     }
 
-    private static bool TryReadLink(string text, int start, bool isImage, ParseContext context, out MarkdownInline link, out int next)
+    private static bool TryReadLink(
+        string text,
+        int start,
+        bool isImage,
+        ParseContext context,
+        int depth,
+        InlineScanState scan,
+        out MarkdownInline link,
+        out int inlineDepth,
+        out int next)
     {
         link = null!;
+        inlineDepth = 0;
         next = start;
 
         // start points at '['. The link text may contain balanced brackets (e.g. an image inside a link), so the close
         // is found by bracket depth, skipping code spans and escapes.
-        var textEnd = FindClosingBracket(text, start + 1);
+        var textEnd = FindClosingBracket(text, start, scan);
         if (textEnd < 0)
         {
             return false;
         }
 
-        var label = text[(start + 1)..textEnd];
         var after = textEnd + 1;
 
         // Inline link: [text](dest "title")
@@ -747,8 +997,19 @@ internal static class InlineParser
             string? title = null;
             if (j < text.Length && text[j] is '"' or '\'' or '(')
             {
-                if (!MarkdownLinkSyntax.TryParseTitle(text, ref j, out var parsedTitle))
+                var quoteBit = TitleQuoteBit(text[j]);
+                if ((scan.FailedTitleAtEofMask & quoteBit) != 0)
                 {
+                    return false;
+                }
+
+                if (!MarkdownLinkSyntax.TryParseTitle(text, ref j, out var parsedTitle, out var reachedEof))
+                {
+                    if (reachedEof)
+                    {
+                        scan.FailedTitleAtEofMask |= quoteBit;
+                    }
+
                     return false;
                 }
 
@@ -761,25 +1022,42 @@ internal static class InlineParser
                 return false;
             }
 
-            link = MakeLink(isImage, destination, title, label, context, imageWidth, imageHeight);
+            var inlineLabel = text[(start + 1)..textEnd];
+            (link, inlineDepth) = MakeLink(isImage, destination, title, inlineLabel, context, depth, imageWidth, imageHeight);
             next = j + 1;
             return true;
         }
 
-        // Reference link: full [text][ref], collapsed [text][], or shortcut [text]. Resolve the label against the
-        // collected definitions; an unresolved reference leaves the '[' literal (the caller re-scans the text).
-        string refLabel;
+        if (context.ReferenceScope is null && context.Definitions.Count == 0)
+        {
+            return false;
+        }
+
+        if (depth >= MaxInlineDepth)
+        {
+            return false;
+        }
+
+        // Reference link: full [text][ref], collapsed [text][], or shortcut [text]. Enforce CommonMark's
+        // 999-character link-label limit and reject unescaped brackets before copying or normalizing so
+        // deeply nested brackets never allocate quadratically or retain unbounded unresolved keys.
+        ReadOnlySpan<char> refSpan;
         int refEnd;
         if (after < text.Length && text[after] == '[')
         {
             if (after + 1 < text.Length && text[after + 1] == ']')
             {
-                refLabel = label; // collapsed [text][]
+                refSpan = text.AsSpan(start + 1, textEnd - start - 1);
+                if (!MarkdownLinkSyntax.IsValidLinkLabel(refSpan))
+                {
+                    return false;
+                }
+
                 refEnd = after + 2;
             }
             else if (MarkdownLinkSyntax.TryParseLabel(text, after, out var inner, out var afterRef))
             {
-                refLabel = inner; // full [text][ref]
+                refSpan = inner.AsSpan();
                 refEnd = afterRef;
             }
             else
@@ -789,26 +1067,60 @@ internal static class InlineParser
         }
         else
         {
-            refLabel = label; // shortcut [text]
+            refSpan = text.AsSpan(start + 1, textEnd - start - 1);
+            if (!MarkdownLinkSyntax.IsValidLinkLabel(refSpan))
+            {
+                return false;
+            }
+
             refEnd = after;
         }
 
-        if (context.Definitions.TryGetValue(LinkReferenceDefinitions.NormalizeLabel(refLabel), out var def))
+        if (context.Definitions.Count == 0
+            && context.ReferenceScope is { CanTrackMoreUnresolved: false })
         {
-            link = MakeLink(isImage, def.Destination, def.Title, label, context);
+            return false;
+        }
+
+        var normalizedRef = LinkReferenceDefinitions.NormalizeLabel(refSpan);
+        if (context.Definitions.TryGetValue(normalizedRef, out var def))
+        {
+            context.ReferenceScope?.ResolvedKeys.Add(normalizedRef);
+            var label = text[(start + 1)..textEnd];
+            (link, inlineDepth) = MakeLink(isImage, def.Destination, def.Title, label, context, depth, null, null);
             next = refEnd;
             return true;
+        }
+
+        if (context.ReferenceScope is not null && normalizedRef.Length > 0)
+        {
+            _ = context.ReferenceScope.TryTrackUnresolved(normalizedRef);
         }
 
         return false;
     }
 
-    private static MarkdownInline MakeLink(bool isImage, string destination, string? title, string label, ParseContext context, int? width = null, int? height = null)
+    private static byte TitleQuoteBit(char open) => open switch
     {
-        IReadOnlyList<MarkdownInline> children = ParseRaw(label, context);
+        '"' => 1,
+        '\'' => 2,
+        _ => 4,
+    };
+
+    private static (MarkdownInline Inline, int InlineDepth) MakeLink(
+        bool isImage,
+        string destination,
+        string? title,
+        string label,
+        ParseContext context,
+        int depth,
+        int? width,
+        int? height)
+    {
+        (var children, var childDepth) = ParseRaw(label, context, depth + 1);
         return isImage
-            ? MarkdownInline.ImageTo(destination, title, PlainText(children), width, height)
-            : MarkdownInline.LinkTo(destination, title, children);
+            ? (MarkdownInline.ImageTo(destination, title, PlainText(children), width, height), 0)
+            : (MarkdownInline.LinkTo(destination, title, children), childDepth + 1);
     }
 
     // Parses an optional image size suffix `=WxH` / `=Wx` / `=xH` at text[j] (which must be '='). On success it sets
@@ -864,11 +1176,63 @@ internal static class InlineParser
     }
 
     // Finds the bracket closing a link text run: balanced (a nested '[' raises the depth), skipping escapes and code
-    // spans so a ']' inside backticks or an escaped ']' does not close it. Returns -1 if there is no matching ']'.
-    private static int FindClosingBracket(string text, int start)
+    // spans so a ']' inside backticks or an escaped ']' does not close it. Falls back once to an O(N) stack map on
+    // nested or unclosed brackets so adversarial "[[[...[[[" never rescans quadratically.
+    private static int FindClosingBracket(string text, int openBracketIndex, InlineScanState scan)
     {
-        var depth = 0;
-        var i = start;
+        if (openBracketIndex >= scan.BracketMapStart)
+        {
+            return scan.BracketMap!.TryGetValue(openBracketIndex, out var cachedClose) ? cachedClose : -1;
+        }
+
+        var i = openBracketIndex + 1;
+        var fastLimit = Math.Min(text.Length, openBracketIndex + 65);
+        while (i < fastLimit)
+        {
+            var c = text[i];
+            if (c == '\\')
+            {
+                i += 2;
+                continue;
+            }
+
+            if (c == '`')
+            {
+                if (TryReadCodeSpan(text, i, scan, out _, out var afterCode, out var failedFence))
+                {
+                    i = afterCode;
+                }
+                else
+                {
+                    i += failedFence;
+                }
+
+                continue;
+            }
+
+            if (c == '[')
+            {
+                break;
+            }
+
+            if (c == ']')
+            {
+                return i;
+            }
+
+            i++;
+        }
+
+        scan.BracketMap = BuildBracketMap(text, openBracketIndex, scan);
+        scan.BracketMapStart = openBracketIndex;
+        return scan.BracketMap.TryGetValue(openBracketIndex, out var closeIndex) ? closeIndex : -1;
+    }
+
+    private static Dictionary<int, int> BuildBracketMap(string text, int fromIndex, InlineScanState scan)
+    {
+        var map = new Dictionary<int, int>();
+        var stack = new Stack<int>();
+        var i = fromIndex;
         while (i < text.Length)
         {
             var c = text[i];
@@ -878,30 +1242,33 @@ internal static class InlineParser
                 continue;
             }
 
-            if (c == '`' && TryReadCodeSpan(text, i, out _, out var afterCode))
+            if (c == '`')
             {
-                i = afterCode;
+                if (TryReadCodeSpan(text, i, scan, out _, out var afterCode, out var failedFence))
+                {
+                    i = afterCode;
+                }
+                else
+                {
+                    i += failedFence;
+                }
+
                 continue;
             }
 
             if (c == '[')
             {
-                depth++;
+                stack.Push(i);
             }
-            else if (c == ']')
+            else if (c == ']' && stack.Count > 0)
             {
-                if (depth == 0)
-                {
-                    return i;
-                }
-
-                depth--;
+                map[stack.Pop()] = i;
             }
 
             i++;
         }
 
-        return -1;
+        return map;
     }
 
     // The plain text of an inline run (formatting stripped) — the CommonMark image alt rule.
@@ -964,17 +1331,20 @@ internal static class InlineParser
     {
         value = string.Empty;
         next = start;
-        var semicolon = text.IndexOf(';', start + 1);
-        if (semicolon < 0 || semicolon - start > 32)
+        var remaining = text.Length - (start + 1);
+        if (remaining <= 0)
         {
             return false;
         }
 
-        var body = text[(start + 1)..semicolon];
-        if (body.Length == 0)
+        var rel = text.AsSpan(start + 1, Math.Min(remaining, 32)).IndexOf(';');
+        if (rel <= 0)
         {
             return false;
         }
+
+        var semicolon = start + 1 + rel;
+        var body = text.AsSpan(start + 1, rel);
 
         if (body[0] == '#')
         {
@@ -995,7 +1365,15 @@ internal static class InlineParser
             return true;
         }
 
-        if (!HtmlEntities.TryGet(body, out var named))
+        foreach (var ch in body)
+        {
+            if (!char.IsAsciiLetterOrDigit(ch))
+            {
+                return false;
+            }
+        }
+
+        if (!HtmlEntities.TryGet(text.Substring(start + 1, rel), out var named))
         {
             return false;
         }

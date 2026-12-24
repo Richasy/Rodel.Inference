@@ -18,10 +18,10 @@ rin-tray
 |---|---|
 | 实心、青色 | 我们的 daemon 应答了。这台机器现在就能服务请求。 |
 | 空心、灰色 | 没有任何东西应答。 |
-| 琥珀色、被斜线划断 | daemon 该在的地方有东西在监听，但那不是我们。 |
+| 琥珀色、被斜线划断 | daemon 该在的地方有东西在监听，且需要鉴权（`AuthRequired`）或不是我们的程序（`Unrecognized`）。 |
 
-是三个状态而不是两个，因为「什么都没跑」和「端口被别人占了」是两个不同的问题、两种不同的解法，把它们显示成
-同一个样子只会让你找错方向。
+明确区分状态而不是简单的开/关二值，因为「什么都没跑」、「daemon 需要 API key」和「端口被别人占了」是
+不同的问题、不同的解法，把它们混在一起只会让你找错方向。
 
 图标跟随的是 **daemon**，不是服务注册项。一个已注册且已启动、但还没完成启动的服务，并不是你能发提示词过去的
 daemon；而某人在终端里敲的 `rin serve` 是——所以两种情况图标都如实反映。
@@ -46,8 +46,11 @@ daemon；而某人在终端里敲的 `rin serve` 是——所以两种情况图�
   Exit tray (the daemon keeps running)
 ```
 
-驻留模型来自命令行读的同一个 `/ps`，所以这些数字是 daemon **实测**的，不是任何东西预测的。它们在你打开菜单
-时才去取；图标每五秒刷新一次。
+驻留模型来自命令行读的同一个 `/ps`，所以这些数字是 daemon **实测**的，不是任何东西预测的。打开菜单绝不会
+在 UI 线程上阻塞等待网络：菜单会立即用已缓存的 UI 线程状态弹出，并在后台异步刷新驻留模型。只有当 `/ps`
+实际成功且返回 0 个模型时才会显示 `No model loaded`；如果 `/ps` 读取失败，菜单会显示
+`Loaded models unavailable`，绝不假装没有加载模型。点击 **Open models folder** 时会按配置优先级解析模型目录
+（`RODEL_INFERENCE_MODELS`、`config.json` 或默认路径）。
 
 <Callout title="灰掉的项一定会说明原因">
   每个不可用的操作都会在下一行写出原因。一个不给解释的灰色菜单项，只告诉了你「你要的东西得不到」。
@@ -64,7 +67,7 @@ daemon；而某人在终端里敲的 `rin serve` 是——所以两种情况图�
 issue：退出托盘后[服务还在跑](https://github.com/ollama/ollama/issues/3623)，以及杀掉服务后
 [它又被拉起来了](https://github.com/ollama/ollama/issues/14761)。
 
-这里的 daemon 是共享的。`rin run` 会 attach 它，[.NET 包](/docs/guide/dotnet)会 attach 它，它们每一个都指望
+这里的 daemon 是共享的。`rin run` 会 attach 它，[.NET 包](/zh/docs/guide/dotnet)会 attach 它，它们每一个都指望
 模型保持加载。一个会把 daemon 一起带走的托盘，恰恰会破坏整个设计存在的意义。
 
 所以托盘唯一触碰的生命周期是 **Windows 服务**——那本来就归服务控制管理器管。你自己起的 daemon 会被显示出来，
@@ -117,6 +120,7 @@ rin-tray --status
     icon      Running
     daemon    Ours
     service   Running
+    residency Loaded
     endpoint  http://127.0.0.1:11923/
     logon     off
 
@@ -142,8 +146,10 @@ rin-tray --status
 
 ## 它怎么找到 daemon
 
-和这里的其他一切一样：先看正在运行的 daemon 留在 `C:\ProgramData\Rodel.Inference\daemon.json` 里的记录，
-再看约定端口——而且不管找到什么，都必须在 `/health` 上自报身份，托盘才认它是我们的。
+和这里的其他一切一样：先看 `RODEL_INFERENCE_ENDPOINT`（若已设置），再看正在运行的 daemon 留在
+`C:\ProgramData\Rodel.Inference\daemon.json` 里的记录，再看约定端口——而且不管找到什么，都必须在 `/health`
+上自报身份，托盘才认它是我们的。如果 daemon 启用了鉴权，可设置 `RODEL_INFERENCE_API_KEY`；未提供凭据时，
+托盘会报告 `Authentication required`，而不会把它误判成外来进程。
 
 这就是菜单里的 endpoint 会自己变的原因。把服务装在另一个端口上，托盘会在它启动的那一刻跟过去：
 

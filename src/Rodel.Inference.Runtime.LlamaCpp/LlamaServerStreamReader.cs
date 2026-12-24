@@ -1,122 +1,14 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
+using System.Buffers;
+using System.Net.Sockets;
 using System.Runtime.CompilerServices;
-using System.Text.Json;
+using System.Text;
 using System.Text.Json.Serialization;
+using static Rodel.Inference.Runtime.LlamaCpp.LlamaServerChunkParser;
 
 namespace Rodel.Inference.Runtime.LlamaCpp;
-
-internal sealed class ChatChunkDto
-{
-    [JsonPropertyName("id")]
-    public string? Id { get; set; }
-
-    [JsonPropertyName("model")]
-    public string? Model { get; set; }
-
-    [JsonPropertyName("created")]
-    public long Created { get; set; }
-
-    [JsonPropertyName("choices")]
-    public List<ChoiceDto>? Choices { get; set; }
-
-    [JsonPropertyName("usage")]
-    public UsageDto? Usage { get; set; }
-
-    /// <summary>
-    /// The backend's own timing block, which is where the prefix-cache hit and the rates live.
-    /// </summary>
-    /// <remarks>
-    /// Not part of the OpenAI shape. <c>llama-server</c> attaches it to the final chunk and reports
-    /// the reused prefix as <c>cache_n</c>; OpenAI's own equivalent, <c>cached_tokens</c>, sits under
-    /// <c>usage.prompt_tokens_details</c> and llama-server does not fill it. The same block is the
-    /// only channel carrying how long the work took, so it is also where a throughput figure can
-    /// come from at all. It is attached whenever <c>prompt_n >= 0</c>, which is every final chunk —
-    /// <c>timings_per_token</c> only governs the <em>intermediate</em> ones.
-    /// </remarks>
-    [JsonPropertyName("timings")]
-    public TimingsDto? Timings { get; set; }
-}
-
-internal sealed class TimingsDto
-{
-    /// <summary>Prompt tokens served from a reused KV prefix rather than recomputed.</summary>
-    [JsonPropertyName("cache_n")]
-    public int CacheTokens { get; set; }
-
-    /// <summary>Prompt tokens the backend actually computed.</summary>
-    /// <remarks>
-    /// Read rather than derived from the usage block. Upstream keeps three separate counters — the
-    /// task's token count, the reused prefix length and this one, incremented as chunks are
-    /// processed — so "total minus cached" is an assumption about truncation and context shifting
-    /// rather than a fact, and this field is stated.
-    /// </remarks>
-    [JsonPropertyName("prompt_n")]
-    public int? PromptTokensProcessed { get; set; }
-
-    /// <summary>Wall time spent processing the prompt.</summary>
-    /// <remarks>
-    /// Nullable because these are doubles on the wire and the C++ JSON writer emits a non-finite
-    /// value as <c>null</c>. Only the raw accumulated durations are read here, never upstream's
-    /// derived <c>per_second</c> and <c>per_token_ms</c> quotients: those are the ones that can be
-    /// non-finite, and a rate cannot be summed across turns anyway.
-    /// </remarks>
-    [JsonPropertyName("prompt_ms")]
-    public double? PromptMilliseconds { get; set; }
-
-    /// <summary>Wall time spent generating.</summary>
-    [JsonPropertyName("predicted_ms")]
-    public double? CompletionMilliseconds { get; set; }
-
-    [JsonPropertyName("draft_n")]
-    public int? DraftTokens { get; set; }
-
-    [JsonPropertyName("draft_n_accepted")]
-    public int? AcceptedDraftTokens { get; set; }
-}
-
-internal sealed class ChoiceDto
-{
-    [JsonPropertyName("delta")]
-    public DeltaDto? Delta { get; set; }
-
-    [JsonPropertyName("finish_reason")]
-    public string? FinishReason { get; set; }
-}
-
-internal sealed class DeltaDto
-{
-    [JsonPropertyName("content")]
-    public string? Content { get; set; }
-
-    [JsonPropertyName("reasoning_content")]
-    public string? ReasoningContent { get; set; }
-
-    [JsonPropertyName("tool_calls")]
-    public List<ToolCallDto>? ToolCalls { get; set; }
-}
-
-internal sealed class ToolCallDto
-{
-    [JsonPropertyName("index")]
-    public int Index { get; set; }
-
-    [JsonPropertyName("id")]
-    public string? Id { get; set; }
-
-    [JsonPropertyName("function")]
-    public FunctionDto? Function { get; set; }
-}
-
-internal sealed class FunctionDto
-{
-    [JsonPropertyName("name")]
-    public string? Name { get; set; }
-
-    [JsonPropertyName("arguments")]
-    public string? Arguments { get; set; }
-}
 
 internal sealed class UsageDto
 {
@@ -126,28 +18,6 @@ internal sealed class UsageDto
     [JsonPropertyName("completion_tokens")]
     public int CompletionTokens { get; set; }
 }
-
-internal sealed class ErrorEnvelopeDto
-{
-    [JsonPropertyName("error")]
-    public ErrorDto? Error { get; set; }
-}
-
-internal sealed class ErrorDto
-{
-    [JsonPropertyName("code")]
-    public int Code { get; set; }
-
-    [JsonPropertyName("message")]
-    public string? Message { get; set; }
-
-    [JsonPropertyName("type")]
-    public string? Type { get; set; }
-}
-
-[JsonSerializable(typeof(ChatChunkDto))]
-[JsonSerializable(typeof(ErrorEnvelopeDto))]
-internal sealed partial class LlamaServerJsonContext : JsonSerializerContext;
 
 /// <summary>
 /// Translates a <c>llama-server</c> chat completion stream into the canonical event stream.
@@ -159,234 +29,788 @@ internal sealed partial class LlamaServerJsonContext : JsonSerializerContext;
 /// backends times protocols.
 /// </para>
 /// <para>
-/// Written as a static translation over a line reader so it can be tested against captured SSE text
-/// without a process, a model or a GPU.
+/// Parses directly over pooled UTF-8 byte buffers with <see cref="System.Text.Json.Utf8JsonReader"/> so steady-state
+/// token deltas allocate only the canonical <see cref="InferenceEvent"/> and its delta string.
 /// </para>
 /// </remarks>
 public static class LlamaServerStreamReader
 {
-    private const string DataPrefix = "data: ";
-    private const string DoneMarker = "[DONE]";
+    private const int DefaultReadBufferSize = 16 * 1024;
+    private const int DefaultScratchBufferSize = 4 * 1024;
 
     /// <summary>
-    /// Reads server-sent events and yields canonical inference events.
+    /// Reads server-sent events from a text reader and yields canonical inference events.
     /// </summary>
     /// <param name="reader">The response body.</param>
     /// <param name="model">The model serving the request.</param>
     /// <param name="cancellationToken">Cancels reading.</param>
     /// <returns>The canonical event stream.</returns>
-    public static async IAsyncEnumerable<InferenceEvent> ReadAsync(
+    public static IAsyncEnumerable<InferenceEvent> ReadAsync(
         TextReader reader,
         ModelId model,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(reader);
         ArgumentNullException.ThrowIfNull(model);
 
-        var started = false;
-        var openToolCalls = new Dictionary<int, string>();
-        InferenceUsage? usage = null;
-        var finishReason = InferenceFinishReason.Stop;
-        var sawDone = false;
-
-        while (!cancellationToken.IsCancellationRequested)
-        {
-            var line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
-            if (line is null)
-            {
-                break;
-            }
-
-            if (line.Length == 0)
-            {
-                // Blank lines separate events and carry no payload.
-                continue;
-            }
-
-            if (!line.StartsWith(DataPrefix, StringComparison.Ordinal))
-            {
-                // A body that is not SSE at all is an error response; surface it rather than
-                // silently ending the stream with no output.
-                if (TryReadError(line, out var failure))
-                {
-                    yield return new InferenceEvent.Failed(failure);
-                    yield break;
-                }
-
-                continue;
-            }
-
-            var payload = line[DataPrefix.Length..];
-            if (payload == DoneMarker)
-            {
-                sawDone = true;
-                break;
-            }
-
-            ChatChunkDto? chunk = null;
-            InferenceError? parseFailure = null;
-            try
-            {
-                chunk = JsonSerializer.Deserialize(payload, LlamaServerJsonContext.Default.ChatChunkDto);
-            }
-            catch (JsonException)
-            {
-                parseFailure = new InferenceError(
-                    InferenceErrorKind.Internal,
-                    "The worker sent a malformed stream chunk.",
-                    payload);
-            }
-
-            if (parseFailure is not null)
-            {
-                yield return new InferenceEvent.Failed(parseFailure);
-                yield break;
-            }
-
-            if (chunk is null)
-            {
-                continue;
-            }
-
-            if (!started)
-            {
-                started = true;
-                yield return new InferenceEvent.Started(
-                    chunk.Id ?? Guid.NewGuid().ToString("N"),
-                    model,
-                    chunk.Created > 0
-                        ? DateTimeOffset.FromUnixTimeSeconds(chunk.Created)
-                        : DateTimeOffset.UtcNow);
-            }
-
-            if (chunk.Usage is { } reported)
-            {
-                // The cache count and the durations ride on the backend's timings block rather than
-                // in usage, and they arrive on the same final chunk. Carried through so the OpenAI
-                // surface can report prompt_tokens_details.cached_tokens, which is the one
-                // observable that says prefix caching is working at all, and so anything above can
-                // state a throughput without timing the stream itself.
-                usage = new InferenceUsage(
-                    reported.PromptTokens,
-                    reported.CompletionTokens,
-                    chunk.Timings?.CacheTokens ?? 0,
-                    chunk.Timings?.PromptTokensProcessed,
-                    chunk.Timings?.PromptMilliseconds,
-                    chunk.Timings?.CompletionMilliseconds)
-                {
-                    DraftTokens = chunk.Timings?.DraftTokens,
-                    AcceptedDraftTokens = chunk.Timings?.AcceptedDraftTokens,
-                };
-            }
-
-            foreach (var choice in chunk.Choices ?? [])
-            {
-                if (choice.Delta?.ReasoningContent is { Length: > 0 } reasoning)
-                {
-                    yield return new InferenceEvent.ReasoningDelta(reasoning);
-                }
-
-                if (choice.Delta?.Content is { Length: > 0 } content)
-                {
-                    yield return new InferenceEvent.TextDelta(content);
-                }
-
-                foreach (var call in choice.Delta?.ToolCalls ?? [])
-                {
-                    // A tool call announces itself once, with an id and a name, and then streams
-                    // argument fragments that carry neither. Correlating by index is what lets the
-                    // fragments be attributed, and is why parallel calls work at all.
-                    if (!openToolCalls.TryGetValue(call.Index, out var callId))
-                    {
-                        callId = call.Id ?? $"call_{call.Index}";
-                        openToolCalls[call.Index] = callId;
-
-                        yield return new InferenceEvent.ToolCallStarted(
-                            callId,
-                            call.Index,
-                            call.Function?.Name ?? string.Empty);
-                    }
-
-                    if (call.Function?.Arguments is { Length: > 0 } arguments)
-                    {
-                        yield return new InferenceEvent.ToolCallArgumentsDelta(callId, arguments);
-                    }
-                }
-
-                if (choice.FinishReason is { Length: > 0 } reason)
-                {
-                    finishReason = ParseFinishReason(reason);
-                }
-            }
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
-
-        foreach (var callId in openToolCalls.Values)
-        {
-            yield return new InferenceEvent.ToolCallCompleted(callId);
-        }
-
-        if (usage is { } final)
-        {
-            yield return new InferenceEvent.UsageReported(final);
-        }
-
-        // A stream that ends without [DONE] was truncated. Reporting it as a clean completion would
-        // hand callers a silently short answer, which is worse than an explicit failure.
-        if (!sawDone && started)
-        {
-            yield return new InferenceEvent.Failed(new InferenceError(
-                InferenceErrorKind.WorkerCrashed,
-                "The worker closed the stream before it completed."));
-            yield break;
-        }
-
-        yield return new InferenceEvent.Completed(finishReason, usage);
+        return ReadCoreAsync(stream: null, reader, model, cancellationToken);
     }
 
-    private static InferenceFinishReason ParseFinishReason(string reason) => reason switch
+    /// <summary>
+    /// Reads server-sent events directly from a UTF-8 byte stream without intermediate
+    /// <see cref="StreamReader"/> line allocations.
+    /// </summary>
+    internal static IAsyncEnumerable<InferenceEvent> ReadAsync(
+        Stream stream,
+        ModelId model,
+        CancellationToken cancellationToken = default)
     {
-        "length" => InferenceFinishReason.Length,
-        "tool_calls" => InferenceFinishReason.ToolCalls,
-        _ => InferenceFinishReason.Stop,
-    };
+        ArgumentNullException.ThrowIfNull(stream);
+        ArgumentNullException.ThrowIfNull(model);
 
-    private static bool TryReadError(string line, out InferenceError error)
+        return ReadCoreAsync(stream, reader: null, model, cancellationToken);
+    }
+
+    private static async IAsyncEnumerable<InferenceEvent> ReadCoreAsync(
+        Stream? stream,
+        TextReader? reader,
+        ModelId model,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        error = null!;
-
-        if (!line.StartsWith('{'))
-        {
-            return false;
-        }
+        var byteReadBuffer = stream is not null ? ArrayPool<byte>.Shared.Rent(DefaultReadBufferSize) : null;
+        var charReadBuffer = reader is not null ? ArrayPool<char>.Shared.Rent(DefaultScratchBufferSize) : null;
+        var lineBytes = new PooledByteBuffer(stream is not null ? DefaultScratchBufferSize : 0);
+        var lineChars = new PooledCharBuffer(reader is not null ? DefaultScratchBufferSize : 0);
+        var utf8Scratch = new PooledByteBuffer(reader is not null ? DefaultScratchBufferSize : 0);
+        var eventBuffer = new PooledByteBuffer(DefaultScratchBufferSize);
+        var rawBodyBuffer = new PooledByteBuffer(0);
+        var state = new StreamState();
+        var scratch = new ChunkScratch();
+        var pendingCr = false;
+        var checkedBom = false;
 
         try
         {
-            var envelope = JsonSerializer.Deserialize(line, LlamaServerJsonContext.Default.ErrorEnvelopeDto);
-            if (envelope?.Error is not { } failure)
+            var eof = false;
+            while (!eof)
             {
-                return false;
+                cancellationToken.ThrowIfCancellationRequested();
+
+                int read;
+                InferenceError? transportFailure;
+                if (stream is not null)
+                {
+                    (read, transportFailure) = await ReadStreamChunkAsync(
+                        stream,
+                        byteReadBuffer.AsMemory(0, DefaultReadBufferSize),
+                        model,
+                        cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    (read, transportFailure) = await ReadTextChunkAsync(
+                        reader!,
+                        charReadBuffer.AsMemory(0, DefaultScratchBufferSize),
+                        model,
+                        cancellationToken).ConfigureAwait(false);
+                }
+
+                if (transportFailure is not null)
+                {
+                    yield return new InferenceEvent.Failed(transportFailure);
+                    yield break;
+                }
+
+                if (read == 0)
+                {
+                    eof = true;
+                }
+
+                var pos = 0;
+                if (!eof && !checkedBom)
+                {
+                    checkedBom = true;
+                    if (byteReadBuffer is not null)
+                    {
+                        if (read >= 3 && byteReadBuffer[0] == 0xEF && byteReadBuffer[1] == 0xBB && byteReadBuffer[2] == 0xBF)
+                        {
+                            pos = 3;
+                        }
+                    }
+                    else if (charReadBuffer![0] == '\uFEFF')
+                    {
+                        pos = 1;
+                    }
+                }
+
+                while (true)
+                {
+                    LineAction action;
+                    if (!eof)
+                    {
+                        if (pos >= read)
+                        {
+                            break;
+                        }
+
+                        if (byteReadBuffer is not null)
+                        {
+                            if (pendingCr)
+                            {
+                                pendingCr = false;
+                                if (byteReadBuffer[pos] == (byte)'\n')
+                                {
+                                    pos++;
+                                    continue;
+                                }
+                            }
+
+                            var remaining = byteReadBuffer.AsSpan(pos, read - pos);
+                            var newlineIndex = remaining.IndexOfAny((byte)'\r', (byte)'\n');
+                            if (newlineIndex < 0)
+                            {
+                                lineBytes.Append(remaining);
+                                break;
+                            }
+
+                            pendingCr = remaining[newlineIndex] == (byte)'\r';
+                            var segment = remaining[..newlineIndex];
+                            pos += newlineIndex + 1;
+
+                            if (lineBytes.Length == 0)
+                            {
+                                action = ProcessLine(segment, state, ref eventBuffer, ref rawBodyBuffer, scratch);
+                            }
+                            else
+                            {
+                                lineBytes.Append(segment);
+                                action = ProcessLine(lineBytes.Span, state, ref eventBuffer, ref rawBodyBuffer, scratch);
+                                lineBytes.Clear();
+                            }
+                        }
+                        else
+                        {
+                            if (pendingCr)
+                            {
+                                pendingCr = false;
+                                if (charReadBuffer![pos] == '\n')
+                                {
+                                    pos++;
+                                    continue;
+                                }
+                            }
+
+                            var remaining = charReadBuffer.AsSpan(pos, read - pos);
+                            var newlineIndex = remaining.IndexOfAny('\r', '\n');
+                            if (newlineIndex < 0)
+                            {
+                                lineChars.Append(remaining);
+                                break;
+                            }
+
+                            pendingCr = remaining[newlineIndex] == '\r';
+                            var segment = remaining[..newlineIndex];
+                            pos += newlineIndex + 1;
+
+                            ReadOnlySpan<char> lineSpan;
+                            if (lineChars.Length == 0)
+                            {
+                                lineSpan = segment;
+                            }
+                            else
+                            {
+                                lineChars.Append(segment);
+                                lineSpan = lineChars.Span;
+                            }
+
+                            utf8Scratch.Clear();
+                            utf8Scratch.AppendUtf8(lineSpan);
+                            lineChars.Clear();
+
+                            action = ProcessLine(utf8Scratch.Span, state, ref eventBuffer, ref rawBodyBuffer, scratch);
+                        }
+                    }
+                    else if (lineBytes.Length > 0)
+                    {
+                        action = ProcessLine(lineBytes.Span, state, ref eventBuffer, ref rawBodyBuffer, scratch);
+                        lineBytes.Clear();
+                    }
+                    else if (lineChars.Length > 0)
+                    {
+                        utf8Scratch.Clear();
+                        utf8Scratch.AppendUtf8(lineChars.Span);
+                        lineChars.Clear();
+                        action = ProcessLine(utf8Scratch.Span, state, ref eventBuffer, ref rawBodyBuffer, scratch);
+                    }
+                    else if (eventBuffer.HasData)
+                    {
+                        action = LineAction.DispatchEvent;
+                    }
+                    else
+                    {
+                        break;
+                    }
+
+                    if (action == LineAction.Continue)
+                    {
+                        continue;
+                    }
+
+                    if (action == LineAction.EmitRawError)
+                    {
+                        yield return new InferenceEvent.Failed(scratch.Error!);
+                        yield break;
+                    }
+
+                    if (action == LineAction.DispatchEvent)
+                    {
+                        var outcome = DispatchEvent(eventBuffer.Span, state, scratch);
+                        eventBuffer.Clear();
+
+                        if (outcome == DispatchOutcome.Done)
+                        {
+                            goto FinalizeStream;
+                        }
+
+                        if (outcome == DispatchOutcome.Empty)
+                        {
+                            continue;
+                        }
+
+                        if (outcome == DispatchOutcome.Failed)
+                        {
+                            yield return new InferenceEvent.Failed(scratch.Error!);
+                            yield break;
+                        }
+
+                        if (!state.Started)
+                        {
+                            state.Started = true;
+                            yield return CreateStartedEvent(scratch, model);
+                        }
+
+                        if (scratch.HasUsage)
+                        {
+                            state.Usage = BuildUsage(scratch);
+                        }
+
+                        if (scratch.FirstReasoning is { Length: > 0 } reasoning)
+                        {
+                            yield return new InferenceEvent.ReasoningDelta(reasoning);
+                        }
+
+                        if (scratch.FirstContent is { Length: > 0 } content)
+                        {
+                            yield return new InferenceEvent.TextDelta(content);
+                        }
+
+                        if (scratch.FirstToolCalls is { Count: > 0 } firstCalls)
+                        {
+                            foreach (var call in firstCalls)
+                            {
+                                var open = state.GetOrCreateOpenToolCalls();
+                                if (!open.TryGetValue(call.Index, out var callId))
+                                {
+                                    callId = call.Id ?? $"call_{call.Index}";
+                                    open[call.Index] = callId;
+                                    yield return new InferenceEvent.ToolCallStarted(
+                                        callId,
+                                        call.Index,
+                                        call.Name ?? string.Empty);
+                                }
+
+                                if (call.Arguments is { Length: > 0 } arguments)
+                                {
+                                    yield return new InferenceEvent.ToolCallArgumentsDelta(callId, arguments);
+                                }
+                            }
+                        }
+
+                        if (scratch.FirstHasFinishReason)
+                        {
+                            state.FinishReason = scratch.FirstFinishReason;
+                        }
+
+                        if (scratch.ExtraChoices is { Count: > 0 } extraChoices)
+                        {
+                            foreach (var choice in extraChoices)
+                            {
+                                if (choice.Reasoning is { Length: > 0 } extraReasoning)
+                                {
+                                    yield return new InferenceEvent.ReasoningDelta(extraReasoning);
+                                }
+
+                                if (choice.Content is { Length: > 0 } extraContent)
+                                {
+                                    yield return new InferenceEvent.TextDelta(extraContent);
+                                }
+
+                                if (choice.ToolCalls is { Count: > 0 } extraCalls)
+                                {
+                                    foreach (var call in extraCalls)
+                                    {
+                                        var open = state.GetOrCreateOpenToolCalls();
+                                        if (!open.TryGetValue(call.Index, out var callId))
+                                        {
+                                            callId = call.Id ?? $"call_{call.Index}";
+                                            open[call.Index] = callId;
+                                            yield return new InferenceEvent.ToolCallStarted(
+                                                callId,
+                                                call.Index,
+                                                call.Name ?? string.Empty);
+                                        }
+
+                                        if (call.Arguments is { Length: > 0 } arguments)
+                                        {
+                                            yield return new InferenceEvent.ToolCallArgumentsDelta(callId, arguments);
+                                        }
+                                    }
+                                }
+
+                                if (choice.HasFinishReason)
+                                {
+                                    state.FinishReason = choice.FinishReason;
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
-            error = new InferenceError(
-                MapErrorKind(failure.Code, failure.Type),
-                failure.Message ?? "The worker reported an error.",
-                failure.Type);
+        FinalizeStream:
+            cancellationToken.ThrowIfCancellationRequested();
 
-            return true;
+            if (!state.SawDone && rawBodyBuffer.Length > 0 && TryReadErrorPayload(rawBodyBuffer.Span, out var trailingError))
+            {
+                yield return new InferenceEvent.Failed(trailingError);
+                yield break;
+            }
+
+            // Fail empty or truncated streams before emitting ToolCallCompleted, UsageReported, or
+            // Completed so callers never execute truncated tool arguments or accept partial answers.
+            if (!state.SawDone)
+            {
+                yield return new InferenceEvent.Failed(new InferenceError(
+                    InferenceErrorKind.WorkerCrashed,
+                    state.Started
+                        ? "The worker closed the stream before it completed."
+                        : "The worker closed the stream without sending any data."));
+                yield break;
+            }
+
+            if (state.OpenToolCalls is { Count: > 0 } openToolCalls
+                && state.FinishReason != InferenceFinishReason.Length)
+            {
+                foreach (var callId in openToolCalls.Values)
+                {
+                    yield return new InferenceEvent.ToolCallCompleted(callId);
+                }
+            }
+
+            if (state.Usage is { } final)
+            {
+                yield return new InferenceEvent.UsageReported(final);
+            }
+
+            yield return new InferenceEvent.Completed(state.FinishReason, state.Usage);
         }
-        catch (JsonException)
+        finally
         {
-            return false;
+            if (byteReadBuffer is not null)
+            {
+                ArrayPool<byte>.Shared.Return(byteReadBuffer);
+            }
+
+            if (charReadBuffer is not null)
+            {
+                ArrayPool<char>.Shared.Return(charReadBuffer);
+            }
+
+            lineBytes.Dispose();
+            lineChars.Dispose();
+            utf8Scratch.Dispose();
+            eventBuffer.Dispose();
+            rawBodyBuffer.Dispose();
         }
     }
 
-    private static InferenceErrorKind MapErrorKind(int code, string? type) => (code, type) switch
+    private static async ValueTask<(int Read, InferenceError? Failure)> ReadStreamChunkAsync(
+        Stream stream,
+        Memory<byte> buffer,
+        ModelId model,
+        CancellationToken cancellationToken)
     {
-        (401 or 403, _) => InferenceErrorKind.Unauthorized,
-        (503, _) => InferenceErrorKind.ModelLoadFailed,
-        ( >= 400 and < 500, _) => InferenceErrorKind.InvalidRequest,
-        _ => InferenceErrorKind.Internal,
-    };
+        try
+        {
+            var read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            return (read, null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception failure) when (failure is IOException or HttpRequestException or SocketException or OperationCanceledException)
+        {
+            return (0, new InferenceError(
+                InferenceErrorKind.WorkerCrashed,
+                $"Connection to worker for '{model}' failed while reading the stream.",
+                failure.Message));
+        }
+    }
+
+    private static async ValueTask<(int Read, InferenceError? Failure)> ReadTextChunkAsync(
+        TextReader reader,
+        Memory<char> buffer,
+        ModelId model,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var read = await reader.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            return (read, null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception failure) when (failure is IOException or HttpRequestException or SocketException or OperationCanceledException)
+        {
+            return (0, new InferenceError(
+                InferenceErrorKind.WorkerCrashed,
+                $"Connection to worker for '{model}' failed while reading the stream.",
+                failure.Message));
+        }
+    }
+
+    private static LineAction ProcessLine(
+        ReadOnlySpan<byte> line,
+        StreamState state,
+        ref PooledByteBuffer eventBuffer,
+        ref PooledByteBuffer rawBodyBuffer,
+        ChunkScratch scratch)
+    {
+        if (line.Length == 0)
+        {
+            return eventBuffer.HasData ? LineAction.DispatchEvent : LineAction.Continue;
+        }
+
+        // SSE comment line.
+        if (line[0] == (byte)':')
+        {
+            return LineAction.Continue;
+        }
+
+        if (line.StartsWith("data:"u8))
+        {
+            var value = line[5..];
+            if (value.Length > 0 && value[0] == (byte)' ')
+            {
+                value = value[1..];
+            }
+
+            eventBuffer.AppendDataLine(value);
+            return LineAction.Continue;
+        }
+
+        if (line.SequenceEqual("data"u8))
+        {
+            eventBuffer.AppendDataLine([]);
+            return LineAction.Continue;
+        }
+
+        if (IsIgnoredSseField(line))
+        {
+            return LineAction.Continue;
+        }
+
+        // A body that is not SSE at all may be a raw JSON error envelope (single-line or
+        // pretty-printed across lines). Surface it rather than silently failing as truncation.
+        if (!eventBuffer.HasData && !state.Started)
+        {
+            var trimmed = TrimAsciiStart(line);
+            if (rawBodyBuffer.Length > 0 || (trimmed.Length > 0 && trimmed[0] == (byte)'{'))
+            {
+                if (rawBodyBuffer.Length == 0 && TryReadErrorPayload(trimmed, out var immediateError))
+                {
+                    scratch.Reset();
+                    scratch.Error = immediateError;
+                    return LineAction.EmitRawError;
+                }
+
+                if (rawBodyBuffer.Length > 0)
+                {
+                    rawBodyBuffer.AppendByte((byte)'\n');
+                }
+
+                rawBodyBuffer.Append(line);
+                if (TryReadErrorPayload(rawBodyBuffer.Span, out var accumulatedError))
+                {
+                    scratch.Reset();
+                    scratch.Error = accumulatedError;
+                    return LineAction.EmitRawError;
+                }
+            }
+        }
+
+        return LineAction.Continue;
+    }
+
+    private static bool IsIgnoredSseField(ReadOnlySpan<byte> line) =>
+        line.StartsWith("event:"u8)
+        || line.StartsWith("id:"u8)
+        || line.StartsWith("retry:"u8)
+        || line.SequenceEqual("event"u8)
+        || line.SequenceEqual("id"u8)
+        || line.SequenceEqual("retry"u8);
+
+    private static DispatchOutcome DispatchEvent(
+        ReadOnlySpan<byte> payload,
+        StreamState state,
+        ChunkScratch scratch)
+    {
+        var trimmed = TrimAscii(payload);
+        if (trimmed.Length == 0)
+        {
+            return DispatchOutcome.Empty;
+        }
+
+        if (trimmed.SequenceEqual("[DONE]"u8))
+        {
+            state.SawDone = true;
+            return DispatchOutcome.Done;
+        }
+
+        scratch.Reset();
+        ParseChunk(trimmed, captureStartMetadata: !state.Started, scratch);
+
+        if (scratch.Error is not null)
+        {
+            return DispatchOutcome.Failed;
+        }
+
+        return scratch.IsNullLiteral ? DispatchOutcome.Empty : DispatchOutcome.Chunk;
+    }
+
+    private static InferenceEvent.Started CreateStartedEvent(ChunkScratch scratch, ModelId model) =>
+        new(
+            scratch.Id ?? Guid.NewGuid().ToString("N"),
+            model,
+            scratch.Created > 0
+                ? DateTimeOffset.FromUnixTimeSeconds(scratch.Created)
+                : DateTimeOffset.UtcNow);
+
+    private static InferenceUsage BuildUsage(ChunkScratch scratch) =>
+        new(
+            scratch.PromptTokens,
+            scratch.CompletionTokens,
+            scratch.CacheTokens,
+            scratch.PromptTokensProcessed,
+            scratch.PromptMilliseconds,
+            scratch.CompletionMilliseconds)
+        {
+            DraftTokens = scratch.DraftTokens,
+            AcceptedDraftTokens = scratch.AcceptedDraftTokens,
+        };
+
+    private enum LineAction
+    {
+        Continue,
+        DispatchEvent,
+        EmitRawError,
+    }
+
+    private enum DispatchOutcome
+    {
+        Empty,
+        Done,
+        Failed,
+        Chunk,
+    }
+
+    private sealed class StreamState
+    {
+        public bool Started { get; set; }
+
+        public bool SawDone { get; set; }
+
+        public InferenceUsage? Usage { get; set; }
+
+        public InferenceFinishReason FinishReason { get; set; } = InferenceFinishReason.Stop;
+
+        public Dictionary<int, string>? OpenToolCalls { get; private set; }
+
+        public Dictionary<int, string> GetOrCreateOpenToolCalls() => OpenToolCalls ??= [];
+    }
+
+    private struct PooledByteBuffer : IDisposable
+    {
+        private byte[]? _buffer;
+        private int _length;
+        private bool _hasData;
+
+        public PooledByteBuffer(int initialCapacity)
+        {
+            _buffer = initialCapacity > 0 ? ArrayPool<byte>.Shared.Rent(initialCapacity) : null;
+            _length = 0;
+            _hasData = false;
+        }
+
+        public readonly int Length => _length;
+
+        public readonly bool HasData => _hasData;
+
+        public readonly ReadOnlySpan<byte> Span =>
+            _buffer is null || _length == 0 ? [] : _buffer.AsSpan(0, _length);
+
+        public void Clear()
+        {
+            _length = 0;
+            _hasData = false;
+        }
+
+        public void AppendByte(byte value)
+        {
+            EnsureCapacity(_length + 1);
+            _buffer![_length++] = value;
+        }
+
+        public void Append(ReadOnlySpan<byte> data)
+        {
+            if (data.Length == 0)
+            {
+                return;
+            }
+
+            EnsureCapacity(_length + data.Length);
+            data.CopyTo(_buffer.AsSpan(_length));
+            _length += data.Length;
+        }
+
+        public void AppendDataLine(ReadOnlySpan<byte> data)
+        {
+            if (_hasData)
+            {
+                AppendByte((byte)'\n');
+            }
+
+            Append(data);
+            _hasData = true;
+        }
+
+        public void AppendUtf8(ReadOnlySpan<char> chars)
+        {
+            if (chars.Length == 0)
+            {
+                return;
+            }
+
+            var maxBytes = Encoding.UTF8.GetMaxByteCount(chars.Length);
+            EnsureCapacity(_length + maxBytes);
+            _length += Encoding.UTF8.GetBytes(chars, _buffer.AsSpan(_length));
+        }
+
+        public void Dispose()
+        {
+            if (_buffer is not null)
+            {
+                ArrayPool<byte>.Shared.Return(_buffer);
+                _buffer = null;
+            }
+
+            _length = 0;
+            _hasData = false;
+        }
+
+        private void EnsureCapacity(int required)
+        {
+            if (_buffer is not null && _buffer.Length >= required)
+            {
+                return;
+            }
+
+            var nextSize = _buffer is null
+                ? Math.Max(DefaultScratchBufferSize, required)
+                : Math.Max(_buffer.Length * 2, required);
+
+            var next = ArrayPool<byte>.Shared.Rent(nextSize);
+            if (_buffer is not null)
+            {
+                if (_length > 0)
+                {
+                    _buffer.AsSpan(0, _length).CopyTo(next);
+                }
+
+                ArrayPool<byte>.Shared.Return(_buffer);
+            }
+
+            _buffer = next;
+        }
+    }
+
+    private struct PooledCharBuffer : IDisposable
+    {
+        private char[]? _buffer;
+        private int _length;
+
+        public PooledCharBuffer(int initialCapacity)
+        {
+            _buffer = initialCapacity > 0 ? ArrayPool<char>.Shared.Rent(initialCapacity) : null;
+            _length = 0;
+        }
+
+        public readonly int Length => _length;
+
+        public readonly ReadOnlySpan<char> Span =>
+            _buffer is null || _length == 0 ? [] : _buffer.AsSpan(0, _length);
+
+        public void Clear() => _length = 0;
+
+        public void Append(ReadOnlySpan<char> data)
+        {
+            if (data.Length == 0)
+            {
+                return;
+            }
+
+            EnsureCapacity(_length + data.Length);
+            data.CopyTo(_buffer.AsSpan(_length));
+            _length += data.Length;
+        }
+
+        public void Dispose()
+        {
+            if (_buffer is not null)
+            {
+                ArrayPool<char>.Shared.Return(_buffer);
+                _buffer = null;
+            }
+
+            _length = 0;
+        }
+
+        private void EnsureCapacity(int required)
+        {
+            if (_buffer is not null && _buffer.Length >= required)
+            {
+                return;
+            }
+
+            var nextSize = _buffer is null
+                ? Math.Max(DefaultScratchBufferSize, required)
+                : Math.Max(_buffer.Length * 2, required);
+
+            var next = ArrayPool<char>.Shared.Rent(nextSize);
+            if (_buffer is not null)
+            {
+                if (_length > 0)
+                {
+                    _buffer.AsSpan(0, _length).CopyTo(next);
+                }
+
+                ArrayPool<char>.Shared.Return(_buffer);
+            }
+
+            _buffer = next;
+        }
+    }
 }

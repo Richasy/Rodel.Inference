@@ -49,6 +49,18 @@ internal static unsafe partial class Win32
     /// </remarks>
     public const uint TrayCallbackMessage = 0x8000 + 0x31;
 
+    /// <summary>
+    /// The application-defined message posted from background observation tasks to wake the UI
+    /// thread so every UI and icon mutation runs solely on the window's message loop.
+    /// </summary>
+    public const uint TrayObservationMessage = 0x8000 + 0x32;
+
+    /// <summary>
+    /// The application-defined message posted when a bounded menu-refresh observation finishes (or
+    /// its short budget elapses) so the popup menu opens on the UI thread with fresh residency.
+    /// </summary>
+    public const uint TrayMenuReadyMessage = 0x8000 + 0x33;
+
     public const uint NIM_ADD = 0x00000000;
     public const uint NIM_MODIFY = 0x00000001;
     public const uint NIM_DELETE = 0x00000002;

@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Core;
+using System.Runtime.InteropServices;
 
 namespace Rodel.Inference.Tests;
 
@@ -81,34 +82,104 @@ public sealed class ModelDirectoryTests
     public void Materialize_PreservesNestedSubdirectories()
     {
         var root = TempRoot();
-        var store = new ModelStore(root);
-        var manifest = Manifest(
-            "onnx",
-            new ModelLayer(ModelLayerRole.Model, "onnx/genai_config.json", Digest('a'), 10),
-            new ModelLayer(ModelLayerRole.Model, "onnx/weights/model.onnx.data", Digest('b'), 20));
-        WriteEveryBlob(store, manifest);
+        try
+        {
+            var store = new ModelStore(root);
+            var manifest = Manifest(
+                "onnx",
+                new ModelLayer(ModelLayerRole.Model, "onnx/genai_config.json", Digest('a'), 10),
+                new ModelLayer(ModelLayerRole.Model, "onnx/weights/nested/model.onnx.data", Digest('b'), 20));
+            WriteEveryBlob(store, manifest);
 
-        ModelDirectory.Materialize(store.Layout, store.Blobs, manifest);
-        var directory = ModelDirectory.GetDirectory(store.Layout, manifest);
+            ModelDirectory.Materialize(store.Layout, store.Blobs, manifest);
+            var directory = ModelDirectory.GetDirectory(store.Layout, manifest);
 
-        Assert.IsTrue(File.Exists(Path.Combine(directory, "weights", "model.onnx.data")));
-
-        Directory.Delete(root, recursive: true);
+            var nested = Path.Combine(directory, "weights", "nested", "model.onnx.data");
+            Assert.IsTrue(File.Exists(nested));
+            Assert.AreEqual(20, new FileInfo(nested).Length);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     [TestMethod]
     public void Materialize_UsesLinksNotCopiesOnNtfs()
     {
         var root = TempRoot();
-        var store = new ModelStore(root);
-        var manifest = StandardManifest();
-        WriteEveryBlob(store, manifest);
+        try
+        {
+            var store = new ModelStore(root);
+            var manifest = StandardManifest();
+            WriteEveryBlob(store, manifest);
 
-        var results = ModelDirectory.Materialize(store.Layout, store.Blobs, manifest);
+            var results = ModelDirectory.Materialize(store.Layout, store.Blobs, manifest);
 
-        CollectionAssert.DoesNotContain(results.ToArray(), ModelDirectory.Presentation.Copied);
+            if (SupportsHardLinks(root))
+            {
+                Assert.IsTrue(results.All(r => r == ModelDirectory.Presentation.Linked));
+            }
+            else
+            {
+                Assert.IsTrue(results.All(r => r == ModelDirectory.Presentation.Copied));
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 
-        Directory.Delete(root, recursive: true);
+    [TestMethod]
+    public void Materialize_FallsBackToCopyingWhenHardLinksAreUnavailable()
+    {
+        var root = TempRoot();
+        try
+        {
+            var store = new ModelStore(root);
+            var manifest = StandardManifest();
+            WriteEveryBlob(store, manifest);
+
+            var first = ArtifactMaterializer.MaterializeDirectory(
+                store.Layout,
+                store.Blobs,
+                manifest,
+                tryLink: static (_, _) => false);
+            Assert.IsTrue(first.All(r => r == MaterializedPresentation.Copied));
+
+            var directory = ModelDirectory.GetDirectory(store.Layout, manifest);
+            Assert.AreEqual(20, new FileInfo(Path.Combine(directory, "model.onnx")).Length);
+
+            var second = ArtifactMaterializer.MaterializeDirectory(
+                store.Layout,
+                store.Blobs,
+                manifest,
+                tryLink: static (_, _) => false);
+            Assert.IsTrue(second.All(r => r == MaterializedPresentation.AlreadyPresent));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static bool SupportsHardLinks(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return false;
+        }
+
+        var rootPath = Path.GetPathRoot(Path.GetFullPath(path));
+        if (string.IsNullOrEmpty(rootPath))
+        {
+            return false;
+        }
+
+        var format = new DriveInfo(rootPath).DriveFormat;
+        return string.Equals(format, "NTFS", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(format, "ReFS", StringComparison.OrdinalIgnoreCase);
     }
 
     [TestMethod]
@@ -185,22 +256,153 @@ public sealed class ModelDirectoryTests
     }
 
     [TestMethod]
-    public void Materialize_AcceptsANestedRelativePath()
+    public void Identity_DistinguishesFormatAndDirectoryMetadata()
+    {
+        var onnx = Manifest(
+            "v",
+            new ModelLayer(ModelLayerRole.Model, "v/config.json", Digest('a'), 10),
+            new ModelLayer(ModelLayerRole.Model, "v/weights.bin", Digest('b'), 20));
+        var audioQwen = onnx with
+        {
+            Format = ModelArtifactFormat.AudioCppDirectory,
+            DirectoryRoot = "v",
+            OnnxRoot = null,
+            RuntimeFamily = "qwen3_tts",
+        };
+        var audioIndex = audioQwen with { RuntimeFamily = "index_tts2" };
+
+        Assert.AreNotEqual(ModelDirectory.ComputeIdentity(onnx), ModelDirectory.ComputeIdentity(audioQwen));
+        Assert.AreNotEqual(ModelDirectory.ComputeIdentity(audioQwen), ModelDirectory.ComputeIdentity(audioIndex));
+    }
+
+    [TestMethod]
+    public async Task LocateAsync_UsesVerifiedLegacyPresentationWithoutWriting()
     {
         var root = TempRoot();
-        var store = new ModelStore(root);
-        var manifest = Manifest(
-            "v",
-            new ModelLayer(ModelLayerRole.Model, "v/genai_config.json", Digest('a'), 10),
-            new ModelLayer(ModelLayerRole.Model, "v/weights/model.onnx.data", Digest('b'), 20));
-        WriteEveryBlob(store, manifest);
+        try
+        {
+            var store = new ModelStore(root);
+            var manifest = StandardManifest();
+            var reference = ModelReference.Parse("hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32");
+            WriteEveryBlob(store, manifest);
+            await store.WriteAsync(reference, manifest);
 
-        ModelDirectory.Materialize(store.Layout, store.Blobs, manifest);
-        var directory = ModelDirectory.GetDirectory(store.Layout, manifest);
+            var legacyDir = ModelDirectory.GetLegacyDirectory(store.Layout, manifest);
+            var canonicalDir = ModelDirectory.GetDirectory(store.Layout, manifest);
+            Assert.AreNotEqual(legacyDir, canonicalDir);
 
-        Assert.IsTrue(File.Exists(Path.Combine(directory, "weights", "model.onnx.data")));
+            Directory.CreateDirectory(legacyDir);
+            foreach (var layer in manifest.Layers)
+            {
+                var rel = ModelDirectory.RelativePath(manifest.PresentationRoot, layer.Path);
+                File.Copy(store.Blobs.GetPath(layer.Digest), Path.Combine(legacyDir, rel));
+            }
 
-        Directory.Delete(root, recursive: true);
+            var located = await ModelLocator.LocateAsync(store, reference.ToString());
+
+            Assert.IsNotNull(located);
+            Assert.AreEqual(legacyDir, located.Value.Artifacts.ModelPath);
+            Assert.IsFalse(Directory.Exists(canonicalDir), "verified legacy presentation should not trigger rematerialization");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task LocateAsync_RematerializesMissingPresentationFromExistingBlobs()
+    {
+        var root = TempRoot();
+        try
+        {
+            var store = new ModelStore(root);
+            var manifest = StandardManifest();
+            var reference = ModelReference.Parse("hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32");
+            WriteEveryBlob(store, manifest);
+            await store.WriteAsync(reference, manifest);
+
+            var canonicalDir = ModelDirectory.GetDirectory(store.Layout, manifest);
+            Assert.IsFalse(Directory.Exists(canonicalDir));
+
+            var located = await ModelLocator.LocateAsync(store, reference.ToString());
+
+            Assert.IsNotNull(located);
+            Assert.AreEqual(canonicalDir, located.Value.Artifacts.ModelPath);
+            Assert.IsTrue(File.Exists(Path.Combine(canonicalDir, "genai_config.json")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task LocateAsync_ThrowsActionableErrorWhenRematerializationCannotWrite()
+    {
+        var root = TempRoot();
+        try
+        {
+            var store = new ModelStore(root);
+            var manifest = StandardManifest();
+            var reference = ModelReference.Parse("hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32");
+            WriteEveryBlob(store, manifest);
+            await store.WriteAsync(reference, manifest);
+
+            // Occupy the onnx presentation parent path with a regular file so directory creation fails
+            // deterministically without mutating OS ACLs.
+            await File.WriteAllTextAsync(store.Layout.OnnxPath, "read-only-blocker");
+
+            var error = await Assert.ThrowsExactlyAsync<ModelLoadException>(async () =>
+                await ModelLocator.LocateAsync(store, reference.ToString()));
+
+            Assert.AreEqual(InferenceErrorKind.ModelLoadFailed, error.Error.Kind);
+            StringAssert.Contains(error.Message, "rin pull");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task LocateAsync_CanonicalizesOmittedAndExplicitLatestWhilePreservingDisplaySpelling()
+    {
+        var root = TempRoot();
+        try
+        {
+            var store = new ModelStore(root);
+            var manifest = new ModelManifest
+            {
+                Source = ModelSourceId.HuggingFace,
+                Repository = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+                Revision = "abc123",
+                PulledAt = DateTimeOffset.UnixEpoch,
+                Format = ModelArtifactFormat.AudioCppDirectory,
+                RuntimeFamily = "qwen3_tts",
+                Layers =
+                [
+                    new ModelLayer(ModelLayerRole.Model, "config.json", Digest('a'), 10),
+                ],
+            };
+            WriteEveryBlob(store, manifest);
+            await store.CommitAsync(ModelReference.Parse("hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"), manifest);
+
+            var omitted = await ModelLocator.LocateAsync(store, "hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice");
+            var explicitLatest = await ModelLocator.LocateAsync(store, "hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice:latest");
+
+            Assert.IsNotNull(omitted);
+            Assert.IsNotNull(explicitLatest);
+            Assert.AreEqual(explicitLatest.Value.Id, omitted.Value.Id);
+            Assert.AreEqual("hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice:latest", omitted.Value.Id.Name);
+            Assert.AreEqual("hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice", omitted.Value.DisplayName);
+            Assert.AreEqual("hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice:latest", explicitLatest.Value.DisplayName);
+            Assert.AreEqual("hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice", new InferenceTarget(omitted.Value, null).Name);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     [TestMethod]
@@ -325,5 +527,189 @@ public sealed class ModelDirectoryTests
             StringComparison.OrdinalIgnoreCase);
 
         Directory.Delete(root, recursive: true);
+    }
+
+    [TestMethod]
+    public void ByHandleFileInformation_MatchesWin32AbiSizeAndFieldOffsets()
+    {
+        Assert.AreEqual(52, Marshal.SizeOf<ArtifactMaterializer.ByHandleFileInformation>());
+        Assert.AreEqual(0, (int)Marshal.OffsetOf<ArtifactMaterializer.ByHandleFileInformation>(nameof(ArtifactMaterializer.ByHandleFileInformation.FileAttributes)));
+        Assert.AreEqual(4, (int)Marshal.OffsetOf<ArtifactMaterializer.ByHandleFileInformation>(nameof(ArtifactMaterializer.ByHandleFileInformation.CreationTime)));
+        Assert.AreEqual(12, (int)Marshal.OffsetOf<ArtifactMaterializer.ByHandleFileInformation>(nameof(ArtifactMaterializer.ByHandleFileInformation.LastAccessTime)));
+        Assert.AreEqual(20, (int)Marshal.OffsetOf<ArtifactMaterializer.ByHandleFileInformation>(nameof(ArtifactMaterializer.ByHandleFileInformation.LastWriteTime)));
+        Assert.AreEqual(28, (int)Marshal.OffsetOf<ArtifactMaterializer.ByHandleFileInformation>(nameof(ArtifactMaterializer.ByHandleFileInformation.VolumeSerialNumber)));
+        Assert.AreEqual(32, (int)Marshal.OffsetOf<ArtifactMaterializer.ByHandleFileInformation>(nameof(ArtifactMaterializer.ByHandleFileInformation.FileSizeHigh)));
+        Assert.AreEqual(36, (int)Marshal.OffsetOf<ArtifactMaterializer.ByHandleFileInformation>(nameof(ArtifactMaterializer.ByHandleFileInformation.FileSizeLow)));
+        Assert.AreEqual(40, (int)Marshal.OffsetOf<ArtifactMaterializer.ByHandleFileInformation>(nameof(ArtifactMaterializer.ByHandleFileInformation.NumberOfLinks)));
+        Assert.AreEqual(44, (int)Marshal.OffsetOf<ArtifactMaterializer.ByHandleFileInformation>(nameof(ArtifactMaterializer.ByHandleFileInformation.FileIndexHigh)));
+        Assert.AreEqual(48, (int)Marshal.OffsetOf<ArtifactMaterializer.ByHandleFileInformation>(nameof(ArtifactMaterializer.ByHandleFileInformation.FileIndexLow)));
+    }
+
+    [TestMethod]
+    public async Task LocateAsync_SteadyStateCopiedPresentationVerifiesViaStampWithoutReadingFileBytes()
+    {
+        var root = TempRoot();
+        try
+        {
+            var store = new ModelStore(root);
+            var manifest = StandardManifest();
+            var reference = ModelReference.Parse("hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32");
+            WriteEveryBlob(store, manifest);
+            await store.WriteAsync(reference, manifest);
+
+            // Force non-hardlink copied presentation.
+            var materialized = ArtifactMaterializer.MaterializeDirectory(
+                store.Layout,
+                store.Blobs,
+                manifest,
+                tryLink: static (_, _) => false);
+            Assert.IsTrue(materialized.All(kind => kind == MaterializedPresentation.Copied));
+
+            var canonicalDir = ModelDirectory.GetDirectory(store.Layout, manifest);
+            var stampPath = ArtifactMaterializer.GetStampPath(canonicalDir);
+            Assert.IsTrue(File.Exists(stampPath), "materialization must persist a presentation verification stamp");
+
+            // Simulate a fresh process so verification must rely on the persisted on-disk stamp.
+            ArtifactMaterializer.ClearStampCache();
+
+            var weightsPath = Path.Combine(canonicalDir, "model.onnx.data");
+
+            // Hold an exclusive FileShare.None handle on the copied weights file: any byte-level
+            // stream open/comparison would fail with IOException, whereas O(1) stamp metadata
+            // verification succeeds without opening or reading model bytes.
+            using (new FileStream(weightsPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var first = await ModelLocator.LocateAsync(store, reference.ToString());
+                var second = await ModelLocator.LocateAsync(store, reference.ToString());
+
+                Assert.IsNotNull(first);
+                Assert.IsNotNull(second);
+                Assert.AreEqual(canonicalDir, first.Value.Artifacts.ModelPath);
+                Assert.AreEqual(canonicalDir, second.Value.Artifacts.ModelPath);
+            }
+
+            // Tampering with the file invalidates the stamp and triggers rematerialization from the blob.
+            await File.WriteAllBytesAsync(weightsPath, [9, 9, 9]);
+            File.SetLastWriteTimeUtc(weightsPath, DateTime.UtcNow.AddSeconds(5));
+
+            var healed = await ModelLocator.LocateAsync(store, reference.ToString());
+            Assert.IsNotNull(healed);
+            Assert.AreEqual(canonicalDir, healed.Value.Artifacts.ModelPath);
+            Assert.AreEqual(30, new FileInfo(weightsPath).Length);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task TryResolveExistingArtifactsReadOnly_UsesStampWithoutReadingBytesAndNeverWrites()
+    {
+        var root = TempRoot();
+        try
+        {
+            var store = new ModelStore(root);
+
+            // 1. Stamped copied ONNX directory: repeated read-only lookup must validate via the
+            //    O(1) PresentationStamp without opening or reading presentation/blob weight bytes.
+            var onnxManifest = StandardManifest();
+            WriteEveryBlob(store, onnxManifest);
+
+            var onnxMaterialized = ArtifactMaterializer.MaterializeDirectory(
+                store.Layout,
+                store.Blobs,
+                onnxManifest,
+                tryLink: static (_, _) => false);
+            Assert.IsTrue(onnxMaterialized.All(kind => kind == MaterializedPresentation.Copied));
+
+            var onnxDir = ModelDirectory.GetDirectory(store.Layout, onnxManifest);
+            var onnxStampPath = ArtifactMaterializer.GetStampPath(onnxDir);
+            Assert.IsTrue(File.Exists(onnxStampPath));
+
+            ArtifactMaterializer.ClearStampCache();
+
+            var onnxWeightsPath = Path.Combine(onnxDir, "model.onnx.data");
+            var onnxBlobPath = store.Blobs.GetPath(Digest('c'));
+
+            using (new FileStream(onnxWeightsPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            using (new FileStream(onnxBlobPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var first = ModelLocator.TryResolveExistingArtifactsReadOnly(store, onnxManifest);
+                var second = ModelLocator.TryResolveExistingArtifactsReadOnly(store, onnxManifest);
+
+                Assert.IsNotNull(first);
+                Assert.IsNotNull(second);
+                Assert.AreEqual(onnxDir, first.ModelPath);
+                Assert.AreEqual(onnxDir, second.ModelPath);
+            }
+
+            // 2. Stamped copied split GGUF presentation: repeated read-only lookup must likewise
+            //    validate via PresentationStamp without reading shard or blob bytes.
+            var splitManifest = new ModelManifest
+            {
+                Source = ModelSourceId.HuggingFace,
+                Repository = "org/split-model",
+                Revision = "rev1",
+                Quantization = "Q4_0",
+                PulledAt = DateTimeOffset.UnixEpoch,
+                Layers =
+                [
+                    new ModelLayer(ModelLayerRole.Model, "split-00001-of-00002.gguf", Digest('e'), 64),
+                    new ModelLayer(ModelLayerRole.Model, "split-00002-of-00002.gguf", Digest('f'), 64),
+                ],
+            };
+            WriteEveryBlob(store, splitManifest);
+
+            var splitMaterialized = ArtifactMaterializer.MaterializeSplit(
+                store.Layout,
+                store.Blobs,
+                splitManifest,
+                tryLink: static (_, _) => false);
+            Assert.IsTrue(splitMaterialized.All(kind => kind == MaterializedPresentation.Copied));
+
+            var splitDir = SplitModel.GetDirectory(store.Layout, splitManifest);
+            var splitStampPath = ArtifactMaterializer.GetStampPath(splitDir);
+            Assert.IsTrue(File.Exists(splitStampPath));
+
+            ArtifactMaterializer.ClearStampCache();
+
+            var shardTwoPath = Path.Combine(splitDir, "split-00002-of-00002.gguf");
+            var shardTwoBlobPath = store.Blobs.GetPath(Digest('f'));
+            var expectedSplitEntry = Path.Combine(splitDir, "split-00001-of-00002.gguf");
+
+            using (new FileStream(shardTwoPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            using (new FileStream(shardTwoBlobPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var first = ModelLocator.TryResolveExistingArtifactsReadOnly(store, splitManifest);
+                var second = ModelLocator.TryResolveExistingArtifactsReadOnly(store, splitManifest);
+
+                Assert.IsNotNull(first);
+                Assert.IsNotNull(second);
+                Assert.AreEqual(expectedSplitEntry, first.ModelPath);
+                Assert.AreEqual(expectedSplitEntry, second.ModelPath);
+            }
+
+            // 3. Unstamped presentation falls back to read-only byte comparison and writes ZERO stamp files.
+            File.Delete(onnxStampPath);
+            ArtifactMaterializer.ClearStampCache();
+
+            var unstamped = ModelLocator.TryResolveExistingArtifactsReadOnly(store, onnxManifest);
+            Assert.IsNotNull(unstamped);
+            Assert.AreEqual(onnxDir, unstamped.ModelPath);
+            Assert.IsFalse(File.Exists(onnxStampPath), "read-only lookup must never write a stamp file to disk.");
+
+            // 4. Tampered stamped presentation returns null and never heals or overwrites files.
+            await File.WriteAllBytesAsync(shardTwoPath, [9, 9, 9]);
+            File.SetLastWriteTimeUtc(shardTwoPath, DateTime.UtcNow.AddSeconds(5));
+
+            var tampered = ModelLocator.TryResolveExistingArtifactsReadOnly(store, splitManifest);
+            Assert.IsNull(tampered);
+            Assert.AreEqual(3, new FileInfo(shardTwoPath).Length, "read-only lookup must never rematerialize tampered files.");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 }

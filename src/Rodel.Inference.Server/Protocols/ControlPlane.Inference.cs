@@ -62,34 +62,82 @@ internal static partial class ControlPlane
             return null;
         }
 
-        // A prompt and a prefix are statements about a conversation, and these routes have none.
-        // Loading the model the profile names while quietly dropping the rest of it is the
-        // "setting silently ignored" failure this whole feature is shaped around avoiding.
-        if (purpose is not WorkerPurpose.Generate &&
-            resolved.Profile is { } profile &&
-            (profile.System is { Length: > 0 } || profile.Messages.Count > 0))
+        if (resolved.ValidatePurpose(purpose) is { } purposeRefusal)
         {
-            await writeError(
-                http,
-                InferenceErrorKind.InvalidRequest,
-                $"Profile '{profile.Name}' carries a system prompt or a message prefix, which this "
-                    + $"endpoint cannot apply. Name the model itself, '{profile.Model}', or use a "
-                    + "profile that only sets load options.").ConfigureAwait(false);
-            return null;
-        }
-
-        if (purpose is not WorkerPurpose.Synthesize
-            && resolved.Model.Artifacts.Format == ModelArtifactFormat.AudioCppDirectory)
-        {
-            await writeError(
-                http,
-                InferenceErrorKind.InvalidRequest,
-                $"'{resolved.Name}' is a speech-synthesis model and cannot serve this endpoint.")
+            await writeError(http, InferenceErrorKind.InvalidRequest, purposeRefusal)
                 .ConfigureAwait(false);
             return null;
         }
 
         return resolved;
+    }
+
+    private readonly record struct PreparedGeneration(InferenceRequest Request, ModelLease Lease);
+
+    /// <summary>
+    /// Shared target resolution, profile application, multimodal capability check, and worker lease
+    /// acquisition for text-generation surfaces without coupling their wire renderers.
+    /// </summary>
+    private static async Task<PreparedGeneration?> PrepareGenerationAsync(
+        HttpContext http,
+        ModelScheduler scheduler,
+        IInferenceRuntime runtime,
+        CommandContext context,
+        string modelName,
+        InferenceRequest request,
+        Func<HttpContext, InferenceError, Task> writeError,
+        CancellationToken cancellationToken)
+    {
+        http.Items[ModelKey] = modelName;
+
+        if (await ResolveTargetAsync(
+                http,
+                context,
+                modelName,
+                WorkerPurpose.Generate,
+                (ctx, kind, message) => writeError(ctx, new InferenceError(kind, message)),
+                cancellationToken).ConfigureAwait(false) is not { } target)
+        {
+            return null;
+        }
+
+        var model = target.Model;
+
+        // One call, before the streaming and non-streaming branches diverge, so the two shapes
+        // cannot come to disagree about what the model was actually sent.
+        request = target.Apply(request);
+        var loadOptions = target.GetLoadOptions();
+
+        if (await RefuseUnsupportedMediaAsync(request, model, loadOptions, runtime, cancellationToken)
+            .ConfigureAwait(false) is { } unsupported)
+        {
+            await writeError(http, new InferenceError(InferenceErrorKind.InvalidRequest, unsupported))
+                .ConfigureAwait(false);
+            return null;
+        }
+
+        try
+        {
+            var lease = await scheduler
+                .AcquireAsync(model.Id, model.Artifacts, loadOptions, cancellationToken)
+                .ConfigureAwait(false);
+            return new PreparedGeneration(request, lease);
+        }
+        catch (ModelLoadException failure)
+        {
+            await writeError(http, failure.Error).ConfigureAwait(false);
+            return null;
+        }
+    }
+
+    private static void PrepareSseResponse(HttpContext http)
+    {
+        http.Response.ContentType = "text/event-stream";
+
+        // Proxies and browsers buffer by default, which turns a token stream into one delivery at
+        // the end and looks exactly like the server not streaming at all.
+        http.Response.Headers.CacheControl = "no-cache";
+        http.Response.Headers["X-Accel-Buffering"] = "no";
     }
 
     /// <summary>
@@ -144,19 +192,6 @@ internal static partial class ControlPlane
         }
 
         var model = target.Model;
-
-        if (model.Artifacts.Format == ModelArtifactFormat.OnnxGenAiDirectory)
-        {
-            // Refused before a worker is launched, and before the GGUF inspector below is asked to
-            // read an ONNX directory it cannot parse. The ONNX backend serves text generation only.
-            await WriteErrorAsync(
-                http,
-                InferenceErrorKind.InvalidRequest,
-                $"'{modelName}' is served by the ONNX Runtime GenAI backend, which does not support "
-                    + "reranking. Use the llama.cpp backend for a cross-encoder such as "
-                    + "bge-reranker-v2-m3.").ConfigureAwait(false);
-            return;
-        }
 
         // Refused before a worker is launched, because the failure otherwise is not a failure: a
         // model with no classification head still produces a number for every document, and the
@@ -265,18 +300,6 @@ internal static partial class ControlPlane
 
         var model = target.Model;
 
-        if (model.Artifacts.Format == ModelArtifactFormat.OnnxGenAiDirectory)
-        {
-            // Refused before a worker is launched. The ONNX Runtime GenAI generation library has no
-            // embedding entry point, and its directory is not a GGUF the estimator could read.
-            await WriteErrorAsync(
-                http,
-                InferenceErrorKind.InvalidRequest,
-                $"'{modelName}' is served by the ONNX Runtime GenAI backend, which does not serve "
-                    + "embeddings. Use the llama.cpp backend with an embedding model.").ConfigureAwait(false);
-            return;
-        }
-
         // A different worker from the chat one, even for the same model: the backend is launched
         // with a flag that restricts the process to embeddings.
         var options = target.GetLoadOptions(WorkerPurpose.Embed);
@@ -307,10 +330,13 @@ internal static partial class ControlPlane
                 return;
             }
 
-            await WriteJsonAsync(
-                http,
-                OpenAiEmbeddingsTranslator.Write(result, modelName, format),
-                EmbeddingsJson.Response).ConfigureAwait(false);
+            http.Response.ContentType = "application/json";
+            await OpenAiEmbeddingsTranslator.WriteResponseAsync(
+                http.Response.BodyWriter,
+                result,
+                modelName,
+                format,
+                cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -446,71 +472,51 @@ internal static partial class ControlPlane
             return;
         }
 
-        http.Items[ModelKey] = modelName;
-
-        if (await ResolveTargetAsync(http, context, modelName, WorkerPurpose.Generate, WriteErrorAsync, cancellationToken)
-                .ConfigureAwait(false) is not { } target)
+        if (await PrepareGenerationAsync(
+                http,
+                scheduler,
+                runtime,
+                context,
+                modelName,
+                request,
+                WriteErrorAsync,
+                cancellationToken).ConfigureAwait(false) is not { } prepared)
         {
-            return;
-        }
-
-        var model = target.Model;
-
-        // One call, before the streaming and non-streaming branches diverge, so the two shapes
-        // cannot come to disagree about what the model was actually sent.
-        request = target.Apply(request);
-        var loadOptions = target.GetLoadOptions();
-
-        if (await RefuseUnsupportedMediaAsync(request, model, loadOptions, runtime, cancellationToken)
-            .ConfigureAwait(false) is { } unsupported)
-        {
-            await WriteErrorAsync(http, InferenceErrorKind.InvalidRequest, unsupported).ConfigureAwait(false);
-            return;
-        }
-
-        ModelLease lease;
-        try
-        {
-            lease = await scheduler
-                .AcquireAsync(model.Id, model.Artifacts, loadOptions, cancellationToken)
-                .ConfigureAwait(false);
-        }
-        catch (ModelLoadException failure)
-        {
-            await WriteErrorAsync(http, failure.Error).ConfigureAwait(false);
             return;
         }
 
         // The lease is held for the whole response, which is what stops the scheduler evicting the
         // worker out from under a request that is still streaming.
-        using (lease)
+        using (prepared.Lease)
         {
             var responseId = "chatcmpl-" + Guid.NewGuid().ToString("N");
             var created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
             if (body.Stream)
             {
-                await StreamAsync(
-                    http,
-                    OpenAiChatTranslator.ToStream(
-                        lease.Worker.InferAsync(request, cancellationToken),
-                        responseId,
-                        modelName,
-                        created,
-                        body.StreamOptions?.IncludeUsage ?? false,
-                        cancellationToken),
+                PrepareSseResponse(http);
+                await OpenAiChatTranslator.WriteStreamAsync(
+                    prepared.Lease.Worker.InferAsync(prepared.Request, cancellationToken),
+                    http.Response.BodyWriter,
+                    responseId,
+                    modelName,
+                    created,
+                    body.StreamOptions?.IncludeUsage ?? false,
                     cancellationToken).ConfigureAwait(false);
 
                 return;
             }
 
-            var events = new List<InferenceEvent>();
-            await foreach (var evt in lease.Worker.InferAsync(request, cancellationToken).ConfigureAwait(false))
+            var accumulator = OpenAiChatTranslator.CreateAccumulator(responseId, modelName, created);
+            await foreach (var evt in prepared.Lease.Worker.InferAsync(prepared.Request, cancellationToken).ConfigureAwait(false))
             {
-                events.Add(evt);
+                if (!accumulator.Accept(evt))
+                {
+                    break;
+                }
             }
 
-            var (completion, failure) = OpenAiChatTranslator.ToCompletion(events, responseId, modelName, created);
+            var (completion, failure) = accumulator.Complete();
             if (failure is not null || completion is null)
             {
                 await WriteErrorAsync(
@@ -523,43 +529,6 @@ internal static partial class ControlPlane
 
             await WriteJsonAsync(http, completion, OpenAiJson.Completion)
                 .ConfigureAwait(false);
-        }
-    }
-
-    /// <summary>
-    /// Writes an SSE response, one frame at a time.
-    /// </summary>
-    /// <param name="http">The response to write to.</param>
-    /// <param name="frames">Already-terminated frames, produced by a protocol translator.</param>
-    /// <param name="cancellationToken">Stops writing when the client goes away.</param>
-    /// <returns>A task that completes when the stream ends.</returns>
-    /// <remarks>
-    /// Takes a frame sequence rather than a request, so every protocol surface streams through one
-    /// implementation. The parts that are easy to get wrong — flushing per frame, and the buffering
-    /// header — are then got wrong or right once rather than once per protocol.
-    /// </remarks>
-    private static async Task StreamAsync(
-        HttpContext http,
-        IAsyncEnumerable<string> frames,
-        CancellationToken cancellationToken)
-    {
-        http.Response.ContentType = "text/event-stream";
-
-        // Proxies and browsers buffer by default, which turns a token stream into one delivery at
-        // the end and looks exactly like the server not streaming at all.
-        http.Response.Headers.CacheControl = "no-cache";
-        http.Response.Headers["X-Accel-Buffering"] = "no";
-
-        var writer = new StreamWriter(http.Response.Body, new UTF8Encoding(false));
-        await using (writer.ConfigureAwait(false))
-        {
-            await foreach (var frame in frames.WithCancellation(cancellationToken).ConfigureAwait(false))
-            {
-                await writer.WriteAsync(frame).ConfigureAwait(false);
-
-                // Flushed per frame: buffering is what makes a stream arrive all at once.
-                await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
-            }
         }
     }
 
@@ -616,67 +585,46 @@ internal static partial class ControlPlane
             return;
         }
 
-        http.Items[ModelKey] = modelName;
-
-        if (await ResolveTargetAsync(http, context, modelName, WorkerPurpose.Generate, WriteMessagesErrorAsync, cancellationToken)
-                .ConfigureAwait(false) is not { } target)
+        if (await PrepareGenerationAsync(
+                http,
+                scheduler,
+                runtime,
+                context,
+                modelName,
+                request,
+                WriteMessagesErrorAsync,
+                cancellationToken).ConfigureAwait(false) is not { } prepared)
         {
             return;
         }
 
-        var model = target.Model;
-
-        // One call, before the streaming and non-streaming branches diverge, so the two shapes
-        // cannot come to disagree about what the model was actually sent.
-        request = target.Apply(request);
-        var loadOptions = target.GetLoadOptions();
-
-        if (await RefuseUnsupportedMediaAsync(request, model, loadOptions, runtime, cancellationToken)
-            .ConfigureAwait(false) is { } unsupported)
-        {
-            await WriteMessagesErrorAsync(http, InferenceErrorKind.InvalidRequest, unsupported)
-                .ConfigureAwait(false);
-            return;
-        }
-
-        ModelLease lease;
-        try
-        {
-            lease = await scheduler
-                .AcquireAsync(model.Id, model.Artifacts, loadOptions, cancellationToken)
-                .ConfigureAwait(false);
-        }
-        catch (ModelLoadException failure)
-        {
-            await WriteMessagesErrorAsync(http, failure.Error).ConfigureAwait(false);
-            return;
-        }
-
-        using (lease)
+        using (prepared.Lease)
         {
             var responseId = "msg_" + Guid.NewGuid().ToString("N");
 
             if (body.Stream)
             {
-                await StreamAsync(
-                    http,
-                    AnthropicMessagesTranslator.ToStream(
-                        lease.Worker.InferAsync(request, cancellationToken),
-                        responseId,
-                        modelName,
-                        cancellationToken),
+                PrepareSseResponse(http);
+                await AnthropicMessagesTranslator.WriteStreamAsync(
+                    prepared.Lease.Worker.InferAsync(prepared.Request, cancellationToken),
+                    http.Response.BodyWriter,
+                    responseId,
+                    modelName,
                     cancellationToken).ConfigureAwait(false);
 
                 return;
             }
 
-            var events = new List<InferenceEvent>();
-            await foreach (var evt in lease.Worker.InferAsync(request, cancellationToken).ConfigureAwait(false))
+            var accumulator = AnthropicMessagesTranslator.CreateAccumulator(responseId, modelName);
+            await foreach (var evt in prepared.Lease.Worker.InferAsync(prepared.Request, cancellationToken).ConfigureAwait(false))
             {
-                events.Add(evt);
+                if (!accumulator.Accept(evt))
+                {
+                    break;
+                }
             }
 
-            var (message, failure) = AnthropicMessagesTranslator.ToMessage(events, responseId, modelName);
+            var (message, failure) = accumulator.Complete();
             if (failure is not null || message is null)
             {
                 await WriteMessagesErrorAsync(
@@ -751,63 +699,43 @@ internal static partial class ControlPlane
             return;
         }
 
-        http.Items[ModelKey] = modelName;
-
-        if (await ResolveTargetAsync(http, context, modelName, WorkerPurpose.Generate, WriteErrorAsync, cancellationToken)
-                .ConfigureAwait(false) is not { } target)
+        if (await PrepareGenerationAsync(
+                http,
+                scheduler,
+                runtime,
+                context,
+                modelName,
+                request,
+                WriteErrorAsync,
+                cancellationToken).ConfigureAwait(false) is not { } prepared)
         {
             return;
         }
 
-        var model = target.Model;
-
-        // One call, before the streaming and non-streaming branches diverge, so the two shapes
-        // cannot come to disagree about what the model was actually sent.
-        request = target.Apply(request);
-        var loadOptions = target.GetLoadOptions();
-
-        if (await RefuseUnsupportedMediaAsync(request, model, loadOptions, runtime, cancellationToken)
-            .ConfigureAwait(false) is { } unsupported)
-        {
-            await WriteErrorAsync(http, InferenceErrorKind.InvalidRequest, unsupported).ConfigureAwait(false);
-            return;
-        }
-
-        ModelLease lease;
-        try
-        {
-            lease = await scheduler
-                .AcquireAsync(model.Id, model.Artifacts, loadOptions, cancellationToken)
-                .ConfigureAwait(false);
-        }
-        catch (ModelLoadException failure)
-        {
-            await WriteErrorAsync(http, failure.Error).ConfigureAwait(false);
-            return;
-        }
-
-        using (lease)
+        using (prepared.Lease)
         {
             if (body.Stream)
             {
-                await StreamAsync(
-                    http,
-                    ResponsesTranslator.ToStream(
-                        lease.Worker.InferAsync(request, cancellationToken),
-                        envelope,
-                        cancellationToken),
+                PrepareSseResponse(http);
+                await ResponsesTranslator.WriteStreamAsync(
+                    prepared.Lease.Worker.InferAsync(prepared.Request, cancellationToken),
+                    http.Response.BodyWriter,
+                    envelope,
                     cancellationToken).ConfigureAwait(false);
 
                 return;
             }
 
-            var events = new List<InferenceEvent>();
-            await foreach (var evt in lease.Worker.InferAsync(request, cancellationToken).ConfigureAwait(false))
+            var accumulator = ResponsesTranslator.CreateAccumulator(envelope);
+            await foreach (var evt in prepared.Lease.Worker.InferAsync(prepared.Request, cancellationToken).ConfigureAwait(false))
             {
-                events.Add(evt);
+                if (!accumulator.Accept(evt))
+                {
+                    break;
+                }
             }
 
-            var (response, failure) = ResponsesTranslator.ToResponse(events, envelope);
+            var (response, failure) = accumulator.Complete();
             if (failure is not null || response is null)
             {
                 await WriteErrorAsync(

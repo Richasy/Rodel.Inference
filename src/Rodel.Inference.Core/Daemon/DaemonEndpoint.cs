@@ -108,7 +108,7 @@ public static class DaemonEndpoint
             return endpoint;
         }
 
-        return new UriBuilder(endpoint) { Host = target.ToString() }.Uri;
+        return BuildUri(endpoint, target);
     }
 
     /// <summary>
@@ -118,11 +118,8 @@ public static class DaemonEndpoint
     /// <param name="endpoint">The parsed, connectable endpoint.</param>
     /// <returns>Whether the value was usable.</returns>
     /// <remarks>
-    /// A bare <c>host:port</c> is accepted because that is how these values are habitually written,
-    /// but anything genuinely unusable fails rather than falling back. ollama warns and quietly
-    /// substitutes its default port when it cannot parse one (<c>envconfig/config.go</c>), which
-    /// turns a typo into a client talking confidently to the wrong place; the value the caller
-    /// actually wrote is more useful reported back to them.
+    /// A bare <c>host:port</c> or bare IPv6 literal is accepted because that is how these values are
+    /// habitually written, while anything genuinely unusable fails rather than falling back.
     /// </remarks>
     public static bool TryParse(string? value, out Uri endpoint)
     {
@@ -136,7 +133,20 @@ public static class DaemonEndpoint
         var text = value.Trim();
         if (!text.Contains("://", StringComparison.Ordinal))
         {
-            text = "http://" + text;
+            // Only bracket genuinely unbracketed bare IPv6 literals such as "::1" or "::".
+            // IPAddress.TryParse also accepts bracketed forms like "[::1]:11922" (dropping the port)
+            // and invalid ports like "[::1]:65536", so bracketed inputs go straight to Uri.TryCreate.
+            if (!text.Contains('[', StringComparison.Ordinal)
+                && !text.Contains(']', StringComparison.Ordinal)
+                && IPAddress.TryParse(text, out var bareIp)
+                && bareIp.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+            {
+                text = $"http://[{bareIp}]";
+            }
+            else
+            {
+                text = "http://" + text;
+            }
         }
 
         if (!Uri.TryCreate(text, UriKind.Absolute, out var parsed)
@@ -146,8 +156,25 @@ public static class DaemonEndpoint
             return false;
         }
 
-        endpoint = ToConnectable(EnsureBase(parsed));
+        endpoint = Normalize(parsed);
         return true;
+    }
+
+    /// <summary>
+    /// Normalizes a daemon endpoint across SDK, CLI, and tray: validates http/https scheme,
+    /// converts unspecified hosts to connectable loopback with proper IPv6 bracketing, and ensures
+    /// a trailing slash on the base path.
+    /// </summary>
+    internal static Uri Normalize(Uri endpoint)
+    {
+        ArgumentNullException.ThrowIfNull(endpoint);
+
+        if (!endpoint.IsAbsoluteUri || endpoint.Scheme is not ("http" or "https") || endpoint.Host.Length == 0)
+        {
+            throw new ArgumentException($"'{endpoint}' is not an absolute http/https daemon endpoint.", nameof(endpoint));
+        }
+
+        return EnsureBase(ToConnectable(endpoint));
     }
 
     /// <summary>
@@ -165,9 +192,33 @@ public static class DaemonEndpoint
     {
         ArgumentNullException.ThrowIfNull(endpoint);
 
-        return endpoint.AbsolutePath.EndsWith('/')
-            ? endpoint
-            : new UriBuilder(endpoint) { Path = endpoint.AbsolutePath + "/" }.Uri;
+        if (endpoint.AbsolutePath.EndsWith('/'))
+        {
+            return endpoint;
+        }
+
+        var builder = new UriBuilder(endpoint) { Path = endpoint.AbsolutePath + "/" };
+        if (endpoint.IsDefaultPort)
+        {
+            builder.Port = -1;
+        }
+
+        return builder.Uri;
+    }
+
+    private static Uri BuildUri(Uri original, IPAddress host)
+    {
+        var formattedHost = host.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6
+            ? $"[{host}]"
+            : host.ToString();
+
+        var builder = new UriBuilder(original) { Host = formattedHost };
+        if (original.IsDefaultPort)
+        {
+            builder.Port = -1;
+        }
+
+        return builder.Uri;
     }
 
     private static IPAddress Unspecify(IPAddress address)

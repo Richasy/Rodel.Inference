@@ -2,7 +2,9 @@
 // Licensed under the MIT License. See LICENSE in the repository root.
 
 using System.Buffers;
+using System.Globalization;
 using System.Security.Cryptography;
+using System.Text;
 
 namespace Rodel.Inference.Core;
 
@@ -35,6 +37,12 @@ public sealed class BlobStore
         ArgumentNullException.ThrowIfNull(layout);
         _layout = layout;
     }
+
+    internal ModelStoreLayout Layout => _layout;
+
+    internal AcquisitionPinScope BeginPinScope() => new(_layout);
+
+    internal IDisposable Pin(string digest) => BlobPinRegistry.PinOrAttach(_layout, digest);
 
     /// <summary>Whether a blob is present.</summary>
     /// <param name="digest">Digest, as <c>sha256:{hex}</c>.</param>
@@ -112,7 +120,24 @@ public sealed class BlobStore
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(stagingPath);
+        if (!ModelStoreLayout.TryNormalizeDigest(expectedDigest, out var normalized))
+        {
+            throw new ArgumentException($"Not a well-formed sha256 digest: '{expectedDigest}'.", nameof(expectedDigest));
+        }
 
+        await using var acquisition = await BlobAcquisitionLock
+            .AcquireAsync(_layout, normalized.ToLowerInvariant(), cancellationToken)
+            .ConfigureAwait(false);
+
+        return await PublishLockedAsync(stagingPath, expectedDigest, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async ValueTask<string> PublishLockedAsync(
+        string stagingPath,
+        string expectedDigest,
+        CancellationToken cancellationToken,
+        AcquisitionPinScope? pinScope = null)
+    {
         var actual = await ComputeDigestAsync(stagingPath, cancellationToken).ConfigureAwait(false);
         if (!DigestsEqual(actual, expectedDigest))
         {
@@ -123,44 +148,45 @@ public sealed class BlobStore
                 $"Content digest mismatch: expected {expectedDigest}, got {actual}.");
         }
 
-        var destination = _layout.GetBlobPath(expectedDigest);
-        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-
-        if (File.Exists(destination))
-        {
-            // Another download of the same content won the race. The existing blob is already
-            // verified, so the staged copy is redundant.
-            File.Delete(stagingPath);
-            return destination;
-        }
-
-        File.Move(stagingPath, destination, overwrite: false);
-        return destination;
+        using var pin = BlobPinRegistry.PinOrAttach(_layout, expectedDigest, pinScope);
+        return MoveVerifiedIntoBlobs(stagingPath, expectedDigest);
     }
 
     /// <summary>
     /// Publishes a staged non-LFS file, verifying it against the Git blob SHA-1 its source published,
-    /// then re-hashing it to the SHA-256 the store addresses by.
+    /// then computing the SHA-256 the store addresses by in a single read pass.
     /// </summary>
     /// <param name="stagingPath">The completed staging file.</param>
     /// <param name="expectedSha1">The Git blob object id the source published, as <c>sha1:{hex}</c>.</param>
     /// <param name="cancellationToken">Cancels hashing.</param>
     /// <returns>The local SHA-256 digest the file was stored under, and its blob path.</returns>
     /// <exception cref="InvalidDataException">The content does not match the expected Git blob SHA-1.</exception>
-    /// <remarks>
-    /// The source SHA-1 is verified exactly as Git computes it — over
-    /// <c>"blob {size}\0"</c> followed by the file bytes — and it comes from the TLS-authenticated
-    /// immutable-commit tree API, so it is a real second-channel check. Only after it passes is the
-    /// local SHA-256 computed and the file published under it; a SHA-1 never reaches a blob path.
-    /// </remarks>
     public async ValueTask<(string LocalDigest, string Path)> PublishFromGitBlobAsync(
         string stagingPath,
         string expectedSha1,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(stagingPath);
+        if (!TryNormalizeSourceDigest(expectedSha1, out var normalizedSha1))
+        {
+            throw new ArgumentException($"Not a well-formed source digest: '{expectedSha1}'.", nameof(expectedSha1));
+        }
 
-        var actualSha1 = await ComputeGitBlobSha1Async(stagingPath, cancellationToken).ConfigureAwait(false);
+        await using var acquisition = await BlobAcquisitionLock
+            .AcquireAsync(_layout, normalizedSha1.ToLowerInvariant(), cancellationToken)
+            .ConfigureAwait(false);
+
+        return await PublishFromGitBlobLockedAsync(stagingPath, expectedSha1, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async ValueTask<(string LocalDigest, string Path)> PublishFromGitBlobLockedAsync(
+        string stagingPath,
+        string expectedSha1,
+        CancellationToken cancellationToken,
+        AcquisitionPinScope? pinScope = null)
+    {
+        var (actualSha1, localDigest) = await ComputeGitBlobAndSha256Async(stagingPath, cancellationToken)
+            .ConfigureAwait(false);
         if (!Sha1Equal(actualSha1, expectedSha1))
         {
             // A mismatch means the bytes are untrustworthy; deleting them keeps a later resume from
@@ -170,9 +196,56 @@ public sealed class BlobStore
                 $"Git blob SHA-1 mismatch: expected {expectedSha1}, got {actualSha1}.");
         }
 
-        var localDigest = await ComputeDigestAsync(stagingPath, cancellationToken).ConfigureAwait(false);
-        var path = await PublishAsync(stagingPath, localDigest, cancellationToken).ConfigureAwait(false);
+        ModelStoreLayout.TryNormalizeDigest(localDigest, out var normalizedLocal);
+        await using var targetLock = await BlobAcquisitionLock
+            .AcquireAsync(_layout, normalizedLocal.ToLowerInvariant(), cancellationToken)
+            .ConfigureAwait(false);
+
+        using var pin = BlobPinRegistry.PinOrAttach(_layout, localDigest, pinScope);
+        var path = MoveVerifiedIntoBlobs(stagingPath, localDigest);
         return (localDigest, path);
+    }
+
+    internal static async ValueTask<(string Sha1Digest, string Sha256Digest)> ComputeGitBlobAndSha256Async(
+        string path,
+        CancellationToken cancellationToken = default)
+    {
+        await using var file = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            CopyBufferSize,
+            FileOptions.SequentialScan | FileOptions.Asynchronous);
+
+#pragma warning disable CA5350 // Git content addressing is SHA-1 by definition; not a security use.
+        using var sha1 = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+#pragma warning restore CA5350
+        using var sha256 = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+
+        var header = Encoding.ASCII.GetBytes(
+            $"blob {file.Length.ToString(CultureInfo.InvariantCulture)}\0");
+        sha1.AppendData(header);
+
+        var buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
+        try
+        {
+            int read;
+            while ((read = await file.ReadAsync(buffer.AsMemory(0, CopyBufferSize), cancellationToken)
+                .ConfigureAwait(false)) > 0)
+            {
+                sha1.AppendData(buffer, 0, read);
+                sha256.AppendData(buffer, 0, read);
+            }
+
+            return (
+                "sha1:" + Convert.ToHexStringLower(sha1.GetHashAndReset()),
+                "sha256:" + Convert.ToHexStringLower(sha256.GetHashAndReset()));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     /// <summary>
@@ -197,11 +270,11 @@ public sealed class BlobStore
         // Git object id, not a security digest: the store addresses by SHA-256, and this is only a
         // provenance check against the exact algorithm Git uses so it can be verified byte for byte.
 #pragma warning disable CA5350 // Git content addressing is SHA-1 by definition; not a security use.
-        using var sha = SHA1.Create();
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
 #pragma warning restore CA5350
-        var header = System.Text.Encoding.ASCII.GetBytes(
-            $"blob {file.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)}\0");
-        sha.TransformBlock(header, 0, header.Length, null, 0);
+        var header = Encoding.ASCII.GetBytes(
+            $"blob {file.Length.ToString(CultureInfo.InvariantCulture)}\0");
+        sha.AppendData(header);
 
         var buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
         try
@@ -210,11 +283,10 @@ public sealed class BlobStore
             while ((read = await file.ReadAsync(buffer.AsMemory(0, CopyBufferSize), cancellationToken)
                 .ConfigureAwait(false)) > 0)
             {
-                sha.TransformBlock(buffer, 0, read, null, 0);
+                sha.AppendData(buffer, 0, read);
             }
 
-            sha.TransformFinalBlock([], 0, 0);
-            return "sha1:" + Convert.ToHexStringLower(sha.Hash!);
+            return "sha1:" + Convert.ToHexStringLower(sha.GetHashAndReset());
         }
         finally
         {
@@ -223,7 +295,7 @@ public sealed class BlobStore
     }
 
     /// <summary>
-    /// Imports a stream into the store, verifying it as it is written.
+    /// Imports a stream into the store, verifying it in a single pass as it is written.
     /// </summary>
     /// <param name="content">The content to store.</param>
     /// <param name="expectedDigest">The digest the content must have.</param>
@@ -235,15 +307,89 @@ public sealed class BlobStore
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(content);
-
-        var staging = GetStagingPath(expectedDigest);
-
-        await using (var file = new FileStream(staging, FileMode.Create, FileAccess.Write, FileShare.None))
+        if (!ModelStoreLayout.TryNormalizeDigest(expectedDigest, out var normalized))
         {
-            await content.CopyToAsync(file, cancellationToken).ConfigureAwait(false);
+            throw new ArgumentException($"Not a well-formed sha256 digest: '{expectedDigest}'.", nameof(expectedDigest));
         }
 
-        return await PublishAsync(staging, expectedDigest, cancellationToken).ConfigureAwait(false);
+        await using var acquisition = await BlobAcquisitionLock
+            .AcquireAsync(_layout, normalized.ToLowerInvariant(), cancellationToken)
+            .ConfigureAwait(false);
+
+        var staging = GetStagingPath(expectedDigest);
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
+
+        try
+        {
+            await using (var file = new FileStream(
+                staging,
+                FileMode.Create,
+                FileAccess.Write,
+                FileShare.None,
+                CopyBufferSize,
+                useAsync: true))
+            {
+                int read;
+                while ((read = await content.ReadAsync(buffer.AsMemory(0, CopyBufferSize), cancellationToken)
+                    .ConfigureAwait(false)) > 0)
+                {
+                    await file.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                    sha.AppendData(buffer, 0, read);
+                }
+            }
+        }
+        catch
+        {
+            TryDeleteStaging(staging);
+            throw;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+
+        var actual = "sha256:" + Convert.ToHexStringLower(sha.GetHashAndReset());
+        if (!DigestsEqual(actual, expectedDigest))
+        {
+            TryDeleteStaging(staging);
+            throw new InvalidDataException(
+                $"Content digest mismatch: expected {expectedDigest}, got {actual}.");
+        }
+
+        using var pin = BlobPinRegistry.PinOrAttach(_layout, expectedDigest);
+        return MoveVerifiedIntoBlobs(staging, expectedDigest);
+    }
+
+    private string MoveVerifiedIntoBlobs(string stagingPath, string expectedDigest)
+    {
+        var destination = _layout.GetBlobPath(expectedDigest);
+        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+
+        if (File.Exists(destination))
+        {
+            TryDeleteStaging(stagingPath);
+            return destination;
+        }
+
+        try
+        {
+            File.Move(stagingPath, destination, overwrite: false);
+            return destination;
+        }
+        catch (IOException) when (File.Exists(destination))
+        {
+            TryDeleteStaging(stagingPath);
+            return destination;
+        }
+    }
+
+    private static void TryDeleteStaging(string path)
+    {
+        if (File.Exists(path))
+        {
+            File.Delete(path);
+        }
     }
 
     /// <summary>Removes a blob.</summary>
@@ -337,7 +483,7 @@ public sealed class BlobStore
     /// the same convention <see cref="ModelStoreLayout.TryNormalizeDigest"/> uses, so a SHA-256
     /// source digest stages under the identical name a completed blob would take.
     /// </remarks>
-    private static bool TryNormalizeSourceDigest(string digest, out string normalized)
+    internal static bool TryNormalizeSourceDigest(string digest, out string normalized)
     {
         normalized = string.Empty;
         if (string.IsNullOrEmpty(digest))

@@ -49,15 +49,15 @@ internal static class PopupMenu
     /// <param name="rows">The rows to show.</param>
     /// <param name="x">Screen x.</param>
     /// <param name="y">Screen y.</param>
-    /// <returns>The chosen command, or 0 when nothing was chosen.</returns>
-    public static uint Show(nint owner, IReadOnlyList<MenuRow> rows, int x, int y)
+    /// <returns><see langword="true"/> when the menu tracked successfully.</returns>
+    public static bool Show(nint owner, IReadOnlyList<MenuRow> rows, int x, int y)
     {
         ArgumentNullException.ThrowIfNull(rows);
 
         var menu = Win32.CreatePopupMenu();
         if (menu == 0)
         {
-            return 0;
+            return false;
         }
 
         try
@@ -99,7 +99,7 @@ internal static class PopupMenu
 
             // The menu stays on screen until the owner receives another message.
             _ = Win32.PostMessage(owner, Win32.WM_NULL, 0, 0);
-            return (uint)result;
+            return result != 0;
         }
         finally
         {

@@ -1,10 +1,6 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
-using System.Buffers.Binary;
-using System.Globalization;
-using System.Text;
-
 namespace Rodel.Inference.Runtime.LlamaCpp;
 
 /// <summary>The value types a GGUF key/value pair can hold.</summary>
@@ -261,6 +257,11 @@ public sealed class GgufMetadata
     public long? GetInt64(string key) => AsInt64(Resolve(key));
 
     /// <summary>
+    /// Gets a finite numeric value as a double, widening Float32, Float64, and integer types.
+    /// </summary>
+    internal double? GetDouble(string key) => AsDouble(Resolve(key));
+
+    /// <summary>
     /// Gets every element of a value upstream writes as one entry per block.
     /// </summary>
     /// <param name="key">Key, without the architecture prefix.</param>
@@ -317,6 +318,55 @@ public sealed class GgufMetadata
         _ => null,
     };
 
+    private static double? AsDouble(object? value) => value switch
+    {
+        float scalar when float.IsFinite(scalar) => scalar,
+        double scalar when double.IsFinite(scalar) => scalar,
+        byte scalar => scalar,
+        sbyte scalar => scalar,
+        ushort scalar => scalar,
+        short scalar => scalar,
+        uint scalar => scalar,
+        int scalar => scalar,
+        ulong scalar => scalar,
+        long scalar => scalar,
+        _ => null,
+    };
+
+    private static bool TryGetPositiveUInt32(object? value, out uint result)
+    {
+        switch (value)
+        {
+            case byte scalar when scalar > 0:
+                result = scalar;
+                return true;
+            case sbyte scalar when scalar > 0:
+                result = (uint)scalar;
+                return true;
+            case ushort scalar when scalar > 0:
+                result = scalar;
+                return true;
+            case short scalar when scalar > 0:
+                result = (uint)scalar;
+                return true;
+            case uint scalar when scalar > 0:
+                result = scalar;
+                return true;
+            case int scalar when scalar > 0:
+                result = (uint)scalar;
+                return true;
+            case ulong scalar when scalar > 0 && scalar <= uint.MaxValue:
+                result = (uint)scalar;
+                return true;
+            case long scalar when scalar > 0 && scalar <= uint.MaxValue:
+                result = (uint)scalar;
+                return true;
+            default:
+                result = 0;
+                return false;
+        }
+    }
+
     private object? Resolve(string key)
     {
         if (_values.TryGetValue(key, out var direct))
@@ -335,75 +385,86 @@ public sealed class GgufMetadata
 
     private static GgufMetadata ReadCore(Stream stream, bool requireArchitecture)
     {
-        var magic = ReadUInt32(stream);
-        if (magic == MagicBigEndian)
+        var reader = new GgufReader(stream, MaxStringLength);
+        try
         {
-            throw new GgufFormatException("Big-endian GGUF files are not supported.");
-        }
+            var magic = reader.ReadUInt32();
+            if (magic == MagicBigEndian)
+            {
+                throw new GgufFormatException("Big-endian GGUF files are not supported.");
+            }
 
-        if (magic != MagicLittleEndian)
+            if (magic != MagicLittleEndian)
+            {
+                throw new GgufFormatException(
+                    $"Not a GGUF file: expected the magic 'GGUF', found 0x{magic:X8}.");
+            }
+
+            var version = reader.ReadUInt32();
+            if (version is 0 or > 3)
+            {
+                throw new GgufFormatException(
+                    $"GGUF version {version} is not supported; this reader understands versions 1 to 3.");
+            }
+
+            // Version 1 wrote both counts as 32-bit. Reading them as 64-bit would swallow the first
+            // key's length as part of the count and yield a plausible-looking but wrong header.
+            var tensorCount = version == 1 ? reader.ReadUInt32() : reader.ReadUInt64();
+            var keyValueCount = version == 1 ? reader.ReadUInt32() : reader.ReadUInt64();
+
+            if (tensorCount > MaxEntryCount || keyValueCount > MaxEntryCount)
+            {
+                throw new GgufFormatException(
+                    $"The GGUF header declares {tensorCount} tensors and {keyValueCount} metadata entries, "
+                    + "which is beyond what any real model contains.");
+            }
+
+            var values = new Dictionary<string, object>((int)Math.Min(keyValueCount, 1024), StringComparer.Ordinal);
+            for (var i = 0UL; i < keyValueCount; i++)
+            {
+                var key = reader.ReadString(version);
+                var type = (GgufValueType)reader.ReadUInt32();
+                values[key] = ReadValue(ref reader, type, version);
+            }
+
+            string architecture;
+            if (values.GetValueOrDefault("general.architecture") is string declaredArchitecture)
+            {
+                architecture = declaredArchitecture;
+            }
+            else if (requireArchitecture)
+            {
+                throw new GgufFormatException("The GGUF file declares no 'general.architecture'.");
+            }
+            else
+            {
+                architecture = string.Empty;
+            }
+
+            if (values.TryGetValue("general.alignment", out var rawAlignment))
+            {
+                if (!TryGetPositiveUInt32(rawAlignment, out var alignment) || (alignment & (alignment - 1)) != 0)
+                {
+                    throw new GgufFormatException($"The GGUF alignment {rawAlignment} is not a power of two.");
+                }
+            }
+            else if ((DefaultAlignment & (DefaultAlignment - 1)) != 0)
+            {
+                throw new GgufFormatException($"The GGUF alignment {DefaultAlignment} is not a power of two.");
+            }
+
+            var allowLazyPerLayerEmbedding = !requireArchitecture || SupportsLazyPerLayerEmbedding(architecture);
+            var (elementCount, hasRerankHead, lazyWeightsBytes) = ReadTensorInfos(
+                ref reader,
+                tensorCount,
+                version,
+                allowLazyPerLayerEmbedding);
+            return new GgufMetadata(version, architecture, values, elementCount, hasRerankHead, lazyWeightsBytes);
+        }
+        finally
         {
-            throw new GgufFormatException(
-                $"Not a GGUF file: expected the magic 'GGUF', found 0x{magic:X8}.");
+            reader.Dispose();
         }
-
-        var version = ReadUInt32(stream);
-        if (version is 0 or > 3)
-        {
-            throw new GgufFormatException(
-                $"GGUF version {version} is not supported; this reader understands versions 1 to 3.");
-        }
-
-        // Version 1 wrote both counts as 32-bit. Reading them as 64-bit would swallow the first
-        // key's length as part of the count and yield a plausible-looking but wrong header.
-        var tensorCount = version == 1 ? ReadUInt32(stream) : ReadUInt64(stream);
-        var keyValueCount = version == 1 ? ReadUInt32(stream) : ReadUInt64(stream);
-
-        if (tensorCount > MaxEntryCount || keyValueCount > MaxEntryCount)
-        {
-            throw new GgufFormatException(
-                $"The GGUF header declares {tensorCount} tensors and {keyValueCount} metadata entries, "
-                + "which is beyond what any real model contains.");
-        }
-
-        var values = new Dictionary<string, object>(StringComparer.Ordinal);
-        for (var i = 0UL; i < keyValueCount; i++)
-        {
-            var key = ReadString(stream, version);
-            var type = (GgufValueType)ReadUInt32(stream);
-            values[key] = ReadValue(stream, type, version);
-        }
-
-        string architecture;
-        if (values.GetValueOrDefault("general.architecture") is string declaredArchitecture)
-        {
-            architecture = declaredArchitecture;
-        }
-        else if (requireArchitecture)
-        {
-            throw new GgufFormatException("The GGUF file declares no 'general.architecture'.");
-        }
-        else
-        {
-            architecture = string.Empty;
-        }
-
-        var alignment = AsInt64(values.GetValueOrDefault("general.alignment")) is { } declared
-            ? (uint)declared
-            : DefaultAlignment;
-
-        if (alignment == 0 || (alignment & (alignment - 1)) != 0)
-        {
-            throw new GgufFormatException($"The GGUF alignment {alignment} is not a power of two.");
-        }
-
-        var allowLazyPerLayerEmbedding = !requireArchitecture || SupportsLazyPerLayerEmbedding(architecture);
-        var (elementCount, hasRerankHead, lazyWeightsBytes) = ReadTensorInfos(
-            stream,
-            tensorCount,
-            version,
-            allowLazyPerLayerEmbedding);
-        return new GgufMetadata(version, architecture, values, elementCount, hasRerankHead, lazyWeightsBytes);
     }
 
     /// <summary>
@@ -415,7 +476,7 @@ public sealed class GgufMetadata
     /// number of blocks, which is the shape a truncated or mis-transferred artifact takes.
     /// </remarks>
     private static (ulong ElementTotal, bool HasRerankHead, ulong LazyWeightsBytes) ReadTensorInfos(
-        Stream stream,
+        ref GgufReader reader,
         ulong tensorCount,
         uint version,
         bool allowLazyPerLayerEmbedding)
@@ -429,13 +490,13 @@ public sealed class GgufMetadata
         for (var i = 0UL; i < tensorCount; i++)
         {
             // The name is the only place a reranker or a lazy per-layer embedding announces itself.
-            var name = ReadString(stream, version);
+            var name = reader.ReadString(version);
             if (string.Equals(name, RerankHead, StringComparison.Ordinal))
             {
                 hasRerankHead = true;
             }
 
-            var dimensionCount = ReadUInt32(stream);
+            var dimensionCount = reader.ReadUInt32();
             if (dimensionCount > MaxTensorDimensions)
             {
                 throw new GgufFormatException(
@@ -446,17 +507,23 @@ public sealed class GgufMetadata
             var firstDimension = 0UL;
             for (var d = 0U; d < dimensionCount; d++)
             {
-                var extent = version == 1 ? ReadUInt32(stream) : ReadUInt64(stream);
+                var extent = version == 1 ? reader.ReadUInt32() : reader.ReadUInt64();
+                if (extent == 0)
+                {
+                    throw new GgufFormatException(
+                        $"Tensor '{name}' declares a zero extent at dimension {d}.");
+                }
+
                 if (d == 0)
                 {
                     firstDimension = extent;
                 }
 
-                elements = checked(elements * Math.Max(extent, 1));
+                elements = checked(elements * extent);
             }
 
-            var type = (GgmlType)ReadUInt32(stream);
-            _ = ReadUInt64(stream);
+            var type = (GgmlType)reader.ReadUInt32();
+            _ = reader.ReadUInt64();
 
             var blockSize = GgmlTypeInfo.BlockSize(type);
             if (firstDimension % blockSize != 0)
@@ -481,28 +548,28 @@ public sealed class GgufMetadata
         return (elementTotal, hasRerankHead, lazyWeightsBytes);
     }
 
-    private static object ReadValue(Stream stream, GgufValueType type, uint version) => type switch
+    private static object ReadValue(ref GgufReader reader, GgufValueType type, uint version) => type switch
     {
-        GgufValueType.UInt8 => ReadExactly(stream, 1)[0],
-        GgufValueType.Int8 => (sbyte)ReadExactly(stream, 1)[0],
-        GgufValueType.UInt16 => BinaryPrimitives.ReadUInt16LittleEndian(ReadExactly(stream, 2)),
-        GgufValueType.Int16 => BinaryPrimitives.ReadInt16LittleEndian(ReadExactly(stream, 2)),
-        GgufValueType.UInt32 => ReadUInt32(stream),
-        GgufValueType.Int32 => BinaryPrimitives.ReadInt32LittleEndian(ReadExactly(stream, 4)),
-        GgufValueType.Float32 => BinaryPrimitives.ReadSingleLittleEndian(ReadExactly(stream, 4)),
-        GgufValueType.Bool => ReadExactly(stream, 1)[0] != 0,
-        GgufValueType.String => ReadString(stream, version),
-        GgufValueType.UInt64 => ReadUInt64(stream),
-        GgufValueType.Int64 => BinaryPrimitives.ReadInt64LittleEndian(ReadExactly(stream, 8)),
-        GgufValueType.Float64 => BinaryPrimitives.ReadDoubleLittleEndian(ReadExactly(stream, 8)),
-        GgufValueType.Array => ReadArray(stream, version),
+        GgufValueType.UInt8 => reader.ReadByte(),
+        GgufValueType.Int8 => (sbyte)reader.ReadByte(),
+        GgufValueType.UInt16 => reader.ReadUInt16(),
+        GgufValueType.Int16 => reader.ReadInt16(),
+        GgufValueType.UInt32 => reader.ReadUInt32(),
+        GgufValueType.Int32 => reader.ReadInt32(),
+        GgufValueType.Float32 => reader.ReadSingle(),
+        GgufValueType.Bool => reader.ReadByte() != 0,
+        GgufValueType.String => reader.ReadString(version),
+        GgufValueType.UInt64 => reader.ReadUInt64(),
+        GgufValueType.Int64 => reader.ReadInt64(),
+        GgufValueType.Float64 => reader.ReadDouble(),
+        GgufValueType.Array => ReadArray(ref reader, version),
         _ => throw new GgufFormatException($"Unknown GGUF value type {(int)type}."),
     };
 
-    private static GgufArray ReadArray(Stream stream, uint version)
+    private static GgufArray ReadArray(ref GgufReader reader, uint version)
     {
-        var elementType = (GgufValueType)ReadUInt32(stream);
-        var length = ReadUInt64(stream);
+        var elementType = (GgufValueType)reader.ReadUInt32();
+        var length = reader.ReadUInt64();
 
         if (elementType == GgufValueType.Array)
         {
@@ -514,61 +581,74 @@ public sealed class GgufMetadata
             throw new GgufFormatException($"A GGUF array declares {length} elements.");
         }
 
-        // Every element still has to be walked past, because the next key follows the array's bytes
-        // and there is no length prefix to seek by for a string array.
-        var retain = elementType is not GgufValueType.String && length <= MaxRetainedArrayElements;
-        var values = retain ? new long[length] : null;
+        if (elementType == GgufValueType.String)
+        {
+            // Skip every string directly in the buffered reader without decoding or allocating
+            // strings/byte arrays — vocabulary arrays routinely exceed 131k entries.
+            for (var i = 0UL; i < length; i++)
+            {
+                reader.SkipString(version);
+            }
 
+            return new GgufArray((long)length, null);
+        }
+
+        var elementSize = FixedElementSize(elementType);
+        if (elementSize == 0)
+        {
+            throw new GgufFormatException($"Unknown GGUF value type {(int)elementType}.");
+        }
+
+        if (length > MaxRetainedArrayElements)
+        {
+            // Bulk-skip discarded large numeric arrays (scores, token types) without reading element by element.
+            reader.SkipExact(checked(length * elementSize));
+            return new GgufArray((long)length, null);
+        }
+
+        var values = new long[length];
         for (var i = 0UL; i < length; i++)
         {
-            var element = ReadValue(stream, elementType, version);
-            values?[i] = AsInt64(element) ?? 0;
+            values[i] = ReadArrayInt64Element(ref reader, elementType);
         }
 
         return new GgufArray((long)length, values);
     }
 
-    private static string ReadString(Stream stream, uint version)
+    private static ulong FixedElementSize(GgufValueType type) => type switch
     {
-        var length = ReadUInt64(stream);
-        if (length > MaxStringLength)
-        {
-            throw new GgufFormatException(
-                $"A GGUF string declares {length} bytes, beyond the {MaxStringLength}-byte limit.");
-        }
+        GgufValueType.UInt8 or GgufValueType.Int8 or GgufValueType.Bool => 1,
+        GgufValueType.UInt16 or GgufValueType.Int16 => 2,
+        GgufValueType.UInt32 or GgufValueType.Int32 or GgufValueType.Float32 => 4,
+        GgufValueType.UInt64 or GgufValueType.Int64 or GgufValueType.Float64 => 8,
+        _ => 0,
+    };
 
-        // Version 1 counted the NUL terminator in the length, so zero bytes is not an empty string,
-        // it is a string missing its terminator - and therefore a misread header.
-        if (version == 1 && length == 0)
-        {
-            throw new GgufFormatException("A GGUF v1 string declares zero bytes, but must include its terminator.");
-        }
+    private static long ReadArrayInt64Element(ref GgufReader reader, GgufValueType elementType) => elementType switch
+    {
+        GgufValueType.UInt8 => reader.ReadByte(),
+        GgufValueType.Int8 => (sbyte)reader.ReadByte(),
+        GgufValueType.UInt16 => reader.ReadUInt16(),
+        GgufValueType.Int16 => reader.ReadInt16(),
+        GgufValueType.UInt32 => reader.ReadUInt32(),
+        GgufValueType.Int32 => reader.ReadInt32(),
+        GgufValueType.Bool => reader.ReadByte() != 0 ? 1L : 0L,
+        GgufValueType.UInt64 => reader.ReadUInt64() is var value && value <= long.MaxValue ? (long)value : 0L,
+        GgufValueType.Int64 => reader.ReadInt64(),
+        GgufValueType.Float32 => DiscardFloat32(ref reader),
+        GgufValueType.Float64 => DiscardFloat64(ref reader),
+        _ => throw new GgufFormatException($"Unknown GGUF value type {(int)elementType}."),
+    };
 
-        var bytes = ReadExactly(stream, (int)length);
-
-        if (version == 1 && bytes.Length > 0 && bytes[^1] == 0)
-        {
-            return Encoding.UTF8.GetString(bytes.AsSpan(0, bytes.Length - 1));
-        }
-
-        return Encoding.UTF8.GetString(bytes);
+    private static long DiscardFloat32(ref GgufReader reader)
+    {
+        _ = reader.ReadSingle();
+        return 0;
     }
 
-    private static uint ReadUInt32(Stream stream) =>
-        BinaryPrimitives.ReadUInt32LittleEndian(ReadExactly(stream, 4));
-
-    private static ulong ReadUInt64(Stream stream) =>
-        BinaryPrimitives.ReadUInt64LittleEndian(ReadExactly(stream, 8));
-
-    private static byte[] ReadExactly(Stream stream, int count)
+    private static long DiscardFloat64(ref GgufReader reader)
     {
-        if (count == 0)
-        {
-            return [];
-        }
-
-        var buffer = new byte[count];
-        stream.ReadExactly(buffer);
-        return buffer;
+        _ = reader.ReadDouble();
+        return 0;
     }
 }

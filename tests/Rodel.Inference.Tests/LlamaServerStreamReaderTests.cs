@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Runtime.LlamaCpp;
+using System.Text;
 
 namespace Rodel.Inference.Tests;
 
@@ -317,5 +318,306 @@ public sealed class LlamaServerStreamReaderTests
                 // The enumerator must observe cancellation rather than draining to completion.
             }
         });
+    }
+
+    [TestMethod]
+    public async Task FailsOnEmptyStreamWithoutDoneMarker()
+    {
+        foreach (var empty in new[] { string.Empty, "\n\n", ": keepalive\n\n" })
+        {
+            var textEvents = await ReadAsync(empty);
+            var textFailure = textEvents.OfType<InferenceEvent.Failed>().Single();
+            Assert.AreEqual(InferenceErrorKind.WorkerCrashed, textFailure.Error.Kind);
+            Assert.AreEqual(0, textEvents.OfType<InferenceEvent.Completed>().Count());
+
+            var streamEvents = await ReadUtf8Async(empty);
+            var streamFailure = streamEvents.OfType<InferenceEvent.Failed>().Single();
+            Assert.AreEqual(InferenceErrorKind.WorkerCrashed, streamFailure.Error.Kind);
+            Assert.AreEqual(0, streamEvents.OfType<InferenceEvent.Completed>().Count());
+        }
+    }
+
+    [TestMethod]
+    public async Task AcceptsDataLinesWithoutOptionalSpaceAndAggregatesMultilineEvents()
+    {
+        const string sse =
+            ": keepalive\n"
+            + "event: message\n"
+            + "id: 1\n"
+            + "data:{\"id\":\"a\",\n"
+            + "data: \"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"
+            + "data:[DONE]\n\n";
+
+        foreach (var events in new[] { await ReadAsync(sse), await ReadUtf8Async(sse) })
+        {
+            Assert.AreEqual(1, events.OfType<InferenceEvent.Started>().Count());
+            Assert.AreEqual("hi", events.OfType<InferenceEvent.TextDelta>().Single().Text);
+            Assert.AreEqual(InferenceFinishReason.Stop, events.OfType<InferenceEvent.Completed>().Single().Reason);
+        }
+    }
+
+    [TestMethod]
+    public async Task RecognizesErrorEnvelopeInsideSseDataBeforeChatChunkParsing()
+    {
+        const string sse =
+            """
+            data: {"error":{"code":500,"message":"context window exceeded","type":"server_error"}}
+
+            data: [DONE]
+            """;
+
+        foreach (var events in new[] { await ReadAsync(sse), await ReadUtf8Async(sse) })
+        {
+            var failure = events.OfType<InferenceEvent.Failed>().Single();
+            Assert.AreEqual(InferenceErrorKind.Internal, failure.Error.Kind);
+            StringAssert.Contains(failure.Error.Message, "context window exceeded");
+            Assert.AreEqual(0, events.OfType<InferenceEvent.Started>().Count());
+            Assert.AreEqual(0, events.OfType<InferenceEvent.Completed>().Count());
+        }
+    }
+
+    [TestMethod]
+    public async Task NeverEmitsToolCallCompletedOnTruncatedToolArguments()
+    {
+        // Stream drops before [DONE] while tool arguments are half-written.
+        const string truncatedStream =
+            """
+            data: {"id":"a","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"lookup","arguments":"{\"q\":"}}]}}]}
+            """;
+
+        foreach (var events in new[] { await ReadAsync(truncatedStream), await ReadUtf8Async(truncatedStream) })
+        {
+            Assert.AreEqual(1, events.OfType<InferenceEvent.ToolCallStarted>().Count());
+            Assert.AreEqual(1, events.OfType<InferenceEvent.ToolCallArgumentsDelta>().Count());
+            Assert.AreEqual(0, events.OfType<InferenceEvent.ToolCallCompleted>().Count());
+            Assert.AreEqual(0, events.OfType<InferenceEvent.Completed>().Count());
+            Assert.AreEqual(InferenceErrorKind.WorkerCrashed, events.OfType<InferenceEvent.Failed>().Single().Error.Kind);
+        }
+
+        // Token budget exhausted mid-arguments (finish_reason = "length").
+        const string lengthTruncated =
+            """
+            data: {"id":"a","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_2","function":{"name":"lookup","arguments":"{\"q\":"}}]},"finish_reason":"length"}]}
+
+            data: [DONE]
+            """;
+
+        var lengthEvents = await ReadUtf8Async(lengthTruncated);
+        Assert.AreEqual(0, lengthEvents.OfType<InferenceEvent.ToolCallCompleted>().Count());
+        Assert.AreEqual(InferenceFinishReason.Length, lengthEvents.OfType<InferenceEvent.Completed>().Single().Reason);
+    }
+
+    [TestMethod]
+    public async Task MapsNonCancellationTransportReadErrorsToFailed()
+    {
+        var firstChunk = Encoding.UTF8.GetBytes(
+            "data: {\"id\":\"a\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n");
+
+        await using var failingStream = new FailingStream(firstChunk);
+        var streamEvents = new List<InferenceEvent>();
+        await foreach (var evt in LlamaServerStreamReader.ReadAsync(failingStream, Model))
+        {
+            streamEvents.Add(evt);
+        }
+
+        Assert.AreEqual("hi", streamEvents.OfType<InferenceEvent.TextDelta>().Single().Text);
+        var streamFailure = streamEvents.OfType<InferenceEvent.Failed>().Single();
+        Assert.AreEqual(InferenceErrorKind.WorkerCrashed, streamFailure.Error.Kind);
+        StringAssert.Contains(streamFailure.Error.Detail!, "simulated socket reset");
+        Assert.AreEqual(0, streamEvents.OfType<InferenceEvent.Completed>().Count());
+
+        using var failingReader = new FailingTextReader(Encoding.UTF8.GetString(firstChunk));
+        var textEvents = new List<InferenceEvent>();
+        await foreach (var evt in LlamaServerStreamReader.ReadAsync(failingReader, Model))
+        {
+            textEvents.Add(evt);
+        }
+
+        Assert.AreEqual(InferenceErrorKind.WorkerCrashed, textEvents.OfType<InferenceEvent.Failed>().Single().Error.Kind);
+    }
+
+    [TestMethod]
+    [DataRow("""{"id":"a","choices":[{"delta":{"content":123}}]}""")]
+    [DataRow("""{"id":"a","choices":[{"delta":{"content":["x"]}}]}""")]
+    [DataRow("""{"id":"a","choices":[{"delta":{"content":{"text":"x"}}}]}""")]
+    [DataRow("""{"id":"a","choices":[{"delta":{"content":true}}]}""")]
+    [DataRow("""{"id":"a","choices":[{"delta":{"reasoning_content":42}}]}""")]
+    public async Task FailsExplicitlyOnMistypedContentOrReasoningContent(string badChunk)
+    {
+        var sse = $"data: {badChunk}\n\ndata: [DONE]\n\n";
+
+        foreach (var events in new[] { await ReadAsync(sse), await ReadUtf8Async(sse) })
+        {
+            var failure = events.OfType<InferenceEvent.Failed>().Single();
+            Assert.AreEqual(InferenceErrorKind.Internal, failure.Error.Kind);
+            Assert.AreEqual(0, events.OfType<InferenceEvent.Completed>().Count());
+            Assert.AreEqual(0, events.OfType<InferenceEvent.TextDelta>().Count());
+        }
+    }
+
+    [TestMethod]
+    public async Task AcceptsJsonNullContentAndReasoningContent()
+    {
+        const string sse =
+            """
+            data: {"id":"a","choices":[{"delta":{"content":null,"reasoning_content":null}}]}
+
+            data: {"id":"a","choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}
+
+            data: [DONE]
+            """;
+
+        foreach (var events in new[] { await ReadAsync(sse), await ReadUtf8Async(sse) })
+        {
+            Assert.AreEqual(0, events.OfType<InferenceEvent.Failed>().Count());
+            Assert.AreEqual("ok", events.OfType<InferenceEvent.TextDelta>().Single().Text);
+            Assert.AreEqual(InferenceFinishReason.Stop, events.OfType<InferenceEvent.Completed>().Single().Reason);
+        }
+    }
+
+    [TestMethod]
+    public async Task AllocationBudget_StaysUnder800BytesPerDeltaAcrossTenThousandDeltas()
+    {
+        const int DeltaCount = 10_000;
+        var builder = new StringBuilder(DeltaCount * 80);
+        for (var i = 0; i < DeltaCount; i++)
+        {
+            builder.Append("data: {\"id\":\"chatcmpl-bench\",\"created\":1800000000,\"choices\":[{\"delta\":{\"content\":\"tok\"}}]}\n\n");
+        }
+
+        builder.Append("data: {\"id\":\"chatcmpl-bench\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":16,\"completion_tokens\":10000}}\n\n");
+        builder.Append("data: [DONE]\n\n");
+
+        var textPayload = builder.ToString();
+        var utf8Payload = Encoding.UTF8.GetBytes(textPayload);
+
+        // Warm up JIT / ArrayPool before measuring steady-state allocations.
+        await DrainStreamAsync(utf8Payload);
+        await DrainTextAsync(textPayload);
+
+        var beforeStream = GC.GetAllocatedBytesForCurrentThread();
+        var streamDeltas = await DrainStreamAsync(utf8Payload);
+        var streamAllocated = GC.GetAllocatedBytesForCurrentThread() - beforeStream;
+
+        Assert.AreEqual(DeltaCount, streamDeltas);
+        var streamBytesPerDelta = (double)streamAllocated / DeltaCount;
+        Assert.IsLessThan(
+            800.0,
+            streamBytesPerDelta,
+            $"UTF-8 hot path allocated {streamBytesPerDelta:F1} B/delta (limit < 800 B/delta).");
+
+        var beforeText = GC.GetAllocatedBytesForCurrentThread();
+        var textDeltas = await DrainTextAsync(textPayload);
+        var textAllocated = GC.GetAllocatedBytesForCurrentThread() - beforeText;
+
+        Assert.AreEqual(DeltaCount, textDeltas);
+        var textBytesPerDelta = (double)textAllocated / DeltaCount;
+        Assert.IsLessThan(
+            800.0,
+            textBytesPerDelta,
+            $"TextReader path allocated {textBytesPerDelta:F1} B/delta (limit < 800 B/delta).");
+    }
+
+    private static async Task<int> DrainStreamAsync(byte[] utf8Payload)
+    {
+        using var stream = new MemoryStream(utf8Payload, writable: false);
+        var count = 0;
+        await foreach (var evt in LlamaServerStreamReader.ReadAsync(stream, Model))
+        {
+            if (evt is InferenceEvent.TextDelta)
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private static async Task<int> DrainTextAsync(string textPayload)
+    {
+        using var reader = new StringReader(textPayload);
+        var count = 0;
+        await foreach (var evt in LlamaServerStreamReader.ReadAsync(reader, Model))
+        {
+            if (evt is InferenceEvent.TextDelta)
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private static async Task<List<InferenceEvent>> ReadUtf8Async(string sse)
+    {
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(sse), writable: false);
+        var events = new List<InferenceEvent>();
+
+        await foreach (var evt in LlamaServerStreamReader.ReadAsync(stream, Model))
+        {
+            events.Add(evt);
+        }
+
+        return events;
+    }
+
+    private sealed class FailingStream(byte[] initial) : Stream
+    {
+        private bool _sentInitial;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (!_sentInitial)
+            {
+                _sentInitial = true;
+                initial.CopyTo(buffer);
+                return ValueTask.FromResult(initial.Length);
+            }
+
+            throw new IOException("simulated socket reset");
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new IOException("simulated socket reset");
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class FailingTextReader(string initial) : TextReader
+    {
+        private bool _sentInitial;
+
+        public override ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
+        {
+            if (!_sentInitial)
+            {
+                _sentInitial = true;
+                initial.AsSpan().CopyTo(buffer.Span);
+                return ValueTask.FromResult(initial.Length);
+            }
+
+            throw new IOException("simulated reader fault");
+        }
     }
 }

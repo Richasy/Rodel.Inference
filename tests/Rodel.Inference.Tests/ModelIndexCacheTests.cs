@@ -228,4 +228,252 @@ public sealed class ModelIndexCacheTests
         StringAssert.Contains(old.ToString(), "40 day(s)");
         Assert.IsTrue(old.IsStale);
     }
+
+    [TestMethod]
+    public async Task GetAsync_Records304ValidationFreshnessAcrossCalls()
+    {
+        var directory = TempDirectory();
+        try
+        {
+            var clock = new AdjustableTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+            var staleCrawl = Index(clock.GetUtcNow().AddDays(-2), "qwen3.6-27b");
+            await File.WriteAllTextAsync(Path.Combine(directory, "model-index.json"), Serialize(staleCrawl));
+            await File.WriteAllTextAsync(Path.Combine(directory, "model-index.etag"), "\"v1\"");
+
+            var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.NotModified));
+            using var http = new HttpClient(handler);
+            var cache = new ModelIndexCache(http, Endpoint, directory, clock);
+
+            // First call revalidates because GeneratedAt is 2 days old -> 304 records validation at t0.
+            var first = await cache.GetAsync();
+            Assert.AreEqual(IndexOrigin.Cache, first.Origin);
+            Assert.AreEqual(1, handler.Requests.Count);
+
+            // Within RefreshInterval of validation (t0 + 1h), even a new cache instance skips network.
+            clock.Advance(TimeSpan.FromHours(1));
+            var secondCache = new ModelIndexCache(http, Endpoint, directory, clock);
+            var second = await secondCache.GetAsync();
+            Assert.AreEqual(IndexOrigin.Cache, second.Origin);
+            Assert.AreEqual(1, handler.Requests.Count, "304 validation timestamp must keep cache fresh within RefreshInterval");
+
+            // After RefreshInterval elapses (t0 + 13h), it revalidates again.
+            clock.Advance(TimeSpan.FromHours(12));
+            _ = await secondCache.GetAsync();
+            Assert.AreEqual(2, handler.Requests.Count);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task GetAsync_PropagatesCallerCancellationInsteadOfDegrading()
+    {
+        var directory = TempDirectory();
+        try
+        {
+            var stored = Index(DateTimeOffset.UtcNow.AddDays(-2), "qwen3.6-27b");
+            await File.WriteAllTextAsync(Path.Combine(directory, "model-index.json"), Serialize(stored));
+
+            using var cts = new CancellationTokenSource();
+            var handler = new CancelingHandler(cts);
+            using var http = new HttpClient(handler);
+            var cache = new ModelIndexCache(http, Endpoint, directory);
+
+            await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+                await cache.GetAsync(force: true, cancellationToken: cts.Token));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task ReadBoundedPrefixAsync_EnforcesHardCapWhenServerIgnoresRangeWithHttp200()
+    {
+        const int Cap = 4096;
+        const long LyingBodyLength = 100L * 1024 * 1024;
+        var stream = new VirtualHugeStream(LyingBodyLength, "GGUF-HEADER"u8.ToArray());
+
+        using var handler = new StubHandler(_ =>
+        {
+            var content = new StreamContent(stream);
+            content.Headers.ContentLength = LyingBodyLength;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+        });
+        using var http = new HttpClient(handler);
+
+        var prefix = await ModelIndexCrawler.ReadBoundedPrefixAsync(
+            http,
+            new Uri("https://example.invalid/huge.gguf"),
+            Cap,
+            CancellationToken.None);
+
+        Assert.IsNotNull(prefix);
+        Assert.AreEqual(Cap, prefix.Length);
+        Assert.IsLessThanOrEqualTo(Cap, stream.BytesRead, "crawler must stop copying at maxBytes when HTTP 200 ignores Range");
+        Assert.AreEqual("GGUF-HEADER", Encoding.ASCII.GetString(prefix, 0, "GGUF-HEADER".Length));
+    }
+
+    [TestMethod]
+    public async Task ModelIndexCrawler_BuildAsync_CapsBytesReadWhenServerIgnoresRangeWithHttp200()
+    {
+        const long LyingBodyLength = 100L * 1024 * 1024;
+        var stream = new VirtualHugeStream(LyingBodyLength, "GGUF-HEADER"u8.ToArray());
+
+        using var handler = new StubHandler(_ =>
+        {
+            var content = new StreamContent(stream);
+            content.Headers.ContentLength = LyingBodyLength;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+        });
+        using var http = new HttpClient(handler);
+
+        var artifact = new ModelArtifact(
+            ModelSourceId.HuggingFace,
+            "unsloth/Qwen3.6-27B-GGUF",
+            "abc123",
+            "Qwen/Qwen3.6-27B",
+            ModelRelation.Quantized,
+            "apache-2.0",
+            1000,
+            [new ModelFile("Qwen3.6-27B-Q4_K_M.gguf", LyingBodyLength, new string('a', 64))]);
+        var source = new SingleArtifactSource(artifact);
+        var crawler = new ModelIndexCrawler([source], headers: new PrefixHeaderReader(), http: http);
+
+        var report = await crawler.BuildAsync(10, DateTimeOffset.UtcNow);
+        var model = report.Index.Models.Single();
+
+        Assert.IsNotNull(model.Fit);
+        Assert.AreEqual("qwen3", model.Fit.Architecture);
+        Assert.IsLessThanOrEqualTo(
+            16L * 1024 * 1024,
+            stream.BytesRead,
+            "BuildAsync must enforce the 16 MB prefix cap even when the server ignores Range with HTTP 200");
+    }
+
+    private sealed class PrefixHeaderReader : IModelHeaderReader
+    {
+        public IndexedFit? Read(ReadOnlySpan<byte> prefix) =>
+            prefix.Length >= 11 && prefix[..11].SequenceEqual("GGUF-HEADER"u8)
+                ? new IndexedFit("qwen3", 32, 4096, 8, 128, 128, 32768)
+                : null;
+    }
+
+    private sealed class SingleArtifactSource(ModelArtifact artifact) : IModelSource
+    {
+        public ModelSourceId Id => artifact.Source;
+
+        public ValueTask<ModelArtifact?> GetArtifactAsync(string repository, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<ModelArtifact?>(string.Equals(repository, artifact.Repository, StringComparison.Ordinal) ? artifact : null);
+
+        public ValueTask<IReadOnlyList<ModelSearchResult>> SearchAsync(string query, int limit = 20, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<IReadOnlyList<ModelSearchResult>>([]);
+
+        public ValueTask<string?> GetBaseModelAsync(string repository, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<string?>(null);
+
+        public ValueTask<IReadOnlyList<ModelListing>> ListAsync(int limit, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<IReadOnlyList<ModelListing>>(
+            [
+                new ModelListing(artifact.Source, artifact.Repository, artifact.Downloads, artifact.BaseModel, artifact.Relation),
+            ]);
+
+        public Uri GetDownloadUri(string repository, string revision, string filePath) =>
+            new($"https://example.invalid/{repository}/{revision}/{filePath}");
+
+        public ValueTask<TimeSpan?> ProbeAsync(CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<TimeSpan?>(TimeSpan.FromMilliseconds(1));
+    }
+
+    [TestMethod]
+    public async Task EmbeddedModelIndex_LoadIsSafeUnderConcurrentCalls()
+    {
+        var results = await Task.WhenAll(
+            Enumerable.Range(0, 8).Select(_ => Task.Run(EmbeddedModelIndex.Load)));
+
+        foreach (var item in results)
+        {
+            Assert.AreSame(results[0], item);
+        }
+    }
+
+    private sealed class AdjustableTimeProvider(DateTimeOffset start) : TimeProvider
+    {
+        private DateTimeOffset _now = start;
+
+        public override DateTimeOffset GetUtcNow() => _now;
+
+        public void Advance(TimeSpan delta) => _now += delta;
+    }
+
+    private sealed class CancelingHandler(CancellationTokenSource cts) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            cts.Cancel();
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+        }
+    }
+
+    private sealed class VirtualHugeStream(long totalLength, byte[] prefix) : Stream
+    {
+        private long _position;
+
+        public long BytesRead { get; private set; }
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => totalLength;
+
+        public override long Position
+        {
+            get => _position;
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            var remaining = totalLength - _position;
+            if (remaining <= 0)
+            {
+                return 0;
+            }
+
+            var toRead = (int)Math.Min(buffer.Length, remaining);
+            buffer[..toRead].Clear();
+            if (_position < prefix.Length)
+            {
+                var copy = (int)Math.Min(toRead, prefix.Length - _position);
+                prefix.AsSpan((int)_position, copy).CopyTo(buffer);
+            }
+
+            _position += toRead;
+            BytesRead += toRead;
+            return toRead;
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(Read(buffer.Span));
+
+        public override void Flush() => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 }

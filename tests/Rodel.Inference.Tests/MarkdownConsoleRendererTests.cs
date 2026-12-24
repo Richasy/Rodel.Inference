@@ -26,7 +26,7 @@ public sealed class MarkdownConsoleRendererTests
         console.Profile.Capabilities.Unicode = true;
 
         var document = MarkdownDocument.Parse(markdown);
-        foreach (var renderable in MarkdownConsoleRenderer.Render(document))
+        foreach (var renderable in MarkdownConsoleRenderer.Render(document, supportsLinks: true))
         {
             console.Write(renderable);
         }
@@ -38,7 +38,7 @@ public sealed class MarkdownConsoleRendererTests
     {
         var console = new TestConsole().Width(width);
         var document = MarkdownDocument.Parse(markdown);
-        foreach (var renderable in MarkdownConsoleRenderer.Render(document))
+        foreach (var renderable in MarkdownConsoleRenderer.Render(document, supportsLinks: false))
         {
             console.Write(renderable);
         }
@@ -177,7 +177,20 @@ public sealed class MarkdownConsoleRendererTests
     [TestMethod]
     public void Render_ShowsALinksText()
     {
-        StringAssert.Contains(Plain("See [the docs](https://example.com) for more."), "the docs");
+        var output = Plain("See [the docs](https://example.com) for more.");
+
+        StringAssert.Contains(output, "the docs");
+        StringAssert.Contains(output, "https://example.com");
+    }
+
+    [TestMethod]
+    public void Render_DoesNotDuplicateAutolinkDestination_WhenLinksAreUnsupported()
+    {
+        var output = Plain("Visit <https://example.com> now.");
+
+        var first = output.IndexOf("https://example.com", StringComparison.Ordinal);
+        Assert.IsTrue(first >= 0, output);
+        Assert.AreEqual(-1, output.IndexOf("https://example.com", first + 1, StringComparison.Ordinal), output);
     }
 
     [TestMethod]
@@ -228,7 +241,7 @@ public sealed class MarkdownConsoleRendererTests
     [TestMethod]
     public void Render_ProducesNothing_ForAnEmptyAnswer()
     {
-        Assert.AreEqual(0, MarkdownConsoleRenderer.Render(MarkdownDocument.Parse(string.Empty)).Count);
+        Assert.AreEqual(0, MarkdownConsoleRenderer.Render(MarkdownDocument.Parse(string.Empty), supportsLinks: false).Count);
     }
 
     // ---- Wrapping ------------------------------------------------------------------------------

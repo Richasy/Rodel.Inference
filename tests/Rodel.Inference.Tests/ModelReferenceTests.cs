@@ -49,9 +49,23 @@ public sealed class ModelReferenceTests
     [DataRow("hf:owner/repo:")]
     [DataRow("hf:owner/repo:cuda/variant")]
     [DataRow(@"hf:owner/repo:cuda\variant")]
+    [DataRow("hf:/bad")]
+    [DataRow("hf:bad/")]
+    [DataRow("hf:/")]
+    [DataRow("hf:./repo")]
+    [DataRow("hf:../repo")]
+    [DataRow("hf:owner/.")]
+    [DataRow("hf:owner/..")]
+    [DataRow("hf:owner/repo:.")]
+    [DataRow("hf:owner/repo:..")]
+    [DataRow(@"hf:owner\repo")]
+    [DataRow("hf: owner/repo")]
+    [DataRow("hf:owner/repo: quant")]
+    [DataRow("hf:owner/repo:bad*tag")]
     public void TryParse_RejectsMalformedReferences(string input)
     {
         Assert.IsFalse(ModelReference.TryParse(input, out _));
+        Assert.ThrowsExactly<FormatException>(() => ModelReference.Parse(input));
     }
 
     [TestMethod]

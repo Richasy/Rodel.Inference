@@ -206,13 +206,19 @@ internal static partial class ControlPlane
         }
 
         var model = target.Model;
+        var purpose = LoadPurpose(model.Artifacts);
+        if (target.ValidatePurpose(purpose) is { } purposeRefusal)
+        {
+            await WriteErrorAsync(http, InferenceErrorKind.InvalidRequest, purposeRefusal)
+                .ConfigureAwait(false);
+            return;
+        }
 
         try
         {
             // The profile's options, not the defaults. Loading ahead of time and then serving the
             // first real request from a worker built differently would make this route actively
             // misleading — it exists to have the model ready, and ready means ready as configured.
-            var purpose = LoadPurpose(model.Artifacts);
             var lease = await scheduler
                 .AcquireAsync(model.Id, model.Artifacts, target.GetLoadOptions(purpose), cancellationToken)
                 .ConfigureAwait(false);
@@ -259,23 +265,20 @@ internal static partial class ControlPlane
         CancellationToken cancellationToken)
     {
         var body = await ReadModelRequestAsync(http, cancellationToken).ConfigureAwait(false);
-        if (body is not { Model.Length: > 0 } request)
+        if (body is not { Model.Length: > 0 } request || string.IsNullOrWhiteSpace(request.Model))
         {
             await WriteErrorAsync(http, InferenceErrorKind.InvalidRequest, "'model' is required.")
                 .ConfigureAwait(false);
             return;
         }
 
-        // Matched against what is resident rather than against the store, so a model that has since
-        // been removed from disk can still be unloaded out of memory.
-        var resident = scheduler.Residents
-            .FirstOrDefault(model => string.Equals(
-                model.Model.Name,
-                request.Model,
-                StringComparison.OrdinalIgnoreCase));
-
-        var unloaded = resident is not null
-            && await scheduler.UnloadAsync(resident.Model, cancellationToken).ConfigureAwait(false) > 0;
+        // Matched against what is resident (using canonical :latest matching) rather than against
+        // the store, so a model that has since been removed from disk can still be unloaded.
+        // Scheduler-owned WorkerRetirement guarantees that if this HTTP caller disconnects while
+        // waiting for a busy worker to drain, the caller exits promptly and retirement still finishes.
+        var unloaded = await scheduler
+            .UnloadAsync(new ModelId { Name = request.Model }, cancellationToken)
+            .ConfigureAwait(false) > 0;
 
         await WriteJsonAsync(
             http,

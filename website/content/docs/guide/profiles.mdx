@@ -115,7 +115,9 @@ the profile carried.
 
 <Callout title="What this cannot do">
 A profile cannot override a value the caller *did* send. If you need the caller's system message to
-lose, do not put the instruction in a profile — put it in the application.
+lose, do not put the instruction in a profile — put it in the application. Profiles carrying a
+system prompt or message prefix are also refused for embedding and rerank requests, because those
+surfaces have no chat prompt channel to apply them to.
 </Callout>
 
 ## Inspecting one

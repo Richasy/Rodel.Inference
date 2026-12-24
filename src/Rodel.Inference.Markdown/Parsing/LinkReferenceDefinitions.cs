@@ -10,6 +10,9 @@ namespace Rodel.Inference.Markdown;
 /// <param name="Title">The optional title, or null.</param>
 internal readonly record struct LinkDefinition(string Destination, string? Title);
 
+/// <summary>Records one newly registered link reference definition along with its raw label and normalized key.</summary>
+internal readonly record struct DefinedLinkReference(string Label, string NormalizedKey, LinkDefinition Definition);
+
 /// <summary>
 /// The block-pass collector of CommonMark link reference definitions (<c>[label]: destination "title"</c>). A paragraph's
 /// raw text may begin with one or more definitions; <see cref="Extract"/> peels them, registers each (first wins) into
@@ -20,15 +23,18 @@ internal readonly record struct LinkDefinition(string Destination, string? Title
 /// </summary>
 internal static class LinkReferenceDefinitions
 {
-    public static string Extract(string paragraphText, Dictionary<string, LinkDefinition> definitions)
+    public static string Extract(
+        string paragraphText,
+        Dictionary<string, LinkDefinition> definitions,
+        List<DefinedLinkReference>? newlyDefined)
     {
         var pos = 0;
         while (pos < paragraphText.Length && TryParse(paragraphText, pos, out var label, out var def, out var next))
         {
             var key = NormalizeLabel(label);
-            if (key.Length > 0 && !definitions.ContainsKey(key))
+            if (key.Length > 0 && definitions.TryAdd(key, def))
             {
-                definitions[key] = def;
+                newlyDefined?.Add(new DefinedLinkReference(label.Trim(), key, def));
             }
 
             pos = next;
@@ -38,11 +44,15 @@ internal static class LinkReferenceDefinitions
     }
 
     /// <summary>Normalizes a link label for matching: trim, collapse internal whitespace to one space, case-fold.</summary>
-    public static string NormalizeLabel(string label)
+    public static string NormalizeLabel(string label) => NormalizeLabel(label.AsSpan());
+
+    /// <summary>Normalizes a link label span for matching without requiring an intermediate substring allocation.</summary>
+    public static string NormalizeLabel(ReadOnlySpan<char> label)
     {
-        var sb = new StringBuilder(label.Length);
+        var trimmed = label.Trim();
+        var sb = new StringBuilder(trimmed.Length);
         var prevSpace = false;
-        foreach (var c in label.Trim())
+        foreach (var c in trimmed)
         {
             if (char.IsWhiteSpace(c))
             {
@@ -98,7 +108,7 @@ internal static class LinkReferenceDefinitions
         var beforeTitle = i;
         MarkdownLinkSyntax.Spnl(text, ref i);
         string? title = null;
-        if (i != beforeTitle && MarkdownLinkSyntax.TryParseTitle(text, ref i, out var parsedTitle))
+        if (i != beforeTitle && MarkdownLinkSyntax.TryParseTitle(text, ref i, out var parsedTitle, out _))
         {
             title = parsedTitle;
         }

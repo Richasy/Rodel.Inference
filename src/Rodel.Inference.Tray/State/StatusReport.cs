@@ -1,7 +1,6 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
-using System.Globalization;
 using System.Runtime.Versioning;
 using System.Text;
 
@@ -44,6 +43,7 @@ internal static class StatusReport
         writer.WriteLine($"    icon      {view.Condition}");
         writer.WriteLine($"    daemon    {observation.Daemon}");
         writer.WriteLine($"    service   {observation.Service}");
+        writer.WriteLine($"    residency {view.Residency}");
         writer.WriteLine($"    endpoint  {observation.Endpoint?.ToString() ?? "unresolved"}");
         writer.WriteLine($"    logon     {Describe(logon)}");
         writer.WriteLine();

@@ -1,62 +1,7 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
-using System.Globalization;
-
 namespace Rodel.Inference.Core;
-
-/// <summary>
-/// Raised when a model could not be produced for a request, or failed while serving one.
-/// </summary>
-/// <remarks>
-/// One type rather than two. A caller cannot act differently on "the worker never started" and "the
-/// worker stopped part-way", and both carry the same <see cref="Error"/>, which says precisely what
-/// happened. A second exception distinguished by nothing anyone branches on is a second thing to
-/// document and catch.
-/// </remarks>
-/// <remarks>Initializes a new instance of the <see cref="ModelLoadException"/> class.</remarks>
-/// <param name="error">The classified failure.</param>
-/// <param name="innerException">The failure that caused it, when there was one.</param>
-/// <remarks>
-/// Two overloads rather than one with a defaulted argument. An optional parameter on a type
-/// that also carries wider overloads is <c>RS0027</c>: the default is baked into every caller's
-/// compiled code, so adding a parameter later silently gives already-compiled callers a
-/// different overload from recompiled ones. The BCL's exception constructors avoid optional
-/// parameters for the same reason.
-/// </remarks>
-public sealed class ModelLoadException(InferenceError error, Exception? innerException) : InvalidOperationException(error?.Message, innerException)
-{
-    /// <summary>Initializes a new instance of the <see cref="ModelLoadException"/> class.</summary>
-    /// <param name="error">The classified failure.</param>
-    public ModelLoadException(InferenceError error)
-        : this(error, null)
-    {
-    }
-
-    /// <summary>Initializes a new instance of the <see cref="ModelLoadException"/> class.</summary>
-    public ModelLoadException()
-        : this(new InferenceError(InferenceErrorKind.ModelLoadFailed, "The model could not be loaded."))
-    {
-    }
-
-    /// <summary>Initializes a new instance of the <see cref="ModelLoadException"/> class.</summary>
-    /// <param name="message">The failure description.</param>
-    public ModelLoadException(string message)
-        : this(new InferenceError(InferenceErrorKind.ModelLoadFailed, message))
-    {
-    }
-
-    /// <summary>Initializes a new instance of the <see cref="ModelLoadException"/> class.</summary>
-    /// <param name="message">The failure description.</param>
-    /// <param name="innerException">The failure that caused it.</param>
-    public ModelLoadException(string message, Exception innerException)
-        : this(new InferenceError(InferenceErrorKind.ModelLoadFailed, message), innerException)
-    {
-    }
-
-    /// <summary>The classified failure, so a protocol adapter can map it to a status code.</summary>
-    public InferenceError Error { get; } = error ?? throw new ArgumentNullException(nameof(error));
-}
 
 /// <summary>
 /// Decides which models are held in memory, and hands callers a claim on one.
@@ -91,11 +36,18 @@ public sealed class ModelScheduler : IAsyncDisposable
     private readonly IInferenceRuntime? _default;
     private readonly TimeProvider _time;
     private readonly SemaphoreSlim _admission = new(1, 1);
+    private readonly CancellationTokenSource _shutdownCts = new();
     private readonly Lock _sync = new();
-    private readonly List<WorkerEntry> _entries = [];
-    private readonly Dictionary<string, FailureRecord> _failures = new(StringComparer.Ordinal);
+    private readonly ResidentRegistry _registry = new();
+    private readonly FailureTracker _failures = new();
+    private readonly WorkerRetirement _retirement;
+    private readonly WorkerExpiry _expiry;
+
     private TaskCompletionSource _idle = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private bool _disposed;
+    private TaskCompletionSource? _acquisitionsDrained;
+    private Task? _shutdownTask;
+    private SchedulerLifecycleState _state = SchedulerLifecycleState.Running;
+    private int _inFlightAcquisitions;
 
     /// <summary>Initializes a new instance of the <see cref="ModelScheduler"/> class.</summary>
     /// <param name="runtime">The backend that probes, prices and launches, for every format.</param>
@@ -118,6 +70,8 @@ public sealed class ModelScheduler : IAsyncDisposable
         _default = runtime;
         _runtimes = [];
         _time = timeProvider;
+        _retirement = new WorkerRetirement(_sync, SignalIdle);
+        _expiry = new WorkerExpiry(_sync, _time, _registry, _retirement, () => _state == SchedulerLifecycleState.Running, _shutdownCts.Token);
     }
 
     /// <summary>Initializes a new instance of the <see cref="ModelScheduler"/> class.</summary>
@@ -157,29 +111,15 @@ public sealed class ModelScheduler : IAsyncDisposable
         _runtimes = new Dictionary<ModelArtifactFormat, IInferenceRuntime>(runtimes);
         _default = null;
         _time = timeProvider;
+        _retirement = new WorkerRetirement(_sync, SignalIdle);
+        _expiry = new WorkerExpiry(_sync, _time, _registry, _retirement, () => _state == SchedulerLifecycleState.Running, _shutdownCts.Token);
     }
 
-    /// <summary>
-    /// The backend runtime that serves a given on-disk format.
-    /// </summary>
-    /// <param name="format">The artifacts' format.</param>
-    /// <returns>The runtime for that format.</returns>
-    /// <exception cref="ModelLoadException">No runtime is registered for the format.</exception>
-    private IInferenceRuntime Runtime(ModelArtifactFormat format)
+    private enum SchedulerLifecycleState
     {
-        if (_runtimes.TryGetValue(format, out var runtime))
-        {
-            return runtime;
-        }
-
-        if (_default is not null)
-        {
-            return _default;
-        }
-
-        throw new ModelLoadException(new InferenceError(
-            InferenceErrorKind.ModelLoadFailed,
-            $"No backend runtime is registered for {format} models."));
+        Running,
+        Stopping,
+        Stopped,
     }
 
     /// <summary>What is resident right now, in eviction order.</summary>
@@ -189,7 +129,7 @@ public sealed class ModelScheduler : IAsyncDisposable
         {
             lock (_sync)
             {
-                return Snapshot();
+                return _registry.SnapshotResidents();
             }
         }
     }
@@ -212,7 +152,6 @@ public sealed class ModelScheduler : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(artifacts);
         ArgumentException.ThrowIfNullOrWhiteSpace(artifacts.ModelPath);
         ArgumentNullException.ThrowIfNull(options);
-        ObjectDisposedException.ThrowIf(_disposed, this);
 
         if (artifacts.Draft is not null && options.Speculation?.DraftModel?.Digest is null
             || options.Speculation?.DraftModel is not null && artifacts.Draft is null)
@@ -220,93 +159,163 @@ public sealed class ModelScheduler : IAsyncDisposable
             throw new ArgumentException("Resolve the draft identity and artifacts together with DraftModelResolver before scheduling.", nameof(options));
         }
 
-        var runtime = Runtime(artifacts.Format);
-
-        // A request for something already loaded never queues behind a load. Making it wait would
-        // put the latency of the largest model on every caller of the smallest.
-        if (TryLease(model, options, runtime.Id) is { } reused)
+        CancellationToken shutdownToken;
+        lock (_sync)
         {
-            return reused;
+            ObjectDisposedException.ThrowIf(_state != SchedulerLifecycleState.Running, this);
+            _inFlightAcquisitions++;
+            shutdownToken = _shutdownCts.Token;
         }
 
-        await _admission.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            // Check caller cancellation before the fast reuse path so a pre-cancelled request never
+            // takes a lease on an already-resident worker.
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var frozenOptions = WorkerConfiguration.Freeze(options);
+            var runtime = Runtime(artifacts.Format);
+            var requestedKey = WorkerKey.Create(runtime.Id, model, frozenOptions);
+
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, shutdownToken);
+            var linkedToken = linkedCts.Token;
+
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                ThrowIfStopping();
 
-                if (TryLease(model, options, runtime.Id) is { } loaded)
+                // A request for something already loaded never queues behind a load. Making it wait
+                // would put the latency of the largest model on every caller of the smallest.
+                if (TryLease(requestedKey, frozenOptions.KeepAlive) is { } reused)
                 {
-                    return loaded;
+                    return reused;
                 }
 
-                // Taken before the decision, so a lease released while deciding still wakes us.
-                Task idled;
-                lock (_sync)
-                {
-                    idled = _idle.Task;
-                }
+                // Refuse models in crash backoff before queueing, probing hardware, or evicting
+                // healthy residents.
+                ThrowIfBackingOff(requestedKey, model);
 
-                // A worker whose process has exited holds no memory and can serve nothing. Leaving
-                // it in the table would both offer it for reuse and credit an eviction with memory
-                // the machine already has back.
-                await PruneAsync().ConfigureAwait(false);
-
-                var hardware = await runtime
-                    .ProbeModelHardwareAsync(artifacts, cancellationToken)
-                    .ConfigureAwait(false);
-                var info = await runtime.InspectModelAsync(artifacts, cancellationToken).ConfigureAwait(false);
-
-                AdmissionPlan plan;
-                if (hardware is null)
+                Task? waitForIdle = null;
+                await _admission.WaitAsync(linkedToken).ConfigureAwait(false);
+                try
                 {
-                    // Nothing to budget against. Launching is still the honest attempt: the worker
-                    // is the authority on what it can place, and refusing here would refuse every
-                    // load on a machine whose backend has not been installed yet.
-                    plan = new AdmissionPlan(
-                        AdmissionOutcome.Load,
-                        Reusable: null,
-                        [],
-                        FitsAfterPlan: false,
-                        $"'{model.Name}' is being loaded without a memory plan: no backend reported any devices.");
-                }
-                else
-                {
-                    List<ResidentModel> residents;
-                    lock (_sync)
+                    cancellationToken.ThrowIfCancellationRequested();
+                    ThrowIfStopping();
+
+                    if (TryLease(requestedKey, frozenOptions.KeepAlive) is { } loaded)
                     {
-                        residents = Snapshot();
+                        return loaded;
                     }
 
-                    plan = SchedulerPolicy.Decide(
-                        runtime,
-                        new SchedulerSnapshot(hardware, residents),
-                        model,
-                        info,
-                        options);
-                }
+                    ThrowIfBackingOff(requestedKey, model);
 
-                if (plan.Outcome == AdmissionOutcome.Wait)
+                    // Taken before pruning/probing/deciding so a lease released concurrently still wakes us.
+                    var idled = CaptureIdleSignal();
+
+                    await _retirement
+                        .PruneIdleUnhealthyAsync(_registry, IsRunningLocked, shutdownToken)
+                        .ConfigureAwait(false);
+
+                    var hardware = await runtime
+                        .ProbeModelHardwareAsync(artifacts, linkedToken)
+                        .ConfigureAwait(false);
+                    var info = await runtime
+                        .InspectModelAsync(artifacts, linkedToken)
+                        .ConfigureAwait(false);
+
+                    AdmissionPlan plan;
+                    Dictionary<ResidentModel, ResidentEntryId>? snapshotIds = null;
+                    if (hardware is null)
+                    {
+                        // Nothing to budget against. Launching is still the honest attempt: the worker
+                        // is the authority on what it can place, and refusing here would refuse every
+                        // load on a machine whose backend has not been installed yet.
+                        plan = new AdmissionPlan(
+                            AdmissionOutcome.Load,
+                            Reusable: null,
+                            [],
+                            FitsAfterPlan: false,
+                            $"'{model.Name}' is being loaded without a memory plan: no backend reported any devices.");
+                    }
+                    else
+                    {
+                        List<ResidentModel> residents;
+                        lock (_sync)
+                        {
+                            (residents, snapshotIds) = _registry.TakePolicySnapshot();
+                        }
+
+                        plan = SchedulerPolicy.Decide(
+                            runtime,
+                            new SchedulerSnapshot(hardware, residents),
+                            model,
+                            info,
+                            frozenOptions);
+                    }
+
+                    if (plan.Outcome == AdmissionOutcome.Wait)
+                    {
+                        waitForIdle = idled;
+                    }
+                    else if (plan.Outcome == AdmissionOutcome.Reuse)
+                    {
+                        if (TryLease(requestedKey, frozenOptions.KeepAlive) is { } matched)
+                        {
+                            return matched;
+                        }
+
+                        continue;
+                    }
+                    else
+                    {
+                        if (plan.Evictions.Count > 0
+                            && !await _retirement.EvictVictimsAsync(
+                                _registry,
+                                plan.Evictions,
+                                snapshotIds!,
+                                IsRunningLocked,
+                                this,
+                                shutdownToken,
+                                linkedToken).ConfigureAwait(false))
+                        {
+                            // A victim took a request between the decision and the eviction. Recompute.
+                            continue;
+                        }
+
+                        return await WorkerLauncher.LaunchAndPublishAsync(
+                                runtime,
+                                requestedKey,
+                                model,
+                                artifacts,
+                                frozenOptions,
+                                info,
+                                hardware,
+                                plan,
+                                (failure, remedy) => RecordFailure(requestedKey, model, failure, remedy),
+                                (worker, launchedKey, launchedOptions, metrics, updatedPlan) =>
+                                    TryPublishAndLease(worker, requestedKey, launchedKey, launchedOptions, metrics, updatedPlan),
+                                this,
+                                linkedToken)
+                            .ConfigureAwait(false);
+                    }
+                }
+                finally
                 {
-                    await idled.WaitAsync(cancellationToken).ConfigureAwait(false);
-                    continue;
+                    _admission.Release();
                 }
 
-                if (!await EvictAllAsync(plan.Evictions).ConfigureAwait(false))
+                if (waitForIdle is not null)
                 {
-                    // A victim took a request between the decision and the eviction. The plan is
-                    // stale rather than wrong; decide again against what is true now.
-                    continue;
+                    // Release the admission gate before awaiting _idle so an unrelated model that
+                    // already fits can load without blocking behind this waiter.
+                    await waitForIdle.WaitAsync(linkedToken).ConfigureAwait(false);
                 }
-
-                return await LoadAsync(runtime, model, artifacts, options, info, hardware, plan, cancellationToken)
-                    .ConfigureAwait(false);
             }
         }
         finally
         {
-            _admission.Release();
+            ExitAcquisition();
         }
     }
 
@@ -338,124 +347,170 @@ public sealed class ModelScheduler : IAsyncDisposable
     public async ValueTask<int> UnloadAsync(ModelId model, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(model);
-        ObjectDisposedException.ThrowIf(_disposed, this);
 
-        List<WorkerEntry> unloading;
+        List<ITimer> timersToDispose;
+        List<RetiringEntry> retiring;
+        CancellationToken shutdownToken;
+
         lock (_sync)
         {
-            unloading = [.. _entries.Where(entry => entry.Model.Equals(model))];
-            foreach (var entry in unloading)
+            ObjectDisposedException.ThrowIf(_state != SchedulerLifecycleState.Running, this);
+            cancellationToken.ThrowIfCancellationRequested();
+            shutdownToken = _shutdownCts.Token;
+
+            var removed = _registry.RemoveMatching(model);
+            if (removed.Count == 0)
             {
-                _entries.Remove(entry);
-                entry.CancelExpiry();
+                return 0;
             }
+
+            (retiring, timersToDispose) = _retirement.RegisterAllLocked(removed);
         }
 
-        // Removed from the table before the wait, so nothing new leases them while we drain. A
-        // request already in flight keeps its own reference through its lease and finishes normally.
-        foreach (var entry in unloading)
+        // Teardown is now owned by WorkerRetirement: cancelling cancellationToken cancels only
+        // this caller's wait, never abandoning the teardown of removed workers.
+        _retirement.StartAll(retiring, timersToDispose, shutdownToken);
+
+        foreach (var item in retiring)
         {
-            while (true)
-            {
-                Task idled;
-                lock (_sync)
-                {
-                    if (entry.Leases <= 0)
-                    {
-                        break;
-                    }
-
-                    // Taken inside the lock, so a lease released while we look still wakes us.
-                    idled = _idle.Task;
-                }
-
-                await idled.WaitAsync(cancellationToken).ConfigureAwait(false);
-            }
-
-            await entry.UnloadAsync().ConfigureAwait(false);
+            await item.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        return unloading.Count;
+        return retiring.Count;
     }
 
     /// <inheritdoc />
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (_disposed)
-        {
-            return;
-        }
+        TaskCompletionSource? owner = null;
+        Task sharedTask;
 
-        _disposed = true;
-
-        List<WorkerEntry> entries;
         lock (_sync)
         {
-            entries = [.. _entries];
-            _entries.Clear();
+            if (_shutdownTask is not null)
+            {
+                return new ValueTask(_shutdownTask);
+            }
+
+            _state = SchedulerLifecycleState.Stopping;
+            owner = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _shutdownTask = owner.Task;
+            sharedTask = owner.Task;
         }
 
-        foreach (var entry in entries)
-        {
-            await entry.UnloadAsync().ConfigureAwait(false);
-        }
-
-        _admission.Dispose();
+        _ = ExecuteShutdownAsync(owner);
+        return new ValueTask(sharedTask);
     }
 
-    private ModelLease? TryLease(ModelId model, ModelLoadOptions options, string runtimeId)
+    private IInferenceRuntime Runtime(ModelArtifactFormat format)
+    {
+        if (_runtimes.TryGetValue(format, out var runtime))
+        {
+            return runtime;
+        }
+
+        if (_default is not null)
+        {
+            return _default;
+        }
+
+        throw new ModelLoadException(new InferenceError(
+            InferenceErrorKind.ModelLoadFailed,
+            $"No backend runtime is registered for {format} models."));
+    }
+
+    private async Task ExecuteShutdownAsync(TaskCompletionSource completion)
+    {
+        try
+        {
+            await ShutdownCoreAsync().ConfigureAwait(false);
+            completion.TrySetResult();
+        }
+        catch (Exception ex)
+        {
+            completion.TrySetException(ex);
+        }
+    }
+
+    private async Task ShutdownCoreAsync()
+    {
+        await _shutdownCts.CancelAsync().ConfigureAwait(false);
+        SignalIdle();
+
+        Task? drainAcquisitions;
+        lock (_sync)
+        {
+            drainAcquisitions = _inFlightAcquisitions > 0
+                ? (_acquisitionsDrained ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task
+                : null;
+        }
+
+        if (drainAcquisitions is not null)
+        {
+            await drainAcquisitions.ConfigureAwait(false);
+        }
+
+        List<ITimer> timersToDispose;
+        List<RetiringEntry> newlyRetiring;
+        lock (_sync)
+        {
+            (newlyRetiring, timersToDispose) = _retirement.RegisterAllLocked(_registry.RemoveAll());
+        }
+
+        _retirement.StartAll(newlyRetiring, timersToDispose, _shutdownCts.Token);
+
+        try
+        {
+            await _retirement.DrainAllAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_sync)
+            {
+                _state = SchedulerLifecycleState.Stopped;
+            }
+
+            _admission.Dispose();
+            _shutdownCts.Dispose();
+        }
+    }
+
+    private void ThrowIfStopping()
     {
         lock (_sync)
         {
-            foreach (var entry in _entries)
+            ObjectDisposedException.ThrowIf(_state != SchedulerLifecycleState.Running, this);
+        }
+    }
+
+    private void ExitAcquisition()
+    {
+        TaskCompletionSource? drained = null;
+        lock (_sync)
+        {
+            _inFlightAcquisitions--;
+            if (_inFlightAcquisitions == 0 && _state != SchedulerLifecycleState.Running)
             {
-                if (entry.RuntimeId != runtimeId
-                    || entry.Model != model
-                    || !SchedulerPolicy.CanReuse(entry.LoadOptions, options, out _))
-                {
-                    continue;
-                }
-
-                if (!entry.Worker.IsHealthy)
-                {
-                    continue;
-                }
-
-                // The request may have asked to hold the model for longer or shorter than the load
-                // that produced it. That is a scheduler-side property and needs no restart, so it
-                // is simply adopted.
-                entry.KeepAlive = options.KeepAlive;
-                return Take(entry, new AdmissionPlan(
-                    AdmissionOutcome.Reuse,
-                    entry.ToResident(),
-                    [],
-                    FitsAfterPlan: true,
-                    $"'{model.Name}' is already loaded with these options."));
+                drained = _acquisitionsDrained;
             }
         }
 
-        return null;
+        drained?.TrySetResult();
     }
 
-    private ModelLease Take(WorkerEntry entry, AdmissionPlan plan)
+    private Task CaptureIdleSignal()
     {
-        entry.Leases++;
-        entry.CancelExpiry();
-        return new ModelLease(entry.Worker, plan, () => Release(entry));
+        lock (_sync)
+        {
+            return _idle.Task;
+        }
     }
 
-    private void Release(WorkerEntry entry)
+    private void SignalIdle()
     {
         TaskCompletionSource woken;
         lock (_sync)
         {
-            entry.Leases--;
-            entry.LastUsed = _time.GetUtcNow();
-            if (entry.Leases <= 0)
-            {
-                ArmExpiry(entry);
-            }
-
             woken = _idle;
             _idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
@@ -463,301 +518,139 @@ public sealed class ModelScheduler : IAsyncDisposable
         woken.TrySetResult();
     }
 
-    /// <summary>
-    /// Starts the countdown after which an idle worker is unloaded.
-    /// </summary>
-    /// <remarks>
-    /// A negative keep-alive pins the model: it stays until something needs its memory. Zero
-    /// unloads it the moment it goes idle. Both are what users of ollama's <c>keep_alive</c> already
-    /// expect, and a timer of zero expresses "immediately" without a second mechanism to test.
-    /// </remarks>
-    private void ArmExpiry(WorkerEntry entry)
+    private ModelLease? TryLease(WorkerKey key, TimeSpan requestedKeepAlive)
     {
-        entry.CancelExpiry();
-        if (entry.KeepAlive < TimeSpan.Zero)
+        ITimer? timerToDispose = null;
+        ModelLease? lease = null;
+
+        lock (_sync)
         {
-            return;
+            if (_state != SchedulerLifecycleState.Running)
+            {
+                return null;
+            }
+
+            var entry = _registry.FindHealthyReusable(key);
+            if (entry is null)
+            {
+                return null;
+            }
+
+            // Adopt the newer caller's keep-alive without changing the entry's immutable id.
+            entry.KeepAlive = requestedKeepAlive;
+            timerToDispose = entry.TakeLease();
+            lease = new ModelLease(
+                entry.Worker,
+                new AdmissionPlan(
+                    AdmissionOutcome.Reuse,
+                    entry.ToResident(),
+                    [],
+                    FitsAfterPlan: true,
+                    $"'{key.Model.Name}' is already loaded with these options."),
+                () => Release(entry));
         }
 
-        var due = entry.KeepAlive > TimeSpan.Zero ? entry.KeepAlive : TimeSpan.Zero;
-        entry.Expiry = _time.CreateTimer(
-            static state => _ = ((ModelScheduler)((object[])state!)[0]).ExpireAsync((WorkerEntry)((object[])state!)[1]),
-            new object[] { this, entry },
-            due,
-            Timeout.InfiniteTimeSpan);
+        timerToDispose?.Dispose();
+        return lease;
     }
 
-    private async Task ExpireAsync(WorkerEntry entry)
+    private ModelLease? TryPublishAndLease(
+        IInferenceWorker worker,
+        WorkerKey requestedKey,
+        WorkerKey launchedKey,
+        ModelLoadOptions launchedOptions,
+        WorkerMetrics metrics,
+        AdmissionPlan plan)
     {
         lock (_sync)
         {
-            // A request arrived while the timer was running. Residency wins over the clock.
-            if (entry.Leases > 0 || !_entries.Remove(entry))
+            if (_state != SchedulerLifecycleState.Running)
             {
-                return;
+                return null;
             }
-        }
 
-        await entry.UnloadAsync().ConfigureAwait(false);
+            _failures.Clear(requestedKey);
+            if (!launchedKey.Equals(requestedKey))
+            {
+                _failures.Clear(launchedKey);
+            }
+
+            var entry = _registry.Add(
+                worker,
+                launchedKey,
+                launchedOptions,
+                metrics.DeviceMemoryBytes,
+                metrics.DeviceMemoryKnown,
+                _time.GetUtcNow());
+
+            entry.KeepAlive = launchedOptions.KeepAlive;
+            _ = entry.TakeLease();
+            return new ModelLease(entry.Worker, plan, () => Release(entry));
+        }
     }
 
-    private async Task<bool> EvictAllAsync(IReadOnlyList<ResidentModel> victims)
+    private void Release(ResidentEntry entry)
     {
-        foreach (var victim in victims)
-        {
-            WorkerEntry? entry;
-            lock (_sync)
-            {
-                entry = _entries.FirstOrDefault(candidate =>
-                    candidate.Model == victim.Model
-                    && candidate.RuntimeId == victim.Backend
-                    && candidate.LoadOptions == victim.LoadOptions);
+        TaskCompletionSource woken;
+        TaskCompletionSource? drained = null;
+        var shouldArmExpiry = false;
+        var expiryGeneration = 0L;
+        DateTimeOffset expiresAt = default;
+        var now = _time.GetUtcNow();
 
-                if (entry is null)
+        lock (_sync)
+        {
+            entry.Leases--;
+            entry.LastUsed = now;
+
+            if (entry.Leases <= 0)
+            {
+                drained = entry.DetachDrained();
+                if (_state == SchedulerLifecycleState.Running
+                    && _registry.Contains(entry.Id)
+                    && entry.KeepAlive >= TimeSpan.Zero)
                 {
-                    // Already gone, by expiry or by another eviction. Nothing to undo.
-                    continue;
+                    shouldArmExpiry = true;
+                    expiryGeneration = entry.NextExpiryGeneration();
+                    expiresAt = WorkerExpiry.ComputeExpiryTime(now, entry.KeepAlive);
+                    entry.ExpiresAt = expiresAt;
                 }
-
-                if (entry.Leases > 0)
-                {
-                    return false;
-                }
-
-                _entries.Remove(entry);
             }
 
-            // Awaited: the process must be gone before its memory is counted as available, and
-            // process exit is what actually returns a device context.
-            await entry.UnloadAsync().ConfigureAwait(false);
+            woken = _idle;
+            _idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
-        return true;
-    }
+        // Complete lease-drain and idle notifications unconditionally before timer scheduling so
+        // a failing TimeProvider can never corrupt accounting or stall waiters.
+        drained?.TrySetResult();
+        woken.TrySetResult();
 
-    private async Task PruneAsync()
-    {
-        List<WorkerEntry> dead;
-        lock (_sync)
+        if (shouldArmExpiry)
         {
-            dead = [.. _entries.Where(entry => entry.Leases <= 0 && !entry.Worker.IsHealthy)];
-            foreach (var entry in dead)
-            {
-                _entries.Remove(entry);
-            }
-        }
-
-        foreach (var entry in dead)
-        {
-            await entry.UnloadAsync().ConfigureAwait(false);
-        }
-    }
-    private async Task<ModelLease> LoadAsync(
-        IInferenceRuntime runtime,
-        ModelId model,
-        ModelArtifacts artifacts,
-        ModelLoadOptions options,
-        ModelInfo info,
-        HardwareProfile? hardware,
-        AdmissionPlan plan,
-        CancellationToken cancellationToken)
-    {
-        var key = FailureKey(runtime.Id, model, options);
-        ThrowIfBackingOff(key, model);
-
-        IInferenceWorker worker;
-        var launched = options;
-        try
-        {
-            worker = await runtime.StartWorkerAsync(model, artifacts, options, cancellationToken)
-                .ConfigureAwait(false);
-        }
-        catch (ArgumentException invalid)
-        {
-            throw new ModelLoadException(new InferenceError(InferenceErrorKind.InvalidRequest, invalid.Message), invalid);
-        }
-        catch (Exception failure) when (failure is not OperationCanceledException)
-        {
-            var remedy = (hardware is not null && CanDegrade(options)
-                ? ModelFitPlanner.NextStepDown(runtime, info, options, hardware)
-                : null) ?? throw RecordAndDescribe(key, model, failure, remedy: null);
-            try
-            {
-                worker = await runtime
-                    .StartWorkerAsync(model, artifacts, remedy.Options, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            catch (Exception retried) when (retried is not OperationCanceledException)
-            {
-                throw RecordAndDescribe(key, model, retried, remedy);
-            }
-
-            launched = remedy.Options;
-            plan = plan with
-            {
-                Explanation = plan.Explanation
-                    + $" '{model.Name}' did not start as asked, so it was retried with {remedy.Summary}"
-                    + $" ({remedy.Cost}).",
-            };
-        }
-
-        lock (_sync)
-        {
-            _failures.Remove(key);
-        }
-
-        var metrics = await worker.CollectMetricsAsync(cancellationToken).ConfigureAwait(false);
-        var entry = new WorkerEntry(
-            worker,
-            runtime.Id,
-            model,
-            launched,
-            metrics.DeviceMemoryBytes,
-            metrics.DeviceMemoryKnown,
-            _time.GetUtcNow())
-        {
-            KeepAlive = launched.KeepAlive,
-        };
-
-        lock (_sync)
-        {
-            _entries.Add(entry);
-            return Take(entry, plan);
+            _expiry.Arm(entry, expiryGeneration, expiresAt);
         }
     }
 
-    /// <summary>
-    /// Whether a failed launch is worth retrying with one setting reduced.
-    /// </summary>
-    /// <remarks>
-    /// Only when the caller pinned something. `llama-server` fits unset parameters itself, and it
-    /// refuses to touch one the user set — it aborts fitting outright on an explicit
-    /// <c>n_gpu_layers</c> or <c>tensor_split</c>, and only reduces context when <c>--ctx-size</c>
-    /// was left off (`fit.cpp`). So where nothing was pinned upstream has already fitted this load
-    /// with a view of the model we do not have, and stepping down from here would be a worse guess
-    /// dressed as a better one. Where something was pinned, upstream did nothing at all, and this
-    /// is the only fitting there is.
-    /// </remarks>
-    private static bool CanDegrade(ModelLoadOptions options)
-        => options.ContextLength is not null || options.GpuLayers is not null;
+    private bool IsRunningLocked() => _state == SchedulerLifecycleState.Running;
 
-    private static string FailureKey(string runtimeId, ModelId model, ModelLoadOptions options)
-        => string.Create(
-            CultureInfo.InvariantCulture,
-            $"{runtimeId}|{model}|{options.Purpose}|{options.ContextLength}|{options.ParallelSequences}|{options.GpuLayers}|{options.BatchSize}|{options.KvCacheType}|{options.Speculation}|{options.MoeExpertCache}|{options.ProjectorMode}|{string.Join(',', options.DeviceIds)}");
-
-    private void ThrowIfBackingOff(string key, ModelId model)
+    private void ThrowIfBackingOff(WorkerKey key, ModelId model)
     {
         lock (_sync)
         {
-            if (!_failures.TryGetValue(key, out var record))
-            {
-                return;
-            }
-
-            var remaining = record.RetryAfter - _time.GetUtcNow();
-            if (remaining <= TimeSpan.Zero)
-            {
-                return;
-            }
-
-            throw new ModelLoadException(new InferenceError(
-                InferenceErrorKind.ModelLoadFailed,
-                $"'{model.Name}' failed to start {record.Failures} time(s) in a row; "
-                    + $"not retrying for another {remaining.TotalSeconds:F0}s.",
-                record.Detail));
+            _failures.ThrowIfBackingOff(key, model, _time.GetUtcNow());
         }
     }
 
-    private ModelLoadException RecordAndDescribe(
-        string key,
+    private ModelLoadException RecordFailure(
+        WorkerKey key,
         ModelId model,
         Exception failure,
         FitRemedy? remedy)
     {
-        int failures;
         lock (_sync)
         {
-            failures = _failures.TryGetValue(key, out var previous) ? previous.Failures + 1 : 1;
-            _failures[key] = new FailureRecord(
-                failures,
-                _time.GetUtcNow() + CrashBackoff.Delay(failures),
-                failure.Message);
-        }
-
-        var message = remedy is null
-            ? $"'{model.Name}' failed to start."
-            : $"'{model.Name}' failed to start, and failed again with {remedy.Summary}.";
-
-        return new ModelLoadException(
-            new InferenceError(InferenceErrorKind.ModelLoadFailed, message, failure.Message),
-            failure);
-    }
-
-    private List<ResidentModel> Snapshot()
-    {
-        var residents = new List<ResidentModel>(_entries.Count);
-        foreach (var entry in _entries)
-        {
-            // A worker whose process has exited is not resident. It holds no memory, so crediting
-            // an eviction with its footprint would invent capacity, and offering it for reuse would
-            // report "already loaded" about something that is gone.
-            if (entry.Worker.IsHealthy)
-            {
-                residents.Add(entry.ToResident());
-            }
-        }
-
-        return residents;
-    }
-
-    private sealed record FailureRecord(int Failures, DateTimeOffset RetryAfter, string Detail);
-
-    private sealed class WorkerEntry(
-        IInferenceWorker worker,
-        string runtimeId,
-        ModelId model,
-        ModelLoadOptions loadOptions,
-        IReadOnlyDictionary<string, ulong> deviceMemoryBytes,
-        bool deviceMemoryKnown,
-        DateTimeOffset loadedAt)
-    {
-        public IInferenceWorker Worker { get; } = worker;
-
-        public string RuntimeId { get; } = runtimeId;
-
-        public ModelId Model { get; } = model;
-
-        public ModelLoadOptions LoadOptions { get; } = loadOptions;
-
-        public IReadOnlyDictionary<string, ulong> DeviceMemoryBytes { get; } = deviceMemoryBytes;
-
-        public bool DeviceMemoryKnown { get; } = deviceMemoryKnown;
-
-        public int Leases { get; set; }
-
-        public DateTimeOffset LastUsed { get; set; } = loadedAt;
-
-        public TimeSpan KeepAlive { get; set; } = loadOptions.KeepAlive;
-
-        public ITimer? Expiry { get; set; }
-
-        public ResidentModel ToResident()
-            => new(Model, LoadOptions with { KeepAlive = KeepAlive }, DeviceMemoryBytes, Leases, LastUsed, DeviceMemoryKnown)
-            {
-                Backend = RuntimeId,
-            };
-
-        public void CancelExpiry()
-        {
-            Expiry?.Dispose();
-            Expiry = null;
-        }
-
-        public async ValueTask UnloadAsync()
-        {
-            CancelExpiry();
-            await Worker.DisposeAsync().ConfigureAwait(false);
+            return _failures.RecordFailure(key, model, failure, remedy, _time.GetUtcNow());
         }
     }
 }

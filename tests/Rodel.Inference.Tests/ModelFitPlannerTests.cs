@@ -16,27 +16,19 @@ public sealed class ModelFitPlannerTests
     [TestMethod]
     public void Plan_OffersNothingWhenTheRequestAlreadyFits()
     {
-        // Advice nobody needs is noise. A plan that fits carries no remedies at all.
-        var plan = Plan(
-            FitFixtures.Model(fileSizeBytes: 4 * FitFixtures.Gib),
-            new ModelLoadOptions { ContextLength = 2048 },
-            FitFixtures.Gpu(24 * FitFixtures.Gib));
+        // Advice nobody needs is noise. A plan that fits carries no remedies and stops after the
+        // initial pricing pass without exploring step-downs.
+        var hardware = FitFixtures.Gpu(24 * FitFixtures.Gib);
+        var runtime = new EstimatingRuntime(hardware);
 
-        Assert.IsTrue(plan.Fits);
-        Assert.AreEqual(0, plan.Remedies.Count);
-    }
-
-    [TestMethod]
-    public void Plan_PricesOnlyOnceWhenTheRequestFits()
-    {
-        var runtime = new EstimatingRuntime(FitFixtures.Gpu(24 * FitFixtures.Gib));
-
-        _ = ModelFitPlanner.Plan(
+        var plan = ModelFitPlanner.Plan(
             runtime,
             FitFixtures.Model(fileSizeBytes: 4 * FitFixtures.Gib),
             new ModelLoadOptions { ContextLength = 2048 },
-            FitFixtures.Gpu(24 * FitFixtures.Gib));
+            hardware);
 
+        Assert.IsTrue(plan.Fits);
+        Assert.AreEqual(0, plan.Remedies.Count);
         Assert.AreEqual(1, runtime.EstimateCalls);
     }
 

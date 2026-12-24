@@ -48,6 +48,8 @@ public static partial class LlamaServerDeviceList
     {
         ArgumentNullException.ThrowIfNull(output);
 
+        const ulong BytesPerMib = 1024UL * 1024UL;
+
         var devices = new List<DeviceInfo>();
         foreach (var line in output.Split('\n'))
         {
@@ -57,17 +59,23 @@ public static partial class LlamaServerDeviceList
                 continue;
             }
 
+            if (!ulong.TryParse(match.Groups["total"].ValueSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var total)
+                || !ulong.TryParse(match.Groups["free"].ValueSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var free)
+                || total > ulong.MaxValue / BytesPerMib
+                || free > ulong.MaxValue / BytesPerMib)
+            {
+                continue;
+            }
+
             var id = match.Groups["id"].Value;
             var name = match.Groups["name"].Value.Trim();
-            var total = ulong.Parse(match.Groups["total"].ValueSpan, CultureInfo.InvariantCulture);
-            var free = ulong.Parse(match.Groups["free"].ValueSpan, CultureInfo.InvariantCulture);
 
             devices.Add(new DeviceInfo(
                 id,
                 name,
                 BackendOf(id),
-                total * 1024 * 1024,
-                free * 1024 * 1024,
+                total * BytesPerMib,
+                free * BytesPerMib,
                 IsIntegrated(name)));
         }
 

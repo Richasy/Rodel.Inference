@@ -64,7 +64,7 @@ public static class OnnxGenAiWorkerHost
         {
             parsed = OnnxGenAiWorkerArguments.Parse(args);
         }
-        catch (ArgumentException failure)
+        catch (Exception failure) when (failure is ArgumentException or FormatException or OverflowException)
         {
             WriteLine(Console.Out, OnnxGenAiProtocol.WriteResponse(Startup(
                 InferenceErrorKind.InvalidRequest,
@@ -141,6 +141,7 @@ public static class OnnxGenAiWorkerHost
 
         WriteLine(Console.Out, OnnxGenAiProtocol.WriteResponse(new OnnxGenAiResponseFrame
         {
+            ProtocolVersion = OnnxGenAiFrames.ProtocolVersion,
             Type = OnnxGenAiFrames.Ready,
             DeviceTotalBytes = memory?.TotalBytes,
             DeviceFreeBytes = memory?.FreeBytes,
@@ -196,6 +197,7 @@ public static class OnnxGenAiWorkerHost
 
             WriteLine(Console.Out, OnnxGenAiProtocol.WriteResponse(new OnnxGenAiResponseFrame
             {
+                ProtocolVersion = OnnxGenAiFrames.ProtocolVersion,
                 Type = OnnxGenAiFrames.Ready,
                 DeviceMemory = deviceMemory,
                 DeviceMemoryKnown = known,
@@ -341,6 +343,7 @@ public static class OnnxGenAiWorkerHost
     private static OnnxGenAiResponseFrame Startup(InferenceErrorKind kind, string message, string detail) =>
         new()
         {
+            ProtocolVersion = OnnxGenAiFrames.ProtocolVersion,
             Type = OnnxGenAiFrames.StartupFailed,
             Error = new OnnxGenAiErrorDto { Kind = kind.ToString(), Message = message, Detail = detail },
         };
@@ -398,10 +401,21 @@ internal sealed record OnnxGenAiWorkerArguments(
                     provider = args[++index];
                     break;
                 case "--device" when index + 1 < args.Length:
-                    device = int.Parse(args[++index], CultureInfo.InvariantCulture);
+                    var rawDevice = args[++index];
+                    if (!int.TryParse(rawDevice, NumberStyles.Integer, CultureInfo.InvariantCulture, out device) || device < 0)
+                    {
+                        throw new ArgumentException($"Invalid --device value '{rawDevice}'; expected a non-negative integer.");
+                    }
+
                     break;
                 case "--ctx" when index + 1 < args.Length:
-                    context = int.Parse(args[++index], CultureInfo.InvariantCulture);
+                    var rawContext = args[++index];
+                    if (!int.TryParse(rawContext, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedContext) || parsedContext <= 0)
+                    {
+                        throw new ArgumentException($"Invalid --ctx value '{rawContext}'; expected a positive integer.");
+                    }
+
+                    context = parsedContext;
                     break;
                 default:
                     throw new ArgumentException($"Unrecognised worker argument '{args[index]}'.");

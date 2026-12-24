@@ -20,6 +20,7 @@ internal sealed class ScriptedRuntime : IInferenceRuntime
     private readonly Dictionary<string, ModelInfo> _models = new(StringComparer.Ordinal);
     private readonly List<FakeWorker> _launched = [];
     private readonly Queue<Exception> _launchFailures = new();
+    private int _probeCalls;
 
     public string Id { get; init; } = "scripted";
 
@@ -27,6 +28,9 @@ internal sealed class ScriptedRuntime : IInferenceRuntime
 
     /// <summary>Whether a launched worker reports its device footprint as measured.</summary>
     public bool DeviceMemoryKnown { get; set; } = true;
+
+    /// <summary>How many times hardware probing was invoked.</summary>
+    public int ProbeCalls => Volatile.Read(ref _probeCalls);
 
     /// <summary>Every worker this runtime has been asked to start, in order.</summary>
     public IReadOnlyList<FakeWorker> Launched => _launched;
@@ -37,6 +41,18 @@ internal sealed class ScriptedRuntime : IInferenceRuntime
     /// <summary>Device bytes a launched worker reports occupying. Defaults to the model's size.</summary>
     public Func<ModelInfo, ModelLoadOptions, IReadOnlyDictionary<string, ulong>>? Measure { get; set; }
 
+    /// <summary>Optional hook invoked during <see cref="EstimateMemory"/> for deterministic test synchronization.</summary>
+    public Action<ModelInfo, ModelLoadOptions, HardwareProfile>? OnEstimate { get; set; }
+
+    /// <summary>Optional async hook invoked before a worker is constructed in <see cref="StartWorkerAsync"/>.</summary>
+    public Func<ModelId, ModelLoadOptions, CancellationToken, ValueTask>? BeforeStartWorkerAsync { get; set; }
+
+    /// <summary>Optional async hook invoked inside <see cref="FakeWorker.CollectMetricsAsync"/>.</summary>
+    public Func<FakeWorker, CancellationToken, ValueTask>? OnCollectMetricsAsync { get; set; }
+
+    /// <summary>Optional async hook invoked inside <see cref="FakeWorker.DisposeAsync"/>.</summary>
+    public Func<FakeWorker, ValueTask>? OnDisposeWorkerAsync { get; set; }
+
     public void Register(string path, ModelInfo info) => _models[path] = info;
 
     /// <summary>Makes the next launch throw, once.</summary>
@@ -44,7 +60,10 @@ internal sealed class ScriptedRuntime : IInferenceRuntime
         => _launchFailures.Enqueue(new InvalidOperationException(message));
 
     public ValueTask<HardwareProfile?> ProbeHardwareAsync(CancellationToken cancellationToken = default)
-        => ValueTask.FromResult(Hardware);
+    {
+        Interlocked.Increment(ref _probeCalls);
+        return ValueTask.FromResult(Hardware);
+    }
 
     public ValueTask<ModelInfo> InspectModelAsync(
         ModelArtifacts artifacts,
@@ -62,6 +81,8 @@ internal sealed class ScriptedRuntime : IInferenceRuntime
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(hardware);
 
+        OnEstimate?.Invoke(model, options, hardware);
+
         var needed = model.FileSizeBytes;
         var fits = hardware.Devices.Any(device => device.FreeMemoryBytes >= needed);
         return new MemoryEstimate(
@@ -76,13 +97,18 @@ internal sealed class ScriptedRuntime : IInferenceRuntime
         };
     }
 
-    public ValueTask<IInferenceWorker> StartWorkerAsync(
+    public async ValueTask<IInferenceWorker> StartWorkerAsync(
         ModelId model,
         ModelArtifacts artifacts,
         ModelLoadOptions options,
         CancellationToken cancellationToken = default)
     {
         Attempts.Add(options);
+
+        if (BeforeStartWorkerAsync is not null)
+        {
+            await BeforeStartWorkerAsync(model, options, cancellationToken).ConfigureAwait(false);
+        }
 
         if (_launchFailures.Count > 0)
         {
@@ -97,29 +123,37 @@ internal sealed class ScriptedRuntime : IInferenceRuntime
                 [firstDevice] = info.FileSizeBytes,
             };
 
-        var worker = new FakeWorker(model, options, measured, DeviceMemoryKnown);
+        var worker = new FakeWorker(model, options, measured, DeviceMemoryKnown, OnCollectMetricsAsync, OnDisposeWorkerAsync);
         _launched.Add(worker);
-        return ValueTask.FromResult<IInferenceWorker>(worker);
+        return worker;
     }
 }
 
 /// <summary>A worker that serves nothing and records that it was torn down.</summary>
 internal sealed class FakeWorker : IInferenceWorker
 {
+    private readonly TaskCompletionSource _disposeStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly IReadOnlyDictionary<string, ulong> _deviceMemory;
     private readonly bool _deviceMemoryKnown;
+    private readonly Func<FakeWorker, CancellationToken, ValueTask>? _onCollectMetrics;
+    private readonly Func<FakeWorker, ValueTask>? _onDispose;
+    private int _disposeCount;
 
     public FakeWorker(
         ModelId model,
         ModelLoadOptions loadOptions,
         IReadOnlyDictionary<string, ulong> deviceMemory,
-        bool deviceMemoryKnown = true)
+        bool deviceMemoryKnown = true,
+        Func<FakeWorker, CancellationToken, ValueTask>? onCollectMetrics = null,
+        Func<FakeWorker, ValueTask>? onDispose = null)
     {
         Model = model;
         LoadOptions = loadOptions;
         _deviceMemory = deviceMemory;
         _deviceMemoryKnown = deviceMemoryKnown;
+        _onCollectMetrics = onCollectMetrics;
+        _onDispose = onDispose;
     }
 
     public ModelId Model { get; }
@@ -127,6 +161,12 @@ internal sealed class FakeWorker : IInferenceWorker
     public ModelLoadOptions LoadOptions { get; }
 
     public bool IsHealthy { get; set; } = true;
+
+    /// <summary>How many times <see cref="DisposeAsync"/> was entered.</summary>
+    public int DisposeCount => Volatile.Read(ref _disposeCount);
+
+    /// <summary>Completes as soon as <see cref="DisposeAsync"/> begins.</summary>
+    public Task DisposeStarted => _disposeStarted.Task;
 
     /// <summary>Completes when the scheduler tears this worker down.</summary>
     public Task Disposed => _disposed.Task;
@@ -177,14 +217,28 @@ internal sealed class FakeWorker : IInferenceWorker
             new InferenceUsage(request.Documents.Count, 0)));
     }
 
-    public ValueTask<WorkerMetrics> CollectMetricsAsync(CancellationToken cancellationToken = default)
-        => ValueTask.FromResult(new WorkerMetrics(0, _deviceMemory, 0, DateTimeOffset.UnixEpoch, _deviceMemoryKnown));
-
-    public ValueTask DisposeAsync()
+    public async ValueTask<WorkerMetrics> CollectMetricsAsync(CancellationToken cancellationToken = default)
     {
+        if (_onCollectMetrics is not null)
+        {
+            await _onCollectMetrics(this, cancellationToken).ConfigureAwait(false);
+        }
+
+        return new WorkerMetrics(0, _deviceMemory, 0, DateTimeOffset.UnixEpoch, _deviceMemoryKnown);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Interlocked.Increment(ref _disposeCount);
         IsHealthy = false;
+        _disposeStarted.TrySetResult();
+
+        if (_onDispose is not null)
+        {
+            await _onDispose(this).ConfigureAwait(false);
+        }
+
         _disposed.TrySetResult();
-        return ValueTask.CompletedTask;
     }
 }
 
@@ -277,6 +331,73 @@ internal sealed class TestTimeProvider : TimeProvider
             return ValueTask.CompletedTask;
         }
     }
+}
+
+/// <summary>
+/// A controllable clock whose timers never fire automatically, allowing tests to inspect exact
+/// timer due-times and trigger stale or delayed timer callbacks deterministically.
+/// </summary>
+internal sealed class ManualTimerTimeProvider : TimeProvider
+{
+    private readonly Lock _sync = new();
+    private DateTimeOffset _now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    public List<ScheduledTimer> Timers { get; } = [];
+
+    public override DateTimeOffset GetUtcNow()
+    {
+        lock (_sync)
+        {
+            return _now;
+        }
+    }
+
+    public void Advance(TimeSpan by)
+    {
+        lock (_sync)
+        {
+            _now += by;
+        }
+    }
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        var timer = new ScheduledTimer(callback, state, dueTime);
+        lock (_sync)
+        {
+            Timers.Add(timer);
+        }
+
+        return timer;
+    }
+
+    internal sealed class ScheduledTimer(TimerCallback callback, object? state, TimeSpan dueTime) : ITimer
+    {
+        public TimeSpan DueTime { get; } = dueTime;
+
+        public bool IsDisposed { get; private set; }
+
+        public void Fire() => callback(state);
+
+        public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+
+        public void Dispose() => IsDisposed = true;
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
+}
+
+/// <summary>A clock whose timer creation always fails, for verifying lease-release resilience.</summary>
+internal sealed class ThrowingTimerTimeProvider : TimeProvider
+{
+    public override DateTimeOffset GetUtcNow() => new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        => throw new InvalidOperationException("Simulated timer creation failure.");
 }
 
 /// <summary>Scripted machines and models for scheduling tests.</summary>

@@ -158,6 +158,102 @@ public sealed class DaemonEndpointTests
         Assert.IsFalse(new DaemonIdentity { Service = "ollama" }.IsRodelInference);
         Assert.IsFalse(new DaemonIdentity { Service = string.Empty }.IsRodelInference);
     }
+
+    [TestMethod]
+    public void Normalize_BracketsBareIPv6AndNormalizesSchemeAndTrailingSlash()
+    {
+        Assert.IsTrue(DaemonEndpoint.TryParse("::1", out var loopbackV6));
+        Assert.AreEqual("http://[::1]/", loopbackV6.AbsoluteUri);
+
+        Assert.IsTrue(DaemonEndpoint.TryParse("::", out var unspecifiedV6));
+        Assert.AreEqual("http://[::1]/", unspecifiedV6.AbsoluteUri);
+
+        var normalized = DaemonEndpoint.Normalize(new Uri("HTTPS://[::]:8443/prefix"));
+        Assert.AreEqual("https://[::1]:8443/prefix/", normalized.AbsoluteUri);
+
+        Assert.ThrowsExactly<ArgumentException>(() => DaemonEndpoint.Normalize(new Uri("ftp://127.0.0.1:21/")));
+    }
+
+    [TestMethod]
+    public void TryParse_PreservesValidIPv6PortsAndRejectsInvalidPorts()
+    {
+        Assert.IsTrue(DaemonEndpoint.TryParse("[::1]:11922", out var bracketedLoopback));
+        Assert.AreEqual("http://[::1]:11922/", bracketedLoopback.AbsoluteUri);
+        Assert.AreEqual(11922, bracketedLoopback.Port);
+
+        Assert.IsTrue(DaemonEndpoint.TryParse("[::]:11922", out var bracketedUnspecified));
+        Assert.AreEqual("http://[::1]:11922/", bracketedUnspecified.AbsoluteUri);
+        Assert.AreEqual(11922, bracketedUnspecified.Port);
+
+        Assert.IsTrue(DaemonEndpoint.TryParse("http://[::1]:11922", out var fullIpv6));
+        Assert.AreEqual("http://[::1]:11922/", fullIpv6.AbsoluteUri);
+        Assert.AreEqual(11922, fullIpv6.Port);
+
+        Assert.IsTrue(DaemonEndpoint.TryParse("::1", out var bareLoopback));
+        Assert.AreEqual("http://[::1]/", bareLoopback.AbsoluteUri);
+
+        Assert.IsFalse(DaemonEndpoint.TryParse("[::1]:65536", out _));
+        Assert.IsFalse(DaemonEndpoint.TryParse("http://[::1]:65536", out _));
+    }
+
+    [TestMethod]
+    public async Task HealthProbe_ClassifiesHealthyAuthRequiredUnrecognizedAndUnreachable()
+    {
+        var endpoint = new Uri("http://127.0.0.1:11922");
+
+        using (var healthyClient = new HttpClient(new StubHealthHandler(_ =>
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"service":"rodel-inference","version":"1.0.0"}"""),
+            })))
+        {
+            var result = await DaemonHealthProbe.ProbeAsync(healthyClient, endpoint);
+            Assert.AreEqual(DaemonHealthStatus.Healthy, result.Status);
+            Assert.AreEqual("1.0.0", result.Identity!.Version);
+        }
+
+        foreach (var authStatus in new[] { HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden })
+        {
+            using var authClient = new HttpClient(new StubHealthHandler(_ => new HttpResponseMessage(authStatus)));
+            var result = await DaemonHealthProbe.ProbeAsync(authClient, endpoint);
+            Assert.AreEqual(DaemonHealthStatus.AuthRequired, result.Status);
+            Assert.AreEqual(authStatus, result.StatusCode);
+        }
+
+        using (var strangerClient = new HttpClient(new StubHealthHandler(_ =>
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"service":"ollama"}"""),
+            })))
+        {
+            var result = await DaemonHealthProbe.ProbeAsync(strangerClient, endpoint);
+            Assert.AreEqual(DaemonHealthStatus.Unrecognized, result.Status);
+        }
+
+        using (var badJsonClient = new HttpClient(new StubHealthHandler(_ =>
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{not-json"),
+            })))
+        {
+            var result = await DaemonHealthProbe.ProbeAsync(badJsonClient, endpoint);
+            Assert.AreEqual(DaemonHealthStatus.Unrecognized, result.Status);
+        }
+
+        using (var unreachableClient = new HttpClient(new StubHealthHandler(_ => throw new HttpRequestException("refused"))))
+        {
+            var result = await DaemonHealthProbe.ProbeAsync(unreachableClient, endpoint);
+            Assert.AreEqual(DaemonHealthStatus.Unreachable, result.Status);
+        }
+    }
+
+    private sealed class StubHealthHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(respond(request));
+    }
 }
 
 /// <summary>The note a running daemon leaves so a client can find it on a port nobody guessed.</summary>

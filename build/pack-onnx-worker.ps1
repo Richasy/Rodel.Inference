@@ -29,6 +29,22 @@ $repo = Split-Path -Parent $PSScriptRoot
 
 function Step($message) { Write-Host "==> $message" -ForegroundColor Cyan }
 
+function Get-MsBuildProperty([string]$Project, [string]$Property, [string[]]$ExtraArgs = @()) {
+    $value = (& dotnet msbuild $Project @ExtraArgs "-getProperty:$Property" | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($value)) {
+        throw "Could not resolve MSBuild property '$Property' for '$Project'."
+    }
+    return $value
+}
+
+function Resolve-MsBuildDirectory([string]$Project, [string]$Property, [string[]]$ExtraArgs = @()) {
+    $raw = Get-MsBuildProperty -Project $Project -Property $Property -ExtraArgs $ExtraArgs
+    $projectDir = Split-Path -Parent $Project
+    return [IO.Path]::GetFullPath([IO.Path]::Combine($projectDir, $raw)).TrimEnd(
+        [IO.Path]::DirectorySeparatorChar,
+        [IO.Path]::AltDirectorySeparatorChar)
+}
+
 if ($Rid -ne 'win-x64') {
     throw "The CUDA-first ONNX worker package currently publishes only win-x64, not '$Rid'."
 }
@@ -38,7 +54,10 @@ Step "Publishing rin-onnx-worker ($Rid, $Configuration, NativeAOT)"
 $workerProject = Join-Path $repo 'src/Rodel.Inference.Worker.Onnx/Rodel.Inference.Worker.Onnx.csproj'
 dotnet publish $workerProject -c $Configuration -r $Rid | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'ONNX worker publication failed.' }
-$workerPublishDir = Join-Path $repo "bin/Rodel.Inference.Worker.Onnx/$Configuration/net10.0/$Rid/publish"
+$workerPublishDir = Resolve-MsBuildDirectory -Project $workerProject -Property 'PublishDir' -ExtraArgs @(
+    "-p:Configuration=$Configuration",
+    "-p:RuntimeIdentifier=$Rid"
+)
 $workerBinary = Join-Path $workerPublishDir 'rin-onnx-worker.exe'
 if (-not (Test-Path $workerBinary)) {
     throw "The worker binary was not produced at '$workerBinary'."
@@ -51,7 +70,10 @@ Step "Publishing the Server with the worker injected"
 $serverProject = Join-Path $repo 'src/Rodel.Inference.Server/Rodel.Inference.Server.csproj'
 dotnet publish $serverProject -c $Configuration -r $Rid "-p:RinOnnxWorkerBinary=$workerBinary" | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'Server publication failed.' }
-$serverPublishDir = Join-Path $repo "bin/Rodel.Inference.Server/$Configuration/net10.0/$Rid/publish"
+$serverPublishDir = Resolve-MsBuildDirectory -Project $serverProject -Property 'PublishDir' -ExtraArgs @(
+    "-p:Configuration=$Configuration",
+    "-p:RuntimeIdentifier=$Rid"
+)
 $besideRin = Join-Path $serverPublishDir 'rin-onnx-worker.exe'
 if (-not (Test-Path (Join-Path $serverPublishDir 'rin.exe'))) {
     throw "rin.exe was not produced in the Server publish output."
@@ -83,8 +105,8 @@ foreach ($relativeProject in $packProjects) {
 }
 
 $facadeProject = Join-Path $repo 'src/Rodel.Inference/Rodel.Inference.csproj'
-$packageVersion = (& dotnet msbuild $facadeProject -getProperty:PackageVersion).Trim()
-if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the current package version.' }
+$packageVersion = Get-MsBuildProperty -Project $facadeProject -Property 'PackageVersion'
+$consumerTargetFramework = Get-MsBuildProperty -Project $facadeProject -Property 'TargetFramework'
 $nupkg = Get-Item -LiteralPath (Join-Path $packOutput "Rodel.Inference.$packageVersion.nupkg")
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -136,7 +158,7 @@ $feedXml = [Security.SecurityElement]::Escape($packOutput)
 $consumerProject = Join-Path $consumer 'Consumer.csproj'
 [IO.File]::WriteAllText($consumerProject, @"
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>$consumerTargetFramework</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
   <ItemGroup><PackageReference Include="Rodel.Inference" Version="$packageVersion" /></ItemGroup>
 </Project>
 "@)
@@ -152,7 +174,10 @@ dotnet restore $consumerProject --configfile (Join-Path $consumer 'nuget.config'
 if ($LASTEXITCODE -ne 0) { throw "The isolated consumer could not restore. Inspect '$consumer'." }
 dotnet build $consumerProject -c $Configuration -r $Rid --no-restore | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "The isolated consumer could not build. Inspect '$consumer'." }
-$consumerOutput = Join-Path $consumer "bin/$Configuration/net10.0/$Rid"
+$consumerOutput = Resolve-MsBuildDirectory -Project $consumerProject -Property 'OutputPath' -ExtraArgs @(
+    "-p:Configuration=$Configuration",
+    "-p:RuntimeIdentifier=$Rid"
+)
 if (-not (Get-ChildItem -LiteralPath $consumerOutput -Recurse -Filter 'rin-onnx-worker.exe')) {
     throw 'The worker was not copied into the external consumer output.'
 }

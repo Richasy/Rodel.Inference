@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Rodel.Inference.Payloads;
 using System.Diagnostics;
 using System.Net.Http.Headers;
+using System.Text;
 
 namespace Rodel.Inference.Runtime.LlamaCpp;
 
@@ -99,6 +100,7 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
     private readonly Func<HttpClient> _clientFactory;
     private readonly Func<IReadOnlyCollection<AcceleratorKind>> _accelerators;
     private readonly ILogger _logger;
+    private readonly TimeProvider _timeProvider;
 
     /// <summary>Creates the runtime.</summary>
     /// <param name="payloads">Where payloads are installed.</param>
@@ -115,19 +117,27 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         Func<HttpClient>? clientFactory = null,
         Func<IReadOnlyCollection<AcceleratorKind>>? accelerators = null,
         ILogger? logger = null)
+        : this(payloads, options, clientFactory, accelerators, logger, TimeProvider.System)
+    {
+    }
+
+    internal LlamaCppRuntime(
+        LlamaCppPayloadStore payloads,
+        LlamaCppRuntimeOptions options,
+        Func<HttpClient>? clientFactory,
+        Func<IReadOnlyCollection<AcceleratorKind>>? accelerators,
+        ILogger? logger,
+        TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(payloads);
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(timeProvider);
         _payloads = payloads;
         _options = options;
-        // No proxy: this client only ever talks to a worker on 127.0.0.1, and .NET's environment
-        // proxy has no implicit loopback exemption — with HTTP_PROXY or ALL_PROXY set it would
-        // route the worker conversation through a corporate proxy and stop inference outright.
-        // Written here rather than taken from Core because this project depends only on
-        // Abstractions; the reasoning lives in LoopbackHttp.
-        _clientFactory = clientFactory ?? (() => new HttpClient(new HttpClientHandler { UseProxy = false }));
+        _clientFactory = clientFactory ?? WorkerLoopbackHttp.Create;
         _accelerators = accelerators ?? AcceleratorProbe.Detect;
         _logger = logger ?? NullLogger.Instance;
+        _timeProvider = timeProvider;
     }
 
     /// <inheritdoc />
@@ -157,7 +167,7 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         var accelerators = _accelerators();
         var candidates = InstalledCandidates(_options.ResolveCandidates(accelerators));
 
-        var (totalMemory, freeMemory) = ReadSystemMemory();
+        var (totalMemory, freeMemory) = SystemMemoryProbe.Read();
 
         // The same resolution a load would use, so a probe and a run can never disagree about which
         // backend this machine has. They used to: the probe accepted any installed build while a
@@ -221,27 +231,6 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         {
             return [];
         }
-    }
-
-    /// <summary>
-    /// Reads host memory, which bounds what a partial offload can spill.
-    /// </summary>
-    /// <remarks>
-    /// The runtime's own view is used rather than a platform API, so this stays portable and
-    /// allocation-free. It reflects any container or job-object limit the process is under, which is
-    /// the number that actually applies.
-    /// </remarks>
-    private static (ulong Total, ulong Free) ReadSystemMemory()
-    {
-        var info = GC.GetGCMemoryInfo();
-        if (info.TotalAvailableMemoryBytes <= 0)
-        {
-            return (0, 0);
-        }
-
-        var total = (ulong)info.TotalAvailableMemoryBytes;
-        var load = info.MemoryLoadBytes > 0 ? (ulong)info.MemoryLoadBytes : 0;
-        return (total, total > load ? total - load : 0);
     }
 
     /// <inheritdoc />
@@ -359,16 +348,34 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
 
         RuntimeLog.WorkerLaunching(_logger, model.Name, payload.Directory, port);
 
+        var deviceIdMap = LlamaServerArguments.BuildDeviceIdMap(options.DeviceIds);
+
+        // Both pipes are drained concurrently via ProcessOutputDrain: llama-server writes progress
+        // and diagnostics to stderr, and a full pipe buffer would block the worker rather than
+        // merely losing the output. The lines are parsed on the way past, which is what turns the
+        // pre-load estimate into a measurement.
+        var memory = new LlamaServerMemoryReport
+        {
+            ExpectMoeCache = options.MoeExpertCache is not null,
+            AllowZeroMoeCacheWhenFits = options.MoeExpertCache?.AutoFit == true,
+            DeviceIdMap = deviceIdMap.Count > 0 ? deviceIdMap : null,
+        };
+
         // Inside the guard, not before it. A Win32Exception here — the executable removed by an
-        // anti-virus product, or a directory the service account cannot read — is as much a failed
-        // worker start as a readiness timeout, and it used to fall between the payload-selection
-        // guard above and the readiness guard below, leaving the backend's log with a "launching"
-        // line and nothing after it.
-        Process process;
+        // anti-virus product, or a directory the service account cannot read — or a Windows Job
+        // Object enrollment failure is as much a failed worker start as a readiness timeout.
+        SupervisedChildProcess process;
         try
         {
-            process = Process.Start(startInfo)
-                ?? throw new InvalidOperationException($"Could not start '{payload.ServerPath}'.");
+            process = SupervisedChildProcess.Start(
+                startInfo,
+                new SupervisedChildProcessOptions
+                {
+                    DrainStandardOutput = true,
+                    DrainStandardError = true,
+                    StdoutObserver = memory.Observe,
+                    StderrObserver = memory.Observe,
+                });
         }
         catch (Exception failure)
         {
@@ -376,31 +383,12 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
             throw;
         }
 
-        var (job, jobFailure) = ProcessJob.Create();
-        jobFailure ??= job?.Assign(process.Handle);
-
-        if (jobFailure is { Length: > 0 })
-        {
-            RuntimeLog.WorkerNotSupervised(_logger, process.Id, jobFailure);
-        }
-
-        // Both pipes are drained: llama-server writes progress and diagnostics to stderr, and a
-        // full pipe buffer would block the worker rather than merely losing the output. The lines
-        // are parsed on the way past, which is what turns the pre-load estimate into a measurement.
-        var memory = new LlamaServerMemoryReport
-        {
-            ExpectMoeCache = options.MoeExpertCache is not null,
-            AllowZeroMoeCacheWhenFits = options.MoeExpertCache?.AutoFit == true,
-        };
-        _ = DrainAsync(process.StandardError, memory);
-        _ = DrainAsync(process.StandardOutput, memory);
-
         var http = _clientFactory();
         http.BaseAddress = new Uri($"http://127.0.0.1:{port}/");
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         http.Timeout = Timeout.InfiniteTimeSpan;
 
-        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var started = Stopwatch.GetTimestamp();
 
         try
         {
@@ -410,30 +398,17 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         {
             RuntimeLog.WorkerLaunchFailed(_logger, model.Name, failure);
 
-            // A worker that never became ready must not be left running; it is holding whatever it
-            // managed to allocate.
-            try
-            {
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                }
-            }
-            catch (InvalidOperationException)
-            {
-                // Already gone.
-            }
-
-            process.Dispose();
+            // A worker that never became ready must not be left running; terminate its job and
+            // await process exit and pipe drains before returning to the caller.
+            await process.DisposeAsync().ConfigureAwait(false);
             http.Dispose();
-            job?.Dispose();
             throw;
         }
 
-        var elapsed = (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        var elapsed = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         RuntimeLog.WorkerReady(_logger, process.Id, model.Name, elapsed);
 
-        return new LlamaServerWorker(model, options, process, http, http.BaseAddress, job, memory);
+        return new LlamaServerWorker(model, options, process, http, http.BaseAddress, memory);
     }
 
     /// <summary>
@@ -449,6 +424,8 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         LlamaCppPayload payload,
         CancellationToken cancellationToken)
     {
+        const int MaxCapturedChars = 512 * 1024;
+
         var startInfo = new ProcessStartInfo
         {
             FileName = payload.ServerPath,
@@ -464,10 +441,42 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
             startInfo.ArgumentList.Add(argument);
         }
 
-        Process? started;
+        var outputGate = new Lock();
+        var captured = new StringBuilder(1024);
+
+        void AppendLine(string line)
+        {
+            lock (outputGate)
+            {
+                if (captured.Length >= MaxCapturedChars)
+                {
+                    return;
+                }
+
+                var remaining = MaxCapturedChars - captured.Length;
+                if (line.Length < remaining)
+                {
+                    captured.AppendLine(line);
+                }
+                else
+                {
+                    captured.Append(line.AsSpan(0, remaining));
+                }
+            }
+        }
+
+        SupervisedChildProcess process;
         try
         {
-            started = Process.Start(startInfo);
+            process = SupervisedChildProcess.Start(
+                startInfo,
+                new SupervisedChildProcessOptions
+                {
+                    DrainStandardOutput = true,
+                    DrainStandardError = true,
+                    StdoutObserver = AppendLine,
+                    StderrObserver = AppendLine,
+                });
         }
         catch (Exception failure) when (failure is System.ComponentModel.Win32Exception or IOException)
         {
@@ -480,56 +489,34 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
             return [];
         }
 
-        using var process = started;
-        if (process is null)
+        await using (process.ConfigureAwait(false))
         {
-            return [];
-        }
+            using var deadlineCts = new CancellationTokenSource(ProbeTimeout, _timeProvider);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadlineCts.Token);
 
-        // Reported, not discarded. The same rule the inference worker follows: a probe that escapes
-        // its job survives an abnormal exit of this process, and a failure nobody is told about is
-        // indistinguishable from a guarantee that held.
-        var (job, jobFailure) = ProcessJob.Create();
-        using var scopedJob = job;
-        jobFailure ??= scopedJob?.Assign(process.Handle);
-
-        if (jobFailure is { Length: > 0 })
-        {
-            RuntimeLog.WorkerNotSupervised(_logger, process.Id, jobFailure);
-        }
-
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(ProbeTimeout);
-
-        var stdout = process.StandardOutput.ReadToEndAsync(timeout.Token);
-        var stderr = process.StandardError.ReadToEndAsync(timeout.Token);
-
-        try
-        {
-            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-            return LlamaServerDeviceList.Parse(
-                await stdout.ConfigureAwait(false) + await stderr.ConfigureAwait(false));
-        }
-        catch (OperationCanceledException)
-        {
-            // A probe that hangs is reported as "no devices" rather than stalling every caller
-            // behind it. A driver that wedges on enumeration is a real failure mode, and it must not
-            // become the control plane's failure mode.
             try
             {
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                }
+                await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+                await Task.WhenAll(
+                    process.StdoutDrain!.Completion,
+                    process.StderrDrain!.Completion).WaitAsync(timeout.Token).ConfigureAwait(false);
             }
-            catch (InvalidOperationException)
+            catch (OperationCanceledException)
             {
-                // Already gone.
+                // A probe that hangs is terminated and awaited cleanly rather than left running.
+                await process.DisposeAsync().ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                return [];
             }
-
-            cancellationToken.ThrowIfCancellationRequested();
-            return [];
         }
+
+        string output;
+        lock (outputGate)
+        {
+            output = captured.ToString();
+        }
+
+        return LlamaServerDeviceList.Parse(output);
     }
 
     /// <summary>
@@ -619,6 +606,45 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
         var latest = await _payloads.GetLatestBuildAsync(cancellationToken).ConfigureAwait(false);
         var fetched = await SelectPayloadAsync(candidates, latest, cancellationToken).ConfigureAwait(false);
         return new BackendSelection(fetched, BackendOrigin.Fetched);
+    }
+
+    /// <summary>
+    /// Resolves which already-installed backend a load would currently select, with zero network
+    /// or install side effects.
+    /// </summary>
+    /// <remarks>
+    /// Follows the exact tier precedence of <see cref="SelectBackendAsync"/> (local build -> pinned
+    /// build -> newest installed) but returns <see langword="null"/> whenever the selected tier is
+    /// not yet on disk rather than querying upstream or downloading a payload. Used by inspection
+    /// commands (<c>rin backend ls</c>, <c>rin doctor</c>) so read-only queries never mutate disk
+    /// or touch the network.
+    /// </remarks>
+    internal async ValueTask<BackendSelection?> TrySelectInstalledAsync(
+        IReadOnlyList<LlamaCppPayloadId> candidates,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(candidates);
+
+        candidates = InstalledCandidates(candidates);
+
+        if (_options.LocalPath is { Length: > 0 } local)
+        {
+            var payload = await LocalBackendBuild.ReadAsync(local, cancellationToken).ConfigureAwait(false);
+            return new BackendSelection(payload, BackendOrigin.LocalBuild);
+        }
+
+        if (_options.Build is { Length: > 0 } pinned)
+        {
+            return await FindUsableInstalledAsync(candidates, cancellationToken, pinned).ConfigureAwait(false)
+                is { } pinnedInstalled
+                ? new BackendSelection(pinnedInstalled, BackendOrigin.Pinned)
+                : null;
+        }
+
+        return await FindUsableInstalledAsync(candidates, cancellationToken).ConfigureAwait(false)
+            is { } installed
+            ? new BackendSelection(installed, BackendOrigin.Installed)
+            : null;
     }
 
     /// <summary>
@@ -823,82 +849,94 @@ public sealed class LlamaCppRuntime : IInferenceRuntime
     private IReadOnlyList<LlamaCppPayloadId> InstalledCandidates(IReadOnlyList<LlamaCppPayloadId> candidates) =>
         _options.Variant is not null || _options.LocalPath is not null
             ? candidates
-            : LlamaCppPayloadResolver.RefreshCandidates(candidates, _payloads.ListInstalled().Select(entry => entry.Payload.Id));
+            : LlamaCppPayloadResolver.RefreshCandidates(candidates, _payloads.ListInstalledIds());
 
-    private async Task WaitForInitializedAsync(HttpClient http, Process process, ModelLoadOptions options, LlamaServerMemoryReport memory, CancellationToken cancellationToken)
+    private async Task WaitForInitializedAsync(
+        HttpClient http,
+        SupervisedChildProcess process,
+        ModelLoadOptions options,
+        LlamaServerMemoryReport memory,
+        CancellationToken cancellationToken)
     {
-        using var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        startup.CancelAfter(_options.ReadyTimeout);
+        using var deadlineCts = new CancellationTokenSource(_options.ReadyTimeout, _timeProvider);
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadlineCts.Token);
+
         try
         {
-            await WaitForReadyAsync(http, process, startup.Token).ConfigureAwait(false);
+            await WorkerReadiness.WaitAsync(
+                process,
+                "Worker",
+                _options.ReadyTimeout,
+                async ct =>
+                {
+                    try
+                    {
+                        using var response = await http.GetAsync(new Uri("health", UriKind.Relative), ct)
+                            .ConfigureAwait(false);
+
+                        // 503 means the model is still loading, which is expected and not a failure;
+                        // only a 200 means the worker can serve.
+                        return response.IsSuccessStatusCode;
+                    }
+                    catch (HttpRequestException)
+                    {
+                        // Not listening yet.
+                        return false;
+                    }
+                },
+                _timeProvider,
+                startup.Token).ConfigureAwait(false);
+
             if (options.Speculation is not null)
             {
                 await LlamaServerCapabilities.VerifySpeculationAsync(http, startup.Token).ConfigureAwait(false);
             }
 
             if (options.MoeExpertCache is not null)
-                await memory.VerifyMoeCacheAsync(startup.Token).ConfigureAwait(false);
+            {
+                await VerifyMoeCacheOrExitAsync(process, memory, startup.Token).ConfigureAwait(false);
+            }
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadlineCts.IsCancellationRequested)
         {
             throw new TimeoutException($"Worker did not finish initialization within {_options.ReadyTimeout}.");
         }
     }
 
-    private async Task WaitForReadyAsync(HttpClient http, Process process, CancellationToken cancellationToken)
+    private static async Task VerifyMoeCacheOrExitAsync(
+        SupervisedChildProcess process,
+        LlamaServerMemoryReport memory,
+        CancellationToken cancellationToken)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(_options.ReadyTimeout);
+        var exitTask = process.WaitForExitAsync(CancellationToken.None);
+        var verifyTask = memory.VerifyMoeCacheAsync(cancellationToken);
 
-        while (!timeout.IsCancellationRequested)
+        var completed = await Task.WhenAny(verifyTask, exitTask).ConfigureAwait(false);
+        if (completed == verifyTask)
         {
-            if (process.HasExited)
-            {
-                throw new InvalidOperationException(
-                    $"Worker exited with code {process.ExitCode} before becoming ready.");
-            }
-
-            try
-            {
-                using var response = await http.GetAsync(new Uri("health", UriKind.Relative), timeout.Token)
-                    .ConfigureAwait(false);
-
-                // 503 means the model is still loading, which is expected and not a failure; only a
-                // 200 means the worker can serve.
-                if (response.IsSuccessStatusCode)
-                {
-                    return;
-                }
-            }
-            catch (HttpRequestException)
-            {
-                // Not listening yet.
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                break;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(200), timeout.Token).ConfigureAwait(false);
+            await verifyTask.ConfigureAwait(false);
+            return;
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
-        throw new TimeoutException($"Worker did not become ready within {_options.ReadyTimeout}.");
-    }
+        // The process exited while we were waiting for the MoE allocation confirmation.
+        // Give stderr/stdout drains a chance to finish observing any trailing lines before failing.
+        if (process.StderrDrain is not null)
+        {
+            await process.StderrDrain.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
 
-    private static async Task DrainAsync(StreamReader reader, LlamaServerMemoryReport memory)
-    {
-        try
+        if (process.StdoutDrain is not null)
         {
-            while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
-            {
-                memory.Observe(line);
-            }
+            await process.StdoutDrain.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (IOException)
+
+        if (verifyTask.IsCompleted)
         {
-            // The pipe closed with the process.
+            await verifyTask.ConfigureAwait(false);
+            return;
         }
+
+        var code = await exitTask.ConfigureAwait(false);
+        throw new InvalidOperationException($"Worker exited with code {code} before confirming MoE expert cache allocation.");
     }
 }

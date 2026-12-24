@@ -90,10 +90,21 @@ internal static class ModelAcquisition
             Describe(reporter, stored);
             reporter.Detail("already in the store");
 
+            ModelArtifacts storedArtifacts;
+            try
+            {
+                storedArtifacts = Artifacts(context, stored);
+            }
+            catch (ModelLoadException failure)
+            {
+                reporter.Failure(failure.Message);
+                return null;
+            }
+
             return new AcquiredModel(
                 stored,
-                LoadPath(context, stored),
-                ProjectorPathOf(context, stored),
+                storedArtifacts.ModelPath,
+                storedArtifacts.ProjectorPath,
                 WasAlreadyStored: true);
         }
 
@@ -204,7 +215,11 @@ internal static class ModelAcquisition
             }
         }
 
-        var progress = new Progress<DownloadProgress>(reporter.Report);
+        var progress = reporter.DownloadProgress();
+
+        // Hold acquisition pins across the entire fetch -> commit window so concurrent GC or
+        // RemoveAsync cannot reclaim freshly downloaded or cache-hit blobs before manifest commit.
+        using var acquisitionPin = context.Store.BeginAcquisition();
 
         ModelManifest manifest;
         try
@@ -217,6 +232,7 @@ internal static class ModelAcquisition
                     resolution.Directory?.Precision
                         ?? reference.Tag
                         ?? GgufFileName.ReadQuantization(resolution.File.Path),
+                    acquisitionPin,
                     progress,
                     package: new ModelPackageMetadata
                     {
@@ -268,21 +284,23 @@ internal static class ModelAcquisition
             return null;
         }
 
+        ModelArtifacts committedArtifacts;
+        try
+        {
+            committedArtifacts = Artifacts(context, manifest);
+        }
+        catch (ModelLoadException failure)
+        {
+            reporter.Failure(failure.Message);
+            return null;
+        }
+
         return new AcquiredModel(
             manifest,
-            LoadPath(context, manifest),
-            ProjectorPathOf(context, manifest),
+            committedArtifacts.ModelPath,
+            committedArtifacts.ProjectorPath,
             WasAlreadyStored: false);
     }
-
-    /// <summary>The path a loader should be given for a stored model, whichever backend it is for.</summary>
-    private static string LoadPath(CommandContext context, ModelManifest manifest) =>
-        manifest.IsDirectory
-            ? ModelDirectory.GetDirectory(context.Store.Layout, manifest)
-            : SplitModel.GetLoadPath(context.Store.Layout, context.Store.Blobs, manifest);
-
-    private static string? ProjectorPathOf(CommandContext context, ModelManifest manifest) =>
-        manifest.ProjectorLayer is { } layer ? context.Store.Blobs.GetPath(layer.Digest) : null;
 
     /// <summary>
     /// Builds the artifacts a stored model is loaded from, carrying the format so the right backend
@@ -296,18 +314,7 @@ internal static class ModelAcquisition
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(manifest);
 
-        return manifest.Format switch
-        {
-            ModelArtifactFormat.OnnxGenAiDirectory =>
-                ModelArtifacts.OnnxGenAiDirectory(LoadPath(context, manifest)),
-            ModelArtifactFormat.AudioCppDirectory =>
-                ModelArtifacts.AudioCppDirectory(
-                    LoadPath(context, manifest),
-                    manifest.RuntimeFamily
-                        ?? throw new InvalidOperationException(
-                            $"Manifest for '{manifest.Repository}' has no audio.cpp runtime family.")),
-            _ => new ModelArtifacts(LoadPath(context, manifest), ProjectorPathOf(context, manifest)),
-        };
+        return ModelLocator.ResolveArtifacts(context.Store, manifest);
     }
 
     /// <summary>Writes a stored model's provenance.</summary>
@@ -359,7 +366,7 @@ internal static class ModelAcquisition
     /// <param name="context">Store access.</param>
     /// <param name="manifest">The stored model.</param>
     /// <returns><see langword="true"/> when the model is complete.</returns>
-    private static bool HasEveryLayer(CommandContext context, ModelManifest manifest) =>
+    internal static bool HasEveryLayer(CommandContext context, ModelManifest manifest) =>
         manifest.Layers.All(layer => context.Store.Blobs.Contains(layer.Digest));
 
     /// <summary>

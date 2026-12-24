@@ -162,7 +162,12 @@ internal static class SwaLayout
     {
         ArgumentNullException.ThrowIfNull(metadata);
 
-        if (blockCount <= 0 || Disabled.Contains(metadata.Architecture))
+        if (blockCount <= 0 || blockCount > GgufModelInspector.MaxBlockCount)
+        {
+            return SwaPattern.None(0);
+        }
+
+        if (Disabled.Contains(metadata.Architecture))
         {
             return SwaPattern.None(blockCount);
         }

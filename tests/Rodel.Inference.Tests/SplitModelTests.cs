@@ -115,20 +115,123 @@ public sealed class SplitModelTests
     public void Materialize_CostsNoExtraSpaceWhenTheFilesystemHasLinks()
     {
         var root = TempRoot();
-        var store = new ModelStore(root);
-        var manifest = SplitManifest();
+        try
+        {
+            var store = new ModelStore(root);
+            var manifest = SplitManifest();
 
-        WriteBlob(store, Digest('a'), 10);
-        WriteBlob(store, Digest('b'), 20);
-        WriteBlob(store, Digest('c'), 30);
+            WriteBlob(store, Digest('a'), 10);
+            WriteBlob(store, Digest('b'), 20);
+            WriteBlob(store, Digest('c'), 30);
 
-        var results = SplitModel.Materialize(store.Layout, store.Blobs, manifest);
+            var results = SplitModel.Materialize(store.Layout, store.Blobs, manifest);
 
-        // A split model is split because it is large; copying would double tens of gigabytes to
-        // solve a naming problem. The temp directory is NTFS on any machine running these tests.
-        CollectionAssert.DoesNotContain(results.ToArray(), SplitModel.Presentation.Copied);
+            var supportsHardLinks = OperatingSystem.IsWindows()
+                && Path.GetPathRoot(Path.GetFullPath(root)) is { Length: > 0 } rootPath
+                && new DriveInfo(rootPath).DriveFormat is "NTFS" or "ReFS";
 
-        Directory.Delete(root, recursive: true);
+            if (supportsHardLinks)
+            {
+                Assert.IsTrue(results.All(r => r == SplitModel.Presentation.Linked));
+            }
+            else
+            {
+                Assert.IsTrue(results.All(r => r == SplitModel.Presentation.Copied));
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void CompositeIdentity_CoversOrderedShardsAndProjectorConsistently()
+    {
+        var root = TempRoot();
+        try
+        {
+            var layout = new ModelStoreLayout(root);
+
+            var splitA = Manifest(
+                new ModelLayer(ModelLayerRole.Model, "m-00001-of-00002.gguf", Digest('a'), 10),
+                new ModelLayer(ModelLayerRole.Model, "m-00002-of-00002.gguf", Digest('b'), 20));
+            var splitDifferentSecond = Manifest(
+                new ModelLayer(ModelLayerRole.Model, "m-00001-of-00002.gguf", Digest('a'), 10),
+                new ModelLayer(ModelLayerRole.Model, "m-00002-of-00002.gguf", Digest('c'), 20));
+            var splitReordered = Manifest(
+                new ModelLayer(ModelLayerRole.Model, "m-00001-of-00002.gguf", Digest('b'), 20),
+                new ModelLayer(ModelLayerRole.Model, "m-00002-of-00002.gguf", Digest('a'), 10));
+            var splitWithProjector1 = Manifest(
+                new ModelLayer(ModelLayerRole.Model, "m-00001-of-00002.gguf", Digest('a'), 10),
+                new ModelLayer(ModelLayerRole.Model, "m-00002-of-00002.gguf", Digest('b'), 20),
+                new ModelLayer(ModelLayerRole.Projector, "mmproj-F16.gguf", Digest('d'), 5));
+            var splitWithProjector2 = Manifest(
+                new ModelLayer(ModelLayerRole.Model, "m-00001-of-00002.gguf", Digest('a'), 10),
+                new ModelLayer(ModelLayerRole.Model, "m-00002-of-00002.gguf", Digest('b'), 20),
+                new ModelLayer(ModelLayerRole.Projector, "mmproj-F16.gguf", Digest('e'), 5));
+            var singleWithProjector = Manifest(
+                new ModelLayer(ModelLayerRole.Model, "m.gguf", Digest('a'), 10),
+                new ModelLayer(ModelLayerRole.Projector, "mmproj-F16.gguf", Digest('d'), 5));
+
+            Assert.AreNotEqual(splitA.ModelDigest, splitDifferentSecond.ModelDigest);
+            Assert.AreNotEqual(SplitModel.GetDirectory(layout, splitA), SplitModel.GetDirectory(layout, splitDifferentSecond));
+            Assert.AreNotEqual(splitA.ModelDigest, splitReordered.ModelDigest);
+            Assert.AreNotEqual(splitA.ModelDigest, splitWithProjector1.ModelDigest);
+            Assert.AreNotEqual(splitWithProjector1.ModelDigest, splitWithProjector2.ModelDigest);
+            Assert.AreNotEqual(Digest('a'), singleWithProjector.ModelDigest);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task LocateAsync_AcceptsVerifiedLegacySplitDirectoryAndRejectsCollidingOne()
+    {
+        var root = TempRoot();
+        try
+        {
+            var store = new ModelStore(root);
+            var manifestA = Manifest(
+                new ModelLayer(ModelLayerRole.Model, "Kimi-00001-of-00002.gguf", Digest('a'), 4),
+                new ModelLayer(ModelLayerRole.Model, "Kimi-00002-of-00002.gguf", Digest('b'), 4));
+            var manifestB = Manifest(
+                new ModelLayer(ModelLayerRole.Model, "Kimi-00001-of-00002.gguf", Digest('a'), 4),
+                new ModelLayer(ModelLayerRole.Model, "Kimi-00002-of-00002.gguf", Digest('c'), 4));
+
+            Directory.CreateDirectory(store.Layout.BlobsPath);
+            await File.WriteAllBytesAsync(store.Layout.GetBlobPath(Digest('a')), [1, 1, 1, 1]);
+            await File.WriteAllBytesAsync(store.Layout.GetBlobPath(Digest('b')), [2, 2, 2, 2]);
+            await File.WriteAllBytesAsync(store.Layout.GetBlobPath(Digest('c')), [3, 3, 3, 3]);
+
+            await store.WriteAsync(ModelReference.Parse("hf:org/repo:a"), manifestA);
+            await store.WriteAsync(ModelReference.Parse("hf:org/repo:b"), manifestB);
+
+            // Populate legacy split directory (named only after shard 1) with manifestA's shards.
+            var legacyDir = ArtifactIdentity.GetLegacySplitDirectory(store.Layout, manifestA)!;
+            Directory.CreateDirectory(legacyDir);
+            File.Copy(store.Blobs.GetPath(Digest('a')), Path.Combine(legacyDir, "Kimi-00001-of-00002.gguf"));
+            File.Copy(store.Blobs.GetPath(Digest('b')), Path.Combine(legacyDir, "Kimi-00002-of-00002.gguf"));
+
+            // Manifest A matches legacy directory bytes -> verified and reused without rematerializing.
+            var locatedA = await ModelLocator.LocateAsync(store, "hf:org/repo:a");
+            Assert.IsNotNull(locatedA);
+            Assert.AreEqual(legacyDir, Path.GetDirectoryName(locatedA.Value.Artifacts.ModelPath));
+
+            // Manifest B collides with legacy directory (wrong shard 2 bytes) -> must NOT reuse legacyDir!
+            var locatedB = await ModelLocator.LocateAsync(store, "hf:org/repo:b");
+            Assert.IsNotNull(locatedB);
+            Assert.AreEqual(SplitModel.GetDirectory(store.Layout, manifestB), Path.GetDirectoryName(locatedB.Value.Artifacts.ModelPath));
+            CollectionAssert.AreEqual(
+                new byte[] { 3, 3, 3, 3 },
+                await File.ReadAllBytesAsync(Path.Combine(SplitModel.GetDirectory(store.Layout, manifestB), "Kimi-00002-of-00002.gguf")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     [TestMethod]

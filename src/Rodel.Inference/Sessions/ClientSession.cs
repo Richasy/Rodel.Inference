@@ -2,12 +2,8 @@
 // Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Core;
-using System.Globalization;
-using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
-using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 
 namespace Rodel.Inference;
 
@@ -25,29 +21,20 @@ namespace Rodel.Inference;
 /// <a href="https://github.com/microsoft/Foundry-Local/issues/317">#317</a>.
 /// </para>
 /// <para>
-/// Requests always ask for usage. The counts arrive in a trailing frame that the daemon omits unless
-/// asked, and a client that never asks reports no token accounting at all — which is one of the
-/// behaviours the Microsoft.Extensions.AI conformance tests assert.
+/// Requests always ask for usage and apply session authentication headers per request rather than
+/// mutating a caller-owned <see cref="HttpClient"/>.
 /// </para>
 /// </remarks>
 internal sealed class ClientSession : IInferenceSession
 {
     private const string ProfileOwner = "rodel-inference-profile";
 
-    private const string DataPrefix = "data: ";
+    private readonly DaemonTransport _transport;
 
-    private readonly HttpClient _http;
-    private readonly bool _ownsHttp;
-
-    private ClientSession(HttpClient http, bool ownsHttp, Uri endpoint)
-    {
-        _http = http;
-        _ownsHttp = ownsHttp;
-        Endpoint = endpoint;
-    }
+    private ClientSession(DaemonTransport transport) => _transport = transport;
 
     /// <inheritdoc />
-    public Uri Endpoint { get; }
+    public Uri Endpoint => _transport.Endpoint;
 
     /// <summary>Attaches to a service.</summary>
     /// <param name="endpoint">Where it is listening.</param>
@@ -55,30 +42,18 @@ internal sealed class ClientSession : IInferenceSession
     /// <param name="http">The client to send with.</param>
     /// <param name="ownsHttp">Whether disposing this session should dispose that client.</param>
     /// <returns>The session.</returns>
-    public static ClientSession Create(Uri endpoint, string? apiKey, HttpClient http, bool ownsHttp)
-    {
-        ArgumentNullException.ThrowIfNull(endpoint);
-        ArgumentNullException.ThrowIfNull(http);
-
-        if (apiKey is { Length: > 0 } key)
-        {
-            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", key);
-        }
-
-        return new ClientSession(http, ownsHttp, endpoint);
-    }
+    public static ClientSession Create(Uri endpoint, string? apiKey, HttpClient http, bool ownsHttp) =>
+        new(new DaemonTransport(endpoint, apiKey, http, ownsHttp));
 
     /// <inheritdoc />
     public async ValueTask<IReadOnlyList<string>> ListModelsAsync(CancellationToken cancellationToken = default)
     {
-        using var response = await _http
-            .GetAsync(new Uri(Endpoint, "v1/models"), cancellationToken)
+        using var response = await _transport
+            .SendAsync(HttpMethod.Get, "v1/models", content: null, HttpCompletionOption.ResponseContentRead, cancellationToken)
             .ConfigureAwait(false);
 
-        await ThrowIfFailedAsync(
-                response,
-                cancellationToken,
-                modelCollection: true)
+        await DaemonErrorMapper
+            .ThrowIfFailedAsync(response, cancellationToken, modelCollection: true)
             .ConfigureAwait(false);
 
         var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
@@ -93,35 +68,24 @@ internal sealed class ClientSession : IInferenceSession
             }
             catch (JsonException failure)
             {
-                throw InvalidModelListing(failure.Message);
+                throw DaemonErrorMapper.InvalidModelListing(failure.Message);
             }
 
             if (list?.Data is not { } entries)
             {
-                throw InvalidModelListing("The response has no data array.");
+                throw DaemonErrorMapper.InvalidModelListing("The response has no data array.");
             }
 
             var models = new List<string>(entries.Count);
             foreach (var entry in entries)
             {
-                var id = entry?.Id;
-                var valid = false;
-                if (string.Equals(entry?.OwnedBy, ProfileOwner, StringComparison.Ordinal))
+                if (!IsValidCatalogEntry(entry))
                 {
-                    valid = ProfileStore.IsValidName(id);
-                }
-                else if (id is not null && ModelReference.TryParse(id, out var reference))
-                {
-                    valid = reference.IsQualified;
-                }
-
-                if (!valid)
-                {
-                    throw InvalidModelListing(
+                    throw DaemonErrorMapper.InvalidModelListing(
                         "Every data entry must carry a qualified model id or a valid profile id.");
                 }
 
-                models.Add(id!);
+                models.Add(entry!.Id!);
             }
 
             return models;
@@ -129,55 +93,63 @@ internal sealed class ClientSession : IInferenceSession
     }
 
     /// <inheritdoc />
-    public async IAsyncEnumerable<InferenceEvent> InferAsync(
+    public async ValueTask EnsureAvailableAsync(
         string model,
-        InferenceRequest request,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        WorkerPurpose purpose,
+        CancellationToken cancellationToken = default)
     {
-        var body = ToWire(model, request);
-        using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(Endpoint, "v1/chat/completions"))
-        {
-            Content = JsonContent(body, ClientWireContext.Default.WireChatRequest),
-        };
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
+        _ = purpose;
 
-        using var response = await _http
-            .SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+        var lookupPath = DaemonTransport.BuildModelLookupPath(model);
+        if (lookupPath is null)
+        {
+            throw new ModelLoadException(new InferenceError(
+                InferenceErrorKind.ModelNotFound,
+                $"'{model}' is not available. The service at {Endpoint} does not have it. "
+                + ModelLocator.DescribeHowToGet(model)));
+        }
+
+        using var response = await _transport
+            .SendAsync(HttpMethod.Get, lookupPath, content: null, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
             .ConfigureAwait(false);
 
-        await ThrowIfFailedAsync(response, cancellationToken).ConfigureAwait(false);
+        await DaemonErrorMapper
+            .ThrowIfFailedAsync(response, cancellationToken, modelCollection: false)
+            .ConfigureAwait(false);
 
         var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         await using (stream.ConfigureAwait(false))
         {
-            using var reader = new StreamReader(stream, Encoding.UTF8);
-            var events = new OpenAiEventReader();
-            var terminated = false;
-
-            while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
+            WireModel? entry;
+            try
             {
-                if (!line.StartsWith(DataPrefix, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                var payload = line[DataPrefix.Length..];
-                if (payload == OpenAiEventReader.DonePayload)
-                {
-                    terminated = true;
-                    break;
-                }
-
-                foreach (var evt in events.Read(payload))
-                {
-                    yield return evt;
-                }
+                entry = await JsonSerializer
+                    .DeserializeAsync(stream, ClientWireContext.Default.WireModel, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (JsonException failure)
+            {
+                throw DaemonErrorMapper.InvalidModelLookup(failure.Message);
             }
 
-            foreach (var evt in events.Complete(terminated))
+            if (!IsValidCatalogEntry(entry))
             {
-                yield return evt;
+                throw DaemonErrorMapper.InvalidModelLookup(
+                    "The lookup response must carry a qualified model id or a valid profile id.");
             }
         }
+    }
+
+    /// <inheritdoc />
+    public IAsyncEnumerable<InferenceEvent> InferAsync(
+        string model,
+        InferenceRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
+        var body = ChatWireCodec.ToWire(model, request);
+        return InferCoreAsync(body, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -186,40 +158,22 @@ internal sealed class ClientSession : IInferenceSession
         EmbeddingRequest request,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(request);
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
+        var body = EmbeddingWireCodec.ToWire(model, request);
+        using var content = DaemonTransport.CreateJsonContent(body, ClientWireContext.Default.WireEmbeddingsRequest);
+        using var response = await _transport
+            .SendAsync(HttpMethod.Post, "v1/embeddings", content, HttpCompletionOption.ResponseContentRead, cancellationToken)
+            .ConfigureAwait(false);
 
-        var body = new WireEmbeddingsRequest { Model = model, Input = [.. request.Inputs] };
-        using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(Endpoint, "v1/embeddings"))
-        {
-            Content = JsonContent(body, ClientWireContext.Default.WireEmbeddingsRequest),
-        };
-
-        using var response = await _http.SendAsync(message, cancellationToken).ConfigureAwait(false);
-        await ThrowIfFailedAsync(response, cancellationToken).ConfigureAwait(false);
+        await DaemonErrorMapper.ThrowIfFailedAsync(response, cancellationToken).ConfigureAwait(false);
 
         var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        WireEmbeddingsResponse? parsed;
         await using (stream.ConfigureAwait(false))
         {
-            parsed = await JsonSerializer
-                .DeserializeAsync(stream, ClientWireContext.Default.WireEmbeddingsResponse, cancellationToken)
+            return await EmbeddingWireCodec
+                .ReadResponseAsync(stream, request.Inputs.Count, cancellationToken)
                 .ConfigureAwait(false);
         }
-
-        // Ordered by the index the service reported, never by arrival. A batch is answered by
-        // several slots, so pairing vectors with inputs positionally would hand back the wrong text
-        // for the wrong vector. See ADR 0006.
-        var items = (parsed?.Data ?? []).OrderBy(item => item.Index).ToList();
-        var vectors = new List<ReadOnlyMemory<float>>(items.Count);
-        foreach (var item in items)
-        {
-            vectors.Add(item.Embedding ?? []);
-        }
-
-        var usage = parsed?.Usage;
-        return new EmbeddingResult(
-            vectors,
-            new InferenceUsage(usage?.PromptTokens ?? 0, 0));
     }
 
     /// <inheritdoc />
@@ -228,328 +182,51 @@ internal sealed class ClientSession : IInferenceSession
         SpeechSynthesisRequest request,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(request);
-        var options = request.Options;
-        var body = new WireSpeechRequest
-        {
-            Model = model,
-            Input = request.Text,
-            Voice = request.Voice,
-            Language = request.Language,
-            Instructions = request.Instructions,
-            Seed = options?.Seed,
-            Temperature = options?.Temperature,
-            TopP = options?.TopP,
-            TopK = options?.TopK,
-            MaxTokens = options?.MaxTokens,
-            RepetitionPenalty = options?.RepetitionPenalty,
-            VoiceReference = request.VoiceReference is { } reference
-                ? new WireSpeechVoiceReference
-                {
-                    Data = Convert.ToBase64String(reference.Audio.Span),
-                    MediaType = reference.MediaType,
-                    Transcript = reference.Transcript,
-                }
-                : null,
-        };
-
-        using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(Endpoint, "v1/audio/speech"))
-        {
-            Content = JsonContent(body, ClientWireContext.Default.WireSpeechRequest),
-        };
-
-        using var response = await _http
-            .SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
+        var body = SpeechWireCodec.ToWire(model, request);
+        using var content = DaemonTransport.CreateJsonContent(body, ClientWireContext.Default.WireSpeechRequest);
+        using var response = await _transport
+            .SendAsync(HttpMethod.Post, "v1/audio/speech", content, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
             .ConfigureAwait(false);
-        await ThrowIfFailedAsync(response, cancellationToken).ConfigureAwait(false);
 
-        var mediaType = response.Content.Headers.ContentType?.MediaType;
-        if (!string.Equals(mediaType, "audio/wav", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidDataException(
-                $"The daemon returned content type '{mediaType ?? "(missing)"}' instead of audio/wav.");
-        }
-
-        var audio = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-        return new SpeechSynthesisResult(
-            audio,
-            "audio/wav",
-            ReadDuration(response, "X-Rodel-Audio-Duration-Ms"),
-            ReadDuration(response, "X-Rodel-Generation-Duration-Ms"));
+        await DaemonErrorMapper.ThrowIfFailedAsync(response, cancellationToken).ConfigureAwait(false);
+        return await SpeechWireCodec.ReadResponseAsync(response, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
-    public ValueTask DisposeAsync()
+    public ValueTask DisposeAsync() => _transport.DisposeAsync();
+
+    private async IAsyncEnumerable<InferenceEvent> InferCoreAsync(
+        WireChatRequest body,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        // Only what this session created. A client handed in by the caller is still theirs, and may
-        // still be in use elsewhere — the ownership rule every comparable library converged on.
-        if (_ownsHttp)
+        using var content = DaemonTransport.CreateJsonContent(body, ClientWireContext.Default.WireChatRequest);
+        using var response = await _transport
+            .SendAsync(HttpMethod.Post, "v1/chat/completions", content, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+
+        await DaemonErrorMapper.ThrowIfFailedAsync(response, cancellationToken).ConfigureAwait(false);
+
+        var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        await using (stream.ConfigureAwait(false))
         {
-            _http.Dispose();
-        }
-
-        return ValueTask.CompletedTask;
-    }
-
-    private static StringContent JsonContent<T>(
-        T value,
-        System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo)
-        => new(JsonSerializer.Serialize(value, typeInfo), Encoding.UTF8, "application/json");
-
-    private static TimeSpan? ReadDuration(HttpResponseMessage response, string name)
-    {
-        if (!response.Headers.TryGetValues(name, out var values)
-            || !double.TryParse(values.FirstOrDefault(), NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
-            || !double.IsFinite(value)
-            || value < 0)
-        {
-            return null;
-        }
-
-        return TimeSpan.FromMilliseconds(value);
-    }
-
-    private static WireChatRequest ToWire(string model, InferenceRequest request)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-
-        var wire = new WireChatRequest
-        {
-            Model = model,
-            Stream = true,
-
-            // Always. The daemon omits the trailing usage frame unless asked, and token accounting
-            // is part of what a consumer of this package is entitled to see.
-            StreamOptions = new WireStreamOptions { IncludeUsage = true },
-        };
-
-        foreach (var message in request.Messages)
-        {
-            wire.Messages.Add(ToWire(message));
-        }
-
-        if (request.Sampling is { } sampling)
-        {
-            wire.Temperature = sampling.Temperature;
-            wire.TopP = sampling.TopP;
-            wire.TopK = sampling.TopK;
-            wire.RepeatPenalty = sampling.RepeatPenalty;
-            wire.FrequencyPenalty = sampling.FrequencyPenalty;
-            wire.MaxCompletionTokens = sampling.MaxTokens;
-            wire.Seed = sampling.Seed;
-            wire.Stop = sampling.StopSequences.Count > 0 ? [.. sampling.StopSequences] : null;
-            wire.ReasoningEffort = sampling.ReasoningEffort;
-            wire.ReasoningBudgetTokens = sampling.ReasoningBudgetTokens;
-        }
-
-        request.ToolChoice?.Validate(request.Tools);
-
-        if (request.ToolChoice is not ToolChoice.None && request.Tools is { Count: > 0 } tools)
-        {
-            wire.Tools = [];
-            var seenNames = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var tool in tools)
+            await foreach (var evt in ChatWireCodec.ReadStreamAsync(stream, cancellationToken).ConfigureAwait(false))
             {
-                if (!seenNames.Add(tool.Name))
-                {
-                    throw new ArgumentException($"Duplicate tool name '{tool.Name}' in Tools.", nameof(request));
-                }
-
-                wire.Tools.Add(new WireTool
-                {
-                    Function = new WireToolFunction
-                    {
-                        Name = tool.Name,
-                        Description = tool.Description,
-                        Parameters = ParseSchema(tool.ParametersSchema),
-                    },
-                });
-            }
-
-            wire.ToolChoice = request.ToolChoice switch
-            {
-                ToolChoice.Required => JsonValue.Create("required"),
-                ToolChoice.Named named => new JsonObject
-                {
-                    ["type"] = "function",
-                    ["function"] = new JsonObject { ["name"] = named.Name },
-                },
-                _ => null,
-            };
-        }
-        else if (request.ToolChoice is ToolChoice.None)
-        {
-            wire.ToolChoice = JsonValue.Create("none");
-        }
-
-        // Client mode has to put on the wire everything embedded mode would hand the scheduler, or
-        // the two modes answer the same request differently — the divergence ADR 0008 exists to
-        // rule out. A grammar has no OpenAI representation, so it travels as llama.cpp's `grammar`
-        // extension, which is the field the daemon's own reader accepts.
-        wire.ResponseFormat = request.Constraint switch
-        {
-            OutputConstraint.Json => new WireResponseFormat { Type = "json_object" },
-            OutputConstraint.JsonSchema schema => new WireResponseFormat
-            {
-                Type = "json_schema",
-                JsonSchema = new WireJsonSchema { Schema = ParseSchema(schema.Schema) },
-            },
-            _ => null,
-        };
-
-        wire.Grammar = request.Constraint is OutputConstraint.Grammar grammar ? grammar.Gbnf : null;
-
-        return wire;
-    }
-
-    /// <summary>
-    /// Renders content parts for the wire, as a string when nothing but text is present.
-    /// </summary>
-    /// <remarks>
-    /// The client half of the same rule the daemon applies to its worker: media has to travel, and
-    /// a text-only conversation must keep producing the bytes it always did. Without this an
-    /// application using the package in client mode could attach an image and have it discarded on
-    /// the way out, which is the defect this feature exists to remove wearing a different hat.
-    /// </remarks>
-    private static WireContent ToWireContent(IReadOnlyList<ContentPart> content)
-    {
-        if (!content.Any(part => part is ContentPart.Image or ContentPart.Audio))
-        {
-            var text = new StringBuilder();
-            foreach (var part in content)
-            {
-                if (part is ContentPart.Text piece)
-                {
-                    text.Append(piece.Value);
-                }
-            }
-
-            return WireContent.FromText(text.ToString());
-        }
-
-        var parts = new List<WirePart>(content.Count);
-
-        foreach (var part in content)
-        {
-            parts.Add(part switch
-            {
-                ContentPart.Text text => new WirePart { Type = "text", Text = text.Value },
-                ContentPart.Image image => new WirePart
-                {
-                    Type = "image_url",
-                    Url = $"data:{image.MediaType};base64,{Convert.ToBase64String(image.Data.Span)}",
-                },
-                ContentPart.Audio audio => new WirePart
-                {
-                    Type = "input_audio",
-                    Data = Convert.ToBase64String(audio.Data.Span),
-                    Format = audio.MediaType is "audio/mpeg" or "audio/mp3" ? "mp3" : "wav",
-                },
-                _ => throw new NotSupportedException($"Unknown content part '{part.GetType().Name}'."),
-            });
-        }
-
-        return WireContent.FromParts(parts);
-    }
-
-    private static WireMessage ToWire(ChatMessage message)
-    {
-        var wire = new WireMessage
-        {
-            Role = message.Role switch
-            {
-                ChatRole.System => "system",
-                ChatRole.Assistant => "assistant",
-                ChatRole.Tool => "tool",
-                _ => "user",
-            },
-            Content = ToWireContent(message.Content),
-            ToolCallId = message.ToolCallId,
-            ReasoningContent = message.ReasoningContent,
-        };
-
-        // Carried, not dropped. A conversation replays both halves of a tool exchange, and a
-        // request that keeps only the result stops every tool conversation after the first call.
-        if (message.ToolCalls is { Count: > 0 } calls)
-        {
-            wire.ToolCalls = [];
-            for (var index = 0; index < calls.Count; index++)
-            {
-                wire.ToolCalls.Add(new WireToolCall
-                {
-                    Index = index,
-                    Id = calls[index].Id,
-                    Type = "function",
-                    Function = new WireToolCallFunction
-                    {
-                        Name = calls[index].ToolName,
-                        Arguments = calls[index].ArgumentsJson,
-                    },
-                });
+                yield return evt;
             }
         }
-
-        return wire;
     }
 
-    private static JsonNode? ParseSchema(string schema)
+    private static bool IsValidCatalogEntry(WireModel? entry)
     {
-        try
+        var id = entry?.Id;
+        if (string.Equals(entry?.OwnedBy, ProfileOwner, StringComparison.Ordinal))
         {
-            return JsonNode.Parse(schema);
+            return ProfileStore.IsValidName(id);
         }
-        catch (JsonException)
-        {
-            return null;
-        }
+
+        return id is not null
+            && ModelReference.TryParse(id, out var reference)
+            && reference.IsQualified;
     }
-
-    private static async ValueTask ThrowIfFailedAsync(
-        HttpResponseMessage response,
-        CancellationToken cancellationToken,
-        bool modelCollection = false)
-    {
-        if (response.IsSuccessStatusCode)
-        {
-            return;
-        }
-
-        // The service already said what went wrong. Replacing that with the status code alone is
-        // how a caller ends up reading "the service returned 503" while the answer was in hand.
-        WireErrorEnvelope? envelope = null;
-        try
-        {
-            var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-            await using (stream.ConfigureAwait(false))
-            {
-                envelope = await JsonSerializer
-                    .DeserializeAsync(stream, ClientWireContext.Default.WireErrorEnvelope, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-        }
-        catch (Exception ex) when (ex is JsonException or IOException or HttpRequestException)
-        {
-            // Fall through to the status-derived message below.
-        }
-
-        var kind = (int)response.StatusCode switch
-        {
-            400 => InferenceErrorKind.InvalidRequest,
-            401 or 403 => InferenceErrorKind.Unauthorized,
-            404 => modelCollection ? InferenceErrorKind.Internal : InferenceErrorKind.ModelNotFound,
-            502 => modelCollection ? InferenceErrorKind.Internal : InferenceErrorKind.WorkerCrashed,
-            503 => modelCollection ? InferenceErrorKind.Internal : InferenceErrorKind.ModelLoadFailed,
-            _ => InferenceErrorKind.Internal,
-        };
-
-        throw new ModelLoadException(new InferenceError(
-            kind,
-            envelope?.Error?.Message ?? $"The service answered {(int)response.StatusCode}."));
-    }
-
-    private static ModelLoadException InvalidModelListing(string detail) =>
-        new(new InferenceError(
-            InferenceErrorKind.Internal,
-            "The service returned an invalid model listing.",
-            detail));
 }

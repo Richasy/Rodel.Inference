@@ -131,13 +131,13 @@ public static class SchedulerPolicy
             return false;
         }
 
-        if (resident.Speculation != requested.Speculation)
+        if (!WorkerConfiguration.SpeculationEquals(resident.Speculation, requested.Speculation))
         {
             reason = Differs("speculative decoding", resident.Speculation, requested.Speculation);
             return false;
         }
 
-        if (resident.MoeExpertCache != requested.MoeExpertCache)
+        if (!WorkerConfiguration.MoeExpertCacheEquals(resident.MoeExpertCache, requested.MoeExpertCache))
         {
             reason = Differs("MoE expert cache", resident.MoeExpertCache, requested.MoeExpertCache);
             return false;
@@ -149,12 +149,12 @@ public static class SchedulerPolicy
             return false;
         }
 
-        if (!resident.DeviceIds.SequenceEqual(requested.DeviceIds, StringComparer.Ordinal))
+        if (!WorkerConfiguration.DeviceIdsEqual(resident.DeviceIds, requested.DeviceIds))
         {
             reason = Differs(
                 "devices",
-                string.Join(',', resident.DeviceIds),
-                string.Join(',', requested.DeviceIds));
+                string.Join(',', resident.DeviceIds ?? []),
+                string.Join(',', requested.DeviceIds ?? []));
             return false;
         }
 
@@ -184,7 +184,7 @@ public static class SchedulerPolicy
         ArgumentNullException.ThrowIfNull(info);
         ArgumentNullException.ThrowIfNull(options);
 
-        if (FindReusable(snapshot.Residents, model, options) is { } reusable)
+        if (FindReusable(snapshot.Residents, runtime.Id, model, options) is { } reusable)
         {
             return new AdmissionPlan(
                 AdmissionOutcome.Reuse,
@@ -227,16 +227,26 @@ public static class SchedulerPolicy
                 $"'{model.Name}' fits in the memory that is free.");
         }
 
-        // Eviction is only worth doing when it changes the answer. Unloading models to make room
-        // that still is not enough costs the user everything and buys nothing.
+        // Eviction is only worth doing when it changes the answer. Accumulate per-device memory
+        // credits incrementally across ordered candidates instead of rebuilding victim prefixes.
         var candidates = OrderForEviction(snapshot.Residents);
-        for (var count = 1; count <= candidates.Count; count++)
+        Dictionary<string, ulong>? credits = null;
+        for (var index = 0; index < candidates.Count; index++)
         {
-            var victims = candidates.Take(count).ToArray();
-            var freed = runtime.EstimateMemory(info, options, Release(snapshot.Hardware, victims));
+            credits ??= new Dictionary<string, ulong>(StringComparer.Ordinal);
+            AddCredits(credits, candidates[index]);
+
+            var freed = runtime.EstimateMemory(info, options, ApplyCredits(snapshot.Hardware, credits));
             if (!freed.FitsFullyOnDevices)
             {
                 continue;
+            }
+
+            var count = index + 1;
+            var victims = new ResidentModel[count];
+            for (var victimIndex = 0; victimIndex < count; victimIndex++)
+            {
+                victims[victimIndex] = candidates[victimIndex];
             }
 
             var names = string.Join(", ", victims.Select(victim => $"'{victim.Model.Name}'"));
@@ -250,10 +260,22 @@ public static class SchedulerPolicy
 
         // Nothing idle is enough. If the busy models hold what is missing, the memory exists and
         // the only thing wrong is the timing, so wait for them instead of interrupting them.
-        var busy = snapshot.Residents.Where(resident => resident.IsBusy).ToArray();
-        if (busy.Length > 0)
+        var hasBusy = false;
+        foreach (var resident in snapshot.Residents)
         {
-            var everything = Release(snapshot.Hardware, [.. candidates, .. busy]);
+            if (!resident.IsBusy)
+            {
+                continue;
+            }
+
+            hasBusy = true;
+            credits ??= new Dictionary<string, ulong>(StringComparer.Ordinal);
+            AddCredits(credits, resident);
+        }
+
+        if (hasBusy)
+        {
+            var everything = ApplyCredits(snapshot.Hardware, credits!);
             if (runtime.EstimateMemory(info, options, everything).FitsFullyOnDevices)
             {
                 return new AdmissionPlan(
@@ -275,30 +297,33 @@ public static class SchedulerPolicy
     }
 
     /// <summary>
-    /// Produces the hardware profile that would exist if the given models were unloaded.
+    /// Accumulates a resident's per-device memory into <paramref name="credits"/>.
     /// </summary>
     /// <remarks>
     /// Free memory is credited per device, never pooled. Two cards holding 31 GB between them do
     /// not take a 26 GB model if either one is too small — llama.cpp
-    /// <see href="https://github.com/ggml-org/llama.cpp/issues/5848">#5848</see>. Total memory is
-    /// left alone: unloading returns memory to a device, it does not give the device more.
+    /// <see href="https://github.com/ggml-org/llama.cpp/issues/5848">#5848</see>.
     /// </remarks>
-    private static HardwareProfile Release(HardwareProfile hardware, IReadOnlyList<ResidentModel> victims)
+    private static void AddCredits(Dictionary<string, ulong> credits, ResidentModel victim)
     {
-        var credits = new Dictionary<string, ulong>(StringComparer.Ordinal);
-        foreach (var victim in victims)
+        foreach (var (device, bytes) in victim.DeviceMemoryBytes)
         {
-            foreach (var (device, bytes) in victim.DeviceMemoryBytes)
-            {
-                credits[device] = credits.TryGetValue(device, out var running) ? running + bytes : bytes;
-            }
+            credits[device] = credits.TryGetValue(device, out var running)
+                ? SaturatingAdd(running, bytes)
+                : bytes;
         }
+    }
 
+    /// <summary>
+    /// Produces the hardware profile that would exist if the accumulated per-device credits were freed.
+    /// </summary>
+    private static HardwareProfile ApplyCredits(HardwareProfile hardware, Dictionary<string, ulong> credits)
+    {
         var devices = new List<DeviceInfo>(hardware.Devices.Count);
         foreach (var device in hardware.Devices)
         {
             var free = credits.TryGetValue(device.Id, out var credit)
-                ? Math.Min(device.TotalMemoryBytes, device.FreeMemoryBytes + credit)
+                ? Math.Min(device.TotalMemoryBytes, SaturatingAdd(device.FreeMemoryBytes, credit))
                 : device.FreeMemoryBytes;
 
             devices.Add(device with { FreeMemoryBytes = free });
@@ -307,14 +332,20 @@ public static class SchedulerPolicy
         return hardware with { Devices = devices };
     }
 
+    private static ulong SaturatingAdd(ulong left, ulong right)
+        => ulong.MaxValue - left < right ? ulong.MaxValue : left + right;
+
     private static ResidentModel? FindReusable(
         IReadOnlyList<ResidentModel> residents,
+        string runtimeId,
         ModelId model,
         ModelLoadOptions options)
     {
         foreach (var resident in residents)
         {
-            if (resident.Model == model && CanReuse(resident.LoadOptions, options, out _))
+            if ((resident.Backend.Length == 0 || string.Equals(resident.Backend, runtimeId, StringComparison.Ordinal))
+                && resident.Model == model
+                && CanReuse(resident.LoadOptions, options, out _))
             {
                 return resident;
             }

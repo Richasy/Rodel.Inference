@@ -1,6 +1,8 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
+using Rodel.Inference.Markdown;
+
 using Spectre.Console;
 
 namespace Rodel.Inference.Server;
@@ -25,6 +27,9 @@ namespace Rodel.Inference.Server;
 internal sealed class AnswerWriter : IDisposable
 {
     private readonly MarkdownBlockAccumulator _accumulator = new();
+    private readonly MarkdownReferenceScope _references = new();
+    private readonly List<DefinedLinkReference> _deferredDefinitions = [];
+    private readonly HashSet<string> _emittedDefinitionKeys = new(StringComparer.Ordinal);
     private readonly TextWriter _writer;
     private readonly IAnsiConsole _console;
     private readonly bool _render;
@@ -32,7 +37,10 @@ internal sealed class AnswerWriter : IDisposable
     private readonly ConsoleSpinner _spinner;
     private bool _thinkingOpen;
     private bool _thinkingEndedWithNewline = true;
+    private bool _rawTextEndedWithNewline = true;
     private bool _wroteAnything;
+    private bool _completed;
+    private bool _disposed;
 
     /// <summary>Creates a writer.</summary>
     /// <param name="writer">Where the answer goes.</param>
@@ -55,7 +63,21 @@ internal sealed class AnswerWriter : IDisposable
         bool render,
         bool showThinking,
         string spinnerLabel)
+        : this(writer, render, showThinking, spinnerLabel, TimeProvider.System)
     {
+    }
+
+    /// <summary>Creates a writer backed by an explicit <see cref="TimeProvider"/>.</summary>
+    internal AnswerWriter(
+        TextWriter writer,
+        bool render,
+        bool showThinking,
+        string spinnerLabel,
+        TimeProvider timeProvider)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+
         _writer = writer;
         _render = render;
         _showThinking = showThinking;
@@ -72,21 +94,8 @@ internal sealed class AnswerWriter : IDisposable
             render ? writer : null,
             spinnerLabel,
             _console.Profile.Capabilities.Unicode,
-            _console.Profile.Capabilities.Ansi);
-    }
-
-    /// <summary>Creates a writer over the process console.</summary>
-    /// <param name="mode">What the caller asked to do with reasoning.</param>
-    /// <param name="spinnerLabel">What the spinner says while nothing has arrived.</param>
-    /// <returns>A writer that renders only when standard output is a terminal.</returns>
-    public static AnswerWriter ForConsole(ThinkingDisplay mode, string spinnerLabel)
-    {
-        var render = !Console.IsOutputRedirected;
-        return new AnswerWriter(
-            Console.Out,
-            render,
-            ThinkingDisplayPolicy.ShouldShow(mode, render),
-            spinnerLabel);
+            _console.Profile.Capabilities.Ansi,
+            timeProvider);
     }
 
     /// <summary>Starts waiting for the model.</summary>
@@ -118,6 +127,7 @@ internal sealed class AnswerWriter : IDisposable
         }
 
         _spinner.Stop();
+        FlushPendingTextForChannelSwitch();
 
         if (!_thinkingOpen)
         {
@@ -152,8 +162,11 @@ internal sealed class AnswerWriter : IDisposable
     /// <param name="toolName">The tool's name.</param>
     public void Tool(string toolName)
     {
+        ArgumentNullException.ThrowIfNull(toolName);
+
         _spinner.Stop();
         CloseThinking();
+        FlushPendingTextForChannelSwitch();
         _console.MarkupLine($"[grey][[tool: {Markup.Escape(toolName)}]][/]");
         _wroteAnything = true;
     }
@@ -177,6 +190,7 @@ internal sealed class AnswerWriter : IDisposable
         if (!_render)
         {
             _writer.Write(text);
+            _rawTextEndedWithNewline = text[^1] is '\n';
             _wroteAnything = true;
             return;
         }
@@ -188,7 +202,8 @@ internal sealed class AnswerWriter : IDisposable
     }
 
     /// <summary>
-    /// Renders whatever is still held and ends the answer.
+    /// Renders whatever is still held and ends the answer. Idempotent across repeated calls and
+    /// disposal.
     /// </summary>
     /// <remarks>
     /// The tail is written even when it is an unclosed fence: an answer that stopped mid-block is
@@ -196,27 +211,74 @@ internal sealed class AnswerWriter : IDisposable
     /// </remarks>
     public void Complete()
     {
+        if (_completed)
+        {
+            return;
+        }
+
+        _completed = true;
         _spinner.Stop();
         CloseThinking();
 
-        if (_render && _accumulator.Flush() is { Length: > 0 } tail)
+        if (_render)
         {
-            Write(tail);
+            if (_accumulator.Flush() is { Length: > 0 } tail)
+            {
+                Write(tail);
+            }
+
+            FlushUnresolvedDefinitions();
         }
 
         if (!_render && _wroteAnything)
         {
             _writer.WriteLine();
+            _rawTextEndedWithNewline = true;
         }
     }
 
     /// <inheritdoc />
-    public void Dispose() => _spinner.Dispose();
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        Complete();
+        _spinner.Dispose();
+    }
+
+    private void FlushPendingTextForChannelSwitch()
+    {
+        if (_render)
+        {
+            if (_accumulator.Flush() is { Length: > 0 } tail)
+            {
+                Write(tail);
+            }
+
+            return;
+        }
+
+        if (!_rawTextEndedWithNewline)
+        {
+            _writer.WriteLine();
+            _rawTextEndedWithNewline = true;
+        }
+    }
 
     private void Write(string markdown)
     {
-        var document = Rodel.Inference.Markdown.MarkdownDocument.Parse(markdown);
-        foreach (var renderable in MarkdownConsoleRenderer.Render(document))
+        var newlyDefined = new List<DefinedLinkReference>();
+        var document = MarkdownParser.ParseBlock(
+            markdown,
+            MarkdownParseOptions.Default,
+            _references,
+            newlyDefined);
+
+        foreach (var renderable in MarkdownConsoleRenderer.Render(document, _console.Profile.Capabilities.Links))
         {
             // Wrapped in Rows so the line is terminated whatever the block was: a Panel or a Table
             // ends its own line, a Markup does not, and a paragraph running into the next heading
@@ -225,8 +287,61 @@ internal sealed class AnswerWriter : IDisposable
             // reach a redirected file.
             _console.Write(new Rows(renderable));
             _console.WriteLine();
+            _wroteAnything = true;
         }
 
+        foreach (var defined in newlyDefined)
+        {
+            if (_references.RemoveUnresolved(defined.NormalizedKey))
+            {
+                // A prior block already printed an unresolved reference to this label; emit the
+                // definition visibly in document order so its destination is never silently dropped.
+                EmitDefinition(defined);
+            }
+            else if (!_references.ResolvedKeys.Contains(defined.NormalizedKey))
+            {
+                _deferredDefinitions.Add(defined);
+            }
+        }
+    }
+
+    private void FlushUnresolvedDefinitions()
+    {
+        if (_deferredDefinitions.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var defined in _deferredDefinitions)
+        {
+            if (!_references.ResolvedKeys.Contains(defined.NormalizedKey))
+            {
+                EmitDefinition(defined);
+            }
+        }
+
+        _deferredDefinitions.Clear();
+    }
+
+    private void EmitDefinition(DefinedLinkReference defined)
+    {
+        if (!_emittedDefinitionKeys.Add(defined.NormalizedKey))
+        {
+            return;
+        }
+
+        var escapedLabel = Markup.Escape(defined.Label);
+        var escapedDestination = Markup.Escape(defined.Definition.Destination);
+        var destinationMarkup = _console.Profile.Capabilities.Links
+            ? $"[link={escapedDestination}]{escapedDestination}[/]"
+            : escapedDestination;
+
+        var line = string.IsNullOrEmpty(defined.Definition.Title)
+            ? $"[grey][[{escapedLabel}]]:[/] {destinationMarkup}"
+            : $"[grey][[{escapedLabel}]]:[/] {destinationMarkup} [grey]\"{Markup.Escape(defined.Definition.Title)}\"[/]";
+
+        _console.Write(new Rows(new Markup(line)));
+        _console.WriteLine();
         _wroteAnything = true;
     }
 

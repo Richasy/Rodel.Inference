@@ -152,11 +152,11 @@ public sealed record ModelManifest
 
     /// <summary>Total size of all layers.</summary>
     [JsonIgnore]
-    public long TotalSizeBytes => Layers.Sum(l => l.SizeBytes);
+    public long TotalSizeBytes => Layers is null ? 0 : Layers.Where(l => l is not null).Sum(l => l.SizeBytes);
 
     /// <summary>The projector layer, when the model is multimodal.</summary>
     [JsonIgnore]
-    public ModelLayer? ProjectorLayer => Layers.FirstOrDefault(l => l.Role is ModelLayerRole.Projector);
+    public ModelLayer? ProjectorLayer => Layers?.FirstOrDefault(l => l is not null && l.Role is ModelLayerRole.Projector);
 
     /// <summary>
     /// Every weights layer, in the order they were fetched.
@@ -168,7 +168,7 @@ public sealed record ModelManifest
     /// </remarks>
     [JsonIgnore]
     public IReadOnlyList<ModelLayer> ModelLayers =>
-        [.. Layers.Where(l => l.Role is ModelLayerRole.Model)];
+        Layers is null ? [] : [.. Layers.Where(l => l is not null && l.Role is ModelLayerRole.Model)];
 
     /// <summary>Whether the weights are published as several shards.</summary>
     [JsonIgnore]
@@ -193,21 +193,18 @@ public sealed record ModelManifest
     /// The immutable identity of the complete model, as a SHA-256 digest.
     /// </summary>
     /// <remarks>
-    /// A GGUF model already has one primary content digest. An ONNX model is a directory, so its
-    /// identity is the digest of the complete sorted (relative path, local SHA-256) set used to name
-    /// its presentation directory. Using its first small config file instead made <c>/ps</c> report
-    /// the digest of <c>added_tokens.json</c> as though it identified 2.1 GB of model weights.
+    /// A single-file GGUF without a projector uses its weights digest directly. Multi-shard GGUF
+    /// models, multimodal GGUF models carrying a projector, and directory-shaped models derive a
+    /// composite SHA-256 covering every ordered shard, projector, format, and directory metadata.
     /// </remarks>
     [JsonIgnore]
-    public string ModelDigest => IsDirectory || IsDraft && IsSplit
-        ? "sha256:" + ModelDirectory.ComputeIdentity(this)
-        : GetModelLayer().Digest;
+    public string ModelDigest => ArtifactIdentity.ComputeManifestDigest(this);
 
     /// <summary>The weights layer.</summary>
     /// <returns>The layer whose role is <see cref="ModelLayerRole.Model"/>.</returns>
     /// <exception cref="InvalidOperationException">The manifest has no weights layer.</exception>
     public ModelLayer GetModelLayer() =>
-        Layers.FirstOrDefault(l => l.Role is ModelLayerRole.Model)
+        Layers?.FirstOrDefault(l => l is not null && l.Role is ModelLayerRole.Model)
         ?? throw new InvalidOperationException($"Manifest for '{Repository}' has no model layer.");
 }
 

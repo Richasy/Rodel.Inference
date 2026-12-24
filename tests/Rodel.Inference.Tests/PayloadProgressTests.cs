@@ -87,6 +87,44 @@ public sealed class PayloadProgressTests
     }
 
     [TestMethod]
+    public async Task InstallAsync_DeletesArchiveWhenDigestVerificationFails()
+    {
+        var payload = "tampered-archive-bytes"u8.ToArray();
+        using var handler = new ArchiveHandler(payload);
+        using var http = new HttpClient(handler);
+        var fetcher = new PayloadFetcher(http);
+
+        var destination = Path.Combine(Path.GetTempPath(), "rin-progress-cleanup-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(destination);
+
+        try
+        {
+            var asset = new ReleaseAsset(
+                "bad.zip",
+                new Uri("https://example.invalid/bad.zip"),
+                payload.Length,
+                "sha256:" + new string('0', 64));
+
+            await Assert.ThrowsExactlyAsync<InvalidDataException>(
+                () => fetcher.InstallAsync(asset, destination).AsTask());
+
+            Assert.IsFalse(
+                File.Exists(Path.Combine(destination, "bad.zip")),
+                "Rejected archive must be deleted before InstallAsync returns.");
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(destination, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    [TestMethod]
     public void RuntimeOptions_CarryTheSinkSoEveryPathReachesIt()
     {
         // On the options rather than on IInferenceRuntime.StartWorkerAsync, which is the stable

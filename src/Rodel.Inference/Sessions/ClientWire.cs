@@ -159,56 +159,6 @@ internal sealed class WireJsonSchema
     public JsonNode? Schema { get; set; }
 }
 
-internal sealed class WireChunk
-{
-    [JsonPropertyName("id")]
-    public string? Id { get; set; }
-
-    [JsonPropertyName("model")]
-    public string? Model { get; set; }
-
-    [JsonPropertyName("created")]
-    public long Created { get; set; }
-
-    [JsonPropertyName("choices")]
-    public List<WireChunkChoice>? Choices { get; set; }
-
-    [JsonPropertyName("usage")]
-    public WireUsage? Usage { get; set; }
-
-    /// <summary>The daemon's timing block, which rides on the same trailing frame as the usage.</summary>
-    [JsonPropertyName("timings")]
-    public WireTimings? Timings { get; set; }
-
-    /// <summary>Present only when the daemon reported a failure inside the stream.</summary>
-    [JsonPropertyName("error")]
-    public WireError? Error { get; set; }
-}
-
-internal sealed class WireChunkChoice
-{
-    [JsonPropertyName("delta")]
-    public WireDelta? Delta { get; set; }
-
-    [JsonPropertyName("finish_reason")]
-    public string? FinishReason { get; set; }
-}
-
-internal sealed class WireDelta
-{
-    [JsonPropertyName("role")]
-    public string? Role { get; set; }
-
-    [JsonPropertyName("content")]
-    public string? Content { get; set; }
-
-    [JsonPropertyName("reasoning_content")]
-    public string? ReasoningContent { get; set; }
-
-    [JsonPropertyName("tool_calls")]
-    public List<WireToolCall>? ToolCalls { get; set; }
-}
-
 internal sealed class WireToolCall
 {
     [JsonPropertyName("index")]
@@ -235,51 +185,6 @@ internal sealed class WireToolCallFunction
     [JsonPropertyName("arguments")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Arguments { get; set; }
-}
-
-internal sealed class WireUsage
-{
-    [JsonPropertyName("prompt_tokens")]
-    public int PromptTokens { get; set; }
-
-    [JsonPropertyName("completion_tokens")]
-    public int CompletionTokens { get; set; }
-
-    /// <summary>Where the reused-prefix count lives on the OpenAI shape.</summary>
-    [JsonPropertyName("prompt_tokens_details")]
-    public WirePromptTokensDetails? PromptTokensDetails { get; set; }
-}
-
-internal sealed class WirePromptTokensDetails
-{
-    [JsonPropertyName("cached_tokens")]
-    public int CachedTokens { get; set; }
-}
-
-/// <summary>
-/// How long the daemon's worker took, read back into the canonical shape.
-/// </summary>
-/// <remarks>
-/// Only the counts and the raw durations are read. The rates the daemon also publishes are derived
-/// from exactly these numbers, so reading them would be a second source for one fact — and they are
-/// the fields that can be absent when a duration was zero.
-/// </remarks>
-internal sealed class WireTimings
-{
-    [JsonPropertyName("draft_n")]
-    public int? DraftTokens { get; set; }
-
-    [JsonPropertyName("draft_n_accepted")]
-    public int? AcceptedDraftTokens { get; set; }
-
-    [JsonPropertyName("prompt_n")]
-    public int? PromptTokens { get; set; }
-
-    [JsonPropertyName("prompt_ms")]
-    public double? PromptMilliseconds { get; set; }
-
-    [JsonPropertyName("predicted_ms")]
-    public double? PredictedMilliseconds { get; set; }
 }
 
 internal sealed class WireErrorEnvelope
@@ -413,10 +318,10 @@ internal sealed class WireModel
 
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.Never)]
 [JsonSerializable(typeof(WireChatRequest))]
-[JsonSerializable(typeof(WireChunk))]
 [JsonSerializable(typeof(WireErrorEnvelope))]
 [JsonSerializable(typeof(WireEmbeddingsRequest))]
 [JsonSerializable(typeof(WireEmbeddingsResponse))]
 [JsonSerializable(typeof(WireSpeechRequest))]
+[JsonSerializable(typeof(WireModel))]
 [JsonSerializable(typeof(WireModelList))]
 internal sealed partial class ClientWireContext : JsonSerializerContext;

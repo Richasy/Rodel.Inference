@@ -6,7 +6,17 @@ namespace Rodel.Inference.Core;
 /// <summary>A model in the store, ready to be handed to the scheduler.</summary>
 /// <param name="Id">Its identity, name and digest together.</param>
 /// <param name="Artifacts">The files it consists of, weights and projector together.</param>
-public readonly record struct LocatedModel(ModelId Id, ModelArtifacts Artifacts);
+public readonly record struct LocatedModel(ModelId Id, ModelArtifacts Artifacts)
+{
+    private readonly string? _displayName;
+
+    /// <summary>Caller-facing spelling preserved separately from canonical stored identity.</summary>
+    internal string DisplayName
+    {
+        get => _displayName ?? Id?.Name ?? string.Empty;
+        init => _displayName = value;
+    }
+}
 
 /// <summary>
 /// Turns the model name in a request into something that can actually be loaded.
@@ -70,10 +80,28 @@ public static class ModelLocator
             return null;
         }
 
+        var canonicalName = ArtifactIdentity.CanonicalizeStoredName(reference);
+        var displayName = reference.ToString();
+        var modelId = new ModelId { Name = canonicalName, Digest = digest };
+        var artifacts = ResolveArtifacts(store, manifest);
+
+        return new LocatedModel(modelId, artifacts) { DisplayName = displayName };
+    }
+
+    /// <summary>
+    /// Resolves verified on-disk load artifacts for a stored manifest, shared across both
+    /// <see cref="LocateAsync"/> and CLI acquisition commands so legacy presentations and
+    /// rematerialization follow one exact rule.
+    /// </summary>
+    internal static ModelArtifacts ResolveArtifacts(ModelStore store, ModelManifest manifest)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(manifest);
+
         if (manifest.IsDirectory)
         {
-            var directory = ModelDirectory.GetDirectory(store.Layout, manifest);
-            var artifacts = manifest.Format switch
+            var directory = ArtifactMaterializer.ResolveForLoad(store.Layout, store.Blobs, manifest);
+            return manifest.Format switch
             {
                 ModelArtifactFormat.OnnxGenAiDirectory => ModelArtifacts.OnnxGenAiDirectory(directory),
                 ModelArtifactFormat.AudioCppDirectory => ModelArtifacts.AudioCppDirectory(
@@ -84,23 +112,221 @@ public static class ModelLocator
                 _ => throw new InvalidOperationException(
                     $"Directory manifest for '{manifest.Repository}' has unsupported format '{manifest.Format}'."),
             };
-
-            return new LocatedModel(
-                new ModelId { Name = reference.ToString(), Digest = digest },
-                artifacts);
         }
 
-        return new LocatedModel(
-            new ModelId { Name = reference.ToString(), Digest = digest },
-            new ModelArtifacts(
-                SplitModel.GetLoadPath(store.Layout, store.Blobs, manifest),
+        var loadPath = manifest.IsSplit
+            ? Path.Combine(
+                ArtifactMaterializer.ResolveForLoad(store.Layout, store.Blobs, manifest),
+                Path.GetFileName(manifest.ModelLayers[0].Path))
+            : store.Blobs.GetPath(manifest.GetModelLayer().Digest);
 
-                // Resolved here rather than at each call site, because every one of them would have
-                // to remember, and the one that forgot is what made a downloaded projector never
-                // reach the worker.
-                manifest.ProjectorLayer is { } projector
-                    ? store.Blobs.GetPath(projector.Digest)
-                    : null));
+        return new ModelArtifacts(
+            loadPath,
+
+            // Resolved here rather than at each call site, because every one of them would have
+            // to remember, and the one that forgot is what made a downloaded projector never
+            // reach the worker.
+            manifest.ProjectorLayer is { } projector
+                ? store.Blobs.GetPath(projector.Digest)
+                : null);
+    }
+
+    /// <summary>
+    /// Strictly read-only artifact lookup for optional advisory inspection (such as local fit
+    /// planning after attaching to a remote daemon). Never creates directories, hard links, copies,
+    /// or verification stamps on disk; returns <see langword="null"/> when a presentation is missing
+    /// or unverified.
+    /// </summary>
+    internal static ModelArtifacts? TryResolveExistingArtifactsReadOnly(ModelStore store, ModelManifest manifest)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(manifest);
+
+        if (manifest.Layers is not { Count: > 0 }
+            || !manifest.Layers.All(layer =>
+                layer is not null
+                && !string.IsNullOrWhiteSpace(layer.Digest)
+                && store.Blobs.Contains(layer.Digest)))
+        {
+            return null;
+        }
+
+        if (manifest.IsDirectory)
+        {
+            var directory = TryFindExistingVerifiedDirectoryReadOnly(store.Layout, store.Blobs, manifest);
+            if (directory is null)
+            {
+                return null;
+            }
+
+            return manifest.Format switch
+            {
+                ModelArtifactFormat.OnnxGenAiDirectory => ModelArtifacts.OnnxGenAiDirectory(directory),
+                ModelArtifactFormat.AudioCppDirectory when !string.IsNullOrWhiteSpace(manifest.RuntimeFamily) =>
+                    ModelArtifacts.AudioCppDirectory(directory, manifest.RuntimeFamily),
+                _ => null,
+            };
+        }
+
+        if (manifest.ModelLayers.Count == 0)
+        {
+            return null;
+        }
+
+        string loadPath;
+        if (manifest.IsSplit)
+        {
+            var splitDirectory = TryFindExistingVerifiedSplitReadOnly(store.Layout, store.Blobs, manifest);
+            if (splitDirectory is null)
+            {
+                return null;
+            }
+
+            loadPath = Path.Combine(splitDirectory, Path.GetFileName(manifest.ModelLayers[0].Path));
+        }
+        else
+        {
+            loadPath = store.Blobs.GetPath(manifest.GetModelLayer().Digest);
+        }
+
+        return new ModelArtifacts(
+            loadPath,
+            manifest.ProjectorLayer is { } projector
+                ? store.Blobs.GetPath(projector.Digest)
+                : null);
+    }
+
+    /// <summary>
+    /// Strictly read-only draft lookup used when computing an optional local fit hint after
+    /// attaching to a running service.
+    /// </summary>
+    internal static async ValueTask<LocatedModel?> TryLocateDraftReadOnlyAsync(
+        ModelStore store,
+        string name,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+
+        if (!ModelReference.TryParse(name, out var reference))
+        {
+            return null;
+        }
+
+        var manifest = await store.ReadAsync(reference, cancellationToken).ConfigureAwait(false);
+        if (manifest is null || (manifest.IsSplit && !manifest.IsDraft))
+        {
+            return null;
+        }
+
+        var artifacts = TryResolveExistingArtifactsReadOnly(store, manifest);
+        if (artifacts is null)
+        {
+            return null;
+        }
+
+        var canonicalName = ArtifactIdentity.CanonicalizeStoredName(reference);
+        var modelId = new ModelId { Name = canonicalName, Digest = manifest.ModelDigest };
+        return new LocatedModel(modelId, artifacts) { DisplayName = reference.ToString() };
+    }
+
+    /// <summary>
+    /// Matches a requested model reference against a reported/available model name, treating an
+    /// omitted tag as <c>latest</c>.
+    /// </summary>
+    internal static bool MatchesModelReference(string requested, string candidate)
+    {
+        if (string.Equals(requested, candidate, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (!ModelReference.TryParse(requested, out var requestedReference)
+            || !ModelReference.TryParse(candidate, out var candidateReference))
+        {
+            return false;
+        }
+
+        return requestedReference.Source == candidateReference.Source
+            && string.Equals(requestedReference.Name, candidateReference.Name, StringComparison.Ordinal)
+            && string.Equals(
+                requestedReference.Tag ?? "latest",
+                candidateReference.Tag ?? "latest",
+                StringComparison.Ordinal);
+    }
+
+    private static string? TryFindExistingVerifiedDirectoryReadOnly(
+        ModelStoreLayout layout,
+        BlobStore blobs,
+        ModelManifest manifest)
+    {
+        var canonical = ModelDirectory.GetDirectory(layout, manifest);
+        if (IsVerifiedPresentationReadOnly(
+            canonical,
+            manifest,
+            static (dir, b, m) => ArtifactMaterializer.BuildDirectoryEntries(dir, b, m),
+            blobs))
+        {
+            return canonical;
+        }
+
+        var legacy = ModelDirectory.GetLegacyDirectory(layout, manifest);
+        if (!string.Equals(legacy, canonical, StringComparison.OrdinalIgnoreCase)
+            && IsVerifiedPresentationReadOnly(
+                legacy,
+                manifest,
+                static (dir, b, m) => ArtifactMaterializer.BuildDirectoryEntries(dir, b, m),
+                blobs))
+        {
+            return legacy;
+        }
+
+        return null;
+    }
+
+    private static string? TryFindExistingVerifiedSplitReadOnly(
+        ModelStoreLayout layout,
+        BlobStore blobs,
+        ModelManifest manifest)
+    {
+        var canonical = SplitModel.GetDirectory(layout, manifest);
+        if (IsVerifiedPresentationReadOnly(
+            canonical,
+            manifest,
+            static (dir, b, m) => ArtifactMaterializer.BuildSplitEntries(dir, b, m),
+            blobs))
+        {
+            return canonical;
+        }
+
+        var legacy = ArtifactIdentity.GetLegacySplitDirectory(layout, manifest);
+        if (legacy is not null
+            && !string.Equals(legacy, canonical, StringComparison.OrdinalIgnoreCase)
+            && IsVerifiedPresentationReadOnly(
+                legacy,
+                manifest,
+                static (dir, b, m) => ArtifactMaterializer.BuildSplitEntries(dir, b, m),
+                blobs))
+        {
+            return legacy;
+        }
+
+        return null;
+    }
+
+    private static bool IsVerifiedPresentationReadOnly(
+        string directory,
+        ModelManifest manifest,
+        Func<string, BlobStore, ModelManifest, IReadOnlyList<PresentationFile>> buildEntries,
+        BlobStore blobs)
+    {
+        if (!Directory.Exists(directory))
+        {
+            return false;
+        }
+
+        var entries = buildEntries(directory, blobs, manifest);
+        return ArtifactMaterializer.TryValidateStampReadOnly(directory, manifest, entries)
+            || ArtifactMaterializer.VerifyPresentation(entries);
     }
 
     /// <summary>

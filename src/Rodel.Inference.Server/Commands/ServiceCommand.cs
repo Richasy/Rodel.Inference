@@ -2,8 +2,7 @@
 // Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Core;
-using System.Diagnostics;
-using System.Globalization;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.Versioning;
 
 namespace Rodel.Inference.Server;
@@ -32,6 +31,24 @@ namespace Rodel.Inference.Server;
 internal static class ServiceCommand
 {
     /// <summary>
+    /// Validates listener binding settings for service installation using the shared control-plane
+    /// policy (static ports 1..65535 only, rejecting unauthenticated exposed binds).
+    /// </summary>
+    internal static bool TryValidateInstallBinding(
+        string? host,
+        int port,
+        string? apiKey,
+        [NotNullWhen(true)] out ControlPlaneOptions? options,
+        [NotNullWhen(false)] out ControlPlaneBindingFailure? failure) =>
+        ControlPlane.TryValidateBinding(
+            host,
+            port,
+            apiKey,
+            allowDynamicPort: false,
+            out options,
+            out failure);
+
+    /// <summary>
     /// Registers the service, pinned to the paths this user resolves right now.
     /// </summary>
     /// <param name="host">The interface the service should bind.</param>
@@ -39,17 +56,43 @@ internal static class ServiceCommand
     /// <param name="apiKey">A token callers must present, if any.</param>
     /// <param name="cancellationToken">Cancels reading the configuration.</param>
     /// <returns>The process exit code.</returns>
-    public static async Task<int> InstallAsync(
+    public static Task<int> InstallAsync(
         string? host,
         int port,
         string? apiKey,
+        CancellationToken cancellationToken) =>
+        InstallCoreAsync(
+            host,
+            port,
+            apiKey,
+            new ConsoleReporter(Console.Out, !Console.IsOutputRedirected),
+            cancellationToken);
+
+    internal static async Task<int> InstallCoreAsync(
+        string? host,
+        int port,
+        string? apiKey,
+        ConsoleReporter reporter,
         CancellationToken cancellationToken)
     {
-        var reporter = new ConsoleReporter(Console.Out, !Console.IsOutputRedirected);
+        ArgumentNullException.ThrowIfNull(reporter);
 
         if (!OperatingSystem.IsWindows())
         {
             reporter.Failure("services are a Windows feature; run `rin serve` instead.");
+            return 2;
+        }
+
+        // Refuse invalid hosts, out-of-range/dynamic ports, blank API keys, and unauthenticated
+        // network-exposed bindings before touching ACLs, directories, the registry or SCM.
+        if (!TryValidateInstallBinding(host, port, apiKey, out var binding, out var bindingFailure))
+        {
+            reporter.Failure(bindingFailure.Summary);
+            foreach (var detail in bindingFailure.Details)
+            {
+                reporter.Detail(detail);
+            }
+
             return 2;
         }
 
@@ -63,7 +106,7 @@ internal static class ServiceCommand
         if (ServiceControl.Describe(WindowsServiceHost.ServiceName) is not null)
         {
             reporter.Failure($"{WindowsServiceHost.ServiceName} is already registered.");
-            reporter.Detail($"remove it first with: rin service uninstall");
+            reporter.Detail("remove it first with: rin service uninstall");
             return 1;
         }
 
@@ -79,11 +122,11 @@ internal static class ServiceCommand
         }
 
         var settings = new ServiceSettings(
-            host is { Length: > 0 } ? host : "127.0.0.1",
-            port,
+            binding.Address.ToString(),
+            binding.Port,
             context.Paths.Models.Path,
             context.Paths.Runtimes.Path,
-            apiKey);
+            binding.ApiKey);
 
         // Checked before anything is registered. A service account cannot read inside a user
         // profile, so an executable left there registers cleanly and then fails to start with
@@ -116,8 +159,14 @@ internal static class ServiceCommand
 
         var grants = new (string Path, string? Problem, string What)[]
         {
-            (settings.ModelsPath, ServiceControl.GrantRead(settings.ModelsPath, WindowsServiceHost.Account), "read"),
-            (settings.RuntimesPath, ServiceControl.GrantWrite(settings.RuntimesPath, WindowsServiceHost.Account), "write"),
+            (
+                settings.ModelsPath,
+                await ServiceControl.GrantReadAsync(settings.ModelsPath, WindowsServiceHost.Account, cancellationToken).ConfigureAwait(false),
+                "read"),
+            (
+                settings.RuntimesPath,
+                await ServiceControl.GrantWriteAsync(settings.RuntimesPath, WindowsServiceHost.Account, cancellationToken).ConfigureAwait(false),
+                "write"),
         };
 
         foreach (var (path, problem, what) in grants)
@@ -139,7 +188,9 @@ internal static class ServiceCommand
         var registration = Path.GetDirectoryName(DaemonRegistration.DefaultPath)!;
         Directory.CreateDirectory(registration);
 
-        var writable = ServiceControl.GrantWrite(registration, WindowsServiceHost.Account);
+        var writable = await ServiceControl
+            .GrantWriteAsync(registration, WindowsServiceHost.Account, cancellationToken)
+            .ConfigureAwait(false);
         reporter.Detail(writable is null
             ? $"granted write on {registration}"
             : $"could not grant write on {registration}: {writable}");
@@ -156,7 +207,9 @@ internal static class ServiceCommand
         var logs = LogPaths.ServiceDirectory;
         Directory.CreateDirectory(logs);
 
-        var loggable = ServiceControl.GrantWrite(logs, WindowsServiceHost.Account);
+        var loggable = await ServiceControl
+            .GrantWriteAsync(logs, WindowsServiceHost.Account, cancellationToken)
+            .ConfigureAwait(false);
         reporter.Detail(loggable is null
             ? $"granted write on {logs}"
             : $"could not grant write on {logs}: {loggable}");
@@ -172,17 +225,22 @@ internal static class ServiceCommand
         // instead of ".NET Runtime" — measured: without it the framework falls back to a generic
         // source, so the entries are there but cannot be filtered for. The registry key is under
         // HKLM and this is the only elevated moment in the product's life.
-        var source = ServiceControl.RegisterEventSource(WindowsServiceHost.ServiceName);
+        var source = await ServiceControl
+            .RegisterEventSourceAsync(WindowsServiceHost.ServiceName, cancellationToken)
+            .ConfigureAwait(false);
         reporter.Detail(source is null
             ? $"registered the event source {WindowsServiceHost.ServiceName}"
             : $"could not register the event source: {source}");
 
         var commandLine = WindowsServiceHost.BuildCommandLine(executable, settings);
-        var failure = ServiceControl.Create(
-            WindowsServiceHost.ServiceName,
-            WindowsServiceHost.DisplayName,
-            commandLine,
-            WindowsServiceHost.Account);
+        var failure = await ServiceControl
+            .CreateAsync(
+                WindowsServiceHost.ServiceName,
+                WindowsServiceHost.DisplayName,
+                commandLine,
+                WindowsServiceHost.Account,
+                cancellationToken)
+            .ConfigureAwait(false);
 
         if (failure is not null)
         {
@@ -253,7 +311,9 @@ internal static class ServiceCommand
             }
         }
 
-        var failure = ServiceControl.Delete(WindowsServiceHost.ServiceName);
+        var failure = await ServiceControl
+            .DeleteAsync(WindowsServiceHost.ServiceName, cancellationToken)
+            .ConfigureAwait(false);
         if (failure is not null)
         {
             reporter.Failure($"could not remove the service: {failure}");
@@ -264,7 +324,9 @@ internal static class ServiceCommand
 
         // The event source outlives the service otherwise, and a stale source makes Event Viewer
         // offer a filter for something that can no longer write.
-        var source = ServiceControl.UnregisterEventSource(WindowsServiceHost.ServiceName);
+        var source = await ServiceControl
+            .UnregisterEventSourceAsync(WindowsServiceHost.ServiceName, cancellationToken)
+            .ConfigureAwait(false);
         reporter.Detail(source is null
             ? "event source removed"
             : $"could not remove the event source: {source}");
@@ -282,234 +344,5 @@ internal static class ServiceCommand
         using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
         var principal = new System.Security.Principal.WindowsPrincipal(identity);
         return principal.IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
-    }
-}
-
-/// <summary>
-/// The Service Control Manager operations this needs, and no more.
-/// </summary>
-/// <remarks>
-/// <c>sc.exe</c> rather than P/Invoke into <c>advapi32</c>. Registration happens once per machine,
-/// from an elevated prompt, with a human watching — the cost of a child process is irrelevant, and
-/// five more interop declarations in a NativeAOT binary is a permanent price for a one-off
-/// operation. Exit codes are used rather than output text, because <c>sc.exe</c>'s messages are
-/// localized and this machine reports them in Chinese.
-/// </remarks>
-[SupportedOSPlatform("windows")]
-internal static class ServiceControl
-{
-    /// <summary>Describes a registered service, or null when there is none.</summary>
-    /// <param name="name">The service name.</param>
-    /// <returns>Its status text, or null when it is not registered.</returns>
-    /// <remarks>
-    /// The only query here. Separate <c>Exists</c> and <c>IsRunning</c> helpers were both this
-    /// question asked with less information — and asking "is it stopped" rather than "is it running"
-    /// is what correctly covers a service that is paused or still starting.
-    /// </remarks>
-    public static string? Describe(string name)
-    {
-        using var controller = Find(name);
-        return controller?.Status.ToString();
-    }
-
-    /// <summary>Registers a service.</summary>
-    /// <param name="name">The service name.</param>
-    /// <param name="displayName">The name shown in the services list.</param>
-    /// <param name="commandLine">The fully quoted command line to launch.</param>
-    /// <param name="account">The account to log on as.</param>
-    /// <returns>Null on success, otherwise a description of the failure.</returns>
-    /// <remarks>
-    /// Each <c>key=</c> and its value are separate arguments. <c>sc.exe</c>'s syntax puts a space
-    /// after the equals sign, and passing <c>"start= auto"</c> as one argument makes it a single
-    /// quoted token that <c>sc</c> rejects with 1639, "invalid start= field" — which reads like the
-    /// value is wrong rather than the argument boundary.
-    /// </remarks>
-    public static string? Create(string name, string displayName, string commandLine, string account)
-        => Run(
-            "create", name,
-            "binPath=", commandLine,
-            "DisplayName=", displayName,
-            "obj=", account,
-            "start=", "auto");
-
-    /// <summary>Removes a registration.</summary>
-    /// <param name="name">The service name.</param>
-    /// <returns>Null on success, otherwise a description of the failure.</returns>
-    public static string? Delete(string name) => Run("delete", name);
-
-    /// <summary>
-    /// Stops a service and waits for it to actually be stopped.
-    /// </summary>
-    /// <param name="name">The service name.</param>
-    /// <param name="cancellationToken">Cancels the wait.</param>
-    /// <returns>Whether it reached the stopped state.</returns>
-    public static async Task<bool> StopAsync(string name, CancellationToken cancellationToken)
-    {
-        using var controller = Find(name);
-        if (controller is null)
-        {
-            return true;
-        }
-
-        try
-        {
-            controller.Stop();
-        }
-        catch (InvalidOperationException)
-        {
-            return false;
-        }
-
-        // Polled rather than using the blocking overload, so a cancelled uninstall does not hold
-        // the terminal. The engine's own teardown is bounded by the scheduler, which kills worker
-        // process trees rather than waiting on them.
-        for (var i = 0; i < 60; i++)
-        {
-            controller.Refresh();
-            if (controller.Status is System.ServiceProcess.ServiceControllerStatus.Stopped)
-            {
-                return true;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken).ConfigureAwait(false);
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// Grants an account read and execute access to a directory tree.
-    /// </summary>
-    /// <param name="path">The directory to grant on.</param>
-    /// <param name="account">The account to grant to.</param>
-    /// <returns>Null on success, otherwise a description of the failure.</returns>
-    /// <remarks>
-    /// A least-privilege service account reaches almost nothing by default — measured here, it could
-    /// not even write into the installing user's profile. Without this the daemon starts and then
-    /// answers every request with an access error, which is Foundry Local
-    /// <a href="https://github.com/microsoft/Foundry-Local/issues/433">#433</a>.
-    /// </remarks>
-    public static string? GrantRead(string path, string account)
-    {
-        if (!Directory.Exists(path))
-        {
-            return "the directory does not exist yet";
-        }
-
-        return Execute("icacls.exe", [path, "/grant", $"{account}:(OI)(CI)(RX)", "/T", "/Q"]);
-    }
-
-    /// <summary>
-    /// Grants an account modify access to a directory tree.
-    /// </summary>
-    /// <param name="path">The directory to grant on.</param>
-    /// <param name="account">The account to grant to.</param>
-    /// <returns>Null on success, otherwise a description of the failure.</returns>
-    /// <remarks>
-    /// Only the discovery note and the backend payload directory need this. The model store
-    /// deliberately does not: a daemon that cannot write into it cannot be talked into filling the
-    /// disk with a model nobody asked for.
-    /// </remarks>
-    public static string? GrantWrite(string path, string account)
-    {
-        if (!Directory.Exists(path))
-        {
-            return "the directory does not exist yet";
-        }
-
-        return Execute("icacls.exe", [path, "/grant", $"{account}:(OI)(CI)(M)", "/T", "/Q"]);
-    }
-
-    /// <summary>
-    /// Registers the Windows event source the daemon logs under.
-    /// </summary>
-    /// <param name="name">The source name, which is also the service name.</param>
-    /// <returns>Null on success, otherwise a description of the failure.</returns>
-    /// <remarks>
-    /// <para>
-    /// Without this, the framework's event log provider falls back to a generic source and every
-    /// entry is attributed to <c>.NET Runtime</c> — measured on this machine. The entries are still
-    /// written and still readable, so failing here is reported and not fatal.
-    /// </para>
-    /// <para>
-    /// The key lives under <c>HKLM</c>, which the service account cannot write and an unprivileged
-    /// user cannot either. Installation is the one moment this product is elevated.
-    /// </para>
-    /// </remarks>
-    public static string? RegisterEventSource(string name)
-    {
-        if (!OperatingSystem.IsWindows())
-        {
-            return "the Windows event log is a Windows feature";
-        }
-
-        // reg.exe rather than the registry API: this executable publishes with NativeAOT and the
-        // registry surface drags in a dependency for one key written once in a process's lifetime.
-        var key = $@"HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\{name}";
-        return Execute("reg.exe", ["add", key, "/v", "EventMessageFile", "/t", "REG_EXPAND_SZ", "/d",
-            @"%SystemRoot%\System32\mscoree.dll", "/f"]);
-    }
-
-    /// <summary>Removes the event source registration.</summary>
-    /// <param name="name">The source name.</param>
-    /// <returns>Null on success, otherwise a description of the failure.</returns>
-    public static string? UnregisterEventSource(string name)
-    {
-        if (!OperatingSystem.IsWindows())
-        {
-            return null;
-        }
-
-        var key = $@"HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\{name}";
-        return Execute("reg.exe", ["delete", key, "/f"]);
-    }
-
-    private static System.ServiceProcess.ServiceController? Find(string name)
-    {
-        var controller = new System.ServiceProcess.ServiceController(name);
-        try
-        {
-            _ = controller.Status;
-            return controller;
-        }
-        catch (InvalidOperationException)
-        {
-            controller.Dispose();
-            return null;
-        }
-    }
-
-    private static string? Run(string verb, params string[] arguments)
-        => Execute("sc.exe", [verb, .. arguments]);
-
-    private static string? Execute(string fileName, string[] arguments)
-    {
-        var start = new ProcessStartInfo(fileName)
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-
-        foreach (var argument in arguments)
-        {
-            start.ArgumentList.Add(argument);
-        }
-
-        using var process = Process.Start(start);
-        if (process is null)
-        {
-            return $"could not run {fileName}";
-        }
-
-        var output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
-        process.WaitForExit();
-
-        return process.ExitCode == 0
-            ? null
-            : string.Create(
-                CultureInfo.InvariantCulture,
-                $"{fileName} exited with {process.ExitCode}. {output.ReplaceLineEndings(" ").Trim()}");
     }
 }

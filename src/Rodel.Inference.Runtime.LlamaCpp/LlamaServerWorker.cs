@@ -1,18 +1,21 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
-using System.Diagnostics;
 using System.Net;
-using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace Rodel.Inference.Runtime.LlamaCpp;
+
+internal sealed class ResponseFormatDto
+{
+    [JsonPropertyName("type")]
+    public string Type { get; set; } = "json_object";
+}
 
 internal sealed class ChatRequestDto
 {
@@ -48,6 +51,9 @@ internal sealed class ChatRequestDto
 
     [JsonPropertyName("stop")]
     public List<string>? Stop { get; set; }
+
+    [JsonPropertyName("response_format")]
+    public ResponseFormatDto? ResponseFormat { get; set; }
 
     [JsonPropertyName("json_schema")]
     public JsonElement? JsonSchema { get; set; }
@@ -230,20 +236,20 @@ internal sealed partial class LlamaServerRequestContext : JsonSerializerContext;
 /// </remarks>
 public sealed class LlamaServerWorker : IInferenceWorker
 {
-    private readonly Process _process;
+    private readonly SupervisedChildProcess _process;
     private readonly HttpClient _http;
-    private readonly ProcessJob? _job;
+    private readonly Lock _stateLock = new();
     private int _activeRequests;
     private DateTimeOffset? _idleSince = DateTimeOffset.UtcNow;
-    private bool _disposed;
+    private Task? _disposeTask;
+    private int _disposed;
 
     internal LlamaServerWorker(
         ModelId model,
         ModelLoadOptions loadOptions,
-        Process process,
+        SupervisedChildProcess process,
         HttpClient http,
         Uri baseAddress,
-        ProcessJob? job,
         LlamaServerMemoryReport memory)
     {
         Model = model;
@@ -251,7 +257,6 @@ public sealed class LlamaServerWorker : IInferenceWorker
         _process = process;
         _http = http;
         BaseAddress = baseAddress;
-        _job = job;
         Memory = memory;
     }
 
@@ -262,7 +267,7 @@ public sealed class LlamaServerWorker : IInferenceWorker
     public ModelLoadOptions LoadOptions { get; }
 
     /// <inheritdoc />
-    public bool IsHealthy => !_disposed && !_process.HasExited;
+    public bool IsHealthy => Volatile.Read(ref _disposed) == 0 && !_process.HasExited;
 
     /// <summary>The worker process identifier, for diagnostics.</summary>
     public int ProcessId => _process.Id;
@@ -282,10 +287,9 @@ public sealed class LlamaServerWorker : IInferenceWorker
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-        Interlocked.Increment(ref _activeRequests);
-        _idleSince = null;
+        BeginRequest();
 
         try
         {
@@ -304,35 +308,30 @@ public sealed class LlamaServerWorker : IInferenceWorker
         }
         finally
         {
-            if (Interlocked.Decrement(ref _activeRequests) == 0)
-            {
-                _idleSince = DateTimeOffset.UtcNow;
-            }
+            EndRequest();
         }
     }
 
     /// <inheritdoc />
     public ValueTask<WorkerMetrics> CollectMetricsAsync(CancellationToken cancellationToken = default)
     {
-        ulong resident = 0;
-        try
+        var resident = _process.ResidentBytes;
+        int active;
+        DateTimeOffset? idleSince;
+        lock (_stateLock)
         {
-            _process.Refresh();
-            if (!_process.HasExited)
-            {
-                resident = (ulong)_process.WorkingSet64;
-            }
-        }
-        catch (InvalidOperationException)
-        {
-            // The process exited between the check and the read; zero is the honest answer.
+            active = _activeRequests;
+            idleSince = _idleSince;
         }
 
+        // Distinguish an absent allocation report (DeviceMemoryKnown = false) from a measured
+        // CPU-only load where host buffers were observed and zero device memory was allocated.
         return ValueTask.FromResult(new WorkerMetrics(
             resident,
             Memory.DeviceMemoryBytes(),
-            Volatile.Read(ref _activeRequests),
-            _idleSince));
+            active,
+            idleSince,
+            DeviceMemoryKnown: Memory.HasMeasurements));
     }
 
     /// <inheritdoc />
@@ -341,7 +340,7 @@ public sealed class LlamaServerWorker : IInferenceWorker
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
         if (LoadOptions.Purpose is not WorkerPurpose.Embed)
         {
@@ -352,8 +351,7 @@ public sealed class LlamaServerWorker : IInferenceWorker
 
         // Counted like any other request so the scheduler cannot evict this worker while a batch is
         // in flight, and so an idle embedding model expires on the same clock as a chat one.
-        Interlocked.Increment(ref _activeRequests);
-        _idleSince = null;
+        BeginRequest();
 
         try
         {
@@ -376,37 +374,90 @@ public sealed class LlamaServerWorker : IInferenceWorker
                 .ReadFromJsonAsync(LlamaServerRequestContext.Default.EmbeddingResponseDto, cancellationToken)
                 .ConfigureAwait(false);
 
-            if (result?.Data is not { } data)
-            {
-                throw new InvalidOperationException("The worker returned no embeddings.");
-            }
-
-            // Ordered by the index the worker reported rather than by arrival. A batch is answered
-            // by several slots, so the response order is not the request order, and a caller
-            // pairing vectors with its own inputs positionally would silently mismatch them.
-            var vectors = new ReadOnlyMemory<float>[data.Count];
-            foreach (var item in data)
-            {
-                if (item.Index < 0 || item.Index >= vectors.Length)
-                {
-                    throw new InvalidOperationException(
-                        $"The worker reported embedding index {item.Index} for a batch of {vectors.Length}.");
-                }
-
-                vectors[item.Index] = item.Embedding ?? [];
-            }
+            var vectors = ParseEmbeddings(result, request.Inputs.Count);
 
             return new EmbeddingResult(
                 vectors,
-                new InferenceUsage(result.Usage?.PromptTokens ?? 0, 0));
+                new InferenceUsage(result!.Usage?.PromptTokens ?? 0, 0));
         }
         finally
         {
-            if (Interlocked.Decrement(ref _activeRequests) == 0)
-            {
-                _idleSince = DateTimeOffset.UtcNow;
-            }
+            EndRequest();
         }
+    }
+
+    internal static ReadOnlyMemory<float>[] ParseEmbeddings(EmbeddingResponseDto? result, int expectedCount)
+    {
+        if (result?.Data is not { } data)
+        {
+            throw new InvalidOperationException("The worker returned no embeddings.");
+        }
+
+        if (data.Count != expectedCount)
+        {
+            throw new InvalidOperationException(
+                $"The worker returned {data.Count} embeddings for a batch of {expectedCount} inputs.");
+        }
+
+        if (expectedCount == 0)
+        {
+            return [];
+        }
+
+        // Ordered by the index the worker reported rather than by arrival. A batch is answered
+        // by several slots, so the response order is not the request order, and a caller
+        // pairing vectors with its own inputs positionally would silently mismatch them.
+        var vectors = new ReadOnlyMemory<float>[expectedCount];
+        var seen = new bool[expectedCount];
+        var expectedDimension = -1;
+
+        foreach (var item in data)
+        {
+            if (item is null)
+            {
+                throw new InvalidOperationException("The worker returned a null embedding entry.");
+            }
+
+            if (item.Index < 0 || item.Index >= expectedCount)
+            {
+                throw new InvalidOperationException(
+                    $"The worker reported embedding index {item.Index} for a batch of {expectedCount}.");
+            }
+
+            if (seen[item.Index])
+            {
+                throw new InvalidOperationException(
+                    $"The worker reported duplicate embedding index {item.Index}.");
+            }
+
+            if (item.Embedding is null)
+            {
+                throw new InvalidOperationException(
+                    $"The worker returned a null embedding vector at index {item.Index}.");
+            }
+
+            if (item.Embedding.Length == 0)
+            {
+                throw new InvalidOperationException(
+                    $"The worker returned an empty embedding vector at index {item.Index}.");
+            }
+
+            if (expectedDimension < 0)
+            {
+                expectedDimension = item.Embedding.Length;
+            }
+            else if (item.Embedding.Length != expectedDimension)
+            {
+                throw new InvalidOperationException(
+                    $"The worker returned inconsistent embedding dimensions: expected {expectedDimension}, "
+                        + $"got {item.Embedding.Length} at index {item.Index}.");
+            }
+
+            seen[item.Index] = true;
+            vectors[item.Index] = item.Embedding;
+        }
+
+        return vectors;
     }
 
     /// <inheritdoc />
@@ -415,7 +466,7 @@ public sealed class LlamaServerWorker : IInferenceWorker
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
         if (LoadOptions.Purpose is not WorkerPurpose.Rerank)
         {
@@ -429,8 +480,7 @@ public sealed class LlamaServerWorker : IInferenceWorker
             throw new InvalidOperationException("A rerank request needs at least one document.");
         }
 
-        Interlocked.Increment(ref _activeRequests);
-        _idleSince = null;
+        BeginRequest();
 
         try
         {
@@ -487,44 +537,53 @@ public sealed class LlamaServerWorker : IInferenceWorker
         }
         finally
         {
-            if (Interlocked.Decrement(ref _activeRequests) == 0)
-            {
-                _idleSince = DateTimeOffset.UtcNow;
-            }
+            EndRequest();
         }
     }
 
     /// <inheritdoc />
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (_disposed)
+        Task disposeTask;
+        lock (_stateLock)
         {
-            return;
+            Volatile.Write(ref _disposed, 1);
+            _disposeTask ??= DisposeCoreAsync();
+            disposeTask = _disposeTask;
         }
 
-        _disposed = true;
+        return new ValueTask(disposeTask);
+    }
 
+    private async Task DisposeCoreAsync()
+    {
         try
         {
-            if (!_process.HasExited)
-            {
-                // Killing the tree matters: llama-server can spawn helpers, and terminating only the
-                // direct child leaves orphans holding VRAM until the user notices.
-                _process.Kill(entireProcessTree: true);
-                await _process.WaitForExitAsync().ConfigureAwait(false);
-            }
-        }
-        catch (InvalidOperationException)
-        {
-            // Already gone.
+            await _process.DisposeAsync().ConfigureAwait(false);
         }
         finally
         {
-            _process.Dispose();
             _http.Dispose();
+        }
+    }
 
-            // Closing the job is the backstop that reaps anything the kill missed.
-            _job?.Dispose();
+    private void BeginRequest()
+    {
+        lock (_stateLock)
+        {
+            _activeRequests++;
+            _idleSince = null;
+        }
+    }
+
+    private void EndRequest()
+    {
+        lock (_stateLock)
+        {
+            if (--_activeRequests == 0)
+            {
+                _idleSince = DateTimeOffset.UtcNow;
+            }
         }
     }
 
@@ -573,7 +632,11 @@ public sealed class LlamaServerWorker : IInferenceWorker
                 .SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (HttpRequestException ex)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or SocketException or OperationCanceledException)
         {
             transportFailure = new InferenceError(
                 InferenceErrorKind.WorkerCrashed,
@@ -593,7 +656,31 @@ public sealed class LlamaServerWorker : IInferenceWorker
         {
             if (!response.IsSuccessStatusCode)
             {
-                var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                string body;
+                InferenceError? readError = null;
+                try
+                {
+                    body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex) when (ex is HttpRequestException or IOException or SocketException or OperationCanceledException)
+                {
+                    body = string.Empty;
+                    readError = new InferenceError(
+                        InferenceErrorKind.WorkerCrashed,
+                        $"Connection to worker for '{Model}' failed while reading an error response.",
+                        ex.Message);
+                }
+
+                if (readError is not null)
+                {
+                    yield return new InferenceEvent.Failed(readError);
+                    yield break;
+                }
+
                 yield return new InferenceEvent.Failed(new InferenceError(
                     response.StatusCode switch
                     {
@@ -611,16 +698,39 @@ public sealed class LlamaServerWorker : IInferenceWorker
                 yield break;
             }
 
-            var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            Stream? stream = null;
+            InferenceError? streamOpenError = null;
+            try
+            {
+                stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or SocketException or OperationCanceledException)
+            {
+                streamOpenError = new InferenceError(
+                    InferenceErrorKind.WorkerCrashed,
+                    $"Connection to worker for '{Model}' failed before streaming started.",
+                    ex.Message);
+            }
+
+            if (streamOpenError is not null || stream is null)
+            {
+                yield return new InferenceEvent.Failed(streamOpenError ?? new InferenceError(
+                    InferenceErrorKind.WorkerCrashed,
+                    $"Worker for '{Model}' returned no response stream."));
+                yield break;
+            }
+
             await using (stream.ConfigureAwait(false))
             {
-                using var reader = new StreamReader(stream, Encoding.UTF8);
-
-                // Cancellation flows into the reader, and abandoning the response disposes the
+                // Cancellation flows into the UTF-8 reader, and abandoning the response disposes the
                 // connection, which is what actually stops the worker generating. Merely dropping
                 // the enumerator would leave a slot occupied and tokens being produced.
                 await foreach (var evt in LlamaServerStreamReader
-                    .ReadAsync(reader, Model, cancellationToken)
+                    .ReadAsync(stream, Model, cancellationToken)
                     .ConfigureAwait(false))
                 {
                     yield return evt;
@@ -794,12 +904,15 @@ public sealed class LlamaServerWorker : IInferenceWorker
             payload.ReasoningBudgetTokens = sampling.ReasoningBudgetTokens;
         }
 
-        // Schemas and grammars are handed to the worker untouched. Compiling a schema to a grammar
-        // here would duplicate work llama.cpp already does, and do it worse.
+        // Schemas, plain JSON mode, and grammars are handed to the worker untouched. Compiling a
+        // schema to a grammar here would duplicate work llama.cpp already does, and do it worse.
         switch (request.Constraint)
         {
+            case OutputConstraint.Json:
+                payload.ResponseFormat = new ResponseFormatDto { Type = "json_object" };
+                break;
             case OutputConstraint.JsonSchema schema:
-                payload.JsonSchema = JsonDocument.Parse(schema.Schema).RootElement.Clone();
+                payload.JsonSchema = ParseJsonElement(schema.Schema, nameof(OutputConstraint.JsonSchema));
                 break;
             case OutputConstraint.Grammar grammar:
                 payload.Grammar = grammar.Gbnf;
@@ -840,7 +953,7 @@ public sealed class LlamaServerWorker : IInferenceWorker
                     {
                         Name = tool.Name,
                         Description = tool.Description,
-                        Parameters = JsonDocument.Parse(tool.ParametersSchema).RootElement.Clone(),
+                        Parameters = ParseJsonElement(tool.ParametersSchema, $"Tools[{tool.Name}].ParametersSchema"),
                     },
                 });
             }
@@ -852,5 +965,26 @@ public sealed class LlamaServerWorker : IInferenceWorker
         }
 
         return payload;
+    }
+
+    private static JsonElement ParseJsonElement(string json, string parameterName)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            throw new ArgumentException($"Invalid JSON in {parameterName}: value must not be empty.", parameterName);
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            return document.RootElement.Clone();
+        }
+        catch (JsonException failure)
+        {
+            throw new ArgumentException(
+                $"Invalid JSON in {parameterName}: {failure.Message}",
+                parameterName,
+                failure);
+        }
     }
 }

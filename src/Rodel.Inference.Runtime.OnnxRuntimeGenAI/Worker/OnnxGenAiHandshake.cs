@@ -51,10 +51,34 @@ internal static class OnnxGenAiHandshake
         var transferred = false;
         try
         {
-            var frame = await readFirstFrame(cancellationToken).ConfigureAwait(false);
+            OnnxGenAiResponseFrame? frame;
+            try
+            {
+                frame = await readFirstFrame(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OnnxGenAiProtocolException failure)
+            {
+                return new OnnxGenAiWorkerHandshake(
+                    null,
+                    EmptyMemory,
+                    false,
+                    new InferenceError(
+                        InferenceErrorKind.ModelLoadFailed,
+                        $"The worker for the {payloadId} payload sent a malformed startup frame.",
+                        failure.Message));
+            }
 
             if (frame is { Type: OnnxGenAiFrames.Ready })
             {
+                if (OnnxGenAiProtocol.DescribeProtocolMismatch(frame.ProtocolVersion) is { } mismatch)
+                {
+                    return new OnnxGenAiWorkerHandshake(
+                        null,
+                        EmptyMemory,
+                        false,
+                        new InferenceError(InferenceErrorKind.ModelLoadFailed, mismatch));
+                }
+
                 var channel = onReady();
                 transferred = true;
                 return new OnnxGenAiWorkerHandshake(

@@ -1,8 +1,6 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
-using System.Runtime.InteropServices;
-
 namespace Rodel.Inference.Core;
 
 /// <summary>
@@ -37,7 +35,7 @@ namespace Rodel.Inference.Core;
 /// matters most.
 /// </para>
 /// </remarks>
-public static partial class SplitModel
+public static class SplitModel
 {
     /// <summary>
     /// Returns the path a loader should be given for a stored model.
@@ -64,8 +62,8 @@ public static partial class SplitModel
     /// The directory a split model is presented in.
     /// </summary>
     /// <remarks>
-    /// Named after the first shard's digest, so two names for the same weights share one directory
-    /// and re-pulling under a second name creates no second copy.
+    /// Named after the complete ordered shard identity so split models sharing shard 1 never collide
+    /// while identical shard sets share one directory.
     /// </remarks>
     /// <param name="layout">The store's layout.</param>
     /// <param name="manifest">The stored model.</param>
@@ -75,12 +73,7 @@ public static partial class SplitModel
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(manifest);
 
-        if (!ModelStoreLayout.TryNormalizeDigest(manifest.GetModelLayer().Digest, out var normalized))
-        {
-            throw new ArgumentException("The manifest's model layer has no well-formed digest.", nameof(manifest));
-        }
-
-        return Path.Combine(layout.SplitPath, manifest.IsDraft ? ModelDirectory.ComputeIdentity(manifest) : normalized);
+        return Path.Combine(layout.SplitPath, ArtifactIdentity.ComputeSplitPresentationIdentity(manifest));
     }
 
     /// <summary>How a shard came to be present under its expected name.</summary>
@@ -110,47 +103,8 @@ public static partial class SplitModel
     public static IReadOnlyList<Presentation> Materialize(
         ModelStoreLayout layout,
         BlobStore blobs,
-        ModelManifest manifest)
-    {
-        ArgumentNullException.ThrowIfNull(layout);
-        ArgumentNullException.ThrowIfNull(blobs);
-        ArgumentNullException.ThrowIfNull(manifest);
-
-        var layers = manifest.ModelLayers;
-        if (layers.Count <= 1)
-        {
-            return [];
-        }
-
-        var directory = GetDirectory(layout, manifest);
-        Directory.CreateDirectory(directory);
-
-        var results = new List<Presentation>(layers.Count);
-
-        foreach (var layer in layers)
-        {
-            var target = Path.Combine(directory, Path.GetFileName(layer.Path));
-            var blob = blobs.GetPath(layer.Digest);
-
-            if (File.Exists(target))
-            {
-                // A length check is enough: the blob it was made from is content-verified, and
-                // re-hashing tens of gigabytes on every pull to restate that would cost more than
-                // the download did.
-                if (new FileInfo(target).Length == layer.SizeBytes)
-                {
-                    results.Add(Presentation.AlreadyPresent);
-                    continue;
-                }
-
-                File.Delete(target);
-            }
-
-            results.Add(Present(blob, target));
-        }
-
-        return results;
-    }
+        ModelManifest manifest) =>
+        [.. ArtifactMaterializer.MaterializeSplit(layout, blobs, manifest).Select(Map)];
 
     /// <summary>
     /// Removes a split model's presented directory.
@@ -168,37 +122,35 @@ public static partial class SplitModel
         }
 
         var directory = GetDirectory(layout, manifest);
-        if (Directory.Exists(directory))
-        {
-            Directory.Delete(directory, recursive: true);
-        }
+        ArtifactMaterializer.DeletePresentation(directory);
     }
 
-    private static Presentation Present(string blob, string target)
+    internal static void Remove(
+        ModelStoreLayout layout,
+        ModelManifest manifest,
+        IReadOnlyList<ModelManifest> remaining)
     {
-        if (OperatingSystem.IsWindows() && CreateHardLinkW(target, blob, nint.Zero))
+        if (!manifest.IsSplit)
         {
-            return Presentation.Linked;
+            return;
         }
 
-        try
+        var canonical = GetDirectory(layout, manifest);
+        if (!remaining.Any(other => other.IsSplit
+            && string.Equals(GetDirectory(layout, other), canonical, StringComparison.OrdinalIgnoreCase)))
         {
-            // .NET exposes symbolic links but not hard links, and a symbolic link needs elevation or
-            // Developer Mode on Windows — which would make this fail for exactly the ordinary user
-            // it is meant to serve.
-            File.Copy(blob, target, overwrite: true);
-            return Presentation.Copied;
+            ArtifactMaterializer.DeletePresentation(canonical);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+
+        var legacy = ArtifactIdentity.GetLegacySplitDirectory(layout, manifest);
+        if (legacy is not null
+            && !string.Equals(legacy, canonical, StringComparison.OrdinalIgnoreCase)
+            && !remaining.Any(other => other.IsSplit
+                && string.Equals(ArtifactIdentity.GetLegacySplitDirectory(layout, other), legacy, StringComparison.OrdinalIgnoreCase)))
         {
-            throw new IOException(
-                $"Could not present '{Path.GetFileName(target)}' beside its sibling shards: {error.Message}",
-                error);
+            ArtifactMaterializer.DeletePresentation(legacy);
         }
     }
 
-    [LibraryImport("kernel32.dll", EntryPoint = "CreateHardLinkW", SetLastError = true,
-        StringMarshalling = StringMarshalling.Utf16)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool CreateHardLinkW(string fileName, string existingFileName, nint securityAttributes);
+    private static Presentation Map(MaterializedPresentation kind) => (Presentation)(int)kind;
 }

@@ -324,6 +324,59 @@ public sealed class OnnxGenAiRuntimeTests
         }
     }
 
+    [TestMethod]
+    public async Task Admission_DeduplicatesDescriptorReadsAndEpProbesWithinOneAdmission()
+    {
+        var root = Root();
+        Install(root, OnnxGenAiVariant.Cuda13, OnnxGenAiVariant.Cuda12);
+        var artifacts = Model_(root, "cuda");
+
+        var inspectCalls = 0;
+        var time = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var launcher = new FakeLauncher
+        {
+            Probe = tuple => tuple.Variant == OnnxGenAiVariant.Cuda13
+                ? new OnnxGenAiProbeOutcome(false, null, null, "cuda13 unavailable")
+                : new OnnxGenAiProbeOutcome(true, 24_000_000_000, 20_000_000_000, null, MaxIrVersion: 13),
+            Serve = _ => Ready(new Dictionary<string, ulong> { ["CUDA0"] = 4_000_000_000 }, known: true),
+        };
+
+        var runtime = NewRuntime(
+            launcher,
+            root,
+            candidates: () =>
+            [
+                new OnnxGenAiPayloadTuple(OnnxGenAiVariant.Cuda13),
+                new OnnxGenAiPayloadTuple(OnnxGenAiVariant.Cuda12),
+            ],
+            inspectModel: path =>
+            {
+                inspectCalls++;
+                return OnnxGenAiModelInspector.Read(path);
+            },
+            timeProvider: time);
+
+        // One admission sequence matching ModelScheduler: ProbeModelHardware -> InspectModel -> StartWorker.
+        var hardware = await runtime.ProbeModelHardwareAsync(artifacts).ConfigureAwait(false);
+        var info = await runtime.InspectModelAsync(artifacts).ConfigureAwait(false);
+        await using var worker = await runtime.StartWorkerAsync(Model, artifacts, new ModelLoadOptions()).ConfigureAwait(false);
+
+        Assert.IsNotNull(hardware);
+        Assert.AreEqual("phi3", info.Architecture);
+        Assert.AreEqual(1, inspectCalls, "model descriptor must be read once across the admission.");
+        CollectionAssert.AreEqual(
+            new[] { "win-x64-cuda13", "win-x64-cuda12" },
+            launcher.ProbeAttempts.Select(t => t.Id).ToArray(),
+            "EP probes must not be duplicated between ProbeModelHardwareAsync and StartWorkerAsync.");
+
+        // A subsequent admission after a worker launched must re-probe fresh device memory, and
+        // advancing past the TTL must re-read the descriptor.
+        time.Advance(TimeSpan.FromSeconds(15));
+        _ = await runtime.ProbeModelHardwareAsync(artifacts).ConfigureAwait(false);
+        Assert.AreEqual(2, inspectCalls);
+        Assert.AreEqual(4, launcher.ProbeAttempts.Count);
+    }
+
     // ---- helpers -----------------------------------------------------------------------------
 
     private static OnnxGenAiWorkerHandshake Ready(IReadOnlyDictionary<string, ulong> memory, bool known) =>
@@ -335,7 +388,9 @@ public sealed class OnnxGenAiRuntimeTests
     private static OnnxGenAiRuntime NewRuntime(
         FakeLauncher launcher,
         string root,
-        Func<IReadOnlyList<OnnxGenAiPayloadTuple>>? candidates = null) =>
+        Func<IReadOnlyList<OnnxGenAiPayloadTuple>>? candidates = null,
+        Func<string, OnnxGenAiModelDescriptor>? inspectModel = null,
+        TimeProvider? timeProvider = null) =>
         new(
             new OnnxGenAiPayloadStore(Http(), root),
             new OnnxGenAiRuntimeOptions(),
@@ -347,7 +402,9 @@ public sealed class OnnxGenAiRuntimeTests
                     new OnnxGenAiPayloadTuple(OnnxGenAiVariant.Cuda13),
                     new OnnxGenAiPayloadTuple(OnnxGenAiVariant.Cuda12),
                     new OnnxGenAiPayloadTuple(OnnxGenAiVariant.Cpu),
-                ]));
+                ]),
+            inspectModel,
+            timeProvider);
 
     private static ModelArtifacts Model_(string root, string? provider = null)
     {
@@ -444,10 +501,17 @@ public sealed class OnnxGenAiRuntimeTests
 
         public ValueTask<string?> ReadFrameAsync(CancellationToken cancellationToken) => ValueTask.FromResult<string?>(null);
 
-        public void KillTree()
-        {
-        }
+        public Task TerminateAndWaitAsync() => Task.CompletedTask;
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class ManualTimeProvider(DateTimeOffset start) : TimeProvider
+    {
+        private DateTimeOffset _now = start;
+
+        public void Advance(TimeSpan delta) => _now += delta;
+
+        public override DateTimeOffset GetUtcNow() => _now;
     }
 }

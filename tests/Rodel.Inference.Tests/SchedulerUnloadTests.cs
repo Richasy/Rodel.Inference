@@ -95,9 +95,10 @@ public sealed class SchedulerUnloadTests
         var busy = await scheduler.AcquireAsync(model, Small, new ModelLoadOptions());
         var unloading = scheduler.UnloadAsync(model).AsTask();
 
-        await Task.Delay(50);
+        // UnloadAsync synchronously removes the worker from residency before parking on the active lease.
+        Assert.AreEqual(0, scheduler.Residents.Count);
         Assert.IsFalse(unloading.IsCompleted, "an in-flight request must not be cut off");
-        Assert.IsFalse(runtime.Launched[0].Disposed.IsCompleted);
+        Assert.IsFalse(runtime.Launched[0].DisposeStarted.IsCompleted);
 
         busy.Dispose();
 
@@ -117,11 +118,69 @@ public sealed class SchedulerUnloadTests
         var busy = await scheduler.AcquireAsync(model, Small, new ModelLoadOptions());
         var unloading = scheduler.UnloadAsync(model).AsTask();
 
-        await Task.Delay(50);
         Assert.AreEqual(0, scheduler.Residents.Count);
 
+        using var replacement = await scheduler.AcquireAsync(model, Small, new ModelLoadOptions());
+        Assert.AreNotSame(busy.Worker, replacement.Worker);
+        Assert.AreEqual(2, runtime.Launched.Count);
+        Assert.IsFalse(unloading.IsCompleted);
+
         busy.Dispose();
-        await unloading.WaitAsync(Patience);
+        Assert.AreEqual(1, await unloading.WaitAsync(Patience));
+        await runtime.Launched[0].Disposed.WaitAsync(Patience);
+    }
+
+    [TestMethod]
+    public async Task UnloadAsync_CancellingCallerWaitStillCompletesWorkerTeardownAfterLeaseEnds()
+    {
+        var runtime = Runtime();
+        await using var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
+        var model = SchedulerFixtures.Id("a");
+
+        var busy = await scheduler.AcquireAsync(model, Small, new ModelLoadOptions());
+        var worker = runtime.Launched[0];
+
+        using var cts = new CancellationTokenSource();
+        var unloading = scheduler.UnloadAsync(model, cts.Token).AsTask();
+
+        Assert.AreEqual(0, scheduler.Residents.Count);
+        await cts.CancelAsync();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => unloading.WaitAsync(Patience));
+        Assert.IsFalse(worker.DisposeStarted.IsCompleted, "in-flight request must still finish cleanly");
+
+        busy.Dispose();
+        await worker.Disposed.WaitAsync(Patience);
+        Assert.AreEqual(1, worker.DisposeCount);
+    }
+
+    [TestMethod]
+    public async Task DisposeAsync_AwaitsRetiringWorkerAfterUnloadCallerCancelled()
+    {
+        var allowDispose = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runtime = Runtime();
+        runtime.OnDisposeWorkerAsync = _ => new ValueTask(allowDispose.Task);
+
+        var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
+        var model = SchedulerFixtures.Id("a");
+
+        (await scheduler.AcquireAsync(model, Small, new ModelLoadOptions())).Dispose();
+        var worker = runtime.Launched[0];
+
+        using var cts = new CancellationTokenSource();
+        var unloading = scheduler.UnloadAsync(model, cts.Token).AsTask();
+        await worker.DisposeStarted.WaitAsync(Patience);
+
+        await cts.CancelAsync();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => unloading.WaitAsync(Patience));
+
+        var disposing = scheduler.DisposeAsync().AsTask();
+        Assert.IsFalse(disposing.IsCompleted, "DisposeAsync must wait for in-flight retiring workers");
+
+        allowDispose.TrySetResult();
+        await disposing.WaitAsync(Patience);
+        await worker.Disposed.WaitAsync(Patience);
+        Assert.AreEqual(1, worker.DisposeCount);
     }
 
     [TestMethod]
@@ -137,6 +196,37 @@ public sealed class SchedulerUnloadTests
 
         Assert.AreEqual(2, runtime.Launched.Count);
         Assert.AreEqual(1, scheduler.Residents.Count);
+    }
+
+    [TestMethod]
+    public async Task UnloadAsync_MatchesOmittedAndExplicitLatestCanonically()
+    {
+        var runtime = Runtime();
+        await using var scheduler = new ModelScheduler(runtime, new TestTimeProvider());
+        var digest = "sha256:" + new string('a', 64);
+
+        // Resident loaded under canonical :latest must unload via omitted tag (with or without digest).
+        var canonical = new ModelId { Name = "hf:owner/repo:latest", Digest = digest };
+        var unrelated = new ModelId { Name = "hf:owner/repo:Q4_K_M", Digest = digest };
+        (await scheduler.AcquireAsync(canonical, Small, new ModelLoadOptions())).Dispose();
+        (await scheduler.AcquireAsync(unrelated, Other, new ModelLoadOptions())).Dispose();
+
+        Assert.AreEqual(1, await scheduler.UnloadAsync(new ModelId { Name = "hf:owner/repo", Digest = digest }));
+        Assert.AreEqual(1, scheduler.Residents.Count);
+        Assert.AreEqual("hf:owner/repo:Q4_K_M", scheduler.Residents[0].Model.Name);
+
+        // Resident loaded with omitted tag must unload via explicit :latest.
+        var omitted = new ModelId { Name = "hf:owner/repo", Digest = digest };
+        (await scheduler.AcquireAsync(omitted, Small, new ModelLoadOptions())).Dispose();
+
+        Assert.AreEqual(1, await scheduler.UnloadAsync(new ModelId { Name = "hf:owner/repo:latest", Digest = digest }));
+        Assert.AreEqual(1, scheduler.Residents.Count);
+
+        // Unloading without a digest (e.g. after on-disk removal) still matches canonical :latest.
+        (await scheduler.AcquireAsync(canonical, Small, new ModelLoadOptions())).Dispose();
+        Assert.AreEqual(1, await scheduler.UnloadAsync(new ModelId { Name = "hf:owner/repo" }));
+        Assert.AreEqual(1, scheduler.Residents.Count);
+        Assert.AreEqual("hf:owner/repo:Q4_K_M", scheduler.Residents[0].Model.Name);
     }
 
     private static ScriptedRuntime Runtime()

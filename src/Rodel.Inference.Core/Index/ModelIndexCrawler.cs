@@ -1,6 +1,9 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
+using System.Buffers;
+using System.Net.Http.Headers;
+
 namespace Rodel.Inference.Core;
 
 /// <summary>What one crawl looked at, and what it decided.</summary>
@@ -268,29 +271,35 @@ public sealed class ModelIndexCrawler
     /// <returns>One entry per distinct quantization.</returns>
     private static List<IndexedQuantization> Describe(ModelArtifact artifact)
     {
+        var inventory = ArtifactInventory.Build(artifact);
+        var seenTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var quantizations = new List<IndexedQuantization>();
 
-        foreach (var file in artifact.ModelFiles)
+        foreach (var file in inventory.PrimaryModels)
         {
-            var shard = GgufFileName.ReadShard(file.Path);
-            if (shard is { Index: > 1 })
+            var tagSpan = GgufFileName.ReadQuantizationSpan(file.Path.AsSpan());
+            if (tagSpan.IsEmpty)
             {
                 continue;
             }
 
-            var tag = GgufFileName.ReadQuantization(file.Path);
-            if (tag is null
-                || quantizations.Any(q => string.Equals(q.Tag, tag, StringComparison.OrdinalIgnoreCase)))
+            var tag = tagSpan.ToString();
+            if (seenTags.Contains(tag))
             {
                 continue;
             }
 
-            var size = shard is null
-                ? file.SizeBytes
-                : artifact.ModelFiles
-                    .Where(f => GgufFileName.ReadShard(f.Path) is { } other
-                        && string.Equals(other.Group, shard.Value.Group, StringComparison.OrdinalIgnoreCase))
-                    .Sum(f => f.SizeBytes);
+            if (!inventory.TryResolveShards(file, requireModelFile: true, out var shards, out _))
+            {
+                continue;
+            }
+
+            seenTags.Add(tag);
+            var size = 0L;
+            foreach (var shard in shards)
+            {
+                size += shard.SizeBytes;
+            }
 
             quantizations.Add(new IndexedQuantization(tag, file.Path, size));
         }
@@ -338,21 +347,9 @@ public sealed class ModelIndexCrawler
 
         foreach (var length in new[] { HeaderPrefixBytes, LargeHeaderPrefixBytes })
         {
-            byte[] prefix;
-            try
-            {
-                using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-                request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, length - 1);
-
-                using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode)
-                {
-                    return null;
-                }
-
-                prefix = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception failure) when (failure is HttpRequestException or IOException)
+            var prefix = await ReadBoundedPrefixAsync(_http, uri, length, cancellationToken)
+                .ConfigureAwait(false);
+            if (prefix is null)
             {
                 return null;
             }
@@ -371,6 +368,74 @@ public sealed class ModelIndexCrawler
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Fetches at most <paramref name="maxBytes"/> of a remote file using
+    /// <see cref="HttpCompletionOption.ResponseHeadersRead"/> so a server ignoring the Range header
+    /// and returning HTTP 200 for a multi-gigabyte file cannot exhaust memory.
+    /// </summary>
+    internal static async Task<byte[]?> ReadBoundedPrefixAsync(
+        HttpClient http,
+        Uri uri,
+        int maxBytes,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            request.Headers.Range = new RangeHeaderValue(0, maxBytes - 1);
+
+            using var response = await http
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                .ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            await using var stream = await response.Content
+                .ReadAsStreamAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            var initialCapacity = response.Content.Headers.ContentLength is { } contentLength
+                && contentLength >= 0
+                && contentLength < maxBytes
+                    ? (int)contentLength
+                    : Math.Min(maxBytes, 64 * 1024);
+
+            using var memory = new MemoryStream(initialCapacity);
+            var chunkSize = Math.Min(maxBytes, 64 * 1024);
+            var buffer = ArrayPool<byte>.Shared.Rent(chunkSize);
+            try
+            {
+                var remaining = maxBytes;
+                while (remaining > 0)
+                {
+                    var toRead = Math.Min(remaining, chunkSize);
+                    var read = await stream
+                        .ReadAsync(buffer.AsMemory(0, toRead), cancellationToken)
+                        .ConfigureAwait(false);
+                    if (read == 0)
+                    {
+                        break;
+                    }
+
+                    memory.Write(buffer, 0, read);
+                    remaining -= read;
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+
+            return memory.ToArray();
+        }
+        catch (Exception failure) when (failure is HttpRequestException or IOException)
+        {
+            return null;
+        }
     }
 
     /// <summary>How much of a file to fetch when reading its header.</summary>

@@ -114,7 +114,25 @@ public sealed class ProfileStore
                 continue;
             }
 
-            var text = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+            string text;
+            try
+            {
+                text = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+            }
+            catch (FileNotFoundException)
+            {
+                // Removed concurrently between directory enumeration and file read.
+                continue;
+            }
+            catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+            {
+                broken.Add(new BrokenProfile(
+                    name,
+                    path,
+                    new ProfileParseError(0, $"Could not read profile file: {failure.Message}")));
+                continue;
+            }
+
             if (ProfileDocument.TryParse(name, text, out var profile, out var error))
             {
                 profiles.Add(profile);

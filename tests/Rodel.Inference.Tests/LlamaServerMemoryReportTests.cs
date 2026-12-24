@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See LICENSE in the repository root.
 
 using Rodel.Inference.Runtime.LlamaCpp;
+using System.Diagnostics;
 
 namespace Rodel.Inference.Tests;
 
@@ -225,5 +226,91 @@ public sealed class LlamaServerMemoryReportTests
         // One device reports buffers under several names; counting them as separate devices would
         // split a single card's total in two.
         Assert.AreEqual(expected, LlamaServerMemoryReport.DeviceOf(backend));
+    }
+
+    [TestMethod]
+    public void Observe_RemapsWorkerLocalDevicesBackToHostIds()
+    {
+        var report = new LlamaServerMemoryReport
+        {
+            DeviceIdMap = LlamaServerArguments.BuildDeviceIdMap(["CUDA2", "CUDA0"]),
+        };
+
+        report.Observe("llama_prepare_model_devices: using device CUDA0 (RTX 4090) (0000:02:00.0) - 20000 MiB free");
+        report.Observe("llama_prepare_model_devices: using device CUDA1 (RTX 3090) (0000:01:00.0) - 18000 MiB free");
+        report.Observe("load_tensors:        CUDA0_Mapped model buffer size =   100.00 MiB");
+        report.Observe("llama_kv_cache:      CUDA0 KV buffer size =    50.00 MiB");
+        report.Observe("load_tensors:        CUDA1 model buffer size =   200.00 MiB");
+
+        var devices = report.DeviceMemoryBytes();
+        Assert.AreEqual(2, devices.Count);
+        Assert.AreEqual(Mib(100.00, 50.00), devices["CUDA2"]);
+        Assert.AreEqual(Mib(200.00), devices["CUDA0"]);
+
+        var free = report.FreeAtLoadBytes();
+        Assert.AreEqual(20000UL * 1024 * 1024, free["CUDA2"]);
+        Assert.AreEqual(18000UL * 1024 * 1024, free["CUDA0"]);
+    }
+
+    [TestMethod]
+    public async Task Observe_SurvivesMalformedNumericLogLinesAndKeepsDrainAlive()
+    {
+        var report = new LlamaServerMemoryReport();
+        var observerErrors = new List<Exception>();
+
+        const string log = """
+            load_tensors:        CUDA0 model buffer size =   1.2.3 MiB
+            moe:                 CUDA0 MoE cache size = ... MiB
+            llama_prepare_model_devices: using device CUDA0 (GPU) - 99999999999999999999999999999 MiB free
+            load_tensors: offloaded 99999999999999999999/99999999999999999999 layers to GPU
+            load_tensors:        CUDA0 model buffer size =   320.00 MiB
+            load_tensors: offloaded 29/29 layers to GPU
+            """;
+
+        using var reader = new StringReader(log);
+        await using var drain = new ProcessOutputDrain(
+            reader,
+            observer: report.Observe,
+            onObserverError: observerErrors.Add);
+        await drain.Completion;
+
+        Assert.AreEqual(0, observerErrors.Count, "Malformed numbers must be ignored without throwing.");
+        Assert.IsTrue(report.HasMeasurements);
+        Assert.AreEqual(Mib(320.00), report.DeviceMemoryBytes()["CUDA0"]);
+        Assert.AreEqual(29, report.OffloadedLayers);
+        Assert.AreEqual(29, report.TotalLayers);
+    }
+
+    [TestMethod]
+    public async Task CollectMetricsAsync_DistinguishesAbsentMeasurementFromMeasuredZero()
+    {
+        var startInfo = OperatingSystem.IsWindows()
+            ? new ProcessStartInfo("cmd.exe", "/c exit 0") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true }
+            : new ProcessStartInfo("/bin/sh", "-c \"exit 0\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+
+        var report = new LlamaServerMemoryReport();
+        var process = SupervisedChildProcess.Start(
+            startInfo,
+            new SupervisedChildProcessOptions { DrainStandardOutput = true, DrainStandardError = true });
+
+        using var http = WorkerLoopbackHttp.Create(new Uri("http://127.0.0.1:1/"));
+        await using var worker = new LlamaServerWorker(
+            new ModelId { Name = "test" },
+            new ModelLoadOptions(),
+            process,
+            http,
+            http.BaseAddress!,
+            report);
+
+        // Before any buffer line arrives, empty DeviceMemoryBytes means absence of measurement.
+        var unknown = await worker.CollectMetricsAsync();
+        Assert.IsFalse(unknown.DeviceMemoryKnown);
+        Assert.AreEqual(0, unknown.DeviceMemoryBytes.Count);
+
+        // Once host buffers are observed (CPU-only load), empty DeviceMemoryBytes is measured zero.
+        report.Observe("load_tensors:   CPU_Mapped model buffer size =   512.00 MiB");
+        var measuredZero = await worker.CollectMetricsAsync();
+        Assert.IsTrue(measuredZero.DeviceMemoryKnown);
+        Assert.AreEqual(0, measuredZero.DeviceMemoryBytes.Count);
     }
 }

@@ -204,6 +204,12 @@ internal static class OnnxGenAiModelInspector
                 + "Retry without tools, or use the llama.cpp backend for this model.";
         }
 
+        if (request.Sampling?.FrequencyPenalty is not null)
+        {
+            return "The ONNX Runtime GenAI backend does not support frequency_penalty. "
+                + "Use repeat_penalty instead, or use the llama.cpp backend.";
+        }
+
         if (request.Sampling?.ReasoningEffort is { Length: > 0 }
             || request.Sampling?.ReasoningBudgetTokens is not null)
         {
@@ -217,6 +223,14 @@ internal static class OnnxGenAiModelInspector
 
         foreach (var message in request.Messages)
         {
+            if (message.Role == ChatRole.Tool
+                || message.ToolCallId is { Length: > 0 }
+                || message.ToolCalls is { Count: > 0 })
+            {
+                return "The ONNX Runtime GenAI backend does not support historical tool calls or tool "
+                    + "result messages yet. Retry without tool history, or use the llama.cpp backend for this model.";
+            }
+
             foreach (var part in message.Content)
             {
                 if (part is ContentPart.Image or ContentPart.Audio)

@@ -4,6 +4,7 @@
 using Microsoft.Extensions.AI;
 using Rodel.Inference.Core;
 using Rodel.Inference.Server;
+using System.Net;
 using System.Text;
 using System.Text.Json;
 
@@ -404,6 +405,514 @@ public sealed class DualModeEquivalenceTests
             {
             }
         });
+    }
+
+    [TestMethod]
+    [DataRow("{not valid json")]
+    [DataRow("{\"choices\":[{\"delta\":{\"content\":\"cut\"}")]
+    [DataRow("123")]
+    [DataRow("[]")]
+    [DataRow("null")]
+    [DataRow("{} trailing")]
+    [DataRow("{\"choices\":\"not-an-array\"}")]
+    public async Task OpenAiEventReader_MalformedJsonFollowedByDoneEmitsOneFailedAndSuppressesCompletion(
+        string malformedPayload)
+    {
+        // String-based Read + Complete API.
+        var reader = new OpenAiEventReader();
+        var events = new List<InferenceEvent>();
+        events.AddRange(reader.Read("{\"id\":\"c1\",\"model\":\"m\",\"created\":1,\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}"));
+        events.AddRange(reader.Read(malformedPayload));
+        // Subsequent valid frames, another malformed frame, and [DONE] must all be suppressed.
+        events.AddRange(reader.Read("{\"id\":\"c1\",\"model\":\"m\",\"created\":1,\"choices\":[{\"delta\":{\"content\":\"ignored\"}}]}"));
+        events.AddRange(reader.Read("{second broken"));
+        events.AddRange(reader.Read(OpenAiEventReader.DonePayload));
+        events.AddRange(reader.Complete(terminated: true));
+
+        Assert.HasCount(1, events.OfType<InferenceEvent.TextDelta>());
+        var failed = events.OfType<InferenceEvent.Failed>().ToList();
+        Assert.HasCount(1, failed);
+        Assert.AreEqual(InferenceErrorKind.Internal, failed[0].Error.Kind);
+        Assert.IsFalse(events.Exists(evt => evt is InferenceEvent.Completed));
+
+        // Direct UTF-8 stream path (ClientSession.InferAsync).
+        var wire = "data: {\"id\":\"c1\",\"model\":\"m\",\"created\":1,\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
+            + $"data: {malformedPayload}\n\n"
+            + "data: {\"id\":\"c1\",\"model\":\"m\",\"created\":1,\"choices\":[{\"delta\":{\"content\":\"ignored\"}}]}\n\n"
+            + "data: [DONE]\n\n";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(wire));
+        var streamed = new List<InferenceEvent>();
+        await foreach (var evt in OpenAiEventReader.ReadAsync(stream))
+        {
+            streamed.Add(evt);
+        }
+
+        Assert.HasCount(1, streamed.OfType<InferenceEvent.TextDelta>());
+        var streamedFailed = streamed.OfType<InferenceEvent.Failed>().ToList();
+        Assert.HasCount(1, streamedFailed);
+        Assert.AreEqual(InferenceErrorKind.Internal, streamedFailed[0].Error.Kind);
+        Assert.IsFalse(streamed.Exists(evt => evt is InferenceEvent.Completed));
+    }
+
+    [TestMethod]
+    public async Task OpenAiEventReader_IgnoresSseCommentsAndPreservesTrailingUsageAfterFinishReason()
+    {
+        var sse = "\uFEFF: keep-alive\r\n\r\n"
+            + "event: message\r\n"
+            + "id: 1\r\n"
+            + "data:{\"id\":\"chatcmpl-1\",\"model\":\"hf:owner/repo:Q4_0\",\"created\":1785000000,\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\r\n\r\n"
+            + ": ping\r\n"
+            + "data: {\"id\":\"chatcmpl-1\",\"model\":\"hf:owner/repo:Q4_0\",\"created\":1785000000,\r\n"
+            + "data: \"choices\":[{\"delta\":{\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}\r\n\r\n"
+            + ": heartbeat between finish and usage\r\n\r\n"
+            + "data: {\"id\":\"chatcmpl-1\",\"model\":\"hf:owner/repo:Q4_0\",\"created\":1785000000,\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":5,\"prompt_tokens_details\":{\"cached_tokens\":4}},\"timings\":{\"prompt_n\":8,\"prompt_ms\":20.5,\"predicted_ms\":50.0}}\r\n\r\n"
+            + "data: [DONE]\r\n\r\n";
+
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(sse));
+        var events = new List<InferenceEvent>();
+        await foreach (var evt in OpenAiEventReader.ReadAsync(stream))
+        {
+            events.Add(evt);
+        }
+
+        Assert.IsInstanceOfType<InferenceEvent.Started>(events[0]);
+        Assert.AreEqual("hello", ((InferenceEvent.TextDelta)events[1]).Text);
+        var completed = (InferenceEvent.Completed)events[2];
+        Assert.AreEqual(InferenceFinishReason.Stop, completed.Reason);
+        Assert.AreEqual(new InferenceUsage(12, 5, 4, 8, 20.5, 50.0), completed.Usage);
+
+        // A `data:` payload starting with ':' is malformed JSON (not an SSE comment) and must suppress [DONE].
+        using var colonDataStream = new MemoryStream(Encoding.UTF8.GetBytes("data: :not-a-comment\n\ndata: [DONE]\n\n"));
+        var colonDataEvents = new List<InferenceEvent>();
+        await foreach (var evt in OpenAiEventReader.ReadAsync(colonDataStream))
+        {
+            colonDataEvents.Add(evt);
+        }
+
+        var colonFailed = Assert.IsInstanceOfType<InferenceEvent.Failed>(colonDataEvents.Single());
+        Assert.AreEqual(InferenceErrorKind.Internal, colonFailed.Error.Kind);
+
+        // String Read also ignores SSE comments directly without failing.
+        var stringReader = new OpenAiEventReader();
+        Assert.IsEmpty(stringReader.Read(": keep-alive"));
+        Assert.IsEmpty(stringReader.Read("   "));
+        Assert.IsInstanceOfType<InferenceEvent.Completed>(stringReader.Complete(terminated: true).Single());
+    }
+
+    [TestMethod]
+    public async Task OpenAiEventReader_MapsMidStreamErrorAndTransportFailureToSingleTerminalFailed()
+    {
+        var errorStreamBytes = Encoding.UTF8.GetBytes(
+            "data: {\"error\":{\"message\":\"bad prompt\",\"type\":\"invalid_request_error\"}}\n\n"
+            + "data: [DONE]\n\n");
+        using var errorStream = new MemoryStream(errorStreamBytes);
+        var errorEvents = new List<InferenceEvent>();
+        await foreach (var evt in OpenAiEventReader.ReadAsync(errorStream))
+        {
+            errorEvents.Add(evt);
+        }
+
+        var errorFailed = Assert.IsInstanceOfType<InferenceEvent.Failed>(errorEvents.Single());
+        Assert.AreEqual(InferenceErrorKind.InvalidRequest, errorFailed.Error.Kind);
+        Assert.AreEqual("bad prompt", errorFailed.Error.Message);
+
+        await using var brokenStream = new FaultingStream("data: {\"id\":\"1\",\"model\":\"m\",\"created\":1,\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"u8.ToArray());
+        var transportEvents = new List<InferenceEvent>();
+        await foreach (var evt in OpenAiEventReader.ReadAsync(brokenStream))
+        {
+            transportEvents.Add(evt);
+        }
+
+        Assert.HasCount(2, transportEvents);
+        Assert.AreEqual("hi", ((InferenceEvent.TextDelta)transportEvents[0]).Text);
+        var transportFailed = Assert.IsInstanceOfType<InferenceEvent.Failed>(transportEvents[1]);
+        Assert.AreEqual(InferenceErrorKind.WorkerCrashed, transportFailed.Error.Kind);
+    }
+
+    /// <summary>
+    /// Verifies the low-allocation UTF-8 reader stays well below 50% of the ~116 MB (1,160 B/frame)
+    /// legacy DTO benchmark over 100,000 frames on both the stream and string APIs.
+    /// </summary>
+    [TestMethod]
+    public async Task OpenAiEventReader_StaysWithinLowAllocationBudgetAcross100kFrames()
+    {
+        const int FrameCount = 100_000;
+        const long MaxAllowedBytes = 58_000_000; // <= 50% of ~116 MB baseline (580 B/frame ceiling)
+        const string Payload = """{"id":"chatcmpl-bench","object":"chat.completion.chunk","created":1785000000,"model":"hf:owner/repo:Q4_0","choices":[{"index":0,"delta":{"content":"tok"},"finish_reason":null}]}""";
+        var sseFrameBytes = Encoding.UTF8.GetBytes($"data: {Payload}\n\n");
+        var doneBytes = "data: [DONE]\n\n"u8.ToArray();
+
+        // Warm up JIT and ArrayPool before measuring.
+        var warmupReader = new OpenAiEventReader();
+        _ = warmupReader.Read(Payload);
+        await using (var warmupStream = new RepeatingSseStream(sseFrameBytes, doneBytes, 10))
+        {
+            await foreach (var _ in OpenAiEventReader.ReadAsync(warmupStream))
+            {
+            }
+        }
+
+        // Measure 100k frames on UTF-8 stream path.
+        await using var stream = new RepeatingSseStream(sseFrameBytes, doneBytes, FrameCount);
+        var streamStart = GC.GetAllocatedBytesForCurrentThread();
+        var streamCount = 0;
+        await foreach (var evt in OpenAiEventReader.ReadAsync(stream))
+        {
+            if (evt is InferenceEvent.TextDelta)
+            {
+                streamCount++;
+            }
+        }
+
+        var streamAllocated = GC.GetAllocatedBytesForCurrentThread() - streamStart;
+        Assert.AreEqual(FrameCount, streamCount);
+        Assert.IsLessThan(
+            MaxAllowedBytes,
+            streamAllocated,
+            $"Stream reader allocated {streamAllocated:N0} bytes ({streamAllocated / (double)FrameCount:F1} B/frame), exceeding {MaxAllowedBytes:N0}.");
+
+        // Measure 100k frames on string Read path.
+        var reader = new OpenAiEventReader();
+        var stringStart = GC.GetAllocatedBytesForCurrentThread();
+        var stringCount = 0;
+        for (var i = 0; i < FrameCount; i++)
+        {
+            var emitted = reader.Read(Payload);
+            if (emitted.Count == 1 && emitted[0] is InferenceEvent.TextDelta)
+            {
+                stringCount++;
+            }
+        }
+
+        var stringAllocated = GC.GetAllocatedBytesForCurrentThread() - stringStart;
+        Assert.AreEqual(FrameCount, stringCount);
+        Assert.IsLessThan(
+            MaxAllowedBytes,
+            stringAllocated,
+            $"String reader allocated {stringAllocated:N0} bytes ({stringAllocated / (double)FrameCount:F1} B/frame), exceeding {MaxAllowedBytes:N0}.");
+    }
+
+    [TestMethod]
+    [DataRow(1)]
+    [DataRow(2)]
+    [DataRow(3)]
+    public async Task OpenAiEventReader_HandlesUtf8BomSplitAcrossArbitraryChunkBoundaries(int chunkSize)
+    {
+        var wire = "data: {\"id\":\"c1\",\"model\":\"m\",\"created\":1,\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"first\"}}]}\n\n"
+            + "data: {\"id\":\"c1\",\"model\":\"m\",\"created\":1,\"choices\":[{\"delta\":{\"content\":\"second\"},\"finish_reason\":\"stop\"}]}\n\n"
+            + "data: [DONE]\n\n";
+        var utf8 = Encoding.UTF8.GetBytes(wire);
+        var withBom = new byte[3 + utf8.Length];
+        withBom[0] = 0xEF;
+        withBom[1] = 0xBB;
+        withBom[2] = 0xBF;
+        utf8.CopyTo(withBom, 3);
+
+        await using var stream = new FixedChunkStream(withBom, chunkSize);
+        var events = new List<InferenceEvent>();
+        await foreach (var evt in OpenAiEventReader.ReadAsync(stream))
+        {
+            events.Add(evt);
+        }
+
+        Assert.AreEqual(1, events.OfType<InferenceEvent.Started>().Count(), "First frame after split BOM must not be lost.");
+        CollectionAssert.AreEqual(
+            new[] { "first", "second" },
+            events.OfType<InferenceEvent.TextDelta>().Select(d => d.Text).ToArray());
+        Assert.AreEqual(1, events.OfType<InferenceEvent.Completed>().Count());
+        Assert.AreEqual(0, events.OfType<InferenceEvent.Failed>().Count());
+    }
+
+    [TestMethod]
+    [DataRow("""{"id":"c1","model":"m","created":999999999999999,"choices":[{"delta":{"role":"assistant","content":"hi"}}]}""")]
+    [DataRow("""{"id":"c1","model":"m","created":-999999999999999,"choices":[{"delta":{"content":"hi"}}]}""")]
+    [DataRow("""{"id":"c1","model":"m","created":1,"choices":[{"delta":{"content":"\uZZZZ"}}]}""")]
+    [DataRow("""{"id":"c1","model":"m","created":1,"choices":[{"delta":{"content":"\uD800"}}]}""")]
+    [DataRow("""{"id":"\uDC00","model":"m","created":1,"choices":[{"delta":{"role":"assistant","content":"hi"}}]}""")]
+    [DataRow("""{"id":"\uD800","model":"m","created":1,"choices":[{"delta":{"content":"hi"}}]}""")]
+    [DataRow("""{"id":"c1","model":"\uD800","created":1,"choices":[{"delta":{"content":"hi"}}]}""")]
+    [DataRow("""{"id":"c1","model":"m","created":1,"choices":[{"delta":{"role":"\uD800"}}]}""")]
+    [DataRow("""{"id":"c1","model":"m","created":1,"choices":[{"delta":{"role":"\uD800","content":"hi"}}]}""")]
+    [DataRow("""{"id":"c1","model":"m","created":1,"choices":[{"delta":{},"finish_reason":"stop\uD800"}]}""")]
+    [DataRow("""{"id":"c1","model":"m","created":1,"choices":[{"delta":{"content":"hi"},"finish_reason":"stop\uD800"}]}""")]
+    [DataRow("""{"id":"c1","object":"chunk\uD800","model":"m","created":1,"choices":[{"delta":{"content":"hi"}}]}""")]
+    [DataRow("""{"id":"c1","model":"m","created":1,"\uD800":1,"choices":[{"delta":{"content":"hi"}}]}""")]
+    public async Task OpenAiEventReader_OutOfRangeTimestampAndInvalidUnicodeEscapesEmitSingleTerminalFailed(
+        string malformedPayload)
+    {
+        // Synchronous Read + Complete path.
+        var reader = new OpenAiEventReader();
+        var syncEvents = new List<InferenceEvent>();
+        syncEvents.AddRange(reader.Read(malformedPayload));
+        syncEvents.AddRange(reader.Read("""{"id":"c1","model":"m","created":1,"choices":[{"delta":{"content":"ignored"}}]}"""));
+        syncEvents.AddRange(reader.Read(OpenAiEventReader.DonePayload));
+        syncEvents.AddRange(reader.Complete(terminated: true));
+
+        var syncFailed = syncEvents.OfType<InferenceEvent.Failed>().ToList();
+        Assert.HasCount(1, syncFailed);
+        Assert.AreEqual(InferenceErrorKind.Internal, syncFailed[0].Error.Kind);
+        Assert.IsFalse(syncEvents.Exists(evt => evt is InferenceEvent.Completed));
+        Assert.IsFalse(syncEvents.Exists(evt => evt is InferenceEvent.TextDelta));
+
+        // Async ReadAsync(Stream) path.
+        var wire = $"data: {malformedPayload}\n\n"
+            + "data: {\"id\":\"c1\",\"model\":\"m\",\"created\":1,\"choices\":[{\"delta\":{\"content\":\"ignored\"}}]}\n\n"
+            + "data: [DONE]\n\n";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(wire));
+        var asyncEvents = new List<InferenceEvent>();
+        await foreach (var evt in OpenAiEventReader.ReadAsync(stream))
+        {
+            asyncEvents.Add(evt);
+        }
+
+        var asyncFailed = asyncEvents.OfType<InferenceEvent.Failed>().ToList();
+        Assert.HasCount(1, asyncFailed);
+        Assert.AreEqual(InferenceErrorKind.Internal, asyncFailed[0].Error.Kind);
+        Assert.IsFalse(asyncEvents.Exists(evt => evt is InferenceEvent.Completed));
+        Assert.IsFalse(asyncEvents.Exists(evt => evt is InferenceEvent.TextDelta));
+    }
+
+    [TestMethod]
+    public async Task OpenAiEventReader_ValidEscapedRoleAndFinishReasonDecodeAccurately()
+    {
+        const string Wire = "data: {\"id\":\"c1\",\"model\":\"m\",\"created\":1,\"choices\":[{\"delta\":{\"role\":\"\\u0061ssistant\",\"content\":\"hi\"}}]}\n\n"
+            + "data: {\"id\":\"c1\",\"model\":\"m\",\"created\":1,\"choices\":[{\"delta\":{},\"finish_reason\":\"\\u006cength\"}]}\n\n"
+            + "data: [DONE]\n\n";
+
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(Wire));
+        var events = new List<InferenceEvent>();
+        await foreach (var evt in OpenAiEventReader.ReadAsync(stream))
+        {
+            events.Add(evt);
+        }
+
+        Assert.HasCount(3, events);
+        Assert.IsInstanceOfType<InferenceEvent.Started>(events[0]);
+        Assert.AreEqual("hi", ((InferenceEvent.TextDelta)events[1]).Text);
+        var completed = Assert.IsInstanceOfType<InferenceEvent.Completed>(events[2]);
+        Assert.AreEqual(InferenceFinishReason.Length, completed.Reason);
+    }
+
+    [TestMethod]
+    public async Task RequestValidation_RejectsInvalidToolsSchemasGrammarAndReasoningIdenticallyAcrossModes()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "rin-req-val-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            using var handler = new CapturingHandler();
+            using var clientHttp = new HttpClient(handler);
+            await using var client = ClientSession.Create(new Uri("http://127.0.0.1:11922/"), null, clientHttp, ownsHttp: false);
+            await using var embedded = new EmbeddedSession(
+                new HttpClient(),
+                new ModelStore(Path.Combine(root, "models")),
+                new ModelScheduler(new ScriptedRuntime()));
+
+            var badRequests = new InferenceRequest[]
+            {
+                new([ChatMessage.FromText(ChatRole.User, "hi")]) { ToolChoice = new ToolChoice.Required() },
+                new([ChatMessage.FromText(ChatRole.User, "hi")]) { ToolChoice = new ToolChoice.Named("missing") },
+                new([ChatMessage.FromText(ChatRole.User, "hi")], Tools: [new ToolDefinition("dup", "a", "{}"), new ToolDefinition("dup", "b", "{}")]),
+                new([ChatMessage.FromText(ChatRole.User, "hi")], Tools: [new ToolDefinition("bad", "a", "{ broken")]),
+                new([ChatMessage.FromText(ChatRole.User, "hi")], Constraint: new OutputConstraint.JsonSchema("{ broken")),
+                new([ChatMessage.FromText(ChatRole.User, "hi")], Tools: [new ToolDefinition("t", "a", "{}")], Constraint: new OutputConstraint.Grammar("root ::= \"a\"")),
+                new([ChatMessage.FromText(ChatRole.User, "hi")], Sampling: new SamplingOptions { ReasoningEffort = "   " }),
+            };
+
+            foreach (var bad in badRequests)
+            {
+                Assert.ThrowsExactly<ArgumentException>(() => client.InferAsync(Model, bad));
+                Assert.ThrowsExactly<ArgumentException>(() => embedded.InferAsync(Model, bad));
+            }
+
+            var badBudget = new InferenceRequest(
+                [ChatMessage.FromText(ChatRole.User, "hi")],
+                Sampling: new SamplingOptions { ReasoningBudgetTokens = -2 });
+            Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => client.InferAsync(Model, badBudget));
+            Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => embedded.InferAsync(Model, badBudget));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void DaemonErrorMapper_UnifiesHttpAndSseErrorClassification()
+    {
+        Assert.AreEqual(InferenceErrorKind.InvalidRequest, DaemonErrorMapper.MapHttpStatus(HttpStatusCode.BadRequest));
+        Assert.AreEqual(InferenceErrorKind.Unauthorized, DaemonErrorMapper.MapHttpStatus(HttpStatusCode.Unauthorized));
+        Assert.AreEqual(InferenceErrorKind.Unauthorized, DaemonErrorMapper.MapHttpStatus(HttpStatusCode.Forbidden));
+        Assert.AreEqual(InferenceErrorKind.ModelNotFound, DaemonErrorMapper.MapHttpStatus(HttpStatusCode.NotFound));
+        Assert.AreEqual(InferenceErrorKind.Internal, DaemonErrorMapper.MapHttpStatus(HttpStatusCode.NotFound, modelCollection: true));
+        Assert.AreEqual(InferenceErrorKind.Overloaded, DaemonErrorMapper.MapHttpStatus(HttpStatusCode.TooManyRequests));
+        Assert.AreEqual(InferenceErrorKind.WorkerCrashed, DaemonErrorMapper.MapHttpStatus(HttpStatusCode.BadGateway));
+        Assert.AreEqual(InferenceErrorKind.ModelLoadFailed, DaemonErrorMapper.MapHttpStatus(HttpStatusCode.ServiceUnavailable));
+
+        Assert.AreEqual(InferenceErrorKind.InvalidRequest, DaemonErrorMapper.FromStreamError("invalid_request_error", "x").Kind);
+        Assert.AreEqual(InferenceErrorKind.ModelNotFound, DaemonErrorMapper.FromStreamError("not_found_error", "x").Kind);
+        Assert.AreEqual(InferenceErrorKind.Unauthorized, DaemonErrorMapper.FromStreamError("authentication_error", "x").Kind);
+        Assert.AreEqual(InferenceErrorKind.Overloaded, DaemonErrorMapper.FromStreamError("rate_limit_error", "x").Kind);
+    }
+
+    private sealed class FixedChunkStream(byte[] data, int chunkSize) : Stream
+    {
+        private int _position;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => data.Length;
+
+        public override long Position { get => _position; set => throw new NotSupportedException(); }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var remaining = data.Length - _position;
+            if (remaining <= 0)
+            {
+                return ValueTask.FromResult(0);
+            }
+
+            var toRead = Math.Min(Math.Min(chunkSize, remaining), buffer.Length);
+            data.AsSpan(_position, toRead).CopyTo(buffer.Span);
+            _position += toRead;
+            return ValueTask.FromResult(toRead);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override void Flush() => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class FaultingStream(byte[] prefix) : Stream
+    {
+        private bool _sentPrefix;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (!_sentPrefix)
+            {
+                _sentPrefix = true;
+                prefix.CopyTo(buffer.Span);
+                return ValueTask.FromResult(prefix.Length);
+            }
+
+            throw new IOException("connection reset");
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override void Flush() => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class RepeatingSseStream(byte[] frame, byte[] done, int count) : Stream
+    {
+        private int _framesRemaining = count;
+        private int _offset;
+        private bool _inDone;
+        private bool _finished;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_finished)
+            {
+                return ValueTask.FromResult(0);
+            }
+
+            var destination = buffer.Span;
+            var written = 0;
+
+            while (written < destination.Length)
+            {
+                if (!_inDone)
+                {
+                    if (_framesRemaining == 0)
+                    {
+                        _inDone = true;
+                        _offset = 0;
+                        continue;
+                    }
+
+                    var available = frame.Length - _offset;
+                    var toCopy = Math.Min(available, destination.Length - written);
+                    frame.AsSpan(_offset, toCopy).CopyTo(destination.Slice(written, toCopy));
+                    written += toCopy;
+                    _offset += toCopy;
+                    if (_offset == frame.Length)
+                    {
+                        _offset = 0;
+                        _framesRemaining--;
+                    }
+                }
+                else
+                {
+                    var available = done.Length - _offset;
+                    if (available == 0)
+                    {
+                        _finished = true;
+                        break;
+                    }
+
+                    var toCopy = Math.Min(available, destination.Length - written);
+                    done.AsSpan(_offset, toCopy).CopyTo(destination.Slice(written, toCopy));
+                    written += toCopy;
+                    _offset += toCopy;
+                    if (_offset == done.Length)
+                    {
+                        _finished = true;
+                        break;
+                    }
+                }
+            }
+
+            return ValueTask.FromResult(written);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override void Flush() => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private sealed class CapturingHandler : HttpMessageHandler

@@ -2,7 +2,6 @@
 // Licensed under the MIT License. See LICENSE in the repository root.
 
 using System.Security.Cryptography;
-using System.Text;
 
 namespace Rodel.Inference.Core;
 
@@ -39,7 +38,7 @@ public static class LocalModelFiles
                 throw new ArgumentException("A local split model must name its first shard.", nameof(artifacts));
             }
 
-            var digests = new List<string>();
+            var digests = new List<string>(shard?.Count ?? 1);
             for (var index = 1; index <= (shard?.Count ?? 1); index++)
             {
                 var shardPath = shard is { } split
@@ -48,17 +47,20 @@ public static class LocalModelFiles
                 digests.Add(await HashAsync(shardPath, cancellationToken).ConfigureAwait(false));
             }
 
-            var digest = digests.Count == 1 ? digests[0]
-                : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join(':', digests))));
+            string? projectorDigest = null;
             if (normalized.ProjectorPath is { } projectorPath)
             {
-                var projectorDigest = await HashAsync(projectorPath, cancellationToken).ConfigureAwait(false);
-                digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(digest + ":" + projectorDigest)));
+                projectorDigest = await HashAsync(projectorPath, cancellationToken).ConfigureAwait(false);
             }
 
+            var digest = ArtifactIdentity.ComputeGgufDigest(digests, projectorDigest);
+
             return new LocatedModel(
-                new ModelId { Name = normalized.ModelPath, Digest = "sha256:" + digest.ToLowerInvariant() },
-                normalized);
+                new ModelId { Name = normalized.ModelPath, Digest = digest },
+                normalized)
+            {
+                DisplayName = normalized.ModelPath,
+            };
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -74,6 +76,7 @@ public static class LocalModelFiles
     {
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
             65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        return Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
+        return "sha256:" + Convert.ToHexStringLower(
+            await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
     }
 }

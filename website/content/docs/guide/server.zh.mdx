@@ -98,7 +98,7 @@ description: 把 rin 作为 OpenAI 兼容的常驻服务运行，以及这里的
 记录下来的地址总是客户端可以直接拨号的：即使绑定 `0.0.0.0`，记录里写的仍然是 `127.0.0.1` —— 因为
 未指定地址可以用来监听，却不能用来连接。
 
-这个服务持有一个[调度器](/docs/guide/scheduling)。这正是 `rin serve` 和 `rin run` 的区别：为一个请求
+这个服务持有一个[调度器](/zh/docs/guide/scheduling)。这正是 `rin serve` 和 `rin run` 的区别：为一个请求
 加载的模型，对下一个请求仍然是加载着的，不管请求来自谁。
 
 ```
@@ -341,7 +341,7 @@ data: {...,"choices":[{"index":0,"delta":{"content":"世界"},"finish_reason":nu
 token 数组输入（`"input": [[1,2,3]]`）是规范的一部分，这里会被拒绝，而不是默默嵌入一个调用方并不想要的
 东西。
 
-[重排序](/docs/guide/rerank)是第三种这样的用途，道理一样：`--reranking` 隐含的池化方式会替换掉向量模型
+[重排序](/zh/docs/guide/rerank)是第三种这样的用途，道理一样：`--reranking` 隐含的池化方式会替换掉向量模型
 所需的池化，所以它同样是独立的 worker。
 
 ## 监听到本机之外

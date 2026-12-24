@@ -277,5 +277,339 @@ public sealed class ModelStoreTests
         Assert.Throws<ArgumentException>(() => store.Blobs.GetStagingPath("sha256:../escape"));
     }
 
+    [TestMethod]
+    public async Task TmpTag_IsListedReadAndProtectedFromGcAndCollision()
+    {
+        var store = new ModelStore(_root);
+        var tmpDigest = DigestOf("tmp-tag-weights");
+        var plainDigest = DigestOf("plain-tag-weights");
+        await store.Blobs.ImportAsync(new MemoryStream("tmp-tag-weights"u8.ToArray()), tmpDigest, TestContext.CancellationToken);
+        await store.Blobs.ImportAsync(new MemoryStream("plain-tag-weights"u8.ToArray()), plainDigest, TestContext.CancellationToken);
+
+        var tmpRef = ModelReference.Parse("hf:owner/model:v1.tmp");
+        var plainRef = ModelReference.Parse("hf:owner/model:v1");
+
+        await store.CommitAsync(
+            tmpRef,
+            Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "v1-tmp.gguf", tmpDigest, 15)),
+            TestContext.CancellationToken);
+        await store.CommitAsync(
+            plainRef,
+            Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "v1.gguf", plainDigest, 17)),
+            TestContext.CancellationToken);
+
+        var listed = store.List().Select(r => r.ToString()).ToArray();
+        CollectionAssert.Contains(listed, "hf:owner/model:v1.tmp");
+        CollectionAssert.Contains(listed, "hf:owner/model:v1");
+
+        // Removing the sibling tag must keep the '.tmp' tag's blob intact.
+        var removed = await store.RemoveAsync(plainRef, TestContext.CancellationToken);
+        Assert.AreSequenceEqual(new[] { plainDigest }, removed.ToArray());
+        Assert.IsTrue(store.Blobs.Contains(tmpDigest));
+        Assert.IsNotNull(await store.ReadAsync(tmpRef, TestContext.CancellationToken));
+    }
+
+    [TestMethod]
+    public async Task AcquisitionPin_ProtectsInFlightBlobFromConcurrentGcUntilReleased()
+    {
+        var store = new ModelStore(_root);
+        var sharedDigest = DigestOf("in-flight-shared");
+        var oldRef = ModelReference.Parse("hf:owner/model:old");
+
+        await store.Blobs.ImportAsync(new MemoryStream("in-flight-shared"u8.ToArray()), sharedDigest, TestContext.CancellationToken);
+        await store.CommitAsync(
+            oldRef,
+            Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "m.gguf", sharedDigest, 16)),
+            TestContext.CancellationToken);
+
+        // Simulate an active acquisition pinning the blob before its own CommitAsync runs.
+        using (var acquisition = store.BeginAcquisition())
+        {
+            acquisition.Pin(sharedDigest);
+
+            var removed = await store.RemoveAsync(oldRef, TestContext.CancellationToken);
+            Assert.IsEmpty(removed);
+            Assert.IsTrue(store.Blobs.Contains(sharedDigest), "active acquisition pin must protect blob during RemoveAsync");
+
+            var gcWhilePinned = await store.CollectGarbageAsync(TestContext.CancellationToken);
+            Assert.IsTrue(gcWhilePinned.ScanComplete);
+            Assert.IsEmpty(gcWhilePinned.RemovedBlobs);
+            Assert.IsTrue(store.Blobs.Contains(sharedDigest), "active acquisition pin must protect blob during mark-and-sweep GC");
+        }
+
+        // Also simulate a stale unlocked pin left behind by a crashed process.
+        Directory.CreateDirectory(store.Layout.PinsPath);
+        ModelStoreLayout.TryNormalizeDigest(sharedDigest, out var normalized);
+        var stalePin = Path.Combine(store.Layout.PinsPath, $"{normalized}.{Guid.NewGuid():N}.pin");
+        await File.WriteAllBytesAsync(stalePin, [], TestContext.CancellationToken);
+
+        var gcAfterRelease = await store.CollectGarbageAsync(TestContext.CancellationToken);
+        Assert.IsTrue(gcAfterRelease.ScanComplete);
+        Assert.AreSequenceEqual(new[] { sharedDigest }, gcAfterRelease.RemovedBlobs.ToArray());
+        Assert.IsFalse(store.Blobs.Contains(sharedDigest));
+        Assert.IsFalse(File.Exists(stalePin), "stale pin from crashed owner must be cleaned up");
+    }
+
+    [TestMethod]
+    public async Task CommitAsync_ReclaimsSupersededBlobsAndPresentationsOnReplacement()
+    {
+        var store = new ModelStore(_root);
+        var shard1V1 = DigestOf("v1-shard-1");
+        var shard2V1 = DigestOf("v1-shard-2");
+        var shard2V2 = DigestOf("v2-shard-2");
+
+        await store.Blobs.ImportAsync(new MemoryStream("v1-shard-1"u8.ToArray()), shard1V1, TestContext.CancellationToken);
+        await store.Blobs.ImportAsync(new MemoryStream("v1-shard-2"u8.ToArray()), shard2V1, TestContext.CancellationToken);
+        await store.Blobs.ImportAsync(new MemoryStream("v2-shard-2"u8.ToArray()), shard2V2, TestContext.CancellationToken);
+
+        var reference = ModelReference.Parse("hf:owner/model:Q4_K_M");
+        var manifestV1 = Manifest(
+            "owner/model",
+            new ModelLayer(ModelLayerRole.Model, "m-00001-of-00002.gguf", shard1V1, 10),
+            new ModelLayer(ModelLayerRole.Model, "m-00002-of-00002.gguf", shard2V1, 10));
+        var manifestV2 = Manifest(
+            "owner/model",
+            new ModelLayer(ModelLayerRole.Model, "m-00001-of-00002.gguf", shard1V1, 10),
+            new ModelLayer(ModelLayerRole.Model, "m-00002-of-00002.gguf", shard2V2, 10));
+
+        await store.CommitAsync(reference, manifestV1, TestContext.CancellationToken);
+        var dirV1 = SplitModel.GetDirectory(store.Layout, manifestV1);
+        Assert.IsTrue(Directory.Exists(dirV1));
+
+        await store.CommitAsync(reference, manifestV2, TestContext.CancellationToken);
+        var dirV2 = SplitModel.GetDirectory(store.Layout, manifestV2);
+
+        Assert.IsTrue(store.Blobs.Contains(shard1V1), "shared shard 1 must survive replacement");
+        Assert.IsTrue(store.Blobs.Contains(shard2V2), "new shard 2 must survive replacement");
+        Assert.IsFalse(store.Blobs.Contains(shard2V1), "superseded shard 2 must be reclaimed");
+        Assert.IsFalse(Directory.Exists(dirV1), "superseded presentation directory must be reclaimed");
+        Assert.IsTrue(Directory.Exists(dirV2), "new presentation directory must exist");
+    }
+
+    [TestMethod]
+    public async Task GarbageCollection_AbortsSweepWhenManifestScanIsIncomplete()
+    {
+        var store = new ModelStore(_root);
+        var digestA = DigestOf("model-a");
+        var digestB = DigestOf("model-b");
+        await store.Blobs.ImportAsync(new MemoryStream("model-a"u8.ToArray()), digestA, TestContext.CancellationToken);
+        await store.Blobs.ImportAsync(new MemoryStream("model-b"u8.ToArray()), digestB, TestContext.CancellationToken);
+
+        var refA = ModelReference.Parse("hf:owner/model:a");
+        var refB = ModelReference.Parse("hf:owner/model:b");
+        await store.CommitAsync(refA, Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "a.gguf", digestA, 7)), TestContext.CancellationToken);
+        await store.CommitAsync(refB, Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "b.gguf", digestB, 7)), TestContext.CancellationToken);
+
+        // Corrupt manifest B so the manifest scan cannot prove reachability.
+        await File.WriteAllTextAsync(store.GetManifestPath(refB), "{ corrupt json", TestContext.CancellationToken);
+
+        var removed = await store.RemoveAsync(refA, TestContext.CancellationToken);
+        Assert.IsEmpty(removed, "RemoveAsync must not sweep blobs on an incomplete manifest scan");
+        Assert.IsTrue(store.Blobs.Contains(digestA));
+        Assert.IsTrue(store.Blobs.Contains(digestB));
+
+        var gc = await store.CollectGarbageAsync(TestContext.CancellationToken);
+        Assert.IsFalse(gc.ScanComplete);
+        Assert.IsEmpty(gc.RemovedBlobs);
+        Assert.IsTrue(store.Blobs.Contains(digestA));
+        Assert.IsTrue(store.Blobs.Contains(digestB));
+    }
+
+    [TestMethod]
+    public async Task CommitAsync_PreservesBlobsAcrossAlternateDigestSpellings()
+    {
+        var store = new ModelStore(_root);
+        var lowerColon = DigestOf("shared-spelling-weights");
+        var hex = lowerColon["sha256:".Length..];
+        var upperHyphen = "sha256-" + hex.ToUpperInvariant();
+        var upperColon = "sha256:" + hex.ToUpperInvariant();
+
+        await store.Blobs.ImportAsync(
+            new MemoryStream("shared-spelling-weights"u8.ToArray()),
+            lowerColon,
+            TestContext.CancellationToken);
+
+        var reference = ModelReference.Parse("hf:owner/model:Q4_K_M");
+        await store.CommitAsync(
+            reference,
+            Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "m.gguf", lowerColon, 23)),
+            TestContext.CancellationToken);
+
+        // Replacing the manifest with an alternate legal spelling (sha256- / uppercase) for the
+        // exact same blob must NEVER reclaim that still-referenced blob.
+        await store.CommitAsync(
+            reference,
+            Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "m.gguf", upperHyphen, 23)),
+            TestContext.CancellationToken);
+        Assert.IsTrue(store.Blobs.Contains(lowerColon), "blob must survive sha256: -> sha256- replacement");
+
+        var gcAfterHyphen = await store.CollectGarbageAsync(TestContext.CancellationToken);
+        Assert.IsTrue(gcAfterHyphen.ScanComplete);
+        Assert.IsEmpty(gcAfterHyphen.RemovedBlobs);
+        Assert.IsTrue(store.Blobs.Contains(lowerColon));
+
+        await store.CommitAsync(
+            reference,
+            Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "m.gguf", upperColon, 23)),
+            TestContext.CancellationToken);
+        Assert.IsTrue(store.Blobs.Contains(lowerColon), "blob must survive sha256- -> sha256: replacement");
+
+        // Removing a sibling tag that uses a different spelling must still preserve the shared blob.
+        var sibling = ModelReference.Parse("hf:owner/model:alt");
+        await store.CommitAsync(
+            sibling,
+            Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "m.gguf", lowerColon, 23)),
+            TestContext.CancellationToken);
+
+        var removed = await store.RemoveAsync(sibling, TestContext.CancellationToken);
+        Assert.IsEmpty(removed);
+        Assert.IsTrue(store.Blobs.Contains(lowerColon));
+    }
+
+    [TestMethod]
+    public async Task GarbageCollection_AbortsSafelyOnManifestWithNullLayersOrNullLayerElement()
+    {
+        var store = new ModelStore(_root);
+        var digestA = DigestOf("healthy-a");
+        var digestB = DigestOf("healthy-b");
+        await store.Blobs.ImportAsync(new MemoryStream("healthy-a"u8.ToArray()), digestA, TestContext.CancellationToken);
+        await store.Blobs.ImportAsync(new MemoryStream("healthy-b"u8.ToArray()), digestB, TestContext.CancellationToken);
+
+        var refA = ModelReference.Parse("hf:owner/model:a");
+        var refB = ModelReference.Parse("hf:owner/model:b");
+        var refCorrupt = ModelReference.Parse("hf:owner/model:corrupt");
+
+        await store.CommitAsync(refA, Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "a.gguf", digestA, 9)), TestContext.CancellationToken);
+        await store.CommitAsync(refB, Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "b.gguf", digestB, 9)), TestContext.CancellationToken);
+
+        var corruptPath = store.GetManifestPath(refCorrupt);
+        Directory.CreateDirectory(Path.GetDirectoryName(corruptPath)!);
+
+        // Case 1: valid JSON that deserializes with Layers == null.
+        await File.WriteAllTextAsync(
+            corruptPath,
+            """{"schemaVersion":1,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":null}""",
+            TestContext.CancellationToken);
+
+        var gcNullLayers = await store.CollectGarbageAsync(TestContext.CancellationToken);
+        Assert.IsFalse(gcNullLayers.ScanComplete);
+        Assert.IsEmpty(gcNullLayers.RemovedBlobs);
+        Assert.IsTrue(store.Blobs.Contains(digestA));
+        Assert.IsTrue(store.Blobs.Contains(digestB));
+
+        // Sibling publish/remove must not throw NullReferenceException and must abort reclamation safely.
+        var removedA = await store.RemoveAsync(refA, TestContext.CancellationToken);
+        Assert.IsEmpty(removedA);
+        Assert.IsTrue(store.Blobs.Contains(digestA));
+        Assert.IsTrue(store.Blobs.Contains(digestB));
+
+        // Case 2: valid JSON that deserializes with a null element inside Layers.
+        await File.WriteAllTextAsync(
+            corruptPath,
+            """{"schemaVersion":1,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":[null]}""",
+            TestContext.CancellationToken);
+
+        var gcNullElement = await store.CollectGarbageAsync(TestContext.CancellationToken);
+        Assert.IsFalse(gcNullElement.ScanComplete);
+        Assert.IsEmpty(gcNullElement.RemovedBlobs);
+        Assert.IsTrue(store.Blobs.Contains(digestB));
+
+        // Re-publishing refA while the corrupt sibling exists must still succeed without throwing.
+        await store.CommitAsync(refA, Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "a.gguf", digestA, 9)), TestContext.CancellationToken);
+        Assert.IsNotNull(await store.ReadAsync(refA, TestContext.CancellationToken));
+    }
+
+    [TestMethod]
+    public async Task RemoveAsync_RemovesCorruptManifestWithNullLayersOrNullLayerElementWithoutThrowing()
+    {
+        var store = new ModelStore(_root);
+        var digestHealthy = DigestOf("healthy-sibling");
+        await store.Blobs.ImportAsync(new MemoryStream("healthy-sibling"u8.ToArray()), digestHealthy, TestContext.CancellationToken);
+
+        var refHealthy = ModelReference.Parse("hf:owner/model:healthy");
+        var refCorrupt = ModelReference.Parse("hf:owner/model:corrupt");
+        await store.CommitAsync(
+            refHealthy,
+            Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "healthy.gguf", digestHealthy, 15)),
+            TestContext.CancellationToken);
+
+        string[] corruptPayloads =
+        [
+            """{"schemaVersion":1,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":[null]}""",
+            $$"""{"schemaVersion":1,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":[{"Role":"Model","Path":"healthy.gguf","Digest":"{{digestHealthy}}","SizeBytes":15},null]}""",
+            """{"schemaVersion":1,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":null}""",
+            """{"schemaVersion":1,"format":"OnnxGenAiDirectory","source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":[null]}""",
+            """{"schemaVersion":1,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":[{"Role":"Model","Path":"a.gguf","Digest":"not-a-digest","SizeBytes":1},{"Role":"Model","Path":"b.gguf","Digest":"not-a-digest","SizeBytes":1}]}""",
+        ];
+
+        var corruptPath = store.GetManifestPath(refCorrupt);
+        foreach (var payload in corruptPayloads)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(corruptPath)!);
+            await File.WriteAllTextAsync(corruptPath, payload, TestContext.CancellationToken);
+
+            var removed = await store.RemoveAsync(refCorrupt, TestContext.CancellationToken);
+
+            Assert.IsEmpty(removed);
+            Assert.IsFalse(File.Exists(corruptPath));
+            Assert.IsNull(await store.ReadAsync(refCorrupt, TestContext.CancellationToken));
+            Assert.IsTrue(store.Blobs.Contains(digestHealthy));
+        }
+
+        var gc = await store.CollectGarbageAsync(TestContext.CancellationToken);
+        Assert.IsTrue(gc.ScanComplete);
+        Assert.IsEmpty(gc.RemovedBlobs);
+        Assert.IsTrue(store.Blobs.Contains(digestHealthy));
+    }
+
+    [TestMethod]
+    public async Task CommitAsync_ReplacesCorruptManifestWithNullLayersOrNullLayerElementWithoutThrowing()
+    {
+        var store = new ModelStore(_root);
+        var digestHealthy = DigestOf("healthy-sibling-replace");
+        var digestReplacement = DigestOf("replacement-model");
+        await store.Blobs.ImportAsync(new MemoryStream("healthy-sibling-replace"u8.ToArray()), digestHealthy, TestContext.CancellationToken);
+        await store.Blobs.ImportAsync(new MemoryStream("replacement-model"u8.ToArray()), digestReplacement, TestContext.CancellationToken);
+
+        var refHealthy = ModelReference.Parse("hf:owner/model:healthy");
+        var refTarget = ModelReference.Parse("hf:owner/model:target");
+        await store.CommitAsync(
+            refHealthy,
+            Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "healthy.gguf", digestHealthy, 23)),
+            TestContext.CancellationToken);
+
+        var replacement = Manifest("owner/model", new ModelLayer(ModelLayerRole.Model, "replacement.gguf", digestReplacement, 17));
+        string[] corruptPayloads =
+        [
+            """{"schemaVersion":1,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":[null]}""",
+            $$"""{"schemaVersion":1,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":[{"Role":"Model","Path":"healthy.gguf","Digest":"{{digestHealthy}}","SizeBytes":23},null]}""",
+            """{"schemaVersion":1,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":null}""",
+            """{"schemaVersion":1,"format":"OnnxGenAiDirectory","source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":[null]}""",
+            """{"schemaVersion":1,"draftOnly":true,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":[null]}""",
+            """{"schemaVersion":1,"draftOnly":true,"source":"HuggingFace","repository":"owner/model","revision":"r","pulledAt":"2026-01-01T00:00:00+00:00","layers":null}""",
+        ];
+
+        var targetPath = store.GetManifestPath(refTarget);
+        foreach (var payload in corruptPayloads)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
+            await File.WriteAllTextAsync(targetPath, payload, TestContext.CancellationToken);
+
+            _ = await store.CommitAsync(refTarget, replacement, TestContext.CancellationToken);
+
+            var stored = await store.ReadAsync(refTarget, TestContext.CancellationToken);
+            Assert.IsNotNull(stored);
+            Assert.AreEqual(digestReplacement, stored.GetModelLayer().Digest);
+            Assert.IsTrue(store.Blobs.Contains(digestReplacement));
+            Assert.IsTrue(store.Blobs.Contains(digestHealthy));
+        }
+
+        var gc = await store.CollectGarbageAsync(TestContext.CancellationToken);
+        Assert.IsTrue(gc.ScanComplete);
+        Assert.IsEmpty(gc.RemovedBlobs);
+        Assert.IsTrue(store.Blobs.Contains(digestReplacement));
+        Assert.IsTrue(store.Blobs.Contains(digestHealthy));
+    }
+
     public TestContext TestContext { get; set; } = null!;
 }

@@ -1,6 +1,7 @@
 // Copyright (c) Richasy.
 // Licensed under the MIT License. See LICENSE in the repository root.
 
+using System.Buffers;
 using System.Net;
 using System.Net.Http.Headers;
 
@@ -53,16 +54,32 @@ public sealed class ModelDownloader
     /// <param name="cancellationToken">Cancels the transfer.</param>
     /// <returns>The blob's path.</returns>
     /// <exception cref="InvalidDataException">The fetched content did not match the digest.</exception>
-    public async ValueTask<string> FetchAsync(
+    public ValueTask<string> FetchAsync(
         Uri uri,
         string digest,
         string displayPath,
         IProgress<DownloadProgress>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        FetchAsyncCore(uri, digest, displayPath, progress, pinScope: null, cancellationToken);
+
+    private async ValueTask<string> FetchAsyncCore(
+        Uri uri,
+        string digest,
+        string displayPath,
+        IProgress<DownloadProgress>? progress,
+        AcquisitionPinScope? pinScope,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(uri);
         ArgumentException.ThrowIfNullOrWhiteSpace(digest);
+        if (!ModelStoreLayout.TryNormalizeDigest(digest, out var normalized))
+        {
+            throw new ArgumentException($"Not a well-formed sha256 digest: '{digest}'.", nameof(digest));
+        }
 
+        using var pin = await BlobPinRegistry
+            .PinOrAttachAsync(_blobs.Layout, digest, pinScope, cancellationToken)
+            .ConfigureAwait(false);
         if (_blobs.Contains(digest))
         {
             // Content addressing means a present blob is already verified, so a cache hit needs no
@@ -70,14 +87,18 @@ public sealed class ModelDownloader
             return _blobs.GetPath(digest);
         }
 
-        var staging = _blobs.GetStagingPath(digest);
-        if (await TransferAsync(uri, staging, displayPath, progress, cancellationToken).ConfigureAwait(false))
+        await using var acquisition = await BlobAcquisitionLock
+            .AcquireAsync(_blobs.Layout, normalized.ToLowerInvariant(), cancellationToken)
+            .ConfigureAwait(false);
+
+        if (_blobs.Contains(digest))
         {
-            // A 416 means the staged file is already the full length; verification decides good.
-            return await _blobs.PublishAsync(staging, digest, cancellationToken).ConfigureAwait(false);
+            return _blobs.GetPath(digest);
         }
 
-        return await _blobs.PublishAsync(staging, digest, cancellationToken).ConfigureAwait(false);
+        var staging = _blobs.GetStagingPath(digest);
+        _ = await TransferAsync(uri, staging, displayPath, progress, cancellationToken).ConfigureAwait(false);
+        return await _blobs.PublishLockedAsync(staging, digest, cancellationToken, pinScope).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -95,25 +116,60 @@ public sealed class ModelDownloader
     /// <param name="cancellationToken">Cancels the transfer.</param>
     /// <returns>The local SHA-256 digest the file was stored under, and its blob path.</returns>
     /// <exception cref="InvalidDataException">The fetched content did not match the Git blob SHA-1.</exception>
-    public async ValueTask<(string LocalDigest, string Path)> FetchGitBlobAsync(
+    public ValueTask<(string LocalDigest, string Path)> FetchGitBlobAsync(
         Uri uri,
         string sourceSha1,
         string? knownLocalDigest,
         string displayPath,
         IProgress<DownloadProgress>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        FetchGitBlobAsyncCore(uri, sourceSha1, knownLocalDigest, displayPath, progress, pinScope: null, cancellationToken);
+
+    private async ValueTask<(string LocalDigest, string Path)> FetchGitBlobAsyncCore(
+        Uri uri,
+        string sourceSha1,
+        string? knownLocalDigest,
+        string displayPath,
+        IProgress<DownloadProgress>? progress,
+        AcquisitionPinScope? pinScope,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(uri);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceSha1);
-
-        if (knownLocalDigest is { Length: > 0 } && _blobs.Contains(knownLocalDigest))
+        if (!BlobStore.TryNormalizeSourceDigest(sourceSha1, out var normalizedSha1))
         {
-            return (knownLocalDigest, _blobs.GetPath(knownLocalDigest));
+            throw new ArgumentException($"Not a well-formed source digest: '{sourceSha1}'.", nameof(sourceSha1));
+        }
+
+        if (knownLocalDigest is { Length: > 0 })
+        {
+            using var knownPin = await BlobPinRegistry
+                .PinOrAttachAsync(_blobs.Layout, knownLocalDigest, pinScope, cancellationToken)
+                .ConfigureAwait(false);
+            if (_blobs.Contains(knownLocalDigest))
+            {
+                return (knownLocalDigest, _blobs.GetPath(knownLocalDigest));
+            }
+        }
+
+        await using var acquisition = await BlobAcquisitionLock
+            .AcquireAsync(_blobs.Layout, normalizedSha1.ToLowerInvariant(), cancellationToken)
+            .ConfigureAwait(false);
+
+        if (knownLocalDigest is { Length: > 0 })
+        {
+            using var knownPin = await BlobPinRegistry
+                .PinOrAttachAsync(_blobs.Layout, knownLocalDigest, pinScope, cancellationToken)
+                .ConfigureAwait(false);
+            if (_blobs.Contains(knownLocalDigest))
+            {
+                return (knownLocalDigest, _blobs.GetPath(knownLocalDigest));
+            }
         }
 
         var staging = _blobs.GetSourceStagingPath(sourceSha1);
-        await TransferAsync(uri, staging, displayPath, progress, cancellationToken).ConfigureAwait(false);
-        return await _blobs.PublishFromGitBlobAsync(staging, sourceSha1, cancellationToken).ConfigureAwait(false);
+        _ = await TransferAsync(uri, staging, displayPath, progress, cancellationToken).ConfigureAwait(false);
+        return await _blobs.PublishFromGitBlobLockedAsync(staging, sourceSha1, cancellationToken, pinScope).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -189,14 +245,21 @@ public sealed class ModelDownloader
             useAsync: true))
         {
             var completed = resumeFrom;
-            var buffer = new byte[CopyBufferSize];
-
-            int read;
-            while ((read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+            var buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
+            try
             {
-                await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                completed += read;
-                progress?.Report(new DownloadProgress(displayPath, completed, total));
+                int read;
+                while ((read = await source.ReadAsync(buffer.AsMemory(0, CopyBufferSize), cancellationToken)
+                    .ConfigureAwait(false)) > 0)
+                {
+                    await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                    completed += read;
+                    progress?.Report(new DownloadProgress(displayPath, completed, total));
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
             }
 
             transferred = completed;
@@ -235,6 +298,57 @@ public sealed class ModelDownloader
         ModelPackageMetadata? package = null,
         CancellationToken cancellationToken = default)
     {
+        var ambient = AcquisitionPinScope.TryGetAmbient(_blobs.Layout);
+        using var ownedScope = ambient is null ? _blobs.BeginPinScope() : null;
+        return await FetchModelCoreAsync(
+                source,
+                artifact,
+                layers,
+                quantization,
+                ambient ?? ownedScope!,
+                progress,
+                package,
+                cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    internal ValueTask<ModelManifest> FetchModelAsync(
+        IModelSource source,
+        ModelArtifact artifact,
+        IReadOnlyList<(ModelLayerRole Role, ModelFile File)> layers,
+        string? quantization,
+        AcquisitionPinScope pinScope,
+        IProgress<DownloadProgress>? progress = null,
+        ModelPackageMetadata? package = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(pinScope);
+        if (!string.Equals(pinScope.Layout.RootPath, _blobs.Layout.RootPath, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("The acquisition pin scope belongs to a different model store.", nameof(pinScope));
+        }
+
+        return FetchModelCoreAsync(
+            source,
+            artifact,
+            layers,
+            quantization,
+            pinScope,
+            progress,
+            package,
+            cancellationToken);
+    }
+
+    private async ValueTask<ModelManifest> FetchModelCoreAsync(
+        IModelSource source,
+        ModelArtifact artifact,
+        IReadOnlyList<(ModelLayerRole Role, ModelFile File)> layers,
+        string? quantization,
+        AcquisitionPinScope pinScope,
+        IProgress<DownloadProgress>? progress,
+        ModelPackageMetadata? package,
+        CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(artifact);
         ArgumentNullException.ThrowIfNull(layers);
@@ -252,7 +366,7 @@ public sealed class ModelDownloader
                 // An LFS file's content digest is the SHA-256 the store addresses by, so source and
                 // local digest are the same and there is no distinct provenance to record.
                 var digest = "sha256:" + sha256;
-                await FetchAsync(uri, digest, file.Path, progress, cancellationToken).ConfigureAwait(false);
+                await FetchAsyncCore(uri, digest, file.Path, progress, pinScope, cancellationToken).ConfigureAwait(false);
                 stored.Add(new ModelLayer(role, file.Path, digest, file.SizeBytes));
             }
             else if (file.Sha1 is { Length: > 0 } sha1)
@@ -261,8 +375,8 @@ public sealed class ModelDownloader
                 // to the local SHA-256 it is stored under. Both are recorded: the local digest is the
                 // CAS identity, the source digest is the provenance the bytes were checked against.
                 var sourceDigest = "sha1:" + sha1;
-                var (localDigest, _) = await FetchGitBlobAsync(
-                        uri, sourceDigest, knownLocalDigest: null, file.Path, progress, cancellationToken)
+                var (localDigest, _) = await FetchGitBlobAsyncCore(
+                        uri, sourceDigest, knownLocalDigest: null, file.Path, progress, pinScope, cancellationToken)
                     .ConfigureAwait(false);
                 stored.Add(new ModelLayer(role, file.Path, localDigest, file.SizeBytes)
                 {

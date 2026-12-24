@@ -3,7 +3,6 @@
 
 using System.Globalization;
 using System.Text;
-using System.Text.Json;
 
 namespace Rodel.Inference.Server;
 
@@ -37,17 +36,24 @@ internal static partial class ResponsesTranslator
     /// Allocates output items and content parts, and describes the transitions between them.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// Indices come from counters incremented when an item or a part is actually opened, never from
     /// a calculation over what the response turned out to contain. Both official accumulators use
     /// them as direct subscripts — the Python SDK raises <c>IndexError</c> on
     /// <c>snapshot.output[event.output_index]</c> and the Node SDK throws
     /// <c>OpenAIError("missing output at index N")</c> — so an index that names something never
     /// announced crashes the client rather than confusing it.
+    /// </para>
+    /// <para>
+    /// Parallel function-call items remain independently open until canonical
+    /// <see cref="InferenceEvent.ToolCallCompleted"/> or terminal drain, so interleaved argument
+    /// deltas are routed to their live item and never emitted after a closing event.
+    /// </para>
     /// </remarks>
     private sealed class ItemSequencer(string responseId)
     {
         private readonly List<Item> _items = [];
-        private readonly Dictionary<string, int> _tools = new(StringComparer.Ordinal);
+        private Dictionary<string, int>? _tools;
 
         // Item identifiers are derived from the response they belong to rather than randomised.
         // Both upstreams generate them at random, which makes a stream impossible to pin as bytes
@@ -56,26 +62,33 @@ internal static partial class ResponsesTranslator
             ? responseId["resp_".Length..]
             : responseId;
 
-        private int _open = -1;
+        private int _openContent = -1;
 
-        public IEnumerable<ItemEvent> Text(string text) => Append(ItemKind.Message, text);
+        public void Text(string text, List<ItemEvent>? emit) => Append(ItemKind.Message, text, emit);
 
-        public IEnumerable<ItemEvent> Reasoning(string text) => Append(ItemKind.Reasoning, text);
+        public void Reasoning(string text, List<ItemEvent>? emit) => Append(ItemKind.Reasoning, text, emit);
 
-        public IEnumerable<ItemEvent> StartTool(string callId, string toolName)
+        public void StartTool(string callId, string toolName, List<ItemEvent>? emit)
         {
-            foreach (var closing in CloseOpen())
+            _tools ??= new Dictionary<string, int>(StringComparer.Ordinal);
+            if (_tools.ContainsKey(callId))
             {
-                yield return closing;
+                return;
             }
 
-            _open = _items.Count;
-            _tools[callId] = _open;
+            if (_openContent >= 0)
+            {
+                CloseItem(_openContent, emit);
+                _openContent = -1;
+            }
+
+            var index = _items.Count;
+            _tools[callId] = index;
 
             // Two identifiers, not one. `id` names the output item and `call_id` is the handle a
             // client puts on the function_call_output it sends back; conflating them makes a
             // multi-turn tool conversation impossible to correlate.
-            var item = new Item(ItemKind.FunctionCall, Identify("fc_", _open))
+            var item = new Item(ItemKind.FunctionCall, Identify("fc_", index))
             {
                 CallId = callId,
                 Name = toolName,
@@ -83,89 +96,131 @@ internal static partial class ResponsesTranslator
 
             _items.Add(item);
 
-            yield return new ItemEvent(
+            emit?.Add(new ItemEvent(
                 ItemEventKind.ItemAdded,
-                _open,
+                index,
                 0,
                 item.Id,
                 false,
-                Item: Materialize(item, "in_progress"));
+                Item: MaterializeInProgress(item)));
         }
 
-        public IEnumerable<ItemEvent> ToolArguments(string callId, string fragment)
+        public void ToolArguments(string callId, string fragment, List<ItemEvent>? emit)
         {
-            if (fragment.Length == 0 || !_tools.TryGetValue(callId, out var index))
+            if (fragment.Length == 0 || _tools is null || !_tools.TryGetValue(callId, out var index))
             {
-                yield break;
+                return;
             }
 
-            _items[index].Buffer.Append(fragment);
+            var item = _items[index];
+            if (item.IsClosed)
+            {
+                return;
+            }
+
+            item.Buffer!.Append(fragment);
 
             // Forwarded as it arrives, because that is what the event is for. A renderer that
             // buffers the whole document and emits it once is ollama's Chat defect (#9092) wearing
             // a different event name.
-            yield return new ItemEvent(
+            emit?.Add(new ItemEvent(
                 ItemEventKind.ArgumentsDelta,
                 index,
                 0,
-                _items[index].Id,
+                item.Id,
                 false,
-                Text: fragment);
+                Text: fragment));
         }
 
-        public IEnumerable<ItemEvent> CloseOpen()
+        public void CompleteTool(string callId, List<ItemEvent>? emit)
         {
-            if (_open < 0)
+            if (_tools is null || !_tools.TryGetValue(callId, out var index))
             {
-                yield break;
+                return;
             }
 
-            var closing = _open;
-            var item = _items[closing];
-            _open = -1;
+            if (!_items[index].IsClosed)
+            {
+                CloseItem(index, emit);
+            }
+        }
+
+        public void CloseOpen(List<ItemEvent>? emit)
+        {
+            for (var index = 0; index < _items.Count; index++)
+            {
+                if (!_items[index].IsClosed)
+                {
+                    CloseItem(index, emit);
+                }
+            }
+
+            _openContent = -1;
+        }
+
+        public List<ResponsesOutputItemDto> Materialize()
+        {
+            var output = new List<ResponsesOutputItemDto>(_items.Count);
+            for (var index = 0; index < _items.Count; index++)
+            {
+                var item = _items[index];
+                output.Add(item.CompletedDto ?? MaterializeCompleted(item, item.FinalizeText()));
+            }
+
+            return output;
+        }
+
+        private void CloseItem(int index, List<ItemEvent>? emit)
+        {
+            var item = _items[index];
+            item.IsClosed = true;
+            var text = item.FinalizeText();
+            var completedDto = MaterializeCompleted(item, text);
+            item.CompletedDto = completedDto;
+
+            if (emit is null)
+            {
+                return;
+            }
 
             if (item.Kind is ItemKind.FunctionCall)
             {
-                yield return new ItemEvent(
+                emit.Add(new ItemEvent(
                     ItemEventKind.ArgumentsDone,
-                    closing,
+                    index,
                     0,
                     item.Id,
                     false,
-                    Text: item.Buffer.ToString(),
-                    Name: item.Name);
+                    Text: text,
+                    Name: item.Name));
             }
             else
             {
                 var reasoning = item.Kind is ItemKind.Reasoning;
-                var text = item.Buffer.ToString();
-
-                yield return new ItemEvent(ItemEventKind.TextDone, closing, 0, item.Id, reasoning, Text: text);
-                yield return new ItemEvent(
+                emit.Add(new ItemEvent(ItemEventKind.TextDone, index, 0, item.Id, reasoning, Text: text));
+                emit.Add(new ItemEvent(
                     ItemEventKind.PartDone,
-                    closing,
+                    index,
                     0,
                     item.Id,
                     reasoning,
-                    Part: Part(item.Kind, text));
+                    Part: Part(item.Kind, text)));
             }
 
-            yield return new ItemEvent(
+            emit.Add(new ItemEvent(
                 ItemEventKind.ItemDone,
-                closing,
+                index,
                 0,
                 item.Id,
                 false,
-                Item: Materialize(item, "completed"));
+                Item: completedDto));
         }
-
-        public List<ResponsesOutputItemDto> Materialize()
-            => [.. _items.Select(item => Materialize(item, "completed"))];
 
         private string Identify(string prefix, int outputIndex)
             => string.Create(CultureInfo.InvariantCulture, $"{prefix}{_suffix}_{outputIndex}");
 
-        private static ResponsesContentPartDto Part(ItemKind kind, string text) => kind is ItemKind.Reasoning ? new ResponsesContentPartDto { Type = "reasoning_text", Text = text }
+        private static ResponsesContentPartDto Part(ItemKind kind, string text) => kind is ItemKind.Reasoning
+            ? new ResponsesContentPartDto { Type = "reasoning_text", Text = text }
             : new ResponsesContentPartDto
             {
                 Type = "output_text",
@@ -176,91 +231,125 @@ internal static partial class ResponsesTranslator
                 Annotations = RawJson.EmptyArray,
             };
 
-        private static ResponsesOutputItemDto Materialize(Item item, string status) => item.Kind switch
+        private static ResponsesOutputItemDto MaterializeInProgress(Item item) => item.Kind switch
         {
             ItemKind.FunctionCall => new ResponsesOutputItemDto
             {
                 Id = item.Id,
                 Type = "function_call",
-                Status = status,
+                Status = "in_progress",
                 CallId = item.CallId,
                 Name = item.Name,
-                Arguments = item.Buffer.ToString(),
+                Arguments = string.Empty,
             },
 
             ItemKind.Reasoning => new ResponsesOutputItemDto
             {
                 Id = item.Id,
                 Type = "reasoning",
-                Status = status,
+                Status = "in_progress",
 
                 // Required on a reasoning item and empty on purpose: the raw thinking goes in
                 // `content`, because calling it a summary would be a claim about text nobody
                 // summarised.
                 Summary = RawJson.EmptyArray,
-                Content = status is "in_progress"
-                    ? []
-                    : [Part(ItemKind.Reasoning, item.Buffer.ToString())],
+                Content = [],
             },
 
             _ => new ResponsesOutputItemDto
             {
                 Id = item.Id,
                 Type = "message",
-                Status = status,
+                Status = "in_progress",
                 Role = "assistant",
-                Content = status is "in_progress" ? [] : [Part(ItemKind.Message, item.Buffer.ToString())],
+                Content = [],
             },
         };
 
-        private IEnumerable<ItemEvent> Append(ItemKind kind, string text)
+        private static ResponsesOutputItemDto MaterializeCompleted(Item item, string text) => item.Kind switch
+        {
+            ItemKind.FunctionCall => new ResponsesOutputItemDto
+            {
+                Id = item.Id,
+                Type = "function_call",
+                Status = "completed",
+                CallId = item.CallId,
+                Name = item.Name,
+                Arguments = text,
+            },
+
+            ItemKind.Reasoning => new ResponsesOutputItemDto
+            {
+                Id = item.Id,
+                Type = "reasoning",
+                Status = "completed",
+                Summary = RawJson.EmptyArray,
+                Content = [Part(ItemKind.Reasoning, text)],
+            },
+
+            _ => new ResponsesOutputItemDto
+            {
+                Id = item.Id,
+                Type = "message",
+                Status = "completed",
+                Role = "assistant",
+                Content = [Part(ItemKind.Message, text)],
+            },
+        };
+
+        private void Append(ItemKind kind, string text, List<ItemEvent>? emit)
         {
             if (text.Length == 0)
             {
-                yield break;
+                return;
             }
 
-            if (_open < 0 || _items[_open].Kind != kind)
+            if (_openContent < 0 || _items[_openContent].Kind != kind)
             {
-                foreach (var closing in CloseOpen())
+                if (_openContent >= 0)
                 {
-                    yield return closing;
+                    CloseItem(_openContent, emit);
+                    _openContent = -1;
                 }
 
-                _open = _items.Count;
-                var opened = new Item(kind, Identify(kind is ItemKind.Reasoning ? "rs_" : "msg_", _open));
+                _openContent = _items.Count;
+                var opened = new Item(kind, Identify(kind is ItemKind.Reasoning ? "rs_" : "msg_", _openContent));
 
                 _items.Add(opened);
 
-                yield return new ItemEvent(
-                    ItemEventKind.ItemAdded,
-                    _open,
-                    0,
-                    opened.Id,
-                    kind is ItemKind.Reasoning,
-                    Item: Materialize(opened, "in_progress"));
+                if (emit is not null)
+                {
+                    emit.Add(new ItemEvent(
+                        ItemEventKind.ItemAdded,
+                        _openContent,
+                        0,
+                        opened.Id,
+                        kind is ItemKind.Reasoning,
+                        Item: MaterializeInProgress(opened)));
 
-                // Opened even for reasoning, which llama.cpp does not do. The Node accumulator
-                // subscripts `output.content[content_index]` on a reasoning delta and throws
-                // OpenAIError("missing content at index 0") when nothing announced the part.
-                yield return new ItemEvent(
-                    ItemEventKind.PartAdded,
-                    _open,
-                    0,
-                    opened.Id,
-                    kind is ItemKind.Reasoning,
-                    Part: Part(kind, string.Empty));
+                    // Opened even for reasoning, which llama.cpp does not do. The Node accumulator
+                    // subscripts `output.content[content_index]` on a reasoning delta and throws
+                    // OpenAIError("missing content at index 0") when nothing announced the part.
+                    emit.Add(new ItemEvent(
+                        ItemEventKind.PartAdded,
+                        _openContent,
+                        0,
+                        opened.Id,
+                        kind is ItemKind.Reasoning,
+                        Part: Part(kind, string.Empty)));
+                }
             }
 
-            _items[_open].Buffer.Append(text);
+            var active = _items[_openContent];
+            active.Buffer!.Append(text);
 
-            yield return new ItemEvent(
+            emit?.Add(new ItemEvent(
                 ItemEventKind.TextDelta,
-                _open,
+                _openContent,
                 0,
-                _items[_open].Id,
+                active.Id,
                 kind is ItemKind.Reasoning,
-                Text: text);
+                Text: text));
         }
 
         private enum ItemKind
@@ -280,7 +369,24 @@ internal static partial class ResponsesTranslator
 
             public string? Name { get; init; }
 
-            public StringBuilder Buffer { get; } = new();
+            public bool IsClosed { get; set; }
+
+            public StringBuilder? Buffer { get; private set; } = new();
+
+            public string? FinalizedText { get; private set; }
+
+            public ResponsesOutputItemDto? CompletedDto { get; set; }
+
+            public string FinalizeText()
+            {
+                if (FinalizedText is null)
+                {
+                    FinalizedText = Buffer is { Length: > 0 } ? Buffer.ToString() : string.Empty;
+                    Buffer = null;
+                }
+
+                return FinalizedText;
+            }
         }
     }
 }
