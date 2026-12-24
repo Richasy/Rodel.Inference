@@ -42,9 +42,49 @@ internal static class AudioCppModelInspector
         {
             "qwen3_tts" => ReadQwen(artifacts),
             "index_tts2" => ReadIndexTts(artifacts),
+            "cosyvoice3" => ReadStandaloneGguf(artifacts, "cosyvoice3", "0.5b", maxTokens: 4096),
+            "voxcpm2" => ReadStandaloneGguf(artifacts, "voxcpm2", "2b", maxTokens: 8192),
             _ => throw new NotSupportedException(
                 $"The audio.cpp backend does not yet map family '{family}'."),
         };
+    }
+
+    private static AudioCppModelDescriptor ReadStandaloneGguf(
+        ModelArtifacts artifacts,
+        string expectedFamily,
+        string variant,
+        int maxTokens)
+    {
+        var ggufs = Directory
+            .EnumerateFiles(artifacts.ModelPath, "*.gguf", SearchOption.AllDirectories)
+            .OrderBy(path => path, StringComparer.Ordinal)
+            .ToList();
+        if (ggufs.Count != 1)
+        {
+            throw new InvalidDataException(
+                $"The audio.cpp '{expectedFamily}' directory must contain exactly one GGUF file (found {ggufs.Count}).");
+        }
+
+        var loadPath = ResolveInside(artifacts.ModelPath, Path.GetRelativePath(artifacts.ModelPath, ggufs[0]));
+        if (!AudioCppGgufHeader.TryReadFile(loadPath, out var header) || header is null)
+        {
+            throw new InvalidDataException(
+                $"'{Path.GetFileName(loadPath)}' does not carry a valid audio.cpp GGUF header.");
+        }
+
+        if (!string.Equals(header.Family, expectedFamily, StringComparison.Ordinal))
+        {
+            throw new InvalidDataException(
+                $"'{Path.GetFileName(loadPath)}' declares audio.cpp family '{header.Family}', expected '{expectedFamily}'.");
+        }
+
+        return Descriptor(
+            expectedFamily,
+            "tts",
+            variant,
+            loadPath,
+            maxTokens,
+            MeasureDirectory(artifacts.ModelPath));
     }
 
     private static AudioCppModelDescriptor ReadQwen(ModelArtifacts artifacts)

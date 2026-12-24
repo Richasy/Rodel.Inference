@@ -10,10 +10,13 @@ namespace Rodel.Inference.Runtime.AudioCpp;
 public enum AudioCppVariant
 {
     /// <summary>Portable CPU backend.</summary>
-    Cpu,
+    Cpu = 0,
 
     /// <summary>NVIDIA CUDA backend.</summary>
-    Cuda,
+    Cuda = 1,
+
+    /// <summary>Vulkan GPU backend (AMD, Intel, and NVIDIA).</summary>
+    Vulkan = 2,
 }
 
 /// <summary>An installed audio.cpp server payload.</summary>
@@ -41,11 +44,17 @@ public sealed class AudioCppPayloadStore
     /// code, not a catalogue fact; changing it requires the adapter and its byte snapshots to move
     /// together.
     /// </remarks>
-    public const string ReleaseTag = "release-0.6";
+    public const string ReleaseTag = "v0.9.9";
 
     private const string ServerFileName = "audiocpp_server.exe";
     private static readonly string[] CudaRuntimeFiles =
-        ["cublas64_13.dll", "cublasLt64_13.dll", "cufft64_12.dll"];
+    [
+        "ggml-cuda.dll",
+        "cudart64_13.dll",
+        "cublas64_13.dll",
+        "cublasLt64_13.dll",
+        "cufft64_12.dll",
+    ];
 
     private readonly ReleaseCatalog _releases;
     private readonly PayloadFetcher _fetcher;
@@ -64,7 +73,7 @@ public sealed class AudioCppPayloadStore
     }
 
     /// <summary>Candidate payloads for this process, best first.</summary>
-    /// <returns>CUDA then CPU when NVIDIA's driver is present; CPU otherwise.</returns>
+    /// <returns>CUDA when NVIDIA's driver is present, then Vulkan when <c>vulkan-1.dll</c> is present, then CPU.</returns>
     public static IReadOnlyList<AudioCppVariant> Candidates()
     {
         if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture is not Architecture.X64)
@@ -72,9 +81,19 @@ public sealed class AudioCppPayloadStore
             return [];
         }
 
-        return File.Exists(Path.Combine(Environment.SystemDirectory, "nvcuda.dll"))
-            ? [AudioCppVariant.Cuda, AudioCppVariant.Cpu]
-            : [AudioCppVariant.Cpu];
+        var candidates = new List<AudioCppVariant>(3);
+        if (File.Exists(Path.Combine(Environment.SystemDirectory, "nvcuda.dll")))
+        {
+            candidates.Add(AudioCppVariant.Cuda);
+        }
+
+        if (File.Exists(Path.Combine(Environment.SystemDirectory, "vulkan-1.dll")))
+        {
+            candidates.Add(AudioCppVariant.Vulkan);
+        }
+
+        candidates.Add(AudioCppVariant.Cpu);
+        return candidates;
     }
 
     /// <summary>Returns an installed payload, or null when it is absent or incomplete.</summary>
@@ -107,12 +126,16 @@ public sealed class AudioCppPayloadStore
         IProgress<PayloadProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        var prefix = variant switch
+        var primaryAssetName = variant switch
         {
-            AudioCppVariant.Cpu => "audiocpp-windows-cpu-balance-",
-            AudioCppVariant.Cuda => "audiocpp-windows-cuda-balance-",
+            AudioCppVariant.Cpu => $"audio-{ReleaseTag}-bin-windows-x64-cpu.zip",
+            AudioCppVariant.Vulkan => $"audio-{ReleaseTag}-bin-windows-x64-vulkan.zip",
+            AudioCppVariant.Cuda => $"audio-{ReleaseTag}-bin-windows-x64-cuda13.3.zip",
             _ => throw new ArgumentOutOfRangeException(nameof(variant), variant, null),
         };
+        var runtimeAssetName = variant is AudioCppVariant.Cuda
+            ? $"audio-{ReleaseTag}-cudart-windows-x64-cuda13.3.zip"
+            : null;
 
         var directory = GetInstallDirectory(variant);
 
@@ -124,19 +147,17 @@ public sealed class AudioCppPayloadStore
                 var release = await _releases.GetByTagAsync(ReleaseTag, token).ConfigureAwait(false);
                 var assets = new List<ReleaseAsset>
                 {
-                    SelectSingle(release, asset =>
-                        asset.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
-                        && asset.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase), $"{prefix}*.zip"),
+                    SelectSingle(
+                        release,
+                        asset => string.Equals(asset.Name, primaryAssetName, StringComparison.OrdinalIgnoreCase),
+                        primaryAssetName),
                 };
-                if (variant is AudioCppVariant.Cuda)
+                if (runtimeAssetName is not null)
                 {
                     assets.Add(SelectSingle(
                         release,
-                        asset => string.Equals(
-                            asset.Name,
-                            "audiocpp-windows-cuda-runtime.zip",
-                            StringComparison.OrdinalIgnoreCase),
-                        "audiocpp-windows-cuda-runtime.zip"));
+                        asset => string.Equals(asset.Name, runtimeAssetName, StringComparison.OrdinalIgnoreCase),
+                        runtimeAssetName));
                 }
 
                 var installed = new List<PayloadAssetRecord>(assets.Count)
@@ -144,17 +165,8 @@ public sealed class AudioCppPayloadStore
                     await context.FetchAndVerifyAsync(_fetcher, assets[0], progress, token).ConfigureAwait(false),
                 };
 
-                if (variant is AudioCppVariant.Cuda)
+                if (assets.Count > 1)
                 {
-                    // Both upstream archives carry a root README.md with different prose. It is the
-                    // one intentional collision; deleting the profile copy lets the runtime copy
-                    // land while overwrite=false continues to reject any executable or DLL collision.
-                    var readme = Path.Combine(context.StagingDirectory, "README.md");
-                    if (File.Exists(readme))
-                    {
-                        File.Delete(readme);
-                    }
-
                     installed.Add(await context
                         .FetchAndVerifyAsync(_fetcher, assets[1], progress, token)
                         .ConfigureAwait(false));

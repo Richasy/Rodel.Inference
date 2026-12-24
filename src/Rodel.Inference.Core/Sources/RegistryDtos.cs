@@ -110,6 +110,18 @@ internal sealed class ModelScopeFilesDto
 {
     [JsonPropertyName("Files")]
     public List<ModelScopeFileDto>? Files { get; set; }
+
+    [JsonPropertyName("LatestCommitter")]
+    public ModelScopeCommitterDto? LatestCommitter { get; set; }
+}
+
+internal sealed class ModelScopeCommitterDto
+{
+    [JsonPropertyName("Id")]
+    public string? Id { get; set; }
+
+    [JsonPropertyName("ShortId")]
+    public string? ShortId { get; set; }
 }
 
 internal sealed class ModelScopeFileDto

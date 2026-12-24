@@ -68,7 +68,9 @@ internal static class AudioCppSpeechRequestPolicy
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(descriptor);
 
-        if (request.Options?.MaxTokens is { } requested && requested > descriptor.MaxTokens)
+        if (descriptor.MaxTokens > 0
+            && request.Options?.MaxTokens is { } requested
+            && requested > descriptor.MaxTokens)
         {
             return $"max_tokens cannot exceed this model's limit of {descriptor.MaxTokens}.";
         }
@@ -84,6 +86,76 @@ internal static class AudioCppSpeechRequestPolicy
             {
                 return $"Speech voice reference data is not a valid WAV file: {waveError}";
             }
+        }
+
+        if (descriptor.Family is "cosyvoice3")
+        {
+            if (HasText(request.Voice))
+            {
+                return "CosyVoice3 does not use a packaged voice id; pass a voice reference WAV.";
+            }
+
+            if (HasText(request.Language))
+            {
+                return "CosyVoice3 infers language from text and does not accept --language.";
+            }
+
+            if (request.VoiceReference is null)
+            {
+                return "CosyVoice3 requires a voice reference WAV.";
+            }
+
+            if (HasText(request.Instructions) && HasText(request.VoiceReference.Transcript))
+            {
+                return "CosyVoice3 cannot combine instructions with a reference transcript in the same request.";
+            }
+
+            if (request.Options is { Temperature: not null }
+                or { TopP: not null }
+                or { RepetitionPenalty: not null })
+            {
+                return "CosyVoice3 supports seed, top_k, and max_tokens (not temperature, top_p, or repetition_penalty).";
+            }
+
+            if (request.Options?.TopK is <= 0)
+            {
+                return "CosyVoice3 top_k must be positive.";
+            }
+
+            if (request.Options?.MaxTokens is < 2)
+            {
+                return "CosyVoice3 max_tokens must be at least 2 (upstream min_tokens scales with text length).";
+            }
+
+            return null;
+        }
+
+        if (descriptor.Family is "voxcpm2")
+        {
+            if (HasText(request.Voice))
+            {
+                return "VoxCPM2 does not use a packaged voice id; use instructions for voice design or a voice reference for cloning.";
+            }
+
+            if (HasText(request.Language))
+            {
+                return "VoxCPM2 detects language automatically and does not accept --language.";
+            }
+
+            if (request.Options is { Temperature: not null }
+                or { TopP: not null }
+                or { TopK: not null }
+                or { RepetitionPenalty: not null })
+            {
+                return "VoxCPM2 supports seed and max_tokens (not temperature, top_p, top_k, or repetition_penalty).";
+            }
+
+            if (request.Options?.MaxTokens is < 2)
+            {
+                return "VoxCPM2 max_tokens must be at least 2 (upstream min_tokens defaults to 2).";
+            }
+
+            return null;
         }
 
         if (descriptor.Family is "index_tts2")
@@ -137,6 +209,8 @@ internal static class AudioCppSpeechRequestPolicy
             _ => null,
         };
     }
+
+    internal static bool HasText(string? value) => !string.IsNullOrWhiteSpace(value);
 
     internal static bool IsWaveMediaType(string mediaType) =>
         string.Equals(mediaType, "audio/wav", StringComparison.OrdinalIgnoreCase)

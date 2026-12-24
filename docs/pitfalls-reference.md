@@ -2778,3 +2778,19 @@ an ADR (`docs/decisions/`), and leave the verification loop in `verification.ins
   reads `options.language`, so ja/es/ar silently took auto routing. After carrying it explicitly,
   independent large-v3-turbo ASR measured zh/en/es at 1.000, ar at 0.947 and ja at 0.909.
   (`src/Rodel.Inference.Runtime.AudioCpp/AudioCppWorker.cs`)
+- **DON'T** admit an audio.cpp family that requires unbundled external GPL-3.0 runtime libraries on
+  clean Windows. Measured against live `audio.cpp v0.9.9`: `kokoro_tts` downloads and loads cleanly
+  then returns HTTP 500 (`Could not load eSpeak-ng`) because upstream omits GPL-3.0 `eSpeak-ng` from
+  standard Windows release archives. Only self-contained zero-external-dependency families
+  (`qwen3_tts`, `index_tts2`, `cosyvoice3`, `voxcpm2`) are admitted out of the box; others are
+  refused at pull time after reading `audiocpp.model_spec.family` from a bounded 64 KiB GGUF prefix.
+  (`src/Rodel.Inference.Abstractions/AudioCppGgufHeader.cs`,
+  `src/Rodel.Inference.Core/Sources/ModelResolver.cs`,
+  [audio.cpp eSpeak-ng guide](https://github.com/0xShug0/audio.cpp/blob/v0.9.9/docs/espeak_phonemizer.md))
+- **DON'T** trust `tags` alone for Hugging Face `base_model` provenance on multi-model monorepos.
+  Live `audio-cpp/audio.cpp-gguf` returned only `base_model:ACE-Music/Ace-Step1.5` and
+  `base_model:quantized:ACE-Music/Ace-Step1.5` in `tags` while listing 93 distinct bases in
+  `cardData.base_model`; returning early from `tags` misattributed `ACE-Music/Ace-Step1.5` to every
+  speech model in the repo. Reconcile both `tags` and `cardData.base_model` before accepting a sole
+  base.
+  (`src/Rodel.Inference.Core/Sources/HuggingFaceSource.cs`)

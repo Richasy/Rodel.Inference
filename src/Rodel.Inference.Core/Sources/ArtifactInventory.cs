@@ -197,6 +197,9 @@ internal sealed class ArtifactInventory
         var bestRank = int.MaxValue;
         ModelFile? smallest = null;
         var smallestSize = long.MaxValue;
+        ModelFile? stemMatch = null;
+        List<string>? duplicateStems = null;
+        ModelFile? quantMatch = null;
         var requestedSpan = requested is null ? ReadOnlySpan<char>.Empty : requested.AsSpan();
 
         foreach (var file in artifact.Files)
@@ -214,9 +217,22 @@ internal sealed class ArtifactInventory
             var quant = GgufFileName.ReadQuantizationSpan(file.Path.AsSpan());
             if (requested is not null)
             {
-                if (!quant.IsEmpty && quant.Equals(requestedSpan, StringComparison.OrdinalIgnoreCase))
+                if (IsExactStemMatch(file.FileNameSpan, requestedSpan))
                 {
-                    return file;
+                    if (stemMatch is null)
+                    {
+                        stemMatch = file;
+                    }
+                    else
+                    {
+                        duplicateStems ??= [stemMatch.Path];
+                        duplicateStems.Add(file.Path);
+                    }
+                }
+
+                if (quantMatch is null && !quant.IsEmpty && quant.Equals(requestedSpan, StringComparison.OrdinalIgnoreCase))
+                {
+                    quantMatch = file;
                 }
 
                 continue;
@@ -239,7 +255,19 @@ internal sealed class ArtifactInventory
             }
         }
 
-        return requested is not null ? null : (bestPreferred ?? smallest);
+        if (requested is not null)
+        {
+            if (duplicateStems is not null)
+            {
+                throw new InvalidOperationException(
+                    $"'{requested}' matches {duplicateStems.Count} GGUF files in different directories: "
+                    + $"{string.Join(", ", duplicateStems)}.");
+            }
+
+            return stemMatch ?? quantMatch;
+        }
+
+        return bestPreferred ?? smallest;
     }
 
     internal ModelFile? SelectModelFile(string? requested)
@@ -248,6 +276,9 @@ internal sealed class ArtifactInventory
         var bestRank = int.MaxValue;
         ModelFile? smallest = null;
         var smallestSize = long.MaxValue;
+        ModelFile? stemMatch = null;
+        List<string>? duplicateStems = null;
+        ModelFile? quantMatch = null;
         var requestedSpan = requested is null ? ReadOnlySpan<char>.Empty : requested.AsSpan();
 
         foreach (var file in _primaryModels)
@@ -255,9 +286,22 @@ internal sealed class ArtifactInventory
             var quant = GgufFileName.ReadQuantizationSpan(file.Path.AsSpan());
             if (requested is not null)
             {
-                if (!quant.IsEmpty && quant.Equals(requestedSpan, StringComparison.OrdinalIgnoreCase))
+                if (IsExactStemMatch(file.FileNameSpan, requestedSpan))
                 {
-                    return file;
+                    if (stemMatch is null)
+                    {
+                        stemMatch = file;
+                    }
+                    else
+                    {
+                        duplicateStems ??= [stemMatch.Path];
+                        duplicateStems.Add(file.Path);
+                    }
+                }
+
+                if (quantMatch is null && !quant.IsEmpty && quant.Equals(requestedSpan, StringComparison.OrdinalIgnoreCase))
+                {
+                    quantMatch = file;
                 }
 
                 continue;
@@ -280,7 +324,31 @@ internal sealed class ArtifactInventory
             }
         }
 
-        return requested is not null ? null : (bestPreferred ?? smallest);
+        if (requested is not null)
+        {
+            if (duplicateStems is not null)
+            {
+                throw new InvalidOperationException(
+                    $"'{requested}' matches {duplicateStems.Count} GGUF files in different directories: "
+                    + $"{string.Join(", ", duplicateStems)}.");
+            }
+
+            return stemMatch ?? quantMatch;
+        }
+
+        return bestPreferred ?? smallest;
+    }
+
+    private static bool IsExactStemMatch(ReadOnlySpan<char> fileName, ReadOnlySpan<char> requested)
+    {
+        const string suffix = ".gguf";
+        if (fileName.Length <= suffix.Length
+            || !fileName.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return fileName[..^suffix.Length].Equals(requested, StringComparison.OrdinalIgnoreCase);
     }
 
     internal IReadOnlyList<string> ListQuantizations()

@@ -131,10 +131,11 @@ public sealed class HuggingFaceSource : IModelSource
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
 
-        // full=true is what carries the tags, and the tags are where the base-model relation lives.
+        // full=true carries tags and cardData=true carries multi-base cardData.base_model arrays
+        // so ListAsync reaches the same base-model verdict as GetArtifactAsync.
         var uri = new Uri(
             _endpoint,
-            $"api/models?filter=gguf&sort=downloads&direction=-1&limit={limit}&full=true");
+            $"api/models?filter=gguf&sort=downloads&direction=-1&limit={limit}&full=true&cardData=true");
 
         var results = await GetJsonAsync(
             uri,
@@ -178,6 +179,19 @@ public sealed class HuggingFaceSource : IModelSource
             cancellationToken);
 
     /// <inheritdoc />
+    public ValueTask<byte[]?> ReadFilePrefixAsync(
+        string repository,
+        string revision,
+        string filePath,
+        int maxBytes = 65_536,
+        CancellationToken cancellationToken = default) =>
+        ModelSourceFile.ReadPrefixAsync(
+            _http,
+            GetDownloadUri(repository, revision, filePath),
+            maxBytes,
+            cancellationToken);
+
+    /// <inheritdoc />
     public ValueTask<TimeSpan?> ProbeAsync(CancellationToken cancellationToken = default) =>
         RegistryProbe.MeasureAsync(_http, new Uri(_endpoint, "api/models?limit=1"), cancellationToken);
 
@@ -192,6 +206,11 @@ public sealed class HuggingFaceSource : IModelSource
     /// </remarks>
     private static (string? BaseModel, ModelRelation Relation) ReadBaseModel(HuggingFaceModelDto model)
     {
+        string? firstBase = null;
+        var firstRelation = ModelRelation.None;
+        var distinctBases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var anyMerge = false;
+
         foreach (var tag in model.Tags ?? [])
         {
             if (!tag.StartsWith("base_model:", StringComparison.Ordinal))
@@ -203,7 +222,13 @@ public sealed class HuggingFaceSource : IModelSource
             var separator = rest.IndexOf(':', StringComparison.Ordinal);
             if (separator <= 0)
             {
-                // "base_model:{repo}" with no relation segment.
+                // Plain "base_model:{repo}" tag without a relation segment still identifies a
+                // base target; record it so multi-model collection repos do not collapse to one.
+                if (rest.Length > 0)
+                {
+                    distinctBases.Add(rest);
+                }
+
                 continue;
             }
 
@@ -216,18 +241,61 @@ public sealed class HuggingFaceSource : IModelSource
                 _ => ModelRelation.Unknown,
             };
 
-            return (rest[(separator + 1)..], relation);
+            var target = rest[(separator + 1)..];
+            if (relation is ModelRelation.Merge)
+            {
+                anyMerge = true;
+            }
+
+            if (target.Length > 0)
+            {
+                distinctBases.Add(target);
+                if (firstBase is null)
+                {
+                    firstBase = target;
+                    firstRelation = relation;
+                }
+            }
         }
 
+        // Reconcile cardData.base_model alongside tags: multi-model collection repositories such as
+        // audio-cpp/audio.cpp-gguf can declare dozens of bases in cardData while tagging only one
+        // base_model:quantized:* entry.
         var card = model.CardData?.BaseModel;
-        return card?.ValueKind switch
+        string? cardSingleBase = null;
+        if (card is { ValueKind: JsonValueKind.String }
+            && card.Value.GetString() is { Length: > 0 } singleCard)
         {
-            JsonValueKind.String => (card.Value.GetString(), ModelRelation.Unknown),
-            JsonValueKind.Array when card.Value.GetArrayLength() > 1 => (null, ModelRelation.Merge),
-            JsonValueKind.Array when card.Value.GetArrayLength() == 1 =>
-                (card.Value[0].GetString(), ModelRelation.Unknown),
-            _ => (null, ModelRelation.None),
-        };
+            distinctBases.Add(singleCard);
+            cardSingleBase = singleCard;
+        }
+        else if (card is { ValueKind: JsonValueKind.Array })
+        {
+            foreach (var entry in card.Value.EnumerateArray())
+            {
+                if (entry.ValueKind is JsonValueKind.String
+                    && entry.GetString() is { Length: > 0 } item)
+                {
+                    distinctBases.Add(item);
+                    cardSingleBase ??= item;
+                }
+            }
+        }
+
+        if (distinctBases.Count > 1)
+        {
+            var isMerge = anyMerge || (firstBase is null && card is { ValueKind: JsonValueKind.Array });
+            return (null, isMerge ? ModelRelation.Merge : ModelRelation.None);
+        }
+
+        if (firstBase is not null)
+        {
+            return (firstBase, firstRelation);
+        }
+
+        return cardSingleBase is not null
+            ? (cardSingleBase, ModelRelation.Unknown)
+            : (null, ModelRelation.None);
     }
 
     private static string? Normalize(string? digest) =>

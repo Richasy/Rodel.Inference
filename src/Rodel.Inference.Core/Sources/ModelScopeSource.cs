@@ -63,9 +63,15 @@ public sealed class ModelScopeSource : IModelSource
             return null;
         }
 
+        var queryRevision = string.IsNullOrWhiteSpace(model.Data.Revision)
+            ? "master"
+            : model.Data.Revision;
+
         using var filesResponse = await _http
             .GetAsync(
-                new Uri(_endpoint, $"api/v1/models/{repository}/repo/files?Revision=master&Root="),
+                new Uri(
+                    _endpoint,
+                    $"api/v1/models/{repository}/repo/files?Revision={Uri.EscapeDataString(queryRevision)}&Recursive=true"),
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -76,7 +82,12 @@ public sealed class ModelScopeSource : IModelSource
             .ConfigureAwait(false);
 
         var files = new List<ModelFile>();
-        var revision = model.Data.Revision;
+        var committer = listing?.Data?.LatestCommitter;
+        var revision = !string.IsNullOrWhiteSpace(committer?.Id)
+            ? committer.Id
+            : !string.IsNullOrWhiteSpace(committer?.ShortId)
+                ? committer.ShortId
+                : null;
 
         foreach (var file in listing?.Data?.Files ?? [])
         {
@@ -87,9 +98,11 @@ public sealed class ModelScopeSource : IModelSource
 
             files.Add(new ModelFile(file.Path, file.Size, Normalize(file.Sha256)));
 
-            // The repository revision is not on the model record, so take it from the file listing,
-            // where every entry carries the commit it was published at.
-            revision ??= file.Revision;
+            // When LatestCommitter carries no commit id, fall back to the first non-empty file revision.
+            if (revision is null && !string.IsNullOrWhiteSpace(file.Revision))
+            {
+                revision = file.Revision;
+            }
         }
 
         var (baseModel, relation) = ReadBaseModel(model.Data);
@@ -97,7 +110,7 @@ public sealed class ModelScopeSource : IModelSource
         return new ModelArtifact(
             Id,
             repository,
-            revision ?? "master",
+            revision ?? queryRevision,
             baseModel,
             relation,
             string.IsNullOrWhiteSpace(model.Data.License) ? null : model.Data.License,
@@ -239,6 +252,19 @@ public sealed class ModelScopeSource : IModelSource
         ModelSourceFile.ReadTextAsync(
             _http,
             GetDownloadUri(repository, revision, filePath),
+            cancellationToken);
+
+    /// <inheritdoc />
+    public ValueTask<byte[]?> ReadFilePrefixAsync(
+        string repository,
+        string revision,
+        string filePath,
+        int maxBytes = 65_536,
+        CancellationToken cancellationToken = default) =>
+        ModelSourceFile.ReadPrefixAsync(
+            _http,
+            GetDownloadUri(repository, revision, filePath),
+            maxBytes,
             cancellationToken);
 
     /// <inheritdoc />

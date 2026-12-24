@@ -25,6 +25,10 @@ namespace Rodel.Inference.Core;
 /// </remarks>
 public sealed class ModelResolver
 {
+    private static readonly HashSet<string> SupportedStandaloneAudioCppFamilies = new(
+        ["cosyvoice3", "voxcpm2"],
+        StringComparer.Ordinal);
+
     private static readonly string[] Qwen3TtsFiles =
     [
         "config.json",
@@ -85,6 +89,14 @@ public sealed class ModelResolver
 
             var inventory = ArtifactInventory.Build(artifact);
             var shards = inventory.ResolveShardsOrThrow(file, requireModelFile: false);
+            if (await InspectAudioCppGgufAsync(source, artifact, shards[0], cancellationToken)
+                    .ConfigureAwait(false) is { } draftAudioHeader)
+            {
+                throw new InvalidOperationException(
+                    $"'{file.Path}' is an audio.cpp '{draftAudioHeader.Family}' package and cannot be "
+                    + "acquired as a generation draft model.");
+            }
+
             return new ModelResolution(source, artifact, file, shards, null);
         }
 
@@ -207,6 +219,12 @@ public sealed class ModelResolver
             }
 
             var shards = inventory.ResolveShardsOrThrow(file, requireModelFile: true);
+            if (await TryResolveStandaloneAudioCppGgufAsync(source, artifact, file, shards, reference.Tag, cancellationToken)
+                    .ConfigureAwait(false) is { } audioGguf)
+            {
+                return audioGguf;
+            }
+
             return new ModelResolution(source, artifact, file, shards, inventory.Projector);
         }
 
@@ -467,6 +485,100 @@ public sealed class ModelResolver
             artifact,
             ModelArtifactFormat.AudioCppDirectory,
             new DirectoryModelResolution(string.Empty, null, "qwen3_tts", selected, files["config.json"]));
+    }
+
+    private static async ValueTask<AudioCppGgufInfo?> InspectAudioCppGgufAsync(
+        IModelSource source,
+        ModelArtifact artifact,
+        ModelFile primaryFile,
+        CancellationToken cancellationToken)
+    {
+        byte[]? prefix;
+        try
+        {
+            prefix = await source
+                .ReadFilePrefixAsync(
+                    artifact.Repository,
+                    artifact.Revision,
+                    primaryFile.Path,
+                    AudioCppGgufHeader.DefaultPrefixBytes,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception failure) when (failure is HttpRequestException
+            or IOException
+            or InvalidDataException
+            or TimeoutException)
+        {
+            throw new InvalidOperationException(
+                $"Could not inspect GGUF header of '{primaryFile.Path}' in '{artifact.Repository}': {failure.Message}",
+                failure);
+        }
+
+        // Null means this IModelSource implementation does not support remote prefix inspection.
+        if (prefix is null)
+        {
+            return null;
+        }
+
+        var status = AudioCppGgufHeader.Inspect(prefix, out var header);
+        return status switch
+        {
+            AudioCppGgufHeaderStatus.NotAudioCpp => null,
+            AudioCppGgufHeaderStatus.AudioCpp when header is not null => header,
+            _ => throw new InvalidOperationException(
+                $"Could not classify GGUF header of '{primaryFile.Path}' in '{artifact.Repository}': "
+                + "the leading metadata was incomplete or malformed."),
+        };
+    }
+
+    private static async ValueTask<ModelResolution?> TryResolveStandaloneAudioCppGgufAsync(
+        IModelSource source,
+        ModelArtifact artifact,
+        ModelFile file,
+        IReadOnlyList<ModelFile> shards,
+        string? tag,
+        CancellationToken cancellationToken)
+    {
+        var header = await InspectAudioCppGgufAsync(source, artifact, shards[0], cancellationToken)
+            .ConfigureAwait(false);
+        if (header is null)
+        {
+            return null;
+        }
+
+        if (shards.Count > 1)
+        {
+            throw new InvalidOperationException(
+                $"'{file.Path}' is a split audio.cpp '{header.Family}' package; split audio.cpp GGUF packages are not supported.");
+        }
+
+        if (string.Equals(header.Family, "index_tts2", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"'{file.Path}' is an audio.cpp IndexTTS GGUF without {AudioCppPackageMetadata.FileName}; "
+                + "IndexTTS 2.5 requires a complete provenance and license package.");
+        }
+
+        if (!SupportedStandaloneAudioCppFamilies.Contains(header.Family))
+        {
+            throw new InvalidOperationException(
+                $"'{file.Path}' is an audio.cpp '{header.Family}' package, which is not yet supported "
+                + "for speech synthesis (supported self-contained families: qwen3_tts, index_tts2, cosyvoice3, voxcpm2).");
+        }
+
+        var root = ArtifactInventory.NormalizeDirectory(file.Path);
+        var precision = GgufFileName.ReadQuantization(file.Path) ?? header.WeightType;
+        var directory = new DirectoryModelResolution(root, tag, header.Family, [file], file)
+        {
+            Precision = precision,
+        };
+
+        return ModelResolution.ForDirectory(
+            source,
+            artifact,
+            ModelArtifactFormat.AudioCppDirectory,
+            directory);
     }
 
     private static async ValueTask<ModelResolution> ResolveAudioCppPackageAsync(
