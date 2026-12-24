@@ -42,7 +42,7 @@
     <PackageProjectUrl>https://rin.richasy.net/</PackageProjectUrl>
 
     <!-- Single source of truth for the package version. Bump here; CI can override VersionSuffix. -->
-    <VersionPrefix>0.1.0</VersionPrefix>
+    <VersionPrefix>0.0.1</VersionPrefix>
     <VersionSuffix>preview.1</VersionSuffix>
   </PropertyGroup>
   <ItemGroup>
