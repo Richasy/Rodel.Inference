@@ -208,14 +208,22 @@ jobs:
             throw "Environment secret 'NUGET_USER' must be a single-line nuget.org username (profile name), not an email address."
           }
 
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5, Node 24
+        with:
+          dotnet-version: '10.0.x'
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}\dotnet
+
       - name: Download verified NuGet packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: rodel-inference-nupkgs
-          path: nupkg
+          path: ${{ runner.temp }}\nupkg
 
       - name: Verify downloaded package integrity
         shell: pwsh
+        working-directory: ${{ runner.temp }}
         env:
           EXPECTED_VERSION: ${{ needs.verify.outputs.package_version }}
           EXPECTED_MANIFEST_SHA256: ${{ needs.verify.outputs.manifest_sha256 }}
@@ -261,6 +269,7 @@ jobs:
 
       - name: Push all 7 packages to nuget.org in dependency order
         shell: pwsh
+        working-directory: ${{ runner.temp }}
         env:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
           PACKAGE_VERSION: ${{ needs.verify.outputs.package_version }}
