@@ -7,8 +7,8 @@
     <IsPackable>true</IsPackable>
     <PackageId>Rodel.Inference</PackageId>
     <RootNamespace>Rodel.Inference</RootNamespace>
-    <Description>Local model inference for .NET applications: one API that either attaches to a running Rodel.Inference service or hosts the engine in the calling process, exposed through Microsoft.Extensions.AI.</Description>
-    <PackageTags>ai;llm;audio;tts;llama.cpp;local;inference;IChatClient;ITextToSpeechClient;Microsoft.Extensions.AI</PackageTags>
+    <Description>Local AI inference SDK for .NET 10 via Microsoft.Extensions.AI (IChatClient, IEmbeddingGenerator, ITextToSpeechClient). Attaches to a running Rodel.Inference daemon or hosts an embedded scheduler supervising isolated llama.cpp, ONNX Runtime GenAI, and audio.cpp workers.</Description>
+    <PackageTags>ai;llm;chat;embeddings;tts;speech;llama.cpp;onnx;audio.cpp;local;inference;IChatClient;ITextToSpeechClient;Microsoft.Extensions.AI</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>

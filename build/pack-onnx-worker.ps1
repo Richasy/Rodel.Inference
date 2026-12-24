@@ -124,13 +124,29 @@ finally {
 }
 Step "Verified: $($nupkg.Name) contains $expectedEntry ($packedSize MB)"
 
+$expectedNugetAssets = @{
+    'icon.png'        = [IO.File]::ReadAllBytes((Join-Path $repo 'build/nuget/icon.png'))
+    'README.md'       = [IO.File]::ReadAllBytes((Join-Path $repo 'build/nuget/README.md'))
+    'README.zh-CN.md' = [IO.File]::ReadAllBytes((Join-Path $repo 'build/nuget/README.zh-CN.md'))
+}
 foreach ($relativeProject in $packProjects) {
     $packageId = [IO.Path]::GetFileNameWithoutExtension($relativeProject)
     $packagePath = Join-Path $packOutput "$packageId.$packageVersion.nupkg"
     $archive = [IO.Compression.ZipFile]::OpenRead($packagePath)
     try {
-        foreach ($required in @('README.md', 'README.zh-CN.md', 'LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES.txt')) {
-            if ($null -eq $archive.GetEntry($required)) { throw "$packageId is missing $required." }
+        foreach ($required in @('icon.png', 'README.md', 'README.zh-CN.md', 'LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES.txt')) {
+            $entry = $archive.GetEntry($required)
+            if ($null -eq $entry) { throw "$packageId is missing $required." }
+            if ($expectedNugetAssets.ContainsKey($required)) {
+                $ms = New-Object System.IO.MemoryStream
+                $stream = $entry.Open()
+                try { $stream.CopyTo($ms) } finally { $stream.Dispose() }
+                $actualBytes = $ms.ToArray()
+                $ms.Dispose()
+                if (-not [System.Linq.Enumerable]::SequenceEqual($actualBytes, $expectedNugetAssets[$required])) {
+                    throw "$packageId packed '$required' does not match build/nuget/$required."
+                }
+            }
         }
     }
     finally { $archive.Dispose() }

@@ -5,8 +5,8 @@
          loopback HTTP; no audio.cpp or ggml library is loaded into the control plane. -->
     <IsPackable>true</IsPackable>
     <PackageId>Rodel.Inference.Runtime.AudioCpp</PackageId>
-    <Description>audio.cpp backend for Rodel.Inference: supervises native audio model workers and resolves verified Windows payloads.</Description>
-    <PackageTags>ai;audio;tts;speech;local;inference;audio.cpp;ggml</PackageTags>
+    <Description>audio.cpp speech synthesis runtime for Rodel.Inference: supervises isolated native audiocpp_server workers for Qwen3-TTS, IndexTTS 2.5, VoxCPM2, and CosyVoice3.</Description>
+    <PackageTags>ai;audio;tts;speech;local;inference;audio.cpp;ggml;cuda;vulkan</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>
