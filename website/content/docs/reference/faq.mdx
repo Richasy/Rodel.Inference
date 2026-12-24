@@ -1,0 +1,132 @@
+---
+title: FAQ & troubleshooting
+description: Practical answers for common setup, network, GPU, storage, service, and .NET SDK issues.
+---
+
+## Model names & downloads
+
+### Why does `rin run qwen3` refuse to run?
+
+Short names are ambiguous: there are dozens of quantizations, repositories, and conversions for the
+same model family. Guessing silently can download gigabytes of the wrong weights or break scripts
+when an upstream alias moves.
+
+Use `rin search <term>` to find candidates, then pass the full qualified reference such as
+`hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0` or `ms:Qwen/Qwen3-0.6B-GGUF:Q4_0`. If you want a short name for
+your own machine, create a [profile](/docs/guide/profiles) with `rin profile new`. See
+[Model references](/docs/guide/model-references).
+
+### Hugging Face is slow or unreachable — how do I use ModelScope or a mirror?
+
+Rodel.Inference treats Hugging Face (`hf:`) and ModelScope (`ms:`) as peer registries:
+
+- Pull directly from ModelScope using the `ms:` prefix, e.g. `rin pull ms:<owner>/<repo>:<quant>`.
+- Or configure a Hugging Face mirror with `HF_ENDPOINT` or `rin config set --hf-endpoint <url>`.
+- Run `rin doctor` to measure actual latency to both registries from your current network.
+
+Corporate proxies and private CAs are honored automatically via standard system / environment proxy
+settings, while local daemon traffic (`127.0.0.1`) always bypasses proxies. See
+[Proxies & mirrors](/docs/guide/network).
+
+### Does an HTTP request or `.NET SDK` call auto-download a missing model?
+
+No. Both `rin serve` and `InferenceEngine` only serve models already present in the store (or
+caller-owned local GGUF paths in explicit `Embedded` mode). A typo in a chat request will never
+silently trigger a multi-gigabyte download. Run `rin pull <model>` first.
+
+## Storage & disk space
+
+### How do I move models or backends off `C:\`?
+
+Use `rin config set` to point future reads and writes at new directories (or `--home` to set both
+at once):
+
+```powershell
+rin config set --models-dir D:\AI\models
+rin config set --runtimes-dir D:\AI\runtimes
+```
+
+`rin config set` updates `config.json` without migrating existing files — move any previously
+downloaded files manually if you want to keep them, or pull them again into the new store.
+Command-line flags override environment variables (`RODEL_INFERENCE_MODELS`,
+`RODEL_INFERENCE_RUNTIMES`), which override `config.json`, which overrides defaults.
+
+If you installed the [Windows Service](/docs/guide/service), stop and remove the existing
+registration before re-installing (re-running `rin service install` on an existing service fails):
+
+```powershell
+Stop-Service RodelInference
+rin service uninstall
+rin service install
+Start-Service RodelInference
+```
+
+See [Storage](/docs/guide/storage).
+
+## Hardware, GPU & backends
+
+### My GPU is not used or inference fell back to CPU
+
+Run `rin doctor` first. Common causes:
+
+1. **Driver older than the CUDA build**: `rin doctor` reports when a CUDA payload sees zero
+   devices and automatically falls back to `win-vulkan-x64` or `win-cpu-x64` on the next run.
+   Update your NVIDIA driver or keep Vulkan.
+2. **Pinned or mismatched backend build**: Check `rin backend ls` and `rin backend use`. A
+   explicitly stated variant is never silently substituted. See
+   [Backends & verification](/docs/guide/backend).
+3. **Windows Service Session 0 GPU visibility**: Check `curl.exe -s http://127.0.0.1:11922/health`
+   or `rin doctor`. If no accelerator appears under `accelerators`, verify your GPU driver supports
+   Session 0 compute.
+4. **ONNX / NPU checks**: `rin doctor` does not load ONNX Runtime; run `rin probe` to inspect
+   execution providers and NPU eligibility. See [NPU](/docs/guide/npu).
+
+### Why did `rin run` launch a private worker instead of using my running service?
+
+`rin run` attaches to an active service only when:
+
+- You did **not** pass `--local`.
+- You did **not** pin load-time options (`--ctx` or `--gpu-layers`), because reloading or mutating
+  the shared service's resident model would disrupt other applications.
+- The service actually holds that model in its store.
+
+When `rin run` stays private, it prints the exact reason under the `Worker` heading. See
+[Quickstart](/docs/guide/quickstart).
+
+## .NET SDK & Windows Service
+
+### How do I tell whether `InferenceEngine` used `Client` or `Embedded` mode?
+
+Inspect `engine.Mode`, `engine.Endpoint`, and `engine.Resolution.Explanation` right after
+`InferenceEngine.CreateAsync()`. If you explicitly specified `InferenceEngineOptions.Endpoint` or
+`RODEL_INFERENCE_ENDPOINT`, `CreateAsync` throws rather than silently falling back to `Embedded`.
+See [The .NET package](/docs/guide/dotnet).
+
+### Does exiting `rin-tray` stop the daemon or unload models?
+
+No. `rin-tray` is strictly an observer. Closing it removes only the notification-area icon and
+never stops `rin serve` or the Windows Service. See [The tray icon](/docs/guide/tray).
+
+### How do I immediately free VRAM for a game or build?
+
+Send an unload request to the daemon, or stop the service:
+
+```powershell
+$body = @{ model = 'hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0' } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:11922/models/unload `
+    -ContentType 'application/json' -Body $body
+```
+
+Unload waits for any in-flight request to finish, then terminates the entire worker process tree so
+device memory returns immediately.
+
+## Diagnostics & reporting bugs
+
+Before opening an issue on [GitHub Issues](https://github.com/Richasy/Rodel.Inference/issues):
+
+1. Capture `rin doctor` output (and `rin probe --json` for ONNX/NPU issues).
+2. Review logs in `%LOCALAPPDATA%\Rodel.Inference\logs` (or `%ProgramData%\Rodel.Inference\logs`
+   for the Windows Service). See [Logs & diagnostics](/docs/guide/logs).
+3. Remove API keys, tokens, personal paths, or private prompts before posting.
+4. Include your Windows version, GPU/driver, model reference, command or SDK snippet, and the full
+   observed error.

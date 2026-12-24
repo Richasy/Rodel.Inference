@@ -45,7 +45,7 @@ only what is below it.
 3. `dotnet test Rodel.Inference.slnx` passes (MTP runner — never pass `--nologo`).
 4. `pwsh ./build/check-dependencies.ps1` reports zero known NuGet advisories.
 5. If user-visible behaviour changed, `website/` is updated in **both languages** and passes
-   `npm run lint`, `npm run types:check`, and `npm run build` in `website/`.
+   `npm run lint`, `npm run types:check`, `npm run build`, and `npm run check:static` in `website/`.
 
 Packaging or native-runtime changes must also pass `pwsh ./build/pack-onnx-worker.ps1` (publishes
 NativeAOT executables, packs all 7 packages, builds an isolated consumer, preserves license/readme).

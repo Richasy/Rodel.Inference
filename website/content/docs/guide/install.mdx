@@ -1,0 +1,139 @@
+---
+title: Installation & requirements
+description: Install the prebuilt rin CLI and tray from GitHub Releases, add the Rodel.Inference NuGet package, or build from source.
+---
+
+Rodel.Inference ships in two complementary forms:
+
+- **Command-line tool & service (`rin.exe`)** plus optional Windows notification-area observer (`rin-tray.exe`), published as self-contained NativeAOT executables with no .NET runtime prerequisite.
+- **.NET SDK (`Rodel.Inference`)**, a NuGet package exposing `Microsoft.Extensions.AI` interfaces in both `Client` and `Embedded` modes.
+
+## System requirements
+
+| Requirement | Details |
+| --- | --- |
+| **Operating system** | Windows 10 / 11 (**Windows x64** is the primary validation target). Core managed code builds cross-platform, but Windows Service, Job Objects, tray, and the packaged ONNX generation worker target Windows. |
+| **CLI runtime** | None. Published `rin.exe` and `rin-tray.exe` are NativeAOT binaries. |
+| **.NET SDK (for NuGet consumers)** | [.NET 10](https://dotnet.microsoft.com/download/dotnet/10.0) (`net10.0`). |
+| **Hardware** | CPU-only works out of the box; NVIDIA (CUDA / Vulkan), AMD / Intel (Vulkan) GPUs are detected automatically. Supported Windows NPUs are reported via `rin probe`. |
+| **Disk & network** | Space for downloaded model weights and native backend archives (default `%LOCALAPPDATA%\Rodel.Inference`). Network access to Hugging Face or ModelScope is required for initial downloads. |
+
+<Callout type="warn" title="Preview status">
+  Rodel.Inference is preview software. APIs and packaging may evolve before `1.0`. Native backend
+  availability and validation depend on your operating system, GPU driver, and model family.
+</Callout>
+
+## Option 1: Install the CLI from GitHub Releases
+
+1. Download the latest Windows x64 archive from
+   [GitHub Releases](https://github.com/Richasy/Rodel.Inference/releases/latest).
+2. Extract `rin.exe` (and optionally `rin-tray.exe`, along with `LICENSE`, `NOTICE`, and
+   `THIRD-PARTY-NOTICES.txt`) into a folder on your `PATH`, such as `C:\Tools\rin\`.
+3. Verify the installation and inspect your machine:
+
+```powershell
+rin --help
+rin doctor
+```
+
+`rin doctor` reports your CPU, detected accelerators, network latency to Hugging Face and
+ModelScope, and installed backend status without downloading anything.
+
+Native backends (`llama.cpp`, ONNX Runtime GenAI, `audio.cpp`) are acquired on demand when first
+needed and verified against release SHA-256 digests before extraction. See
+[Backends & verification](/docs/guide/backend).
+
+## Option 2: Add the .NET SDK from NuGet
+
+Add the facade package to any `.NET 10` project:
+
+```powershell
+dotnet add package Rodel.Inference --prerelease
+```
+
+Pull a model first with `rin pull` (or bind caller-owned GGUF files directly in explicit
+`Embedded` mode), then create an `InferenceEngine`. See [The .NET package](/docs/guide/dotnet) for
+complete code examples.
+
+### Package topology
+
+`Rodel.Inference` brings in the runtime closure automatically. Lower-level packages are published
+separately for extensibility and clean dependency boundaries:
+
+| Package | Role |
+| --- | --- |
+| `Rodel.Inference` | Consumer facade (`InferenceEngine`, `Embedded`/`Client` sessions, `Microsoft.Extensions.AI` adapters; bundles `runtimes/win-x64/native/rin-onnx-worker.exe`). |
+| `Rodel.Inference.Abstractions` | BCL-only contracts (`IInferenceRuntime`, `IInferenceWorker`, `InferenceEvent`, `ModelLoadOptions`). |
+| `Rodel.Inference.Payloads` | BCL-only release catalog and SHA-256 backend payload verification. |
+| `Rodel.Inference.Core` | Content-addressed model store, memory planner, scheduler, and daemon discovery. |
+| `Rodel.Inference.Runtime.LlamaCpp` | `llama.cpp` backend driver for GGUF generation, vision, embeddings, and reranking. |
+| `Rodel.Inference.Runtime.OnnxRuntimeGenAI` | ONNX Runtime GenAI backend driver and Windows NPU probe. |
+| `Rodel.Inference.Runtime.AudioCpp` | `audio.cpp v0.9.9` backend driver (CUDA, Vulkan, CPU) for Qwen3-TTS, IndexTTS 2.5, VoxCPM2, and CosyVoice3 speech synthesis. |
+
+## Option 3: Build from source
+
+Requirements: the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) pinned by
+`global.json`, Git, and on Windows the Visual Studio **Desktop development with C++** workload and
+Windows SDK for NativeAOT publishing.
+
+```powershell
+git clone https://github.com/Richasy/Rodel.Inference.git
+cd Rodel.Inference
+dotnet publish src/Rodel.Inference.Server/Rodel.Inference.Server.csproj -c Release -r win-x64
+```
+
+The published CLI is written to:
+
+```text
+bin/Rodel.Inference.Server/Release/net10.0/win-x64/publish/rin.exe
+```
+
+To also build the optional notification-area observer:
+
+```powershell
+dotnet publish src/Rodel.Inference.Tray/Rodel.Inference.Tray.csproj -c Release -r win-x64
+```
+
+For full contributor build, test, formatting, and local 7-package NuGet feed validation steps, see
+[docs/development.md](https://github.com/Richasy/Rodel.Inference/blob/main/docs/development.md).
+
+## Storage and removal
+
+By default, models, backend payloads, profiles, configuration, and logs live under:
+
+```text
+%LOCALAPPDATA%\Rodel.Inference
+```
+
+Change configured model or backend directories independently at any time with
+`rin config set --models-dir <path>` or `rin config set --runtimes-dir <path>` (this updates where
+future reads and writes look without moving existing files; see [Storage](/docs/guide/storage)).
+
+### Removing the binaries and service
+
+1. If you installed the Windows Service, stop and remove it from an elevated prompt:
+   `Stop-Service RodelInference` followed by `rin service uninstall`.
+2. Close `rin-tray` if running and remove the extracted `rin.exe`, `rin-tray.exe`, and notice files
+   (or their dedicated installation folder, if it does not hold other tools on your `PATH`).
+
+### Optionally cleaning local data and caches
+
+Deleting the binaries above leaves your downloaded models, backends, and authored profiles intact.
+If you also want to reclaim disk space:
+
+- Authored profiles live under `<models-dir>\profiles` (default:
+  `%LOCALAPPDATA%\Rodel.Inference\models\profiles`). Back up any profiles you want to keep before
+  deleting either the default `%LOCALAPPDATA%\Rodel.Inference` folder or a custom `--models-dir`.
+- If you configured custom `--models-dir` or `--runtimes-dir` paths, **verify that those folders do
+  not contain unrelated files** before deleting them — `rin config set` accepts any existing writable
+  directory without claiming exclusive ownership. Remove only the Rodel.Inference contents you intend
+  to discard.
+
+## Next
+
+<Cards>
+  <Card href="/docs/guide/quickstart" title="Quickstart" description="Run your first model and hold a conversation in one command." />
+  <Card href="/docs/guide/dotnet" title="The .NET package" description="Integrate local inference through Microsoft.Extensions.AI." />
+  <Card href="/docs/guide/server" title="The server" description="Start rin serve and connect OpenAI or Anthropic clients." />
+  <Card href="/docs/guide/storage" title="Storage" description="Move models and backend payloads off the system drive." />
+</Cards>

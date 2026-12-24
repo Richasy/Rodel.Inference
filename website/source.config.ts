@@ -1,8 +1,7 @@
 import { defineConfig, defineDocs } from 'fumadocs-mdx/config';
-import { metaSchema, pageSchema } from 'fumadocs-core/source/schema';
+import { pageSchema } from 'fumadocs-core/source/schema';
+import { remarkAlerts } from './src/lib/remark-alerts.mjs';
 
-// You can customize Zod schemas for frontmatter and `meta.json` here
-// see https://fumadocs.dev/docs/mdx/collections
 export const docs = defineDocs({
   dir: 'content/docs',
   docs: {
@@ -11,13 +10,10 @@ export const docs = defineDocs({
       includeProcessedMarkdown: true,
     },
   },
-  meta: {
-    schema: metaSchema,
-  },
 });
 
 export default defineConfig({
   mdxOptions: {
-    // MDX options
+    remarkPlugins: [remarkAlerts],
   },
 });

@@ -1,0 +1,69 @@
+---
+title: 关于与安全边界
+description: 项目设计理念、预览版验证范围、信任与安全边界、开源许可及贡献者资料入口。
+---
+
+## Rodel.Inference 是什么
+
+Rodel.Inference 是面向 .NET 生态的**本地模型操作层**。原生推理内核（`llama.cpp`、ONNX Runtime GenAI、
+`audio.cpp`）作为可替换的进程外驱动运行，而 C# 控制平面专注于：
+
+- **内容寻址存储与溯源**：不可变提交版本、断点续传、SHA-256 摘要校验与受限模型许可同意记录。
+- **进程隔离与生命周期监管**：原生库绝不加载进控制平面或宿主应用进程；通过 Windows Job Object 确保卸载、
+  取消或崩溃时彻底回收整个 Worker 进程树。
+- **统一显存规划与调度**：加载前预测、加载后用实测显存对账，多应用共享热 Worker，并实施保活与有界崩溃退避。
+- **规范协议与统一 .NET SDK**：基于单一规范 `InferenceEvent` 流渲染 OpenAI Chat Completions、OpenAI
+  Responses 与 Anthropic Messages，同时以独立契约提供 Embeddings、Rerank 与 Audio Speech，并用同一套
+  `Microsoft.Extensions.AI` 门面支持 `Client` 与 `Embedded` 双模式。
+
+## 验证范围与当前边界
+
+Rodel.Inference 当前为**预览软件**，以下边界请务必了解：
+
+- **Windows x64 是主要验证目标**。核心托管库可跨平台编译，但 Windows 服务托管、Job Object 监管、`rin-tray`
+  以及打包的 ONNX 生成 Worker 目前面向 Windows x64。
+- **高级解码选项默认关闭**。FP8 KV 缓存、n-gram 草稿、独立 draft 模型、MTP 与 MoE 专家缓存均需在配置档中
+  显式开启。部分草稿/目标配对目前仅有契约测试覆盖而未做全量性能基准；详见[缓存精度与投机解码](/zh/docs/guide/decoding)。
+- **NPU 探测不等于所有模型皆可跑在 NPU 上**。`rin probe` 如实报告神经处理器与 ONNX 执行提供程序；ONNX GenAI
+  的 CUDA 与 CPU 模型属于各自独立的目标变体，针对 CUDA 导出的 ONNX 模型不会自动回退到 CPU 运行，详见
+  [ONNX 模型](/zh/docs/guide/onnx)。
+- **模型兼容性由具体模型与后端决定**。文件校验通过并不意味着所有上游架构在任意驱动版本上均可正常运行。
+
+## 安全与信任边界
+
+以下不变量与仓库内的 [SECURITY.md](https://github.com/Richasy/Rodel.Inference/blob/main/SECURITY.md) 保持一致：
+
+- **默认仅监听回环地址**：`rin serve` 默认绑定 `127.0.0.1:11922`。任何非回环监听必须同时指定 `--api-key`。
+  API Key 仅用于鉴权，不替代远程访问所需的 TLS 传输加密。
+- **浏览器跨域与 DNS Rebinding 防护**：回环监听强制校验 `localhost` / 回环 IP 的 `Host` 请求头，拒绝跨站
+  浏览器请求（`Origin` / `Sec-Fetch-Site`），并要求所有 `POST` 端点携带 `application/json`。
+- **进程隔离不等于安全沙箱**：独立子进程与 Windows Job Object 负责防止驱动崩溃拖垮宿主以及杜绝显存僵尸进程，
+  但**不能**隔离恶意原生二进制或恶意模型文件；请只运行你信任的权重与后端。
+- **摘要校验不等于代码签名**：对照发布元数据校验 SHA-256 仅证明下载字节与上游发布物一致，不代表审计了上游代码。
+- **模型权利独立于本项目许可**：清单中的溯源与许可同意记录用于审计，不授予第三方模型权重、音色素材或生成内容的额外授权。
+
+如发现安全漏洞，请通过 [GitHub Security Advisories](https://github.com/Richasy/Rodel.Inference/security/advisories/new)
+私密报告，切勿在公开 Issue 中披露利用方式、凭据或私密模型数据。
+
+## 许可证与致谢
+
+项目自有代码与文档采用 [MIT 许可证](https://github.com/Richasy/Rodel.Inference/blob/main/LICENSE)。第三方软件保留
+各自条款，见 [NOTICE](https://github.com/Richasy/Rodel.Inference/blob/main/NOTICE) 与
+[THIRD-PARTY-NOTICES.txt](https://github.com/Richasy/Rodel.Inference/blob/main/THIRD-PARTY-NOTICES.txt)。
+
+基于 [.NET](https://dot.net/)、
+[Microsoft.Extensions.AI](https://learn.microsoft.com/dotnet/ai/microsoft-extensions-ai/)、
+[llama.cpp](https://github.com/ggml-org/llama.cpp)、
+[ONNX Runtime GenAI](https://github.com/microsoft/onnxruntime-genai)、
+[audio.cpp](https://github.com/0xShug0/audio.cpp)、
+[Spectre.Console](https://github.com/spectreconsole/spectre.console) 与
+[Fumadocs](https://fumadocs.dev/) 构建。
+
+## 贡献者工程文档
+
+面向贡献者的工程文档位于 GitHub 仓库（英文）：
+
+- [CONTRIBUTING.md](https://github.com/Richasy/Rodel.Inference/blob/main/CONTRIBUTING.md) — 贡献流程、C# 规范、测试与 PR 要求。
+- [docs/development.md](https://github.com/Richasy/Rodel.Inference/blob/main/docs/development.md) — 构建、测试、NativeAOT 与本地 NuGet 打包校验。
+- [docs/source-tree.md](https://github.com/Richasy/Rodel.Inference/blob/main/docs/source-tree.md) — 项目依赖图与职责边界。
+- [docs/decisions/](https://github.com/Richasy/Rodel.Inference/tree/main/docs/decisions) — 架构决策记录（ADR `0001`–`0035`）。

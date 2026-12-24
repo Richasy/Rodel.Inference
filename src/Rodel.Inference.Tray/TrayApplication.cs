@@ -28,7 +28,7 @@ namespace Rodel.Inference.Tray;
 [SupportedOSPlatform("windows")]
 internal sealed partial class TrayApplication : IDisposable
 {
-    private const string DocumentationUrl = "https://rodel-inference.pages.dev";
+    private const string DocumentationUrl = "https://rin.richasy.net";
 
     internal const uint CommandStart = 100;
     internal const uint CommandStop = 101;

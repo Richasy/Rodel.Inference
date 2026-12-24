@@ -5,10 +5,10 @@ description: 一个包，一套 API —— 有常驻服务就连上去，没有�
 
 加一个包，.NET 应用就能进行本地对话。同一套 API：有常驻服务时连上去，没有时把引擎托管在调用进程里。
 
-当前为预览源码分发。可按仓库 README 引用源码项目，或通过
+从 NuGet 安装预览门面包（或通过
 [打包脚本](https://github.com/Richasy/Rodel.Inference/blob/main/docs/development.md#package-and-publish-validation)
-构建完整本地包源。将本地源与 NuGet.org 一起配置好后，再添加生成的预览包；此示例不假定公共 NuGet 包已经发布。
-使用 SDK 的仓库引用前，先通过 `rin pull` 获取模型，也可以按下文绑定调用方管理的文件。
+构建本地 7 包源；详见[安装与环境要求](/zh/docs/guide/install)）。通过 SDK 使用仓库引用前，先用
+`rin pull` 获取模型，或在显式 `Embedded` 模式下按下文直接绑定调用方管理的本地 GGUF 文件。
 
 ```powershell
 dotnet add package Rodel.Inference --prerelease
@@ -170,7 +170,9 @@ await using var engine = await InferenceEngine.CreateAsync(new InferenceEngineOp
 {
     Mode = InferenceMode.Client,
 });
+```
 
+```csharp
 // 完全不去查找服务。
 await using var engine = await InferenceEngine.CreateAsync(new InferenceEngineOptions
 {
@@ -194,7 +196,9 @@ await using var engine = await InferenceEngine.CreateAsync(new InferenceEngineOp
 
 ## 工具调用
 
-工具的执行属于中间件，不是本包替你做的事 —— 这意味着由你决定它是否发生：
+工具的执行属于中间件，不是本包替你做的事 —— 这意味着由你决定它是否发生。`Rodel.Inference` 刻意只依赖
+`Microsoft.Extensions.AI.Abstractions`；使用 `AsBuilder()` 与 `UseFunctionInvocation()` 请额外安装
+`Microsoft.Extensions.AI` 包（`dotnet add package Microsoft.Extensions.AI`）：
 
 ```csharp
 IChatClient chat = (await engine.GetChatClientAsync("hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0"))
@@ -286,12 +290,14 @@ VoiceDesign、HTTP 形状和当前 offline WAV 边界见[语音合成](/zh/docs/
 
 ## 依赖注入
 
-在构建 host 之前把两者都建好，这样不会有任何地方阻塞在异步调用上：
+在构建 host 之前把两者建好，并在整个宿主生命周期外层保留 `await using` 所有权 —— 直接把外部创建的实例传给
+`AddSingleton(engine)` 时，DI 容器**不会**在退出时自动释放它。（`AddChatClient` 与管道中间件来自
+`Microsoft.Extensions.AI` 包。）
 
 ```csharp
 var builder = WebApplication.CreateBuilder(args);
 
-var engine = await InferenceEngine.CreateAsync();
+await using var engine = await InferenceEngine.CreateAsync();
 var chat = await engine.GetChatClientAsync("hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0");
 
 builder.Services.AddSingleton(engine);
@@ -299,10 +305,13 @@ builder.Services
     .AddChatClient(chat)
     .UseFunctionInvocation()
     .UseLogging();
+
+var app = builder.Build();
+await app.RunAsync();
 ```
 
-请让 engine 与应用同寿命。在 Embedded 模式下它持有调度器，而销毁它正是阻止 worker 进程比应用活得更久的
-那一步。
+请让 engine 与应用同寿命。在 Embedded 模式下它持有调度器，在 `app.RunAsync()` 结束后通过 `await using`
+销毁它，正是阻止 worker 进程比应用活得更久的那一步。
 
 ## 所有权
 
@@ -316,8 +325,9 @@ chat client 与 embedding generator 借用它的会话，因此销毁它们不�
 
 ## 刻意没有的东西
 
-- **没有加载选项，也没有存储路径覆盖。** 上下文长度、GPU 层数、keep-alive 与模型目录都不在这套 API 上。
-  服务为整台机器持有驻留与自己的存储，所以这些设置只可能在 Embedded 模式下生效 —— 而一个在一种模式下
-  有效、在另一种模式下被静默忽略的设置，比没有更糟。这些请用 `rin serve` 和 `rin run`，存储位置用
-  `RODEL_INFERENCE_MODELS`。
+- **`InferenceEngineOptions` 不提供存储路径覆盖，`Client` 模式绝不静默忽略加载选项。** 模型目录由
+  `rin config set` / `RODEL_INFERENCE_MODELS` 统一管理。按客户端指定的 `ModelLoadOptions`
+  （`GetChatClientWithOptionsAsync`、`GetChatClientFromFilesWithOptionsAsync`）与本地文件路径绑定
+  （`GetChatClientFromFilesAsync`）刻意限定为 **Embedded 专属**，在 `Client` 模式下直接抛错拒绝 ——
+  因为共享服务为整台机器持有驻留，一种模式生效、另一种模式静默忽略比明确拒绝更糟。
 - **没有内建中间件。** 工具调用、遥测、缓存与重试由你通过 `AsBuilder()` 自行添加。

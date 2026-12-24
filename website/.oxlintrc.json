@@ -24,6 +24,11 @@
   },
   "ignorePatterns": [
     "node_modules/",
-    "dist/"
+    "dist/",
+    "out/",
+    "build/",
+    ".next/",
+    ".next-dev/",
+    ".source/"
   ]
 }

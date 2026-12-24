@@ -1,0 +1,116 @@
+---
+title: HTTP API 速查
+description: rin serve 全部 13 条 HTTP 端点、请求安全守卫、鉴权规则与常用调用示例。
+---
+
+`rin serve` 默认监听 `http://127.0.0.1:11922`，在同一个调度器前渲染 OpenAI Chat Completions、OpenAI
+Responses、OpenAI Embeddings、OpenAI Audio Speech、Anthropic Messages 以及跨编码器重排序。
+
+## 端点总览
+
+| 方法 | 路径 | 协议面 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/health` | 控制平面 | 返回服务标识（`service: "rodel-inference"`）、版本、可见加速设备与启用的协议列表。 |
+| `GET` | `/ps` | 控制平面 | 返回当前驻留 Worker、实测显存/内存、上下文长度、保活时间与空闲时间。 |
+| `GET` | `/v1/models` | OpenAI | 列出当前仓库中可供服务的模型与配置档；绝不会触发后台下载。 |
+| `GET` | `/v1/models/{*id}` | OpenAI | 查询单个模型信息；采用通配段以完整匹配包含 `/` 与 `:` 的模型引用。 |
+| `POST` | `/v1/chat/completions` | OpenAI Chat | 支持流式（`text/event-stream`，以 `data: [DONE]` 结束）与非流式；支持 `reasoning_content`、工具调用、JSON Schema 与 `data:` 媒体 URI。 |
+| `POST` | `/v1/responses` | OpenAI Responses | 流式与非流式。无状态实现：显式拒绝 `previous_response_id` 与 `store: true`。参见 [OpenAI Responses 协议](/zh/docs/guide/responses)。 |
+| `POST` | `/v1/messages` | Anthropic Messages | 流式与非流式；支持 `thinking` 块、工具调用与 Anthropic 错误信封。参见 [Anthropic Messages 协议](/zh/docs/guide/anthropic)。 |
+| `POST` | `/v1/embeddings` | OpenAI Embeddings | 支持 `float` 与 `base64` 编码、按索引保序批处理；拒绝整数 token 数组输入。 |
+| `POST` | `/v1/audio/speech` | OpenAI Audio | 通过 `audio.cpp v0.9.9` 生成完整 `audio/wav`（Qwen3-TTS、IndexTTS 2.5、VoxCPM2、CosyVoice3）。参见[语音合成](/zh/docs/guide/speech)。 |
+| `POST` | `/v1/rerank` | Rerank（Jina / TEI） | 跨编码器文档相关性打分；同时接受 Jina（`documents`）与 TEI（`texts`）两种请求形状，由请求体字段决定响应格式。参见[重排序](/zh/docs/guide/rerank)。 |
+| `POST` | `/rerank` | Rerank（Jina / TEI） | `/v1/rerank` 的别名，同样按请求体字段识别 Jina（`documents`）或 TEI（`texts`）格式。 |
+| `POST` | `/models/load` | 生命周期管理 | 在首次推理请求前预热加载已存储的模型。 |
+| `POST` | `/models/unload` | 生命周期管理 | 等待当前请求完成后立即终止 Worker 进程树并回收显存/内存。 |
+
+<Callout type="info" title="不提供 Ollama 原生路由">
+  Rodel.Inference 刻意不实现 `/api/generate` 或 `/api/chat`。客户端直接使用标准 OpenAI 或 Anthropic SDK 接入即可。详见 [HTTP 服务](/zh/docs/guide/server)。
+</Callout>
+
+## 安全守卫与鉴权规则
+
+每个请求在解析请求体或进入调度器前都会经过以下守卫：
+
+1. **回环 Host 校验（`403`）**：仅绑定回环地址（`127.0.0.1` / `::1`）时，`Host` 请求头必须是 `localhost` 或回环 IP，防御 DNS Rebinding。
+2. **浏览器同源守卫（`403`）**：拒绝 `Sec-Fetch-Site: cross-site` 或非同源 `Origin` 请求，不暴露通用跨域浏览器接口。
+3. **API Key 鉴权（`401`）**：非回环绑定（如 `--host 0.0.0.0`）**强制要求**配置 `--api-key`。启用密钥后，以恒定时间比对同时接受两种请求头：
+   - `Authorization: Bearer <key>`（OpenAI SDK、`curl`、`.NET SDK`）
+   - `x-api-key: <key>`（Anthropic SDK）
+4. **JSON 媒体类型（`415`）**：所有 `POST` 端点均要求 `Content-Type: application/json`（或 `application/*+json`）。
+5. **协议原生错误格式**：`/v1/messages` 返回 Anthropic 错误信封（`type: "error"`），其余路由返回 OpenAI 错误信封。
+
+<Callout type="warn" title="远程暴露请配合 TLS">
+  API Key 只负责身份校验，不提供传输加密。若需要跨机器访问，请置于 TLS 反向代理或可信内网边界之后。
+</Callout>
+
+## 常用调用示例
+
+下方示例使用 `Invoke-RestMethod` 与 `ConvertTo-Json`，在 Windows PowerShell 5.1 与 PowerShell 7+ 中表现一致，
+避免旧版 PowerShell 向 `curl.exe` 传递 JSON 时的引号剥离问题。
+
+### 健康检查与驻留查询
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:11922/health
+Invoke-RestMethod http://127.0.0.1:11922/ps
+```
+
+### OpenAI Chat Completions
+
+```powershell
+$body = @{
+    model    = 'hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0'
+    messages = @(@{ role = 'user'; content = 'Reply with PONG.' })
+} | ConvertTo-Json -Depth 5
+
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:11922/v1/chat/completions `
+    -ContentType 'application/json' -Body $body
+```
+
+### Anthropic Messages
+
+```powershell
+$body = @{
+    model      = 'hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0'
+    max_tokens = 128
+    messages   = @(@{ role = 'user'; content = 'Reply with PONG.' })
+} | ConvertTo-Json -Depth 5
+
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:11922/v1/messages `
+    -Headers @{ 'anthropic-version' = '2023-06-01' } `
+    -ContentType 'application/json' -Body $body
+```
+
+### 文本嵌入（Embeddings）
+
+```powershell
+$body = @{
+    model = 'hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0'
+    input = @('first text', 'second text')
+} | ConvertTo-Json
+
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:11922/v1/embeddings `
+    -ContentType 'application/json' -Body $body
+```
+
+### 按需预热与立即卸载
+
+```powershell
+$body = @{ model = 'hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0' } | ConvertTo-Json
+
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:11922/models/load `
+    -ContentType 'application/json' -Body $body
+
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:11922/models/unload `
+    -ContentType 'application/json' -Body $body
+```
+
+## 深入阅读
+
+<Cards>
+  <Card href="/zh/docs/guide/server" title="HTTP 服务" description="流式帧格式、reasoning_content、daemon.json 与客户端接入。" />
+  <Card href="/zh/docs/guide/responses" title="OpenAI Responses" description="支持的输入输出项、事件流与无状态拒绝规则。" />
+  <Card href="/zh/docs/guide/anthropic" title="Anthropic Messages" description="思考块、工具调用与请求头行为。" />
+  <Card href="/zh/docs/guide/speech" title="语音合成" description="WAV 合成、参考音频克隆与语言参数约定。" />
+</Cards>

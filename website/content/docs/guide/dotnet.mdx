@@ -6,12 +6,11 @@ description: One package, one API — attach to the running service if there is 
 The facade package lets a .NET application hold a local conversation. The same API attaches to a
 running service when one is there, and hosts the engine inside the calling process when it is not.
 
-This is a preview source distribution. Use a project reference as shown in the repository README,
-or build the complete local package feed with the
-[packaging script](https://github.com/Richasy/Rodel.Inference/blob/main/docs/development.md#package-and-publish-validation).
-Configure that feed alongside NuGet.org before adding its generated preview package. This example
-does not assume a public NuGet release exists. Pull a qualified model with `rin pull` before using
-it through the SDK, or bind caller-owned files as described below.
+Install the preview facade package from NuGet (or build a local 7-package feed with the
+[packaging script](https://github.com/Richasy/Rodel.Inference/blob/main/docs/development.md#package-and-publish-validation);
+see [Installation & requirements](/docs/guide/install)). Pull a qualified model with `rin pull`
+before using a stored reference through the SDK, or bind caller-owned GGUF files in explicit
+`Embedded` mode as described below.
 
 ```powershell
 dotnet add package Rodel.Inference --prerelease
@@ -187,7 +186,9 @@ await using var engine = await InferenceEngine.CreateAsync(new InferenceEngineOp
 {
     Mode = InferenceMode.Client,
 });
+```
 
+```csharp
 // Never looks for a service at all.
 await using var engine = await InferenceEngine.CreateAsync(new InferenceEngineOptions
 {
@@ -213,7 +214,9 @@ fails with that reason instead of silently loading a second copy locally. Set
 ## Tools
 
 Tool execution is middleware, not something this package does for you — which means you decide
-whether it happens:
+whether it happens. `Rodel.Inference` depends only on `Microsoft.Extensions.AI.Abstractions`; add
+the `Microsoft.Extensions.AI` package (`dotnet add package Microsoft.Extensions.AI`) to use
+`AsBuilder()` and `UseFunctionInvocation()`:
 
 ```csharp
 IChatClient chat = (await engine.GetChatClientAsync("hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0"))
@@ -309,12 +312,15 @@ current offline-WAV boundary.
 
 ## Dependency injection
 
-Build both before the host, so nothing blocks on an async call:
+Build both before the host, and keep `await using` ownership around the host lifetime — registering
+an externally created instance with `AddSingleton(engine)` does **not** cause the DI container to
+dispose it. (`AddChatClient` and middleware extensions come from the `Microsoft.Extensions.AI`
+package.)
 
 ```csharp
 var builder = WebApplication.CreateBuilder(args);
 
-var engine = await InferenceEngine.CreateAsync();
+await using var engine = await InferenceEngine.CreateAsync();
 var chat = await engine.GetChatClientAsync("hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0");
 
 builder.Services.AddSingleton(engine);
@@ -322,10 +328,14 @@ builder.Services
     .AddChatClient(chat)
     .UseFunctionInvocation()
     .UseLogging();
+
+var app = builder.Build();
+await app.RunAsync();
 ```
 
 Hold the engine for the lifetime of the application. It owns the scheduler in Embedded mode, and
-disposing it is what stops worker processes outliving the application that asked for them.
+disposing it after `app.RunAsync()` completes is what stops worker processes outliving the
+application that asked for them.
 
 ## Ownership
 
@@ -340,10 +350,12 @@ disposing them does nothing; dispose the engine.
 
 ## What is deliberately not here
 
-- **No load options and no store override.** Context length, GPU layers, keep-alive and the models
-  directory are not on this API. A service owns residency and its own store for the whole machine, so
-  those settings could only ever apply in Embedded mode — and a setting honoured in one mode and
-  silently ignored in the other is worse than not having it. Use `rin serve` and `rin run`, or
-  `RODEL_INFERENCE_MODELS` for the store.
+- **No store override on `InferenceEngineOptions`, and no silent load overrides in `Client` mode.**
+  The models directory belongs to `rin config set` / `RODEL_INFERENCE_MODELS`, not to
+  `InferenceEngineOptions`. Per-client `ModelLoadOptions` (`GetChatClientWithOptionsAsync`,
+  `GetChatClientFromFilesWithOptionsAsync`) and local file bindings (`GetChatClientFromFilesAsync`)
+  are intentionally **Embedded-only** and throw in `Client` mode — because a shared service owns
+  residency for the whole machine, and a setting honoured in one mode and silently ignored in the
+  other is worse than a clear refusal.
 - **No middleware baked in.** Function invocation, telemetry, caching and retries are yours to add
   through `AsBuilder()`.

@@ -42,7 +42,7 @@ dotnet publish src/Rodel.Inference.Server/Rodel.Inference.Server.csproj -c Relea
 pwsh ./build/pack-onnx-worker.ps1
 
 # Bilingual docs site gate (required whenever user-visible behavior changes)
-Push-Location website; npm ci; npm audit --audit-level=low; npm run lint; npm run types:check; npm run build; Pop-Location
+Push-Location website; npm ci; npm audit --audit-level=low; npm run lint; npm run types:check; npm run build; npm run check:static; Pop-Location
 ```
 
 - **Text-only fast path**: Contributor-doc edits (`docs/`, `AGENTS.md`, `.github/instructions/`) require diff review and `git diff --check`, not builds or tests.

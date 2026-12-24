@@ -10,8 +10,8 @@
     <IsPackable>true</IsPackable>
     <PackageId>Rodel.Inference.Runtime.OnnxRuntimeGenAI</PackageId>
     <RootNamespace>Rodel.Inference.Runtime.Onnx</RootNamespace>
-    <Description>ONNX Runtime backend for Rodel.Inference: detects NPUs, resolves per-RID native payloads and supervises ONNX Runtime GenAI worker processes.</Description>
-    <PackageTags>ai;llm;local;inference;onnx;onnxruntime;npu;qnn;directml</PackageTags>
+    <Description>ONNX Runtime GenAI worker runtime for Rodel.Inference: probes Windows NPUs and GPUs, verifies native payload tuples, and supervises isolated generation workers.</Description>
+    <PackageTags>ai;llm;local;inference;onnx;onnxruntime;onnxruntime-genai;npu;cuda</PackageTags>
 
     <!-- Two P/Invokes, SetDefaultDllDirectories and AddDllDirectory, which point the loader at a
          downloaded payload's native libraries. LibraryImport generates marshalling code that needs

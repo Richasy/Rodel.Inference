@@ -18,14 +18,16 @@
     </PackageReference>
     <AdditionalFiles Include="PublicAPI.Shipped.txt" />
     <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
-    <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="/" />
-    <None Include="$(MSBuildThisFileDirectory)README.zh-CN.md" Pack="true" PackagePath="/" />
+    <None Include="$(MSBuildThisFileDirectory)build/nuget/icon.png" Pack="true" PackagePath="/" />
+    <None Include="$(MSBuildThisFileDirectory)build/nuget/README.md" Pack="true" PackagePath="/" />
+    <None Include="$(MSBuildThisFileDirectory)build/nuget/README.zh-CN.md" Pack="true" PackagePath="/" />
     <None Include="$(MSBuildThisFileDirectory)LICENSE" Pack="true" PackagePath="/" />
     <None Include="$(MSBuildThisFileDirectory)NOTICE" Pack="true" PackagePath="/" />
     <None Include="$(MSBuildThisFileDirectory)THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="/" />
   </ItemGroup>
 
   <PropertyGroup Condition="'$(IsPackable)' == 'true'">
+    <PackageIcon>icon.png</PackageIcon>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
 
