@@ -1,0 +1,291 @@
+---
+title: 读懂输出
+description: rin 如何渲染回答、为什么要等一个块写完，以及重定向时会有什么不同。
+---
+
+`rin run` 会把模型的回答按 Markdown 渲染——标题、列表、表格、围栏代码块和 GitHub 提示框——因为模型写出来
+的本来就是 Markdown。而把同一条命令重定向到文件，你拿到的是原样的 Markdown 本身。
+
+## 一个回答长什么样
+
+```
+> rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+
+❯❯❯ How do I deploy this?
+
+── Deploying the model ─────────────────────────────────────────────────────────
+
+Serve Qwen3-0.6B locally in three steps. See the guide for detail.
+
+── Steps ───────────────────────────────────────────────────────────────────────
+
+1. Pull the weights with rin pull
+2. Check what fits with rin fit
+3. Start a conversation
+
+x backend payload verified
+o service installed
+
+╭────────┬─────────┬────────╮
+│ device │ holds   │ layers │
+├────────┼─────────┼────────┤
+│ CUDA0  │ 6.1 GB  │  29/29 │
+│ CPU    │ 83.2 MB │      - │
+╰────────┴─────────┴────────╯
+
+╭─csharp───────────────────────────────────────────────────────────────────────╮
+│ var engine = await InferenceEngine.CreateAsync();                            │
+│ var reply = await engine.Chat("hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0", "Hello");  │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+╭─WARNING──────────────────────────────────────────────────────────────────────╮
+│ A model that spills to host memory runs about seven times slower.            │
+╰──────────────────────────────────────────────────────────────────────────────╯
+```
+
+## 等待，以及思考
+
+从发出一轮到第一个 token 之间没有任何东西可画 —— 冷启动的 worker 加上一段长提示词，这里可能是好几秒
+—— 所以有一个 spinner 在转，而且它会说明正在等什么：
+
+```
+⠹ thinking
+```
+
+这个词来自**模型**，不是来自流。文件头声明了推理通道的模型，等待时显示 `thinking`；其余显示
+`generating`。这一点在请求发出之前就能确定，而那正是 spinner 唯一存活的窗口。
+
+一旦有东西可显示，spinner 立刻停止并把自己擦掉。它只画在终端上 —— 重定向的流里一帧都不会有。
+
+### 思考内容会显示，且与回答分开
+
+推理模型产出两条流：它想了什么，以及它决定说什么。两者都会显示，思考内容以灰色排在回答上方：
+
+```
+> rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --ctx 4096 -p "What is 6*7? Be brief."
+
+thinking
+Okay, so the user is asking, "What is 6*7?" and wants it to be brief. Let me think. First,
+multiplication is a basic math operation. 6 times 7... Well, 6 multiplied by 7 is straightforward.
+Let me calculate that. 6*7 equals 42. So the answer should be 42. But wait, the user wants it to be
+brief. So maybe just say "42" as the answer. That's concise and clear.
+
+42
+```
+
+思考内容按纯文本输出，不走 Markdown 渲染。它是一段意识流，经常在没闭合的代码块里就结束了，渲染它
+只会让它获得与正文同等的视觉分量 —— 而它本该是从属的。
+
+`--thinking` 决定它的去向：
+
+| 值 | 终端 | 重定向 |
+|---|---|---|
+| `auto`（默认） | 显示 | **不写入** |
+| `always` | 显示 | 写入 |
+| `never` | 隐藏 | 不写入 |
+
+默认是 `auto`，因为两个去处想要的东西正好相反。看着模型工作是有用的；而
+`rin run model "p" > answer.md` 要的是一份能直接提交的东西，思考内容不属于答案。确实想存档的话，
+用 `--thinking always`。
+
+<Callout type="info">
+  隐藏思考内容时，spinner 会在**整个思考阶段**持续转动，因为那恰恰是屏幕上不会出现任何其他东西的
+  时段。在那里停掉它，等于让屏幕在模型思考多久就静止多久。
+</Callout>
+
+<Callout type="warn">
+  两条流永远不会被合并。把推理写进回答字段的服务端就是
+  [ollama#9137](https://github.com/ollama/ollama/issues/9137) —— content 字段变得不可预测，
+  下游每个工具都得自己猜答案从哪里开始。`rin` 从 worker 一路到它所支持的每一种协议都把两者作为
+  独立通道承载，显示层也一样把它们分开。
+</Callout>
+
+## 为什么回答是一块一块出现的
+
+文字在一个块写完时出现，而不是一个字一个字地出现。
+
+<Callout type="info">
+  终端无法修改已经打印出去的行，而 Markdown 也无法逐 token 判定：三个反引号在闭合之前不是代码块，一行竖线
+  在分隔行到达之前不是表格。边流边给每个 token 上样式，结果就是表格永远认不出来、长行换行还会错乱——上游
+  那次同样的尝试正是因此被作者自己撤回的（[ollama#6374](https://github.com/ollama/ollama/pull/6374)：
+  "breaks wordwrap, and doesn't render multi-line things at all - e.g. tables"）。
+
+  所以一个块会被held 到它可以被证明写完为止。代价是等一个块——实际上就是一段话——换来的是每一种构造都能
+  正确地、只渲染一次。
+</Callout>
+
+如果回答在某个块的中途就停了，它仍然会被打印出来。为了保住排版而把内容扣下不发，等于丢失答案，那是更糟的
+结果。
+
+## 这次对话花了多少
+
+一段对话结束时——无论是 `/exit`、关闭标准输入，还是 Ctrl+C——`rin run` 会打印一份汇总：
+
+```
+  Session                                                              2 turns
+    prompt         55  18 cached, 469.8 tok/s
+    completion  1,306  434.5 tok/s
+    total       1,361
+```
+
+这些数字来自后端，而不是这里掐的秒表。`llama-server` 会在每次响应的最后一帧报告它**实际计算**了多少
+prompt token、每个阶段各花了多久，所以那两个速率就是引擎自己量到的 prefill 与生成速度。
+
+**`15 cached`** 是 prompt 中命中已有 KV 前缀、无需重算的部分。在对话里它会逐轮增长——第二个问题会把第一个
+问题连同答案一起重发——它也是唯一能说明前缀缓存确实在起作用的可观测量。prefill 速率是按**实际计算过**的
+token 算的，而不是按计费的 token，所以对话不会因为越来越多 prompt 来自缓存而显得越跑越快。
+
+<Callout type="info">
+  会话速率是「总 token ÷ 总时间」，绝不是把每轮的速率取平均。对速率取平均会让一个两 token 的轮次和一个
+  一千 token 的轮次占同样权重，所以 `rin` 把**时长**贯穿每一层，只在最后除一次。
+</Callout>
+
+某一轮如果在后端上报之前就结束了——被打断，或者 worker 中途死掉——就永远等不到携带计数的那一帧，因此
+它会被明确点出，而不是被悄悄吸收掉：
+
+```
+  x the worker stopped answering: Unable to read data from the transport connection.
+❯❯❯ /exit
+
+  Session                                                              2 turns
+    prompt           11  333.1 tok/s
+    completion      193  372.3 tok/s
+    total           204
+    not counted  1 turn  ended before reporting, so the total is short
+```
+
+<Callout type="warn">
+  Ctrl+C 结束对话时汇总照样会打印。上游的同类功能做不到这点——「用 CTRL+C 退出交互模式时统计信息不会打印」
+  （[llama.cpp#1021](https://github.com/ggml-org/llama.cpp/issues/1021)）——这恰好让中途叫停的那批人拿不到
+  报告。
+</Callout>
+
+`rin run <model> "<prompt>"` 不打印汇总。单次提问不是一段对话，没有可累加的对象，而且它的输出通常是下一个
+工具的输入。
+
+### 通过 HTTP 拿同样的数字
+
+daemon 也会发布这些数字，就挂在携带 `usage` 的那一帧上，字段名沿用 `llama-server` 的写法——所以已经按它
+写好的客户端不用改任何东西：
+
+```json
+{"choices":[],"usage":{"prompt_tokens":32,"completion_tokens":1174,"total_tokens":1206,
+ "prompt_tokens_details":{"cached_tokens":15}},
+ "timings":{"cache_n":15,"prompt_n":17,"prompt_ms":16.893,"prompt_per_second":1006.33,
+ "predicted_n":1174,"predicted_ms":3310.368,"predicted_per_second":354.64}}
+```
+
+用 `"stream_options": {"include_usage": true}` 索取。在 .NET 里，同一份测量会随 `UsageContent` 抵达，
+时长放在 `UsageDetails.AdditionalCounts` 中，键名与上面一致。
+
+## 重定向
+
+把输出送到任何不是终端的地方，`rin` 就只写纯文本——不带转义序列，也完全不画框：
+
+```
+> rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 "Explain KV cache" > answer.md
+```
+
+`answer.md` 里就是模型生成时的原始 Markdown——可以直接阅读、提交，或交给下一个工具处理。会话汇总同样
+不会写进去，理由相同。
+
+<Callout type="warn">
+  这是刻意为之，而且并非行业惯例。`ollama run model "prompt" > out.txt` 会把 `\x1b[K` 这类终端光标控制码
+  写进文件，因为输出不是终端时它的宽度查询失败了，却照画不误
+  （[ollama#16785](https://github.com/ollama/ollama/issues/16785)）。一个混着控制字符的文件是没法用的。
+</Callout>
+
+同一条规则也适用于进度条、小节标题和警告：颜色和重绘只属于终端，重定向的流拿到的是一整行一整行的文本。
+
+## 命令输出的排版
+
+所有命令共用同一套排版，所以 `rin fit`、`rin doctor`、`rin list` 读起来像同一个程序。
+
+```
+> rin list
+
+    MODEL                                         SIZE  REVISION  LICENCE
+    hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0            409 MB  b5f37287  apache-2.0
+    hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0   318 MB  0f741b5a  not declared
+    hf:gpustack/bge-reranker-v2-m3-GGUF:Q4_K_M  418 MB  3093af03  apache-2.0
+    hf:unsloth/Qwen3.5-9B-GGUF:latest           6.1 GB  3885219b  apache-2.0
+
+    4 model(s) · 7.3 GB on disk
+```
+
+列宽是按内容量出来的，所以一个很长的模型引用只会把那一列撑宽，而不会把后面所有列顶歪。蓝色显示的
+都是你可以直接敲的命令。
+
+### 显存是画出来的，不是加出来的
+
+`rin fit` 和 `rin run` 展示同一张图，因为那本来就是同一个预测：
+
+```
+> rin fit hf:unsloth/Qwen3.5-9B-GGUF:latest
+
+  hf:unsloth/Qwen3.5-9B-GGUF:latest                                     6.1 GB
+    qwen35 · Q4_K_M · 32 layers · trained context 262144
+    chat · completion · tools · structured output · reasoning · vision
+
+  Memory                                      ctx 262144 · parallel 1 · KV f16
+    weights    6.1 GB  ████████······················
+    KV cache  32.0 GB  ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
+    compute    120 MB  ▒·····························
+    total     38.3 GB  of 22.5 GB free
+
+  CUDA0                                                NVIDIA GeForce RTX 4090
+  ✗ does not fit · 18/32 layers on device · 16.7 GB spills to host
+
+  What you can do
+    --ctx 65536      14.3 GB  ✓ fits · remembers 65536 tokens instead of 262144
+    --kv-cache q4_0  15.3 GB  ✓ fits · quarters the attention cache, noticeable
+                              quality loss
+    --gpu-layers 18  21.6 GB  ✓ fits
+                              · runs 14 of 32 layers on the CPU, much slower
+```
+
+条形是**对着设备的可用显存**画的，而不是对着模型自身的总量。因为要回答的问题是"放不放得下"，所以
+过大的注意力缓存——这是模型放不下的最常见原因——在你比较任何数字之前就已经看见了。
+
+<Callout type="info">
+  每个色带有自己的**字符**而非只有自己的颜色，每种结论有自己的**标记**。所以这套输出在没有颜色的
+  终端里、在文件里、以及对约 8% 分不清红绿的男性读者，依然成立。在画不出方块字符的控制台上，条形会
+  回退成 `#`、`=`、`-`——那是三种形状，而不是三种深浅。
+</Callout>
+
+### 预测 vs 实测
+
+当后端报告了它真实分配的显存时，`rin run` 会在预估旁边加一段 **Measured**：每个设备各占多少，以及与
+预测之间的差值（带正负号）。
+
+只有偏差超过一成时才会用颜色标出来。相差几个百分点属于吻合，把它说成"异常"只会训练你忽略这一行——
+而恰恰在预估真正出错的那天，这一行才是要看的。
+
+## 下载进度
+
+`rin pull` 会显示每个文件的传输：进度条、百分比、已完成字节数和当前速率。
+
+```
+> rin pull hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+
+  Fetching
+    Qwen3-0.6B-Q4_0.gguf [====================] 100%  409 MB  22 MB/s
+```
+
+<Callout type="info">
+  进度条永不后退。传输确实可能合法地从零重来——服务器忽略 range 请求时会返回整个响应体——但百分比下降会被
+  读作"白干了"，这正是 [ollama#8484](https://github.com/ollama/ollama/issues/8484)，32 个 reactions、66 条
+  评论。最高水位按**文件**记录，所以分片模型的每个分片各有各的进度。
+</Callout>
+
+中断下载后重新开始会从断点续传，已经下载的部分不会再下一次。
+
+重定向时，同一次传输每 10% 输出一行，这样 CI 日志是可读的，而不会被重绘刷满。
+
+## 支持的 Markdown
+
+CommonMark 加上 GitHub 扩展：标题、强调、删除线、行内代码、链接、图片（显示为其 alt 文本，因为终端无法显示
+图片）、无序与有序列表、任务列表、块引用、GitHub 提示框（`[!NOTE]`、`[!TIP]`、`[!IMPORTANT]`、
+`[!WARNING]`、`[!CAUTION]`）、带列对齐的表格、带语言标注的围栏代码块、分隔线以及脚注。
+
+回答里的原始 HTML 会被跳过而不是打印出来，因为终端无法渲染它，标签本身只会是噪音。

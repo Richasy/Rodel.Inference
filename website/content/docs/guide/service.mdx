@@ -1,0 +1,188 @@
+---
+title: Running as a service
+description: Installing the daemon as a real Windows service, so one resident copy of a model serves every application that asks.
+---
+
+`rin serve` runs in the foreground and stops when you close the terminal. Installing it as a Windows
+service makes it start with the machine, which is what turns "attach to the running service" from
+something you have to remember into the normal case.
+
+```powershell
+# from an elevated terminal
+rin service install
+Start-Service RodelInference
+```
+
+```
+  Service
+    name      RodelInference
+    account   NT AUTHORITY\LocalService
+    endpoint  http://127.0.0.1:11922/
+    models    C:\Users\<user>\AppData\Local\Rodel.Inference\models
+    runtimes  C:\Users\<user>\AppData\Local\Rodel.Inference\runtimes
+
+  Access
+    granted read on C:\Users\<user>\AppData\Local\Rodel.Inference\models
+    granted write on C:\Users\<user>\AppData\Local\Rodel.Inference\runtimes
+    granted write on C:\ProgramData\Rodel.Inference
+
+  Installed
+    start it with:  Start-Service RodelInference
+    stop it with:   Stop-Service RodelInference
+    check it with:  rin doctor
+
+    the service is pinned to the paths above; re-run install after moving the store
+```
+
+There is no `rin service start`. `Start-Service` and `Stop-Service` already exist, already work on
+this service, and are what you already know; a wrapper would be one less line to type and two more
+commands to keep working.
+
+## Yes, it still uses the GPU
+
+The usual reason a local inference tool does *not* offer a Windows service is that a service runs in
+session 0, where a display-driver GPU is widely believed to be unreachable. Ollama ships no service
+installer at all and [tells you to use NSSM](https://github.com/ollama/ollama/issues/4658); Foundry
+Local runs in the user's context rather than through the Service Control Manager.
+
+Measured here rather than assumed — `llama-bench`, llama.cpp b10107, gemma-embedding 0.3B Q8_0:
+
+| Context | Account | Backend | prefill t/s | decode t/s |
+|---|---|---|---|---|
+| Interactive session | your user | CUDA | 5111 | 598 |
+| Session 0 | `NT AUTHORITY\SYSTEM` | CUDA | 5194 | 635 |
+| Session 0 | `NT AUTHORITY\LocalService` | CUDA | 4545 | 613 |
+
+And through the service itself, end to end:
+
+```
+> curl.exe -s http://127.0.0.1:11922/health
+
+{
+  "service": "rodel-inference",
+  "version": "0.1.0-preview.1+a62255a",
+  "accelerators": [
+    "CUDA0: NVIDIA GeForce RTX 4090"
+  ]
+}
+```
+
+```
+> curl.exe -s http://127.0.0.1:11922/ps
+
+{"models":[{"model":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0", ...
+  "device_memory_bytes":{"CUDA0":5102339357}, ...}]}
+```
+
+<Callout type="warn" title="It is reported, never assumed">
+  An interactive session was logged on for every measurement above, and the case where *nobody* is
+  logged in cannot be measured without logging out. So the accelerator is probed at run time and
+  published on `/health`: if a machine ever does lose the GPU in session 0, you see
+  `running on CPU: no accelerator visible to the service` in `rin doctor` rather than inference that
+  is quietly ten times slower.
+</Callout>
+
+## It runs with as little privilege as possible
+
+The service logs on as `NT AUTHORITY\LocalService`, not `LocalSystem`. A daemon that executes
+downloaded native binaries should not hold the most privileged account on the machine, and the table
+above is why it does not have to: least privilege reaches the GPU just as well.
+
+That account reaches almost nothing by default, so installation grants exactly what the daemon uses
+and no more:
+
+| Path | Access | Why |
+|---|---|---|
+| models | **read** | The daemon serves what is already in the store and never pulls into it |
+| runtimes | write | A backend it does not have yet is fetched on first use |
+| `C:\ProgramData\Rodel.Inference` | write | Where it records the endpoint clients look for |
+
+The asymmetry is deliberate. A daemon that cannot write to the model store cannot be talked into
+filling your disk with a model nobody asked for.
+
+## Where the executable has to live
+
+```
+> rin service install
+
+  x this executable is inside a user profile, where a service account cannot read it.
+    C:\Users\<user>\source\repos\...\publish\rin.exe
+    copy it somewhere machine-wide, such as C:\Program Files\Rodel.Inference, and run this again
+```
+
+A service account reaches `C:\Program Files` because it belongs to `BUILTIN\Users`, and a user
+profile deliberately grants that group nothing. Registering an executable from inside a profile
+succeeds and then fails to start with `Access is denied`, naming nothing — so it is refused up front
+instead.
+
+## What the service is pinned to
+
+The paths are resolved once, when you install, and written into the service's own command line.
+This matters more than it looks: a service sees machine-scope environment variables only, its
+working directory is `C:\Windows\System32`, and its `%LOCALAPPDATA%` is inside its own profile. A
+daemon left to work its own store out would quietly download models into
+`C:\Windows\System32\config\systemprofile`, where you cannot see them and where they fill the system
+disk.
+
+If you later move your store, the service keeps serving the old one. `rin doctor` shows you what it
+is actually using:
+
+```
+  Service
+    RodelInference · Running · runs as NT AUTHORITY\LocalService
+    endpoint http://127.0.0.1:11923/
+    accelerators CUDA0: NVIDIA GeForce RTX 4090
+```
+
+Re-run `rin service install` after moving the store.
+
+<Callout type="warn" title="Reinstall after upgrading from a build before the ONNX backend">
+The runtimes directory used to be `…\runtimes\llama`; it is now `…\runtimes`, with a directory per
+backend beneath it. A service installed by an older build has the old path written into its command
+line, so it would look for llama.cpp payloads one level too deep. `rin doctor` reports the mismatch;
+`rin service install` fixes it.
+</Callout>
+
+## Removing it
+
+```powershell
+rin service uninstall
+```
+
+```
+    stopping the service
+    RodelInference removed
+    models and backends were left where they are
+```
+
+It is stopped before it is removed, and the stop is waited for. A registration deleted while the
+process is still alive leaves the daemon holding the port and its worker processes holding device
+memory.
+
+Models are left alone. Removing a service is not a statement about several gigabytes of weights.
+
+## Seeing it without a terminal
+
+[`rin-tray`](/docs/guide/tray) puts the service's state in the notification area: whether a daemon
+is answering, what it is holding, and a Start/Stop for the service itself. It observes the service
+rather than owning it, so leaving the tray never stops anything.
+
+## Nothing installs itself
+
+`rin` never registers a service on its own, and neither does the
+[.NET package](/docs/guide/dotnet) — it hosts the engine in your process when nothing is running
+rather than starting anything. A background service that appears without being asked for is a thing
+people [object to loudly](https://github.com/ollama/ollama/issues/8783), and the answer here is that
+the service exists only if you typed `rin service install`.
+
+## HTTP trust boundary
+
+The default listener is loopback. Requests to it must use a localhost or loopback-IP Host header;
+foreign hosts and cross-origin browser requests receive 403 before any model work. Same-origin
+requests and native SDK clients without an Origin header remain supported. POST requests require
+`application/json` or an `application/*+json` media type; other types receive 415.
+
+There is no general browser CORS API. Web applications should use a trusted server-side proxy.
+Non-loopback listening still requires an API key; use TLS termination and an appropriate network
+boundary for remote access. Preserve the original API key when registering a Windows service;
+embedded quotes and trailing backslashes are escaped as Windows argv values.

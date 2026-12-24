@@ -1,0 +1,170 @@
+---
+title: 作为服务运行
+description: 把 daemon 装成真正的 Windows 服务，让一份驻留模型服务所有来请求的应用。
+---
+
+`rin serve` 跑在前台，关掉终端它就停了。装成 Windows 服务后它随机器启动，这才让「连上正在运行的服务」
+从一件你得记着做的事，变成默认发生的事。
+
+```powershell
+# 在管理员终端里
+rin service install
+Start-Service RodelInference
+```
+
+```
+  Service
+    name      RodelInference
+    account   NT AUTHORITY\LocalService
+    endpoint  http://127.0.0.1:11922/
+    models    C:\Users\<user>\AppData\Local\Rodel.Inference\models
+    runtimes  C:\Users\<user>\AppData\Local\Rodel.Inference\runtimes
+
+  Access
+    granted read on C:\Users\<user>\AppData\Local\Rodel.Inference\models
+    granted write on C:\Users\<user>\AppData\Local\Rodel.Inference\runtimes
+    granted write on C:\ProgramData\Rodel.Inference
+
+  Installed
+    start it with:  Start-Service RodelInference
+    stop it with:   Stop-Service RodelInference
+    check it with:  rin doctor
+
+    the service is pinned to the paths above; re-run install after moving the store
+```
+
+没有 `rin service start`。`Start-Service` 和 `Stop-Service` 本来就存在、本来就能用在这个服务上、也是你
+本来就熟悉的；再包一层只省你一行输入，却多两个需要一直维护的命令。
+
+## 是的，它照样用 GPU
+
+本地推理工具**不**提供 Windows 服务的通常理由是：服务跑在 session 0，而普遍认为那里够不到显示驱动的
+GPU。Ollama 干脆不提供服务安装器，[让你用 NSSM](https://github.com/ollama/ollama/issues/4658)；
+Foundry Local 则跑在用户上下文里，而不是通过服务控制管理器。
+
+这里是实测出来的，不是假设 —— `llama-bench`，llama.cpp b10107，gemma-embedding 0.3B Q8_0：
+
+| 上下文 | 账户 | Backend | 预填充 t/s | 解码 t/s |
+|---|---|---|---|---|
+| 交互式会话 | 你的用户 | CUDA | 5111 | 598 |
+| Session 0 | `NT AUTHORITY\SYSTEM` | CUDA | 5194 | 635 |
+| Session 0 | `NT AUTHORITY\LocalService` | CUDA | 4545 | 613 |
+
+以及通过服务本身，端到端：
+
+```
+> curl.exe -s http://127.0.0.1:11922/health
+
+{
+  "service": "rodel-inference",
+  "version": "0.1.0-preview.1+a62255a",
+  "accelerators": [
+    "CUDA0: NVIDIA GeForce RTX 4090"
+  ]
+}
+```
+
+```
+> curl.exe -s http://127.0.0.1:11922/ps
+
+{"models":[{"model":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0", ...
+  "device_memory_bytes":{"CUDA0":5102339357}, ...}]}
+```
+
+<Callout type="warn" title="它是被报出来的，从不被假设">
+  上面每一次测量时都有一个交互式会话处于登录状态，而**没有任何人登录**的情况，不注销就无法测量。所以
+  加速器是运行时探测、并发布在 `/health` 上的：万一某台机器真的在 session 0 丢了 GPU，你会在
+  `rin doctor` 里看到 `running on CPU: no accelerator visible to the service`，而不是莫名其妙慢十倍的推理。
+</Callout>
+
+## 它以尽可能低的权限运行
+
+服务以 `NT AUTHORITY\LocalService` 登录，而不是 `LocalSystem`。一个会执行下载来的原生二进制的 daemon，
+不该持有这台机器上权限最高的账户；而上面那张表正说明它不必如此：最小权限一样够得到 GPU。
+
+那个账户默认几乎什么都够不到，所以安装时**只**授予 daemon 真正会用到的权限：
+
+| 路径 | 权限 | 原因 |
+|---|---|---|
+| models | **只读** | daemon 只服务仓库里已有的模型，从不往里拉取 |
+| runtimes | 可写 | 尚未安装的后端会在首次使用时下载 |
+| `C:\ProgramData\Rodel.Inference` | 可写 | 它在这里记录客户端要找的端点 |
+
+这种不对称是刻意的。一个写不进模型库的 daemon，就没法被诱导用一个谁也没要的模型把你的磁盘塞满。
+
+## 可执行文件必须放在哪里
+
+```
+> rin service install
+
+  x this executable is inside a user profile, where a service account cannot read it.
+    C:\Users\<user>\source\repos\...\publish\rin.exe
+    copy it somewhere machine-wide, such as C:\Program Files\Rodel.Inference, and run this again
+```
+
+服务账户能读 `C:\Program Files`，是因为它属于 `BUILTIN\Users`；而用户 profile 刻意不给这个组任何权限。
+从 profile 里注册可执行文件会**注册成功**，然后启动时失败并报 `拒绝访问`，且不说是哪个文件 —— 所以这里
+提前拒绝。
+
+## 服务被钉死在什么上
+
+路径在你安装的那一刻解析一次，并写进服务自己的命令行。这比看上去重要：服务只看得到机器作用域的环境
+变量，它的工作目录是 `C:\Windows\System32`，它的 `%LOCALAPPDATA%` 在它自己的 profile 里。一个放任
+自己去推断存储位置的 daemon，会悄悄把模型下载到 `C:\Windows\System32\config\systemprofile`——你看不见
+它们，而它们会把系统盘塞满。
+
+如果你之后移动了存储位置，服务仍然服务旧的那个。`rin doctor` 会告诉你它实际在用什么：
+
+```
+  Service
+    RodelInference · Running · runs as NT AUTHORITY\LocalService
+    endpoint http://127.0.0.1:11923/
+    accelerators CUDA0: NVIDIA GeForce RTX 4090
+```
+
+移动存储位置后请重新运行 `rin service install`。
+
+<Callout type="warn" title="从 ONNX 后端之前的版本升级后需要重装服务">
+runtimes 目录以前是 `…\runtimes\llama`，现在是 `…\runtimes`，每个后端在它下面各占一个子目录。
+由旧版本安装的服务，命令行里烧死的是旧路径，因此会在深一层的位置去找 llama.cpp 产物。
+`rin doctor` 会报出这个不一致，`rin service install` 可以修好它。
+</Callout>
+
+## 卸载
+
+```powershell
+rin service uninstall
+```
+
+```
+    stopping the service
+    RodelInference removed
+    models and backends were left where they are
+```
+
+它会**先停再删**，并且等停稳。在进程还活着时删掉注册项，会留下一个仍然占着端口的 daemon，以及仍然占着
+显存的 worker 进程。
+
+模型不动。卸载一个服务，并不等于对几个 GB 的权重做了什么表态。
+
+## 不开终端也能看到它
+
+[`rin-tray`](/zh/docs/guide/tray) 把服务的状态放进通知区域：daemon 是否在应答、驻留了什么，以及针对服务本身
+的启动/停止。它只观察服务而不拥有它，所以退出托盘绝不会停掉任何东西。
+
+## 什么都不会自己装上
+
+`rin` 绝不会自作主张注册服务，[.NET 包](/zh/docs/guide/dotnet)也不会 —— 没有服务在跑时它把引擎托管在
+你的进程里，而不是去启动任何东西。一个没人要求就自己冒出来的后台服务，是会被
+[强烈反感](https://github.com/ollama/ollama/issues/8783)的；这里的答案是：服务只在你敲了
+`rin service install` 之后才存在。
+
+## HTTP 信任边界
+
+默认只监听回环地址。请求的 Host 必须是 localhost 或回环 IP；外部主机名和跨源浏览器请求会在执行模型操作前
+收到 403。同源请求以及不带 Origin 的原生 SDK 客户端仍可使用。POST 要求 `application/json` 或
+`application/*+json` 类型，其他类型返回 415。
+
+服务不提供通用的浏览器 CORS API，Web 应用应通过可信的服务端代理接入。
+非回环监听仍须配置 API key，远程访问应配合 TLS 终止和适当的网络边界。
+注册 Windows 服务时会按 Windows argv 规则转义密钥中的引号和末尾反斜线，保留原始密钥。

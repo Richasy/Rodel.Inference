@@ -1,0 +1,556 @@
+---
+title: CLI 参考
+description: 全部命令与选项。
+---
+
+## `rin run`
+
+准备模型并与之对话。
+
+```powershell
+rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local]
+                [--thinking auto|always|never] [--models-dir <path>]
+```
+
+| 选项 | 含义 |
+|---|---|
+| `<model>` | chat 配置档名字，或 chat 模型引用（如 `hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0`）。speech 模型会被拒绝，并指出应使用的 speech API。**先按配置档查找**。模型短名字不被接受 —— 见[模型引用](/zh/docs/guide/model-references)。 |
+| `--ctx` | GGUF 模型的上下文长度（token）。ONNX 模型使用导出时的上下文，当前拒绝覆盖。 |
+| `--gpu-layers` | 仅 GGUF：卸载到 GPU 的层数。省略则自动探测；`0` 表示强制 CPU。 |
+| `--prompt`、`-p` | 执行单次提问后退出，不进入会话。 |
+| `--local` | 即使有服务可用，也使用私有 worker。 |
+| `--thinking` | 如何处理推理模型的思考内容。`auto`（默认）只在终端显示、重定向时不写入；`always` 无论输出到哪里都写；`never` 完全隐藏。参见[读懂输出](/zh/docs/guide/output#等待以及思考)。 |
+| `--models-dir` | 仅本次命令覆盖模型目录。 |
+
+通常应当省略 `--ctx` 和 `--gpu-layers`：`llama-server` 是在加载模型之后做判断的，比事先的猜测更有
+依据。
+
+当服务正在运行且提供这个模型时，`rin run` 会直接用它，而不是往显存里再放一份。钉住 `--ctx` 或
+`--gpu-layers` 则改走私有 worker，因为它们是在模型加载时决定的，而服务那份副本属于机器上所有应用。
+命令会说明自己走了哪条。参见[快速开始](/zh/docs/guide/quickstart)。
+
+会话中输入 `/exit` 或 `/quit` 结束。`Ctrl+C` 取消生成并回收 worker。
+
+## `rin speak`
+
+需要时拉取 speech 模型，并合成一份完整 WAV。
+
+```powershell
+rin speak <model> <text> [--voice <id>] [--language <language>]
+          [--instructions <text>] [--reference-audio <wav>]
+          [--reference-text <text>] [--output <wav>] [--local] [--play]
+          [--accept-license]
+```
+
+| 选项 | 含义 |
+|---|---|
+| `<model>` | 完整的 Qwen3-TTS、IndexTTS 2.5、VoxCPM2 或 CosyVoice3 模型引用。 |
+| `<text>` | 要合成的文字；包含空格时需要引号。 |
+| `--voice`、`--speaker` | Qwen3-TTS CustomVoice 的内置 speaker id，例如 `Vivian` 或 `Ryan`。 |
+| `--language` | Qwen3-TTS 的语言提示；IndexTTS 2.5 必须显式使用 `zh`、`en`、`ja`、`es` 或 `ar`；VoxCPM2 与 CosyVoice3 自动检测语言并拒绝该项。 |
+| `--instructions`、`--instruct` | Qwen3-TTS / VoxCPM2 / CosyVoice3 的声音方向，或 IndexTTS emotion text。 |
+| `--reference-audio`、`--voice-ref` | 声音克隆模型使用的参考 WAV（Qwen3-TTS Base、IndexTTS 2.5、VoxCPM2、CosyVoice3）。 |
+| `--reference-text` | Qwen3-TTS Base、VoxCPM2 终极克隆或 CosyVoice3 零样本克隆的参考转录；IndexTTS 2.5 会拒绝。 |
+| `--output`、`-o` | 输出路径，默认 `speech.wav`；完整临时文件会原子替换它。 |
+| `--local` | 即使服务可用，也使用私有 worker。 |
+| `--play` | 完整 WAV 写入后用默认播放器打开。 |
+| `--accept-license` | 首次下载前接受受限模型条款；接受记录会写进 manifest。 |
+| `--seed` | 0 到 4,294,967,295 的采样种子。 |
+| `--temperature` | 有限正数采样温度。 |
+| `--top-p` | 0 到 1 的有限 nucleus threshold；IndexTTS 要求大于 0。 |
+| `--top-k` | 非负 top-k cutoff；Qwen 接受 0，IndexTTS 要求正数。 |
+| `--max-tokens` | 正数 speech token 上限，须位于模型或适配器边界内（VoxCPM2 与 CosyVoice3 至少为 `2`，且不超过模型/适配器上限）。 |
+| `--repetition-penalty` | 有限正数重复惩罚。 |
+
+`--voice` 与 `--reference-audio` 属于不同模型模式，不能并用；输出路径也不能覆盖参考音频。命令会打印
+音频时长、生成时间与 RTF，绝不会把 WAV 字节写到标准输出。
+
+Base、CustomVoice 与 VoiceDesign 的完整示例见[语音合成](/zh/docs/guide/speech)。
+
+## `rin profile`
+
+把模型与它的加载方式、提示词绑定成具名整体。参见[配置档](/zh/docs/guide/profiles)。
+
+```powershell
+rin profile ls
+rin profile show <name>
+rin profile new <name> --model <reference>
+```
+
+| 命令 | 含义 |
+|---|---|
+| `ls` | 列出本机的配置档，以及各自运行的模型。直接敲 `rin profile` 也是这个。 |
+| `show <name>` | 打印文档解析出来的结果：设置项、系统提示词、消息前缀。 |
+| `new <name> --model <ref>` | 写出一份可编辑的配置档文档。 |
+
+每次编辑之后都值得跑一次 `show`。消息分隔符就是一个普通的 Markdown 标题，所以一份在代码围栏之外确实含有
+`## user` 的文档会被它切开——`show` 正是让这件事显形、而不是只让人意外的手段。
+
+`new` 会拒绝一个已经是仓库中模型的名字，因为同名配置档会遮蔽它。当某份文档存在却无法读取时，`ls` 以 `1`
+退出，并指出所在行号。
+
+## `rin pull`
+
+把模型下载到本地仓库，但不运行它。
+
+```powershell
+rin pull <model> [--draft-file <repository-relative.gguf>] [--models-dir <path>] [--accept-license]
+```
+
+```
+> rin pull hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+
+  Model
+    ggml-org/Qwen3-0.6B-GGUF @ b5f37287 · Qwen3-0.6B-Q4_0.gguf
+    409 MB · apache-2.0 · base Qwen/Qwen3-0.6B
+    Qwen3-0.6B-Q4_0.gguf [====================] 100%  409 MB
+    sha256 verified
+  Stored
+    hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+    409 MB · 1 file(s) · ...\blobs\sha256-da2572f16c06133561ce56accaa822216f2391ef4d37fba427801cd6736417d4
+
+  Run it with: rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+```
+
+溯源那一行 —— 仓库、不可变 revision、体积、许可证、base model —— 在**任何字节传输之前**就打印出来，
+这样你能先看清自己将要取的是什么。
+
+只有 package 声明了受限条款且模型尚未存储时，才需要 `--accept-license`。不可变条款 URL、接受时间、
+许可和衍生品声明会保留在 manifest 与呈现目录中。
+
+拉取一个已经在仓库里的模型不会传输任何数据，并且会明说，所以把它放进每次启动都会跑的脚本里是安全的。
+
+`--draft-file` 以精确文件名获取 GGUF 草稿模型或 head，包括全部分片，保存到独立显式标签，例如
+`hf:owner/repo:eagle3-Q8_0`。正常的 digest 校验与溯源仍然生效。draft-only 条目不能作为聊天模型运行，
+应在[投机解码 Profile](/zh/docs/guide/decoding) 中将存储引用设为 `draftModel`。
+已有标签必须保留相同的精确文件和普通/draft-only 用途。
+
+官方 Qwen3-TTS 仓库会作为完整 audio.cpp 模型目录拉取，不转换成 GGUF。完成后不会推荐 `rin run`，
+因为那是 chat 命令；见[语音合成](/zh/docs/guide/speech)。
+
+**中断是安全的。** `Ctrl+C` 会保留已经传输的部分，再跑一次同样的命令即可续传。
+
+<Callout type="info" title="先检查空间">
+  在第一个字节传输之前，还需要下载的字节数会与仓库所在卷的可用空间做比较：
+
+```
+  x Needs 227.3 GB free on C:\ and there is 21.5 GB. Free some space, or move the store with:
+    rin config set --models-dir <path>
+```
+
+  只统计**缺失**的部分，所以已经下了一半的模型不会被重复计算。
+</Callout>
+
+### 分片模型
+
+大模型会被拆成多个分片发布（`…-00001-of-00005.gguf`）。它们全都是必需的，也会被全部下载：
+
+```
+  Model
+    unsloth/DeepSeek-R1-GGUF @ 4dab99fd · DeepSeek-R1-Q2_K/DeepSeek-R1-Q2_K-00001-of-00005.gguf
+    227.3 GB · mit · base deepseek-ai/DeepSeek-R1
+    split model · 5 shards, all required
+```
+
+缺少任何一个分片的模型会被报告为「未存储」而不是「已存储」，因为它根本加载不了。
+详见[模型引用](/zh/docs/guide/model-references#分片模型)。
+
+## `rin fit`
+
+在不加载的前提下预测加载一个已存储模型的开销；装不下时列出哪些方案可行。
+详见[显存与适配](/zh/docs/guide/memory)。
+
+```powershell
+rin fit <model> [--ctx <n>] [--parallel <n>] [--models-dir <path>]
+```
+
+| 选项 | 含义 |
+|---|---|
+| `<model>` | 已在存储中的模型引用。 |
+| `--ctx` | 仅 GGUF：要评估的上下文长度。ONNX 模型使用导出时的上下文。 |
+| `--parallel` | 仅 GGUF：要评估的并发序列数。ONNX worker 为 single-flight。 |
+| `--models-dir` | 为本次命令覆盖模型目录。 |
+
+对 GGUF 模型，装得下时退出码为 `0`，装不下为 `1`，因此可以直接用于脚本判断。对 ONNX 或
+audio.cpp speech 模型，估算值是明确不完整的下界：成功读取时退出 `0`，但不声称能否装下，也不给补救项。
+
+## `rin show`
+
+报告一个已存储模型**是什么**，而不是它要花多少代价。
+
+```powershell
+rin show <model> [--template [<name>]] [--models-dir <path>]
+```
+
+`--template` 用于列出或读取 GGUF 模型模板。ONNX 模型使用 `tokenizer_config.json`，speech 模型则没有
+chat template 面；对两者传入 `--template` 都会被拒绝，而不是静默忽略。
+
+```
+  qwen2.5-0.5b-instruct                                    qwen2 · 630M · Q2_K
+
+  Identity
+    source        ModelScope · Qwen/Qwen2.5-0.5B-Instruct-GGUF
+    revision      master
+    digest        sha256:9ee...e6cefb67f532f798cb8
+    base model    Qwen/Qwen2.5-0.5B-Instruct
+    licence       apache-2.0
+    fine-tune     qwen2.5-0.5b-instruct
+    capabilities  chat · completion · tools · structured output
+
+  Context                                             32,768 tokens as trained
+
+  Templates                                                          1 carried
+    default  2,509 chars  applied
+
+    read one  rin show <model> --template [name]
+
+  Tokenizer                                                     151,936 tokens
+    family    gpt2
+    bos       151643
+    eos       151645
+    adds bos  no
+```
+
+每一节都因为某个有记录的失败而存在，不是为了完整。完整词表和张量清单被刻意排除——几百行，什么问题
+也回答不了。
+
+### 模板：为什么是列出来而不是数一数
+
+一个模型可能携带不止一个 chat 模板。上游会读主模板 `tokenizer.chat_template`，另外还会单独读
+`tokenizer.chat_template.tool_use`——一旦请求带了 tools，**改用**后者。文件里其他任何名字都只是被
+携带，永远不会被应用。
+
+<Callout type="warn" title="这条命令就是为它写的">
+  Qwen3-Coder 把工具调用语法**只**放在具名的 `tool_use` 模板里。只读主模板的控制面据此认为该模型没有
+  工具，于是工具调用静默返回空——[ollama#11621](https://github.com/ollama/ollama/issues/11621)，
+  79 reactions。任何工具的输出里都看不出这一点。`rin show` 会列出每一个模板并标明哪些会被实际应用，
+  能力那一行也是由全部模板共同推导的。
+</Callout>
+
+```powershell
+rin show <model> --template            # 实际生效的那个
+rin show <model> --template tool_use   # 某个具名模板
+```
+
+模板是原样输出的，可以重定向进文件、和另一个模型的做 diff。渲染过的版本没法比对。
+
+### 上下文
+
+`32,768 tokens as trained` 是文件自己声明的。如果这个长度是靠扩展得来的，下面一行会说明——
+`extended from 8,192 by yarn`——因为「训练在 8K 然后被拉长」和「训练在 32K」是关于同一个数字的两个
+不同事实，而只有其中一个能解释为什么质量在没到上限前就开始下滑。
+
+一个**正在运行**的模型实际是用多大上下文加载的，是另一个问题，由 `rin ps` 回答。
+
+### Tokenizer 那一节
+
+`bos`、`eos`、`eot` 是「生成停不下来」的第一诊断步。如果模型声明的结束 token 和它的模板实际发出的
+不是同一个，它会一直生成到 token 预算耗尽为止，而屏幕上没有任何别的东西能把这种情况和「模型话多」
+区分开。
+
+## `rin list`
+
+列出已存储的模型。别名 `rin ls`。
+
+```
+NAME                                  SIZE  REVISION   LICENCE
+hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0    409 MB  b5f37287   apache-2.0
+```
+
+## `rin search`
+
+按短名字查找模型，读的是缓存索引。离线可用。每条结果都带上可运行的限定引用，因为短名字本身不能运行。
+
+```
+> rin search qwen3
+
+  qwen3-30b-a3b  ·  from 8.4 GB  ·  IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M, Q3_K_S
+    rin run ms:unsloth/Qwen3-30B-A3B-GGUF
+
+  qwen3-coder-30b-a3b-instruct  ·  from 8.3 GB  ·  BF16, IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M
+    rin run hf:unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF
+
+  qwen3.6-27b  ·  from 8.9 GB  ·  BF16, IQ4_NL, IQ4_XS, Q3_K_M, Q3_K_S, Q4_0
+    rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF
+
+  9 models · cached · 1 minute(s) old
+```
+
+SIZE 列是可选量化中最小的那个。最后一行是索引的来源与年龄，每次都会打印 —— 过期的答案绝不会被当成
+最新的呈现。
+
+## `rin index`
+
+```powershell
+rin index refresh                       # 立即拉取已发布的索引
+rin index build --out model-index.json  # 爬取注册表并生成一份
+```
+
+`refresh` 会报告发生了什么、以及当前仍在使用什么。失败不是致命的：
+
+```
+> rin index refresh
+
+Endpoint https://github.com/Richasy/Rodel.Inference/releases/download/model-index/model-index.json (default)
+Refresh failed: Response status code does not indicate success: 404 (Not Found).
+Still using: 27 models · cached · 13 minute(s) old
+```
+
+`build` 是定时任务运行的命令。它随 CLI 一起分发，这样任何人都能重建并 diff 已发布的索引 ——
+一个 CI 之外没人能复现的索引，不过是换了个说法的精选列表。`--top`（默认 500）决定每个注册表取下载量
+最高的多少个仓库作为候选。
+
+```
+> rin index build --top 30 --out model-index.json
+
+Crawling 2 registries, top 30 of each.
+  qwen3.6-27b                            unsloth/Qwen3.6-27B-GGUF
+  gemma-4-12b-it                         unsloth/gemma-4-12b-it-GGUF
+  ...
+Considered 60, admitted 27.
+  rejected    14  NoBaseModel
+  rejected     7  NameNotMinimalExtension
+  rejected     4  NoModelFile
+  rejected     2  BaseIsThirdParty
+  rejected     2  NotAQuantization
+Wrote model-index.json.
+```
+
+如果一个模型都没有入选，它会拒绝写出。
+
+## `rin rm`
+
+删除已存储的模型。
+
+```powershell
+rin rm hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+```
+
+仍被其它名字引用的内容会被保留，并且会明确说明，而不是报告一个具有误导性的零。
+
+## `rin backend`
+
+列出、选择、回收 llama.cpp 构建。详见[后端](/zh/docs/guide/backend)。
+
+```powershell
+rin backend ls                # 装了哪些，当前生效的是哪个
+rin backend ls --available    # 上游为这台机器发布了哪些变体
+rin backend use               # 从列表里选一个变体（仅限真实终端）
+rin backend use b10176        # 钉住一个构建
+rin backend use --variant cuda-12.4  # 钉住一个变体；构建仍跟随最新
+rin backend use --path <dir>  # 使用你自己编译的 llama-server
+rin backend use --latest      # 清除构建、变体和路径
+rin backend rm b10180         # 回收一个
+```
+
+后端由**构建**和**变体**两部分组成，两者分开钉选，因为有效期不同：构建钉选是钉到某个上游回归被修复
+为止，而变体是关于硬件的长期事实。`use` 会保存设置**并获取 payload**，所以拿不到的选择会当场失败，
+而不是等到下一次加载模型。
+
+钉住的构建和钉住的变体都**逐字**生效：任何一个拿不到，就让加载失败并说明原因，而不是悄悄换成别的
+东西跑。
+
+`rin backend use` 不带任何参数时会询问。在无法显示选择器的终端上——管道、脚本、CI——它会打印同一份
+列表、指出 `--variant`，并以非零退出码结束，而不是发问。
+
+`--path` 在设置时就会被校验 —— 在该目录里跑一次 `llama-server --version`。目录不存在与目录里没有 server
+被报告为两种不同的失败，因为补救办法不同。
+
+构建永远不会被自动删除 —— 能退回某一个，正是多个构建并存的理由。`rin backend ls` 与 `rin doctor`
+都是只读检查，只读取已安装的 payload，绝不触发网络下载或隐式安装。
+
+## `rin config`
+
+显示生效路径及其来源。
+
+```powershell
+rin config
+rin config set --models-dir <path>
+rin config set --runtimes-dir <path>
+rin config set --home <path>
+rin config set --hf-endpoint <url>
+rin config set --index <url>
+```
+
+`--home` 在保存时展开成两条路径。详见[存储位置](/zh/docs/guide/storage)。
+
+`--index` 更改模型索引的地址，在 GitHub 不通的网络下有用。它**只有** `config.json` 这一层：没有任何
+标准环境变量指代它，自创一个还得先被发现才能用。传空值可以清除任一端点。
+
+后端设置 `llamaCppBuild` 与 `llamaCppPath` 存在同一个文件里，由 `rin backend use` 写入。
+
+## `rin doctor`
+
+报告机器、存储、注册表可达性、模型索引年龄、后端状态、后端能看到的设备、**日志在哪**，以及**这台机器实际能跑什么**。
+
+```
+  Devices
+    CUDA0      NVIDIA GeForce RTX 4090 · 22.5 GB free of 24.0 GB
+
+  Runs on this machine · fully on device at 8192 context
+
+    gemma-4-26b-a4b-it  ·  Q5_K_S  ·  17.6 GB to fetch, 21.4 GB loaded
+      rin run hf:unsloth/gemma-4-26B-A4B-it-GGUF:Q5_K_S
+
+    deepseek-r1-distill-qwen-1.5b  ·  BF16  ·  3.3 GB to fetch, 3.6 GB loaded
+      rin run ms:unsloth/DeepSeek-R1-Distill-Qwen-1.5B-GGUF:BF16
+
+    embeddinggemma-300m  ·  Q8_0  ·  318 MB to fetch, 533 MB loaded
+      rin run hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0
+
+    2 could not be priced; the index has no header for them
+
+    Ordered by size, not by merit: this reports what fits, never what is good.
+```
+
+每条推荐都带上运行它的命令，因此不需要事后再把短名字翻译一遍。前一个数字是下载体积，后一个是加载后
+预计占用。每个模型只出现一次，取能装下的最大量化 —— 同一个模型的六种量化不是六个答案。
+
+<Callout type="info" title="不会有东西被悄悄拿掉">
+  装不下的模型会被计数而不是丢弃，索引读不到形状的模型同样如此。一个悄悄移除机器用不了的条目的目录，
+  会让你完全无从察觉有东西被移除过。
+</Callout>
+
+没有加速器的机器会按可用系统内存计价，而不是被跳过，并且会写明。速度的提醒是一句话而不是一道过滤：
+拒绝在 CPU 上列出大模型，等于这个工具替你决定哪些尺寸是可接受的。
+
+### 有显卡但后端看不到它
+
+后端是根据存在哪些驱动库来选的，而这判断不出驱动是否新到能跑那个构建所针对的 CUDA 版本。当它不够新时，
+payload 会正常启动、然后报告零个设备。`rin doctor` 会说明这件事，并写出接下来会尝试什么：
+
+```
+  Devices
+    Cuda, Vulkan detected, but the win-cuda-13.3-x64 payload enumerates none
+    usually a driver older than the backend's CUDA version;
+    the next candidate is tried on the next run: win-vulkan-x64, win-cpu-x64
+```
+
+下一次运行会安装并尝试那个候选，所以这个问题会自愈 —— 在上面那台机器上（Quadro P620，驱动上限
+CUDA 11.7），Vulkan payload 能看到这块卡，模型也真的加载了上去。更新驱动或让它自动回退，两条路都可行。
+
+```
+  Index
+    33 models · cached · 12 minute(s) old
+    from https://github.com/Richasy/Rodel.Inference/releases/download/model-index/model-index.json (default)
+```
+
+`doctor` 从磁盘读取索引，从不刷新：它报告的是这台机器的状态，而不是一台刚刷新过的机器的状态。
+
+它还会用一行报出这台机器上的神经处理器：
+
+```
+  Neural processors
+    none installed
+```
+
+至于它**能不能真的被使用**，需要加载一个运行时才能回答，而 `doctor` 刻意不做这件事 —— 由
+`rin probe` 回答。
+
+## `rin probe`
+
+报告这台机器能用什么跑 ONNX 模型：它的神经处理器、运行时提供的 execution provider，以及会选中哪一个。
+
+| 选项 | 作用 |
+|---|---|
+| `--json` | 输出完整 capture，可用作测试 fixture 或附在 issue 里。 |
+| `--install` | 没有安装 ONNX Runtime 产物时取一个。 |
+
+```
+ONNX Runtime
+  Machine   Microsoft Windows 10.0.26200
+  Process   X64 on X64, 24 logical processors
+  Neural processors
+    none installed
+  Payload
+    ONNX Runtime 1.28.0 (win-x64)
+    at C:\Users\you\AppData\Local\Rodel.Inference\runtimes\onnx\onnxruntime-1.28.0-win-x64
+    verified  sha256:abef733dacbe2f571547a7150b479b5cb9cc0df22f96c24983a42cadb1b4f8bc
+  Execution providers
+    CPUExecutionProvider         CPU  13th Gen Intel(R) Core(TM) i7-13700K
+  Selection
+    Cpu
+    CPUExecutionProvider is the only provider offered; this machine runs models on 13th Gen Intel(R) Core(TM) i7-13700K (CPU).
+
+Captured 2026-07-28 09:23:17Z. Run with --json to capture this machine as a test fixture.
+```
+
+探测在一个短命的子进程里运行，因为 ONNX Runtime 是进程内库，它的原生崩溃无法被捕获。
+各种结论的含义见 [NPU](/zh/docs/guide/npu)。
+
+## `rin serve`
+
+在前台运行控制平面。它同时提供 OpenAI 的 Chat Completions 与 Embeddings 路由、
+[OpenAI Responses 路由](/zh/docs/guide/responses)，以及
+[Anthropic Messages 路由](/zh/docs/guide/anthropic)。参见[服务端](/zh/docs/guide/server)。
+
+```
+rin serve [--host <ip>] [--port <n>] [--api-key <token>] [--models-dir <path>] [--runtimes-dir <path>]
+```
+
+| 选项 | 默认值 | 含义 |
+|---|---|---|
+| `--host` | `127.0.0.1` | 绑定的接口。非 loopback 的任何地址都必须配 `--api-key`。 |
+| `--port` | `11922` | TCP 端口。 |
+| `--api-key` | 无 | 调用方必须出示的 bearer token。 |
+
+## `rin service`
+
+把 daemon 安装为 Windows 服务，或将其移除。仅限 Windows，且需要管理员终端。参见
+[作为服务运行](/zh/docs/guide/service)。
+
+```
+rin service install [--host <ip>] [--port <n>] [--api-key <token>]
+rin service uninstall
+```
+
+服务以 `NT AUTHORITY\LocalService` 运行，并被钉死在安装时解析出的路径上。安装前会先校验监听地址与
+`--api-key` 约束（非 loopback 绑定必须提供 API key，且端口需在 1–65535 之间），避免校验失败前改动
+SCM 或目录 ACL。没有 `start` / `stop`：
+`Start-Service RodelInference` 与 `Stop-Service RodelInference` 已经能做这件事，安装完成时也会把它们
+打印出来。服务状态由 `rin doctor` 报告。
+
+## `rin-tray`
+
+第二个可执行文件：通知区域图标。仅限 Windows。参见[托盘图标](/zh/docs/guide/tray)。
+
+```
+rin-tray
+rin-tray --status
+```
+
+`rin-tray` 显示图标并常驻；第二个实例看到第一个就会退出。它从不启动或停止自己的 daemon，所以离开它不会
+改变任何正在运行的东西。
+
+`--status` 打印托盘当前观察到的状态、以及它会显示的菜单，然后退出。它是 GUI 子系统程序，shell 不会等待
+它——需要捕获输出时请重定向。
+
+## `rin ps`
+
+显示正在运行的常驻服务当前加载了什么。
+
+```
+rin ps [--host <ip>] [--port <n>] [--api-key <token>]
+```
+
+未显式传入 `--host` 和 `--port` 时，依次采用 `RODEL_INFERENCE_ENDPOINT`、`daemon.json` 中的运行端口与默认
+端点；未传入 `--api-key` 时自动使用 `RODEL_INFERENCE_API_KEY`，并在 `/health` 与 `/ps` 上同时携带 Bearer
+凭据，清晰区分未监听、需要鉴权与非本程序占用端口。
+
+## 环境变量
+
+| 变量 | 含义 |
+|---|---|
+| `RODEL_INFERENCE_MODELS` | 模型存储位置。 |
+| `RODEL_INFERENCE_RUNTIMES` | 后端产物安装位置。 |
+| `RODEL_INFERENCE_ENDPOINT` | 显式连接的常驻服务地址（`rin ps`、附着模式 `rin run`、`rin-tray` 与 .NET SDK 均会读取）。 |
+| `RODEL_INFERENCE_API_KEY` | 常驻服务启用鉴权时使用的 Bearer token。 |
+
+## 退出码
+
+| 码 | 含义 |
+|---|---|
+| `0` | 成功。 |
+| `1` | 操作失败。 |
+| `2` | 输入无效。 |
+| `130` | 被 `Ctrl+C` 取消。 |

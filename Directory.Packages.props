@@ -1,0 +1,86 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The .NET AI integration surface. Rodel.Inference.Abstractions models the FULL engine contract
+         (pull/load/unload/estimate/schedule) that IChatClient deliberately does not express; the
+         Microsoft.Extensions.AI types are the interop adapter layer on top of it. -->
+    <PackageVersion Include="Microsoft.Extensions.AI.Abstractions" Version="10.8.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Hosting / DI / logging / options for the control plane and the worker supervisor. -->
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.10" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.10" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.10" />
+    <PackageVersion Include="Microsoft.Extensions.Options" Version="10.0.10" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The ONNX Runtime managed binding, and only the managed binding. The native libraries are a
+         downloaded, digest-verified payload (ADR 0012), not a package asset: bundling them would
+         add roughly 19 MB to every install including machines that will never run an ONNX model,
+         and would tie the runtime version to a rebuild of this repository. Measured: the managed
+         package alone carries no runtimes/ folder, and a NativeAOT binary loads the natives from a
+         separate directory through AddDllDirectory, transitive dependencies included. -->
+    <PackageVersion Include="Microsoft.ML.OnnxRuntime.Managed" Version="1.28.0" />
+
+    <!-- The ONNX Runtime GenAI managed binding, likewise managed-only: 0.29 MB, no runtimes/ folder.
+         The generation library and the ONNX Runtime it calls are treated as one version-locked
+         payload tuple - ORT 1.28.0 with GenAI 0.15.0 - so the managed binding pins the same GenAI
+         version the downloaded native payload does. Verified: Config/Model/Tokenizer/GeneratorParams/
+         Generator publish clean under NativeAOT despite [DllImport] interop. -->
+    <PackageVersion Include="Microsoft.ML.OnnxRuntimeGenAI.Managed" Version="0.15.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Windows Service registration for the `serve` command's service mode. Referenced ONLY by the
+         Server project and only meaningful on Windows; the host falls back to a plain console
+         lifetime elsewhere. -->
+    <PackageVersion Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.10" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Queried by the tray to report the service's state, and by the CLI to stop it before
+         removing the registration. -->
+    <PackageVersion Include="System.ServiceProcess.ServiceController" Version="10.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- CLI parsing for the single `rodel-inference` executable (serve / run / pull / list / ps). -->
+    <PackageVersion Include="System.CommandLine" Version="2.0.10" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Rich console output for the CLI: download progress, hierarchical plan/device information,
+         and the tables a rendered Markdown answer needs. The rendering half only - Spectre.Console.Cli
+         declares IsAotCompatible=false and this executable publishes with NativeAOT, but nothing here
+         wants it either, because commands are parsed by System.CommandLine.
+
+         Measured on net10 win-x64: publishes with zero IL warnings and costs 1.95 MB over a bare
+         NativeAOT binary, and it emits no escape sequences at all when stdout is redirected - which
+         is the defect ollama still carries in #16785 / #16840, terminal cursor codes written into a
+         file by `ollama run ... > out.txt`. -->
+    <PackageVersion Include="Spectre.Console" Version="0.51.1" />
+
+    <!-- The test console from the same release: it renders to a string with a fixed width and a
+         controllable capability profile, which is how "writes no escape sequences when stdout is
+         not a terminal" can be asserted at all. -->
+    <PackageVersion Include="Spectre.Console.Testing" Version="0.51.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Test stack. MSTest matches the Sprout house style. -->
+    <PackageVersion Include="MSTest" Version="4.3.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Analyzer only, referenced by every packable project through Directory.Build.targets. It
+         turns each package's public API into a checked-in text file, so a removal or a signature
+         change fails the build instead of reaching a consumer. Carries no runtime dependency. -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.6.0" />
+    <PackageVersion Include="Roslynator.Analyzers" Version="5.0.1" />
+  </ItemGroup>
+</Project>

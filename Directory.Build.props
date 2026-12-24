@@ -1,0 +1,51 @@
+<Project>
+  <PropertyGroup>
+    <!-- Centralize output under the repo-root bin/obj, in a per-project subdirectory (cf. Sprout) -->
+    <BaseOutputPath>$(MSBuildThisFileDirectory)bin\$(MSBuildProjectName)\</BaseOutputPath>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
+
+    <!-- Default TFM. Deliberately NOT net10.0-windows: the control plane and the llama.cpp worker
+         protocol are portable, and Windows-specific hosting (Service registration, Job Objects)
+         lives behind runtime-checked seams so a Linux/macOS host stays buildable. -->
+    <TargetFramework>net10.0</TargetFramework>
+
+    <!-- Language and nullability -->
+    <LangVersion>14</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+
+    <!-- Quality gate: analyzers + enforce code style in build + warnings as errors -->
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest-Recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Deterministic>true</Deterministic>
+    <NuGetAuditMode>all</NuGetAuditMode>
+
+    <!-- Every library must stay trim/AOT clean: the Server publishes with NativeAOT, so a
+         reflection-dependent dependency has to be caught in the library that introduced it. -->
+    <IsAotCompatible>true</IsAotCompatible>
+
+    <!-- Published API documentation is part of the contract; missing XML documentation fails builds. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+
+    <!-- Not packable by default; packable projects opt in via IsPackable -->
+    <IsPackable>false</IsPackable>
+
+    <!-- Metadata -->
+    <Authors>Richasy</Authors>
+    <Product>Rodel.Inference</Product>
+    <Copyright>Copyright (c) Richasy</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/Richasy/Rodel.Inference</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageProjectUrl>https://rin.richasy.net/</PackageProjectUrl>
+
+    <!-- Single source of truth for the package version. Bump here; CI can override VersionSuffix. -->
+    <VersionPrefix>0.0.1</VersionPrefix>
+    <VersionSuffix>preview.1</VersionSuffix>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Roslynator.Analyzers" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

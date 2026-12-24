@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- A CommonMark + GFM parser, vendored rather than referenced. A model answers in Markdown, so
+         the CLI has to read it before rendering. The existing parser provides a BCL-only AST with
+         NativeAOT validation and shared fixes. Taking a reference on the sibling Sprout framework,
+         whose Markdown package this code comes from, would introduce GUI dependencies into a
+         console application.
+
+         Vendored means the parser and the AST only. Sprout renders the same AST to a self-drawn
+         widget tree, which is not reusable here - a terminal renderer replaces it. Kept deliberately
+         close to its source so a later fix upstream is a readable merge rather than a rewrite. -->
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Rodel.Inference.Markdown</RootNamespace>
+  </PropertyGroup>
+
+  <!-- No project reference at all, and none is wanted: a parser that knows about models, workers or
+       the console would be a parser that cannot be tested by handing it a string. -->
+
+</Project>

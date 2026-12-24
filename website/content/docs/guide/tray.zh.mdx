@@ -1,0 +1,168 @@
+---
+title: 托盘图标
+description: 一个通知区域图标，不用开终端就能看到 daemon 是否在跑、驻留了什么。
+---
+
+这个项目的其他一切都需要终端。`rin ps` 说加载了什么，`rin doctor` 说这台机器能做什么，但两者都得你主动
+去问。`rin-tray.exe` 坐在它们之上，从通知区域回答同样的问题。
+
+```powershell
+rin-tray
+```
+
+它显示一个图标，在你点它之前就只做这一件事。没有窗口，没有聊天，没有设置对话框。
+
+## 图标反映的是 daemon 的状态，不是服务的
+
+| 图标 | 含义 |
+|---|---|
+| 实心、青色 | 我们的 daemon 应答了。这台机器现在就能服务请求。 |
+| 空心、灰色 | 没有任何东西应答。 |
+| 琥珀色、被斜线划断 | daemon 该在的地方有东西在监听，且需要鉴权（`AuthRequired`）或不是我们的程序（`Unrecognized`）。 |
+
+明确区分状态而不是简单的开/关二值，因为「什么都没跑」、「daemon 需要 API key」和「端口被别人占了」是
+不同的问题、不同的解法，把它们混在一起只会让你找错方向。
+
+图标跟随的是 **daemon**，不是服务注册项。一个已注册且已启动、但还没完成启动的服务，并不是你能发提示词过去的
+daemon；而某人在终端里敲的 `rin serve` 是——所以两种情况图标都如实反映。
+
+## 菜单
+
+```
+  Running as a service
+     http://127.0.0.1:11923/
+  ----
+  Loaded
+     hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 · 4.8 GB on CUDA0 · keep-alive 0:05:00
+  ----
+  Start service   (unavailable)
+     the service is already running
+  Stop service
+  ----
+  Open models folder
+  Documentation
+  Start with Windows
+  ----
+  Exit tray (the daemon keeps running)
+```
+
+驻留模型来自命令行读的同一个 `/ps`，所以这些数字是 daemon **实测**的，不是任何东西预测的。打开菜单绝不会
+在 UI 线程上阻塞等待网络：菜单会立即用已缓存的 UI 线程状态弹出，并在后台异步刷新驻留模型。只有当 `/ps`
+实际成功且返回 0 个模型时才会显示 `No model loaded`；如果 `/ps` 读取失败，菜单会显示
+`Loaded models unavailable`，绝不假装没有加载模型。点击 **Open models folder** 时会按配置优先级解析模型目录
+（`RODEL_INFERENCE_MODELS`、`config.json` 或默认路径）。
+
+<Callout title="灰掉的项一定会说明原因">
+  每个不可用的操作都会在下一行写出原因。一个不给解释的灰色菜单项，只告诉了你「你要的东西得不到」。
+</Callout>
+
+## 退出托盘绝不会停掉任何东西
+
+这是唯一一条值得你确信无疑的行为，所以它就写在菜单项本身上。
+
+托盘**只观察和控制**，从不拥有。它不启动 daemon、不监管 daemon，退出时也不停 daemon。关掉它只是移除一个图标。
+
+这是刻意为之，而且和最接近的同类工具正好相反。Ollama 的托盘把 `ollama serve` 当子进程拉起，任何退出后一秒就
+重启它，Quit 时停掉它，遇到端口冲突时还会找出所有其他在跑 server 的 `ollama.exe` 并杀掉。用户从两个方向都提了
+issue：退出托盘后[服务还在跑](https://github.com/ollama/ollama/issues/3623)，以及杀掉服务后
+[它又被拉起来了](https://github.com/ollama/ollama/issues/14761)。
+
+这里的 daemon 是共享的。`rin run` 会 attach 它，[.NET 包](/zh/docs/guide/dotnet)会 attach 它，它们每一个都指望
+模型保持加载。一个会把 daemon 一起带走的托盘，恰恰会破坏整个设计存在的意义。
+
+所以托盘唯一触碰的生命周期是 **Windows 服务**——那本来就归服务控制管理器管。你自己起的 daemon 会被显示出来，
+然后不去动它：
+
+```
+  Running, started outside the service
+     http://127.0.0.1:11922/
+  ----
+  Stop service   (unavailable)
+     this daemon was not started by the service; stop it where it was started
+```
+
+## 启动和停止服务
+
+托盘以你的身份运行，服务是机器级的。Windows 不允许前者驱动后者，所以选择 **Start service** 或
+**Stop service** 会弹出 Windows 标准的权限提示。
+
+一次点击，而且它对「正在改什么」是诚实的。备选方案要么是常驻的提权辅助进程——为两个动词买下一个庞大且永久的
+攻击面——要么是让你去开提权终端，那等于否定了托盘存在的意义。
+
+关掉提示框是一个决定，不是失败，所以托盘会照实说，而不是把你故意造成的结果报成错误。
+
+## 开机启动
+
+默认关闭，直到你打开它。在你点那个菜单项之前，注册表里什么都不会写。
+
+<Callout type="warn" title="Windows 有最终决定权">
+  如果你在**设置 → 应用 → 启动**里把该项关掉，Windows 不会动我们的注册表值，而是把你的选择单独记在别处。
+  托盘会一并读取，把该项显示为 `turned off in Windows Startup Apps`，并且**不会**把它改回去。一个在你关掉后
+  又自己打开的应用，是[会被提 issue 的缺陷](https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/303)，
+  不是功能。
+</Callout>
+
+这是这类工具里被抱怨最多的一条行为。Ollama 的
+「[别自动开机启动](https://github.com/ollama/ollama/issues/162)」有 120 个 reaction 且至今 open；
+「[未经许可自动启动](https://github.com/ollama/ollama/issues/8783)」被关闭后又
+[被重新提出](https://github.com/ollama/ollama/issues/14237)，因为人们一直在问。
+
+## 查看它看到了什么
+
+托盘是你桌面上的一幅画，这让「它显示得不对」很难被报告。`--status` 会打印它的观察结果，以及由此产生的菜单：
+
+```powershell
+rin-tray --status
+```
+
+```
+  Tray
+    icon      Running
+    daemon    Ours
+    service   Running
+    residency Loaded
+    endpoint  http://127.0.0.1:11923/
+    logon     off
+
+  Menu
+        Running as a service
+           http://127.0.0.1:11923/
+    ----
+        Loaded
+           hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 · 4.8 GB on CUDA0 · keep-alive 0:05:00
+    ----
+    [ ] Start service   (unavailable)
+           the service is already running
+    [ ] Stop service
+    ----
+    [ ] Open models folder
+    [ ] Documentation
+    [ ] Start with Windows
+    ----
+    [ ] Exit tray (the daemon keeps running)
+```
+
+那段输出里的菜单是由托盘自己的菜单构建器渲染的，所以它不可能和你点开看到的产生偏差。
+
+## 它怎么找到 daemon
+
+和这里的其他一切一样：先看 `RODEL_INFERENCE_ENDPOINT`（若已设置），再看正在运行的 daemon 留在
+`C:\ProgramData\Rodel.Inference\daemon.json` 里的记录，再看约定端口——而且不管找到什么，都必须在 `/health`
+上自报身份，托盘才认它是我们的。如果 daemon 启用了鉴权，可设置 `RODEL_INFERENCE_API_KEY`；未提供凭据时，
+托盘会报告 `Authentication required`，而不会把它误判成外来进程。
+
+这就是菜单里的 endpoint 会自己变的原因。把服务装在另一个端口上，托盘会在它启动的那一刻跟过去：
+
+```
+    daemon    Ours
+    endpoint  http://127.0.0.1:11923/
+```
+
+停掉它，那份记录就没了，于是托盘重新看默认端口——并如实报告那里到底是什么。
+
+## 每个登录用户一个托盘
+
+跑第二次不会有任何效果：第二个实例看到第一个就无声退出。你要的是一个托盘图标，而它已经在那儿了。
+
+实例锁是按会话而不是按机器的，因为通知区域本来就是每用户一份。在一台有两个人同时登录的机器上，各自有各自的
+托盘，而它们看的是同一个机器级 daemon。

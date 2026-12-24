@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- The audio.cpp backend. It supervises upstream audiocpp_server as an isolated child over
+         loopback HTTP; no audio.cpp or ggml library is loaded into the control plane. -->
+    <IsPackable>true</IsPackable>
+    <PackageId>Rodel.Inference.Runtime.AudioCpp</PackageId>
+    <Description>audio.cpp speech synthesis runtime for Rodel.Inference: supervises isolated native audiocpp_server workers for Qwen3-TTS, IndexTTS 2.5, VoxCPM2, and CosyVoice3.</Description>
+    <PackageTags>ai;audio;tts;speech;local;inference;audio.cpp;ggml;cuda;vulkan</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Rodel.Inference.Abstractions\Rodel.Inference.Abstractions.csproj" />
+    <ProjectReference Include="..\Rodel.Inference.Payloads\Rodel.Inference.Payloads.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+
+</Project>

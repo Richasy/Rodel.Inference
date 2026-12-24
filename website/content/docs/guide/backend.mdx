@@ -1,0 +1,482 @@
+---
+title: The backend, and how it is verified
+description: Where the llama.cpp binary comes from, what is checked before it is executed, and what happens when that check fails.
+---
+
+## llama.cpp 1.0 compatibility
+
+The semantic release `v1.0.0` points to binary build `b12359`. Rodel follows the release's
+`nightly-tag.txt` automatically; use the binary build tag when pinning, for example
+`rin backend use b12359 --variant cuda-13.5`. Choose a variant from `rin backend ls --available`
+that your driver supports. This does not upgrade an already running worker.
+
+Automatic selection discovers versioned CUDA and ROCm variants from installed payloads first,
+without network access. When a download is needed it reads the selected release's assets. Newer
+vendor versions are tried first, with device probing and fallback retained. A stated `--variant`
+is still used verbatim. Clearing a pin with `--latest` continues to prefer installed payloads.
+
+Local builds may print either the legacy numeric version or a semantic version followed by
+`(build 12359, ...)`; diagnostics use the build number in both cases. GGUF inspection also
+recognizes Q2_0, F8_E4M3 and PTQ1_0 tensor layouts, excludes lazy per-layer embedding tables
+above 4 GiB (`--lazy-mode auto`) from VRAM weight budgets, and Linux x64 hosts discover upstream
+Ubuntu CUDA archives alongside Windows CUDA. These format checks do not imply that every backend
+can execute every tensor type.
+
+This project does not build llama.cpp. It downloads the official prebuilt archive for your hardware
+from the upstream release, extracts it, and runs `llama-server` out of it as a separate process.
+
+That last part is why verification matters here more than anywhere else: the file being fetched is
+one that will be **executed**, possibly by a Windows service. Every downloaded archive is checked
+against the digest upstream published before anything is extracted.
+
+## What is checked, and against what
+
+Upstream publishes no `SHA256SUMS` file, no signature, and the Windows binaries are not
+Authenticode-signed. What *is* available is the SHA-256 that GitHub computes for every release
+asset and serves from its release API.
+
+That distinction is the whole point:
+
+- the **archive** arrives from the release CDN
+- the **digest** arrives from `api.github.com`, over a separate connection
+
+A checksum file uploaded next to the archive would be worth much less, because whoever could replace
+the archive could replace the checksum beside it. Verifying a hash the *index* stated is the same
+model NuGet, pip and npm rely on.
+
+<Callout title="No digest means no install">
+  A release that publishes no digest for its asset is refused rather than installed unverified. This
+  is the rule the model store already follows for model files — an unverified download that is about
+  to be executed is worse than a clear failure.
+</Callout>
+
+## Seeing what you are running
+
+```powershell
+rin doctor
+```
+
+```
+  Backend
+    accelerators Cuda, Vulkan
+    candidates   win-cuda-13.3-x64, win-vulkan-x64, win-cpu-x64
+    llama.cpp b10107
+    installed at C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama\b10107-win-cuda-13.3-x64
+    verified  sha256:ee48a48839f07b8ac3b5929783bf0320dc370e7ff6cfa567473c8ca11c9b2336
+```
+
+The digest is read back from a small record written when the payload was installed, not recomputed —
+re-hashing a CUDA payload would be well over a hundred megabytes of reading to restate a decision
+already made.
+
+A payload installed before verification existed reports `verified unknown`. That is deliberately not
+the same as "unverified": it means the answer is not recorded, and re-installing the backend gets you
+one.
+
+## When the check fails
+
+The two failures look identical to a naive hash comparison and have opposite remedies, so they are
+reported separately.
+
+**The connection dropped:**
+
+```
+  x Refusing to install 'llama-b10107-bin-win-cuda-13.3-x64.zip': the transfer ended after
+    41288192 of 144420647 bytes. The connection dropped; running the same command again starts a
+    fresh download and usually succeeds.
+```
+
+**The bytes arrived complete and altered:**
+
+```
+  x Refusing to install 'llama-b10107-bin-win-cpu-x64.zip': expected sha256:aaaa… but the 42 bytes
+    received hash to sha256:83c1…. The bytes arrived complete and altered, so retrying over the same
+    route is unlikely to help. Anti-virus software rewriting or quarantining the archive, or a proxy
+    that inspects downloads, is the usual cause.
+```
+
+Retrying is the right move for the first and a waste of time for the second, which is why the
+message does not tell you to do it in both cases.
+
+Nothing survives a refusal. The archive and its staging directory are removed, and because the check
+runs *before* extraction, a failed download can never disturb a backend that is already installed and
+working.
+
+## Current release packaging
+
+A version release may publish only `nightly-tag.txt`, pointing at the build that contains its binary
+assets. The catalog follows that bounded build tag rather than treating the marker-only release as
+an empty binary release. An explicit build such as `rin backend use b11748 --variant cuda-13.4`
+still selects that exact published build and variant; it does not silently substitute another one.
+
+When the selected release publishes a separate `cudart-` companion, it is downloaded and verified
+against its own release-API digest, then extracted beside `llama-server`. Both records are written
+before the complete directory is published. A missing or corrupt companion cannot leave a new
+half-installed backend, and older installed builds remain available. No globally installed CUDA
+toolkit is used as an installation prerequisite.
+
+## Anti-virus
+
+The upstream binaries are unsigned, and Windows security products act on them regularly — Defender
+has [blocked the release archive outright](https://github.com/ggml-org/llama.cpp/issues/15874), and
+the same thing happens to the worker executable
+([1](https://github.com/ollama/ollama/issues/2519),
+[2](https://github.com/ollama/ollama/issues/2648),
+[3](https://github.com/ollama/ollama/issues/3745)).
+
+If extraction succeeds and the executable is then missing, that is what you are told:
+
+```
+  x Payload 'llama-b10107-bin-win-cpu-x64.zip' verified and extracted, but contains no
+    llama-server.exe. Anti-virus software quarantining the extracted binary is the usual cause;
+    check its quarantine before re-downloading.
+```
+
+The archive passed verification by that point, so "corrupt" would be a claim already known to be
+false. Check the quarantine first.
+
+### Scanning also races the install
+
+A scanner does not have to quarantine anything to break an install. Extraction writes several dozen
+unsigned executables at once, the scanner opens every one of them, and Windows will not rename a
+directory whose contents are held open — which is the very next step, since payloads are extracted
+under a `.partial` name and renamed once complete.
+
+Measured while installing `b10184-win-cuda-13.3-x64` on a real machine: all 52 files were present
+and correct, `llama-server.exe` among them, and the rename failed anyway with access denied to the
+**staging** path. The same install succeeded minutes later with nothing changed but time.
+
+So the rename is retried for up to 30 seconds. If it still cannot be done, the install says so and
+clears the staged files, so the next attempt starts clean rather than tripping over what the last
+one left:
+
+```
+  x The payload was downloaded, verified and extracted, but could not be published as
+    'b10184-win-cuda-13.3-x64' within 30 seconds: ... Anti-virus software holding the freshly
+    extracted binaries open is the usual cause; the same install normally succeeds on a second
+    attempt.
+```
+
+<Callout title="Why not wait indefinitely">
+  A directory that is genuinely unwritable has to be reported, and reported before you conclude the
+  command has hung. Thirty seconds outlasts a scan of the largest payload — the AMD build is over
+  300 MB — without turning a permission problem into a mystery.
+</Callout>
+
+## Where it is stored
+
+Under the runtimes directory, one directory per build and variant, so several can coexist and a
+machine can fall back from an accelerated build to CPU without downloading again. See
+[storage](/docs/guide/storage) for how to move it.
+
+## Choosing which build runs
+
+Several builds coexist on disk, and you decide which one is used.
+
+```powershell
+rin backend ls
+```
+
+```
+  Selected
+    the newest installed build; the newest upstream one when none is installed
+
+  Installed                                                1 build(s) · 178 MB
+    BUILD     VARIANT              SIZE  VERIFIED
+    ✓ b10181  win-cuda-13.3-x64  178 MB  verified
+    C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama
+
+    pin one with  rin backend use <build>
+    reclaim one with  rin backend rm <build>
+```
+
+`✓` marks the build a model load would launch right now.
+
+## Choosing which variant runs
+
+A backend is two choices, not one: **which build** (`b10184`) and **which variant** —
+`cuda-13.3`, `vulkan`, `cpu` and the rest. The build decides how current the code is; the variant
+decides which hardware it can drive. They are set separately because they expire separately: a
+build pin is held until an upstream regression is fixed, while "this machine needs the older CUDA
+archive" stays true across every build after it.
+
+See what upstream publishes for your machine:
+
+```powershell
+rin backend ls --available
+```
+
+```
+  Published by b10184                                      7 for this platform
+    VARIANT              SIZE  ON THIS MACHINE  STATE
+    cuda-13.3          138 MB  ✓ detected       not installed
+    cuda-12.4          235 MB  ✓ detected       not installed
+    hip-radeon         308 MB  ✓ detected       not installed
+    vulkan              32 MB  ✓ detected       not installed
+    cpu                 18 MB    always works   not installed
+    openvino-2026.2.1   77 MB    not detected   not installed
+    sycl               114 MB    not detected   not installed
+
+    choose one with  rin backend use --variant <variant>
+    or pick from a list  rin backend use
+```
+
+Then either state one, or pick from a list:
+
+```powershell
+rin backend use --variant cuda-12.4     # state it
+rin backend use                          # choose from a list, in a real terminal
+rin backend use --latest                 # clear the build pin and the variant
+```
+
+Both save the setting **and fetch the payload immediately**, so a variant that does not exist or a
+machine that cannot reach the release feed fails while you are still looking at it.
+
+The transfer is shown, on the same bar a model download uses:
+
+```
+    llama-b10184-bin-win-vulkan-x64.zip [==========          ]  50%  16 MB
+    llama-b10184-bin-win-vulkan-x64.zip [====================] 100%  32 MB  24 MB/s
+  ✓ b10184 win-vulkan-x64
+    C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama\b10184-win-vulkan-x64
+```
+
+`rin run` shows it too, on the first run of a machine that has no backend yet. The daemon does not:
+a service has nobody to draw a bar for, and its transfers go to the log.
+
+<Callout title="Why the mark says “detected” and not “recommended”">
+  Accelerator detection is a file-presence test — `nvcuda.dll` exists, so CUDA is offered. It cannot
+  see whether your driver is new enough for the build, and it has been measured being wrong: a
+  Quadro P620 reported CUDA and the CUDA payload then enumerated no devices at all, while the Vulkan
+  payload drove the same card. Everything published is listed, whether or not it was detected,
+  because sometimes the answer is the one the probe did not find.
+</Callout>
+
+### When you need a variant nothing detected
+
+Two real cases, and neither can be worked out from the hardware:
+
+- **A current driver with an older GPU.** A GTX 1060 or 1070 Ti on driver 582.66 is fully capable of
+  CUDA 13 — but upstream's `cuda-13.3` archive carries no kernels for that card, so it falls back to
+  JIT-compiled PTX at [34 to 5 tokens per
+  second](https://github.com/ollama/ollama/issues/16415). `--variant cuda-12.4` is the fix, and no
+  amount of driver detection would find it, because the driver is not the problem.
+- **An Intel NPU or GPU.** The `openvino-…` and `sycl` archives are published on every build. They
+  are not detected unless the matching runtime libraries are installed, and `--variant` reaches them
+  regardless.
+
+<Callout type="warn" title="A stated variant is never substituted">
+  If you name a variant, that is the only one tried — the automatic walk to the next candidate is
+  exactly what naming one is meant to stop. If it cannot be obtained, the load fails saying so
+  rather than quietly running something else.
+</Callout>
+
+### What is installed is what runs
+
+An installed backend is used **without asking upstream anything**. This matters for two reasons.
+
+The first is reproducibility: asking "what is the newest build?" on every load means the same machine
+runs different code on different days, and couples running a model to reaching a network service.
+That coupling is [ollama #8873](https://github.com/ollama/ollama/issues/8873), a registry incident
+during which people could not run models that were already on their disks.
+
+The second is that it was measured to be actively wrong:
+
+<Callout type="warn" title="Measured on an RTX 4090">
+  Upstream tagged `b10180` publishing **only** the Windows CPU archives — no CUDA, no Vulkan. Taking
+  "the newest build" therefore walked past CUDA and Vulkan, landed on the CPU payload, and ran a
+  4090 in system memory while a complete, verified `b10176` CUDA payload sat on disk. The plan
+  printed `28/28 layers on device` while `/ps` reported no device memory at all.
+</Callout>
+
+Upgrading is now something you ask for:
+
+```powershell
+rin backend use --latest
+```
+
+### Pinning a build
+
+A backend update can break a machine that was working, and everywhere else the only recovery is to
+downgrade the whole application — [a vendor sync that renamed a tensor so models stopped
+loading](https://github.com/ollama/ollama/issues/13529), [a startup-time
+regression](https://github.com/ollama/ollama/issues/11299), [34 to 5 tokens per second because a new
+backend raised the driver floor](https://github.com/ollama/ollama/issues/16415), [a runner that
+stopped releasing its cache](https://github.com/ollama/ollama/issues/16698), and [silently corrupted
+output after a runtime upgrade](https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/351).
+
+```powershell
+rin backend use b10176
+```
+
+```
+Pinned to b10176.
+  it is already installed
+
+Saved to C:\Users\you\AppData\Local\Rodel.Inference\config.json
+```
+
+A build that is not installed yet is fetched on the next model load. The pin is honoured literally:
+
+<Callout title="A pinned build is never substituted">
+  If the pinned build cannot be obtained, the load **fails** and says so, naming the build that would
+  run if the pin were cleared. Quietly running something else is what makes a pin worthless — in
+  ollama, naming a backend library that does not exist skips every candidate behind a debug-level log
+  line and lands on the CPU with [nothing reported at
+  all](https://github.com/ollama/ollama/issues/3891).
+</Callout>
+
+This is the one place the behaviour differs from an unpinned load, which *does* fall back — precisely
+so that a release tagged before its binaries finish uploading cannot stop all inference.
+
+### Using your own build
+
+Point at the directory holding a `llama-server` you compiled:
+
+```powershell
+rin backend use --path C:\src\llama.cpp\build\bin
+```
+
+```
+Using your build at C:\src\llama.cpp\build\bin
+  it reports b10176
+  C:\src\llama.cpp\build\bin\llama-server.exe
+
+  This build is not verified and cannot be: it has no digest published
+  by a release API to compare against. rin doctor reports it as local.
+
+Saved to C:\Users\you\AppData\Local\Rodel.Inference\config.json
+```
+
+The build number comes from running `llama-server --version`, not from the directory name, so a
+directory you rebuild reports its new number with nothing to re-save.
+
+The directory is checked **when you set it**, rather than at the next model load, and the two ways it
+can be wrong are reported separately because the remedies differ:
+
+```
+  x The llama.cpp build directory 'C:\nope\does\not\exist' does not exist. Point at the directory
+    holding your compiled llama-server.exe, or clear it with: rin backend use --latest
+    the setting was not saved
+```
+
+```
+  x The llama.cpp build directory 'C:\src\llama.cpp' holds no llama-server.exe. A llama.cpp build
+    puts it in the build directory's bin subdirectory.
+    the setting was not saved
+```
+
+Nothing about your directory is copied, recorded or reclaimed. It belongs to you; this project only
+reads it.
+
+### Reclaiming disk space
+
+Builds are never removed automatically, and that is deliberate: the reason several coexist is that
+you may need to go back to one, so a rule that deleted old builds would delete exactly what this
+arrangement is for.
+
+```powershell
+rin backend rm b10180
+```
+
+```
+Removed b10180 win-cpu-x64
+45 MB reclaimed.
+```
+
+The build currently pinned is refused, because removing it would leave the configuration naming
+something absent:
+
+```
+  x b10176 is pinned, so removing it would leave nothing to run.
+    pin another build first, or: rin backend use --latest
+```
+
+### Seeing which build is in effect
+
+`rin doctor` reports the resolution and the setting behind it:
+
+```
+  Backend
+    accelerators  Cuda, Vulkan
+    candidates    win-cuda-13.3-x64, win-vulkan-x64, win-cpu-x64
+    selected      b10180, pinned (llamaCppBuild)
+    ✓ llama.cpp b10180 win-cpu-x64
+    at        C:\Users\you\AppDa...rence\runtimes\llama\b10180-win-cpu-x64
+    verified  sha256:55d092fa5cd85...f427b313267dc27a18f8eb3f6ad3530782d41e0
+    ✗ this build has no accelerator support although Cuda, Vulkan was detected
+      models will run in system memory  rin backend ls
+
+  Devices
+    ✗ Cuda, Vulkan detected, but b10180 is a win-cpu-x64 build with no
+      accelerator support
+      pick one that has it  rin backend ls
+```
+
+A backend that cannot use an accelerator the machine has costs an order of magnitude and is otherwise
+indistinguishable from the machine simply being slow, so it is stated rather than left to be noticed
+— the failure [ollama #14258](https://github.com/ollama/ollama/issues/14258) documents across three
+separate silent code paths.
+
+Note that the *Devices* line does not blame a driver here. A CPU build enumerating no accelerator is
+not the same situation as an accelerated build that sees nothing, and sending somebody to update a
+driver that is fine would be worse than saying nothing.
+
+A pin that cannot be honoured is reported too, rather than being quietly replaced:
+
+```
+    selected      b10180, pinned (llamaCppBuild)
+    ✗ Build b10180 is pinned but could not be obtained for this machine, and a
+      pinned build is never substituted. b10181 is installed and would be used if
+      the pin were cleared: rin backend use --latest
+```
+
+A local build reports `verified local`, which is deliberately a third word beside `verified <digest>`
+and `unknown`: there is no release digest that could ever be compared against, and a check that is
+silently skipped is worse than one that says what it did.
+
+### Where the settings live
+
+Both are in `config.json` only:
+
+| Setting | What it does |
+|---|---|
+| `llamaCppBuild` | Pins a build, for example `b10176`. |
+| `llamaCppPath` | A directory holding your own `llama-server`. Takes precedence over the pin. |
+
+There is no environment variable for either, for the same reason the [model index
+endpoint](/docs/guide/network) has none: no standard variable already names this, so a new one would
+have to be discovered before it could be used — and the file is the tier a service running as another
+account can still read.
+
+Resolution is one ordered list:
+
+1. `llamaCppPath` — your own build
+2. `llamaCppBuild` — the pinned build
+3. the newest installed build
+4. the newest upstream build, fetched only when nothing is installed
+
+## When a build cannot be fetched
+
+A machine with nothing installed has to fetch one, and so does a pin naming a build that is not on
+disk yet. When that fetch fails and nothing was pinned, the newest installed build is used instead
+and the fallback is reported in [the log](/docs/guide/logs):
+
+```
+warn  Rodel.Inference.Backend[1107]  Using the installed backend b10145 because b10156 could not be
+      obtained: Release b10156 publishes no asset named 'llama-b10156-bin-win-cuda-13.3-x64.zip'.
+```
+
+<Callout type="warn">
+  This is not a hypothetical. Upstream tags a release as soon as the commit lands and uploads the
+  binaries afterwards, so for a window of minutes to hours "the newest build" is a release with **no
+  assets at all** — measured on `b10156`, which had zero. Treating that as fatal meant a machine with
+  two complete, verified payloads on disk could not run a single model. A backend one build behind is
+  a far better answer than no inference.
+</Callout>
+
+A candidate that cannot be fetched also no longer stops the search: the next candidate is tried,
+exactly as one that installs and then turns out to see no devices already was.
+
+**A pinned build does not fall back.** It is the one case where failing is the right answer, because
+somebody stated which build they wanted and a substitute is not it.

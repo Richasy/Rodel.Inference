@@ -1,0 +1,317 @@
+---
+title: Speech synthesis
+description: Running Qwen3-TTS, IndexTTS 2.5, VoxCPM2, and CosyVoice3 through an isolated native audio.cpp v0.9.9 worker.
+---
+
+Speech synthesis is a separate model job, not a chat response encoded as audio. Rodel uses
+[audio.cpp](https://github.com/0xShug0/audio.cpp) as an isolated native worker and exposes the result
+through OpenAI's `POST /v1/audio/speech` and Microsoft.Extensions.AI's `ITextToSpeechClient`.
+
+## One command
+
+`rin speak` uses a running service when that service has the model. With no service, or when an
+auto-discovered service does not have it, the command pulls the model when needed and hosts a
+private worker:
+
+```powershell
+rin speak hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base `
+  "Hello from Rodel Inference." `
+  --language English `
+  --voice-ref voice.wav `
+  --reference-text "The words spoken in voice.wav."
+```
+
+The default output is `speech.wav`. It is written to a temporary sibling first and atomically
+replaces an older `speech.wav` only after the complete WAV exists. Pass `--output other.wav` to name
+it, and `--play` to open it in the system's default player after the write succeeds.
+
+The command keeps a spinner visible through model loading and the first CUDA graph warm-up, then
+prints the generated audio duration, wall time and RTF. `--local` always uses a private worker;
+otherwise a daemon that already serves the model keeps it warm for later calls. An explicitly
+configured endpoint is authoritative: if it is unavailable or does not serve the model, the command
+fails rather than silently running somewhere else. An auto-discovered daemon may fall back only
+when it is absent; an authentication or health error is reported instead. Set
+`RODEL_INFERENCE_API_KEY` for a keyed daemon.
+
+## Pull an official model
+
+The first supported family is Qwen3-TTS in its original Hugging Face Safetensors layout. No model
+conversion is needed:
+
+```powershell
+rin pull hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base
+```
+
+The complete directory is content-verified at its immutable revision and presented under the paths
+audio.cpp expects. `rin show` reads it without loading the weights:
+
+```text
+hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base                                      2.3 GB
+    audio.cpp · qwen3_tts/base
+    speech synthesis
+
+  Provenance
+    Qwen/Qwen3-TTS-12Hz-0.6B-Base @ 5d839924
+    11 files · apache-2.0 · family qwen3_tts
+```
+
+Three upstream variants have different voice inputs:
+
+| Variant | Voice input |
+|---|---|
+| Base | reference WAV, optionally with its transcript |
+| CustomVoice | packaged speaker id such as `Vivian` or `Ryan` |
+| VoiceDesign | natural-language voice instructions |
+
+The matching CLI forms are:
+
+```powershell
+# Base: clone a WAV
+rin speak hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base "Hello." `
+  --voice-ref voice.wav --reference-text "Reference transcript."
+
+# CustomVoice: packaged speaker
+rin speak hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice "Hello." `
+  --voice Vivian --instructions "Warm and cheerful."
+
+# VoiceDesign: describe the voice
+rin speak hf:Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign "Hello." `
+  --instructions "A calm adult narrator."
+```
+
+Sampling is left to the model unless stated. For reproducibility or quality experiments, use
+`--seed`, `--temperature`, `--top-k`, `--top-p`, `--max-tokens` and
+`--repetition-penalty`. Reference transcripts matter: audio.cpp
+[issue #67](https://github.com/0xShug0/audio.cpp/issues/67) shows that a plausible-looking but wrong
+transcript can produce robotic or distorted cloning output.
+
+## IndexTTS 2.5
+
+Rodel consumes an original-dtype standalone GGUF converted from the official
+`IndexTeam/IndexTTS-2.5` snapshot. The repository records the immutable source and converter
+commits, includes the governing model license and derivative notice, and pins the GGUF by SHA-256.
+No Python or PyTorch is installed on the machine that runs inference.
+
+The first acquisition requires explicit acceptance:
+
+```powershell
+rin speak hf:Richasy/IndexTTS-2.5-GGUF `
+  "这是一段带有克制喜悦的语音。" `
+  --language zh `
+  --voice-ref voice.wav `
+  --instructions "克制而温暖的喜悦" `
+  --accept-license `
+  --play
+```
+
+The resulting run, using the original-dtype package and CUDA:
+
+```text
+  Speech
+  ✓ WAV saved
+    C:\...\cuda-zh.wav
+    audio 2.71s · generated in 1.89s · RTF 0.699
+```
+
+IndexTTS 2.5 has one voice-cloning shape:
+
+- `--voice-ref` is required;
+- `--language` is required and must be `zh`, `en`, `ja`, `es` or `ar`;
+- `--instructions` is optional emotion text;
+- `--voice` is not supported;
+- `--reference-text` is rejected because this family does not consume the transcript.
+
+The model is governed by the
+[governing Chinese bilibili Model Use License](https://github.com/index-tts/index-tts/blob/a371df7d0746a0ae7fdf075798b6b04e34a0132e/LICENSE_ZH.txt);
+the package also carries its English translation. Distribution must retain both, the derivative
+disclaimer, and the third-party licenses for embedded Wav2Vec2-BERT, CAMPPlus, BigVGAN, Qwen and
+Amphion components, and must bind downstream recipients. A separate license is required above
+100 million monthly active users or RMB 100 million annual revenue. `rin show` prints the immutable
+governing terms URL and when it was accepted.
+
+<Callout type="warn" title="Language support is not text-normalization parity">
+  audio.cpp implements the native model graph, but it does not fully port the official WeText and
+  Japanese normalization pipeline. [audio.cpp #99](https://github.com/0xShug0/audio.cpp/issues/99)
+  records incorrect readings for percentages, fractions, dates and English numbers without
+  preprocessing; PR #210 also records an unresolved Japanese sampling-parity question. Treat the
+  five language labels as model routing, not a promise that arbitrary unnormalized text is correct.
+  Rodel refuses digits, percentages and fraction notation on this family rather than producing a
+  known-wrong reading; spell them out before synthesis.
+</Callout>
+
+The integration was exercised as one resident CUDA worker, not only as a file parser. Independent
+Whisper large-v3-turbo transcription exactly matched the Chinese, English and Spanish samples;
+Arabic reached 0.947 and Japanese 0.909 normalized character similarity. These results validate
+language routing and intelligibility, not speaker identity, emotion or prosody. A 6,300-character
+English request produced 265.01 seconds of audio in 52.60 seconds (RTF 0.198), and daemon shutdown
+left no native worker.
+
+## VoxCPM2 and CosyVoice3 (standalone audio.cpp GGUF)
+
+With `audio.cpp v0.9.9`, standalone Apache-2.0 GGUF speech packages from
+`audio-cpp/audio.cpp-gguf` (or ModelScope `HereIsMark/audio.cpp-gguf`) are identified structurally
+from their embedded `audiocpp.model_spec.family` GGUF header — never from repository names or file
+extensions.
+
+### VoxCPM2 (`voxcpm2`, 48 kHz)
+
+VoxCPM2 supports plain zero-input TTS, natural-language voice design (`--instructions`), voice
+cloning (`--voice-ref`), and ultimate cloning (`--voice-ref` + `--reference-text`) across 30
+languages and 9 Chinese dialects with zero external phonemizer dependencies:
+
+```powershell
+rin speak hf:audio-cpp/audio.cpp-gguf:voxcpm2-q8_0 `
+  "Hello from Rodel Inference with VoxCPM2." `
+  --instructions "Calm, clear narrator voice" `
+  --seed 42
+```
+
+Measured end-to-end on Windows x64 CUDA (`audio.cpp v0.9.9`, `voxcpm2-q8_0.gguf`, 2.8 GB):
+
+```text
+  Speech
+  ✓ WAV saved
+    ...\voxcpm2-e2e.wav
+    audio 2.56s · generated in 0.73s · RTF 0.284
+```
+
+The output is 48 kHz mono 16-bit PCM WAV, and no `audiocpp_server.exe` process remains after exit.
+VoxCPM2 detects language automatically (explicit `--language` is refused) and accepts `--seed` and
+`--max-tokens` (`2`–`8192`); unsupported autoregressive knobs (`--temperature`, `--top-p`,
+`--top-k`, `--repetition-penalty`) and `--voice` are refused before loading the worker.
+
+### CosyVoice3 (`cosyvoice3`)
+
+CosyVoice3 supports zero-shot cloning (`--voice-ref` + `--reference-text`), cross-lingual cloning
+(`--voice-ref` alone), and instruction-conditioned speech (`--voice-ref` + `--instructions`) across
+10 languages (`zh`, `en`, `ja`, `ko`, `de`, `es`, `fr`, `it`, `ru`, `yue`):
+
+```powershell
+rin speak hf:audio-cpp/audio.cpp-gguf:cosyvoice3-q8_0 `
+  "Please read this with a calm and friendly tone." `
+  --voice-ref voice.wav `
+  --instructions "Speak warmly with clear articulation."
+```
+
+CosyVoice3 infers language from the text (explicit `--language` is refused) and accepts `--seed`,
+`--top-k` (positive), and `--max-tokens` (`2`–`4096` adapter ceiling; upstream also requires at
+least twice the target text token count at runtime). Passing `--voice`, combining `--instructions`
+with `--reference-text`, or passing `--temperature`, `--top-p`, or `--repetition-penalty` is
+refused up front.
+
+<Callout type="info" title="Why Kokoro 82M is not enabled out of the box">
+  Upstream `audio.cpp` release archives intentionally omit `eSpeak-ng` because it is GPL-3.0, and
+  Kokoro Japanese additionally requires MeCab + UniDic. Admitting a family that fails with HTTP 500
+  on clean Windows installations would break Rodel's zero-dependency CLI guarantee, so `ModelResolver`
+  refuses `kokoro_tts` GGUFs at pull time rather than downloading weights that cannot run.
+</Callout>
+
+## .NET
+
+```csharp
+#pragma warning disable MEAI001 // ITextToSpeechClient is evaluation in M.E.AI 10.8.1
+
+using Microsoft.Extensions.AI;
+using Rodel.Inference;
+
+await using var engine = await InferenceEngine.CreateAsync();
+
+ITextToSpeechClient speech =
+    await engine.GetTextToSpeechClientAsync("hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base");
+
+var options = new TextToSpeechOptions
+{
+    Language = "English",
+    AudioFormat = "wav",
+    AdditionalProperties = new AdditionalPropertiesDictionary
+    {
+        ["voice_reference"] = new DataContent(
+            await File.ReadAllBytesAsync("voice.wav"),
+            "audio/wav"),
+        ["reference_text"] = "The words spoken in voice.wav.",
+        ["seed"] = 42UL,
+    },
+};
+
+TextToSpeechResponse response =
+    await speech.GetAudioAsync("Hello from Rodel Inference.", options);
+
+DataContent audio = response.Contents.OfType<DataContent>().Single();
+await File.WriteAllBytesAsync("out.wav", audio.Data.ToArray());
+```
+
+For IndexTTS 2.5, acquire the licensed package once with `rin pull ... --accept-license`, then use
+the same client with `Language = "zh"`, a `voice_reference`, and optional `instructions`. Do not add
+`reference_text`; the family rejects it rather than pretending it influenced cloning.
+
+The same client works in both engine modes. Embedded mode starts the native worker as a child;
+Client mode sends the request to the existing daemon so several applications share one loaded
+model.
+
+## HTTP
+
+`POST /v1/audio/speech` takes the OpenAI fields `model`, `input`, `voice`, `instructions`,
+`response_format` and `speed`. The first release returns complete WAV audio; any format other than
+`wav`, or a non-neutral speed, is refused rather than ignored.
+
+Rodel adds one extension for cloning models:
+
+```json
+{
+  "model": "hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+  "input": "Hello from Rodel Inference.",
+  "language": "English",
+  "response_format": "wav",
+  "seed": 42,
+  "voice_reference": {
+    "data": "<base64 WAV>",
+    "media_type": "audio/wav",
+    "transcript": "The words spoken in the reference."
+  }
+}
+```
+
+The same shape serves IndexTTS 2.5 with its model id and no `transcript`. Its `instructions` field
+is translated to emotion text, and `language` is mandatory.
+
+The response is `audio/wav`. These headers report what the worker measured:
+
+| Header | Meaning |
+|---|---|
+| `X-Rodel-Audio-Duration-Ms` | generated audio duration |
+| `X-Rodel-Generation-Duration-Ms` | wall time spent generating |
+| `X-Rodel-RTF` | wall time divided by audio duration |
+
+## Worker and payload lifecycle
+
+The audio.cpp native library is never loaded into `rin` or into a .NET application. One
+`audiocpp_server` child owns one model; it is enrolled in a Windows Job Object and exits on unload,
+eviction or parent death.
+
+The adapter pins audio.cpp `v0.9.9`. Its Windows archives are selected from the GitHub release
+API, SHA-256 verified before extraction, and recorded in `rin-payload.json`. A CUDA install is one
+atomic payload composed from `audio-v0.9.9-bin-windows-x64-cuda13.3.zip` and
+`audio-v0.9.9-cudart-windows-x64-cuda13.3.zip`; both must verify and both are named in the record.
+On Windows x64, candidate order is **CUDA** (when `nvcuda.dll` is present) → **Vulkan** (when
+`vulkan-1.dll` is present) → **CPU**, keeping each candidate's failure reason on fallback.
+
+Hugging Face Xet downloads use the same ranged request from byte zero that interrupted transfers
+use later. On the measured network an un-ranged 7.89 GB request delivered no first byte for more
+than twenty minutes, while `Range: bytes=0-` began streaming within seconds.
+
+Cancellation terminates the worker tree. Upstream cannot cancel a native generation already inside
+the GPU call, and merely abandoning the HTTP response would leave it consuming the device.
+
+## Current boundaries
+
+- All supported audio.cpp speech families currently run in offline WAV mode through `rin`. `GetStreamingAudioAsync` produces the standard
+  M.E.AI update after the complete WAV exists; it does not claim incremental audio.
+- WAV is the only output format.
+- Base-model reference audio is currently WAV.
+- audio.cpp does not publish model device-allocation metrics. `rin fit` reports model bytes as an
+  explicit lower bound and makes no fit verdict.
+- Each additional audio.cpp family still needs a structural acquisition recipe, request mapping,
+  licence review and parity test.
+- IndexTTS 2.5 speed control and emotion-audio/vector modes are not exposed. The first slice maps
+  emotion text only; adding mutually exclusive emotion modes needs a canonical contract rather than
+  a collection of nullable backend knobs.

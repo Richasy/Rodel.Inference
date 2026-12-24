@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- The orchestration core: model store, scheduler and worker supervision. This is the primary
+         deliverable for applications that embed the engine instead of talking to the daemon. -->
+    <IsPackable>true</IsPackable>
+    <PackageId>Rodel.Inference.Core</PackageId>
+    <Description>Orchestration core for Rodel.Inference: content-addressed model store, fit planner, memory-aware scheduler, daemon discovery, and worker supervision.</Description>
+    <PackageTags>ai;llm;local;inference;scheduler;model-store</PackageTags>
+
+    <!-- One P/Invoke, CreateHardLinkW, which the store uses to present a split model's shards under
+         the names its loader requires. LibraryImport generates marshalling code that needs this;
+         nothing in this assembly is hand-written unsafe. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Rodel.Inference.Abstractions\Rodel.Inference.Abstractions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Options" />
+  </ItemGroup>
+
+  <!-- The model index snapshot, embedded only when one has been generated. A release builds it with
+       `rin index build` first, so shipped binaries resolve short names with no network at all; a
+       local build simply has none and falls back to fetching. The file is never committed: it is a
+       generated fact, it changes daily, and `rin doctor` reports its absence rather than hiding it. -->
+  <ItemGroup Condition="Exists('$(MSBuildThisFileDirectory)..\..\model-index.json')">
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)..\..\model-index.json"
+                      LogicalName="Rodel.Inference.Core.model-index.json" />
+  </ItemGroup>
+
+</Project>

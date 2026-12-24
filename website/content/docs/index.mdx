@@ -1,0 +1,46 @@
+---
+title: Rodel.Inference
+description: The local model operating layer for .NET — a resident inference service with a CLI, and a NuGet core package other applications embed.
+---
+
+Rodel.Inference is not an inference engine. It is the **operating layer** above one: engines
+(llama.cpp, ONNX Runtime GenAI and audio.cpp) are replaceable drivers, and the product is the scheduling,
+distribution, protocol and governance around them.
+
+<Callout type="warn" title="Status">
+  Preview software. A model can be fetched, verified, loaded and talked to; a daemon serves the three
+  protocol surfaces — OpenAI Chat Completions, OpenAI Responses and Anthropic Messages — with a
+  scheduler behind them; and the NuGet package gives .NET applications both modes from one API.
+  Windows service hosting, a CUDA-first ONNX backend and audio.cpp speech synthesis are implemented.
+  Install from GitHub Releases / NuGet or build from source; native availability and validation vary
+  by platform, hardware and model.
+</Callout>
+
+## What makes it different
+
+A C# control plane **supervises native worker processes** rather than loading an inference kernel
+into its own address space. An access violation, a native assertion or a driver fault kills one
+worker and leaves the service running.
+
+That is not a novel idea — it is the shape Ollama arrived at after building an in-process engine and
+removing it. This project starts where that migration ended.
+
+The gap it fills is a reliable local-model layer for .NET specifically:
+
+<Cards>
+  <Card title="Windows as a first-class target" description="Service hosting, Job Object process-tree cleanup, ETW, ARM64, enterprise proxies and private CAs." />
+  <Card title="Worker isolation" description="Separate native workers, measured memory, bounded recovery and crash backoff." />
+  <Card title="Two registries" description="Hugging Face and ModelScope as peers, so the tool works where either one is impractical." />
+  <Card title="Embedded and client modes" description="Host the engine in-process, or attach to a shared service — from one API." />
+</Cards>
+
+## Get started
+
+<Cards>
+  <Card href="/docs/guide/install" title="Installation & requirements" description="Get rin from GitHub Releases, add the NuGet package, or build from source." />
+  <Card href="/docs/guide/quickstart" title="Quickstart" description="From nothing to a conversation, in one command." />
+  <Card href="/docs/guide/dotnet" title="The .NET package" description="Add one package and hold a local conversation, in either mode." />
+  <Card href="/docs/guide/server" title="The server" description="Serve OpenAI and Anthropic clients from one shared scheduler." />
+  <Card href="/docs/reference/cli" title="CLI reference" description="Every command, option, environment variable, and exit code." />
+  <Card href="/docs/reference/http-api" title="HTTP API reference" description="All 13 endpoints, request guards, and wire examples." />
+</Cards>

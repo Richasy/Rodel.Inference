@@ -1,0 +1,229 @@
+---
+title: The Responses surface
+description: Serving /v1/responses, what an OpenAI Responses client gets, and what this daemon refuses.
+---
+
+`rin serve` answers `POST /v1/responses` as well as the Chat Completions and Anthropic routes. Point
+the official OpenAI SDK at it and it works — the same daemon, the same models, the same scheduler.
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:11922/v1", api_key="unused")
+
+response = client.responses.create(
+    model="hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0",
+    instructions="You are terse.",
+    input="Say hi in three words.",
+    max_output_tokens=64,
+)
+
+print(response.output_text)
+```
+
+The model name is the same reference `rin run` takes, and as with every route only models already in
+the store are served.
+
+<Callout type="info">
+  This is a third rendering of the same internal event stream, not a translation of the Chat
+  Completions route. All three surfaces read into one request shape and render from one event stream,
+  so none is defined in terms of the others and a fix to one is not silently a change to another.
+</Callout>
+
+## What the stream looks like
+
+Every event carries an SSE event name and the matching `type` inside its data, and every field the
+specification marks required — including `sequence_number`, `output_index`, `content_index` and
+`logprobs`:
+
+```
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_9898f8681e04493d84857d0b817e9849","object":"response","created_at":1785146574,"status":"in_progress","error":null,"incomplete_details":null,"instructions":null,"max_output_tokens":32,"model":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0","output":[],"parallel_tool_calls":true,"previous_response_id":null,"temperature":null,"text":{"format":{"type":"text"}},"tool_choice":"auto","tools":[],"top_p":null,"usage":null,"metadata":null}}
+
+event: response.in_progress
+data: {"type":"response.in_progress","sequence_number":1,"response":{...}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"id":"msg_9898f8681e04493d84857d0b817e9849_0","type":"message","status":"in_progress","role":"assistant","content":[]}}
+
+event: response.content_part.added
+data: {"type":"response.content_part.added","sequence_number":3,"item_id":"msg_9898f8681e04493d84857d0b817e9849_0","output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":4,"item_id":"msg_9898f8681e04493d84857d0b817e9849_0","output_index":0,"content_index":0,"delta":"Hello","logprobs":[]}
+
+event: response.output_text.done
+data: {"type":"response.output_text.done","sequence_number":13,"item_id":"msg_9898f8681e04493d84857d0b817e9849_0","output_index":0,"content_index":0,"text":"Hello! How can I assist you today?","logprobs":[]}
+
+event: response.content_part.done
+data: {"type":"response.content_part.done","sequence_number":14,"item_id":"msg_9898f8681e04493d84857d0b817e9849_0","output_index":0,"content_index":0,"part":{"type":"output_text","text":"Hello! How can I assist you today?","annotations":[]}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":15,"output_index":0,"item":{"id":"msg_9898f8681e04493d84857d0b817e9849_0","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Hello! How can I assist you today?","annotations":[]}]}}
+
+event: response.completed
+data: {"type":"response.completed","sequence_number":16,"response":{"id":"resp_9898f8681e04493d84857d0b817e9849",...,"status":"completed","output":[...],"usage":{"input_tokens":18,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"output_tokens":14,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":32},"metadata":null}}
+```
+
+`sequence_number` counts every event in the stream from zero without gaps, and `output_index` and
+`content_index` are allocated when an item or a part is actually opened.
+
+<Callout type="warn">
+  There is no `data: [DONE]` frame on this route, and that is deliberate. It belongs to Chat
+  Completions; on a Responses stream Codex CLI fails to parse it, then ends the session reporting
+  success with no output and no tools run. The stream ends with `response.completed`,
+  `response.incomplete` or `response.failed`.
+</Callout>
+
+## Reasoning
+
+A thinking model's raw reasoning arrives as a `reasoning` output item carrying `reasoning_text`
+content parts:
+
+```
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"id":"rs_ac8fa1ad805f42af93356b87507f8983_0","type":"reasoning","status":"in_progress","content":[],"summary":[]}}
+
+event: response.content_part.added
+data: {"type":"response.content_part.added","sequence_number":3,"item_id":"rs_ac8fa1ad805f42af93356b87507f8983_0","output_index":0,"content_index":0,"part":{"type":"reasoning_text","text":""}}
+
+event: response.reasoning_text.delta
+data: {"type":"response.reasoning_text.delta","sequence_number":4,"item_id":"rs_ac8fa1ad805f42af93356b87507f8983_0","output_index":0,"content_index":0,"delta":"Okay"}
+```
+
+`summary` is present and empty. What a local model emits is its raw thinking, not a summary of it,
+and reporting it under `reasoning_summary_text` would be a claim about text nobody summarised. If
+your client only reads `summary`, it will see nothing here — read `content` instead.
+
+## Tool calls
+
+Tool definitions are **flat** on this surface — `{"type": "function", "name": ..., "parameters": ...}`
+— not nested under `function` as they are in Chat Completions:
+
+```python
+tools = [{
+    "type": "function",
+    "name": "get_weather",
+    "description": "Get the current weather for a city.",
+    "parameters": {
+        "type": "object",
+        "properties": {"city": {"type": "string"}},
+        "required": ["city"],
+    },
+}]
+```
+
+Arguments stream as fragments, and the function is named again on the terminal event:
+
+```
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":91,"output_index":1,"item":{"id":"fc_8f8161f128ed4674b93f4979ecbcf627_1","type":"function_call","status":"in_progress","call_id":"Gt6SReSz8C9VUxunWMJVYHTPQqi1tBw5","name":"get_weather","arguments":""}}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":92,"item_id":"fc_8f8161f128ed4674b93f4979ecbcf627_1","output_index":1,"delta":"{"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":94,"item_id":"fc_8f8161f128ed4674b93f4979ecbcf627_1","output_index":1,"delta":"city"}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","sequence_number":99,"item_id":"fc_8f8161f128ed4674b93f4979ecbcf627_1","output_index":1,"arguments":"{\"city\": \"Beijing\"}","name":"get_weather"}
+```
+
+A `function_call` item carries **two** identifiers and they are not interchangeable: `id` names the
+output item, and `call_id` is the handle you put on the result you send back.
+
+Continue the conversation by putting the call and its result into `input`, as items — there is no
+`tool` role on this surface:
+
+```python
+response = client.responses.create(
+    model="hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0",
+    input=[
+        {"role": "user", "content": "Use the get_weather tool to find the weather in Beijing."},
+        {"type": "function_call", "call_id": call.call_id,
+         "name": call.name, "arguments": call.arguments},
+        {"type": "function_call_output", "call_id": call.call_id, "output": "22C and sunny"},
+    ],
+    max_output_tokens=512,
+)
+# 'The weather in Beijing is currently 22°C and sunny. If you need more details, feel free to ask!'
+```
+
+Parallel calls arriving as consecutive `function_call` items are kept together as one assistant turn.
+
+## Status and truncation
+
+| `status` | When |
+| --- | --- |
+| `completed` | The model stopped on its own, or produced tool calls. |
+| `incomplete` | `max_output_tokens` was reached. `incomplete_details.reason` is `max_output_tokens`. |
+| `failed` | The worker failed mid-stream. `error` carries what it said. |
+
+A truncated response is `incomplete`, never `completed`:
+
+```python
+short = client.responses.create(model=MODEL, input="Write a long essay.", max_output_tokens=16)
+
+short.status              # 'incomplete'
+short.incomplete_details  # IncompleteDetails(reason='max_output_tokens')
+short.output_text         # 'Rivers are among the most vital natural resources on Earth,'
+```
+
+<Callout type="warn">
+  The Python SDK's `stream()` helper cannot settle a truncated response. `get_final_response()` looks
+  only for `response.completed` and raises `RuntimeError: Didn't receive a 'response.completed'
+  event.` when the stream ends with `response.incomplete` — the word "incomplete" does not appear
+  anywhere in its accumulator. This is the SDK's limitation, not this daemon's: reporting `completed`
+  instead would make the Node SDK parse the truncated text as if the model had finished and throw
+  `SyntaxError: Unterminated string in JSON`. Iterate the events yourself, or use
+  `responses.create(stream=False)`, when a tight `max_output_tokens` is expected to bite.
+</Callout>
+
+A cancelled stream stops where the caller stopped listening; nothing further is written. There is no
+`response.cancelled` event and this daemon does not invent one — the specification's event union has
+none, and the Node SDK's accumulator throws on any event type it does not recognise.
+
+## Supported
+
+- `input` as a string, or as an array of `message`, `function_call` and `function_call_output` items
+- `instructions` as a top-level field
+- `max_output_tokens`, `temperature`, `top_p`
+- `stream`, and the complete response
+- `tools`, in the flat Responses shape
+- `tool_choice` of `auto`, `none`, `required`, and named `{"type": "function", "name": "..."}`
+- `reasoning.effort` and `reasoning_budget_tokens` forwarded to `llama-server`
+- `text.format` of `text`, `json_object` and `json_schema`
+- `Authorization: Bearer` when `--api-key` is set
+
+## Not supported
+
+This surface is **stateless**. Nothing is retained between requests, and the things that depend on
+retention are refused rather than accepted and quietly dropped.
+
+| Feature | What happens |
+| --- | --- |
+| `previous_response_id` | Refused with 400. Honouring it needs a response store; ignoring it drops the entire prior conversation with nothing said. Send the prior turn's items in `input`. |
+| `background: true` | Refused with 400. It promises the response can be fetched later, and there is no later. |
+| `text.format` of any other type | Refused with 400. |
+| `input` items of any other type | Refused with 400, naming the type. |
+| `store` | Accepted and ignored. It is a request-only field with no place on the response, so there is nothing to report; the consequence surfaces where it matters, as the refusal of a later `previous_response_id`. |
+| `reasoning` items sent back in `input` | Raw `content` parts of type `reasoning_text` are preserved on the assistant turn alongside visible text and tool calls. Empty summaries and opaque/encrypted provider state are accepted but cannot reconstruct raw reasoning. The model's template decides how to use the preserved text. |
+| `GET`/`DELETE /v1/responses/{id}`, `/v1/responses/{id}/cancel` | Not routed. They all need the store. |
+| `/v1/responses/input_tokens` | Not routed. There is no tokenizer surface here. |
+| `logprobs`, `top_logprobs` | Always an empty array. |
+| `usage.output_tokens_details.reasoning_tokens` | Always zero. The backend bills reasoning and text together, and a split would be a guess. |
+| `metadata`, `service_tier`, `prompt_cache_key`, `safety_identifier` | Not echoed or ignored; `metadata` is reported as `null`. |
+| Built-in tools, `input_image`, `input_file` | Not served. |
+
+```
+> curl -s http://127.0.0.1:11922/v1/responses -d '{"model":"...","input":"hi","previous_response_id":"resp_x"}'
+
+{"error":{"message":"'previous_response_id' is not supported: this server is stateless. Send the prior turn's items in 'input' instead.","type":"invalid_request_error","param":null,"code":null}}
+```
+
+## Errors
+
+Errors before the stream opens use the OpenAI envelope and an HTTP status, exactly as the
+[Chat Completions surface](/docs/guide/server) does. A failure *after* the headers are sent cannot
+become a status code, so it arrives as `response.failed` carrying the whole response with `error`
+populated — not as a bare `error` event, because that carries no response for a client to settle.

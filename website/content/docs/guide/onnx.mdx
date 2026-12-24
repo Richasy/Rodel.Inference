@@ -1,0 +1,166 @@
+---
+title: ONNX models
+description: Pull, inspect, fit and run an ONNX Runtime GenAI model through the same commands and the same model reference as a GGUF model, and what the CUDA-first slice supports today.
+---
+
+Rodel.Inference runs two kinds of model. A **GGUF** model runs on the llama.cpp backend; an **ONNX
+Runtime GenAI** model — the format Microsoft publishes for Phi, and the format most vendor NPU builds
+use — runs on the ONNX backend. You pull, inspect, fit and run both the same way, under the same
+model reference, and serve both from one daemon. The backend is chosen from what was pulled, never
+guessed from a file name.
+
+<Callout type="info">
+This is a **CUDA-first slice**. Today the ONNX backend serves **text generation on an NVIDIA GPU**
+(and on the CPU). NPU inference is detected but not yet served — see [Limits](#limits) below.
+</Callout>
+
+## A model reference names a variant
+
+An ONNX repository publishes several **variants** — one directory each for `cuda`, `cpu`,
+`directml`, and so on — every directory holding a `genai_config.json`. You name the variant you want
+with the reference **tag**, which is the variant's leaf directory:
+
+```powershell
+rin pull hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32
+```
+
+The grammar is exactly the GGUF grammar; the tag simply selects a directory instead of a
+quantization. If you leave the tag off a repository that publishes several variants, `rin` **refuses
+and lists them** rather than choosing for you — the same way it refuses a bare short name. It never
+picks a variant based on your hardware or on download counts.
+
+```powershell
+rin pull hf:microsoft/Phi-3-mini-4k-instruct-onnx
+```
+
+```
+  Model
+    ✗ 'microsoft/Phi-3-mini-4k-instruct-onnx' publishes 5 ONNX Runtime GenAI
+      variants; name one as a tag. Available: cpu-int4-rtn-block-32,
+      cpu-int4-rtn-block-32-acc-level-4, cuda-fp16, cuda-int4-rtn-block-32,
+      directml-int4-awq-block-128. For example: rin pull
+      hf:microsoft/Phi-3-mini-4k-instruct-onnx:cpu-int4-rtn-block-32
+```
+
+## Pulling stores the whole variant
+
+Every file beneath the variant's directory is part of the model — the config, the decoder
+`.onnx` and its `.onnx.data` weights, the tokenizer, and any inert `.py`, which is stored but never
+executed. The large weights are content-addressed exactly like a GGUF file; the small config and
+tokenizer files are ordinary Git blobs, verified against the Git object id the repository publishes
+at the immutable commit and then re-stored under their SHA-256. The variant is presented back as a
+directory the backend reads, with hard links, so it costs no extra disk.
+
+The current CUDA INT4 variant is **2.1 GB across 10 required files**. The pull ends only after every
+source digest has been checked and the directory has been materialized:
+
+```
+    digests verified
+  Stored
+    hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32
+    2.1 GB · 10 file(s)
+
+  Run it with: rin run hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32
+```
+
+`rin list` shows which backend each stored model uses:
+
+```
+MODEL                                                               SIZE     BACKEND  REVISION  LICENCE
+hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0                                    409 MB   gguf     b5f37287  apache-2.0
+hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32    2.1 GB   onnx     5f5f794c  mit
+```
+
+## Inspecting and fitting
+
+`rin show` reads an ONNX model's facts from its `genai_config.json` — its architecture, geometry and
+capabilities — without touching the GGUF parser:
+
+```powershell
+rin show hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32
+```
+
+```
+  hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32       2.1 GB
+    onnx runtime genai · variant cuda-int4-rtn-block-32 · phi3
+
+  Model
+    blocks 32 · hidden 3072 · kv heads 32 · head size 96
+    trained context 4096
+    capabilities: chat · completion
+
+  Provenance
+    microsoft/Phi-3-mini-4k-instruct-onnx @ 5f5f794c
+    10 files · mit · base none declared
+```
+
+`rin fit` prices it, but as a **lower bound**. The weights and the key/value cache are priced
+exactly; the transient compute working set is not — there is no measured coefficient for it on the
+hardware this project has — so `fit` prints a floor and **no** fits / does-not-fit verdict and no
+remedies. The worker is the authority on what it can place.
+
+```
+  hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32       2.1 GB
+    onnx runtime genai · phi3 · 32 layers · trained context 4096
+    chat · completion
+
+  Memory (lower bound)                       ctx 4096 · weights + f16 KV cache
+    weights   2.1 GB  ███···························
+    KV cache  1.5 GB  ▓▓····························
+    compute      0 B  ······························
+    total     3.6 GB  of 20.1 GB free
+
+  CUDA0                                                                  CUDA0
+    ! lower bound only: the ONNX compute working set is not priced, so this is a
+      floor rather than a fits / does-not-fit verdict.
+```
+
+## Running and serving
+
+`rin run` holds a conversation with an ONNX model exactly as with a GGUF one:
+
+```powershell
+rin run hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32 --prompt "Explain a mutex in one sentence."
+```
+
+There is no separate `rin onnx run`; the backend follows the model. The plan it prints is the same
+lower bound `fit` shows, and the measured allocation is read back from the worker rather than
+compared against a floor.
+
+A running daemon serves ONNX models over the same OpenAI Chat Completions, OpenAI Responses and
+Anthropic Messages surfaces, because every backend produces the same canonical event stream. Point
+any OpenAI-compatible client at the daemon and name the ONNX model:
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://127.0.0.1:11922/v1", api_key="unused")
+client.chat.completions.create(
+    model="hf:microsoft/Phi-3-mini-4k-instruct-onnx:cuda-int4-rtn-block-32",
+    messages=[{"role": "user", "content": "Hello"}],
+)
+```
+
+The same model reference works from the [.NET SDK](/docs/guide/dotnet) in both Embedded and Client
+mode. In Embedded mode the ONNX worker ships in the `Rodel.Inference` package under
+`runtimes/win-x64/native/` and is located from there — never from `PATH`.
+
+## Limits
+
+The CUDA-first slice is deliberately narrow, and it refuses rather than degrades:
+
+- **CUDA and CPU only.** A CUDA model runs on the CUDA build and **never** falls through to the CPU
+  build — that would run a GPU model in system memory with nothing said. A CPU/empty-provider model
+  runs on the CPU build.
+- **NPU is detected, not yet served.** A model that requires a vendor NPU provider (`dml`, `qnn`,
+  `VitisAI`, `OpenVINO`) is refused **before any payload is downloaded**, with a reason naming the
+  hardware that still needs validation. It is never silently run on CUDA or the CPU instead.
+  [`rin probe`](/docs/guide/npu) still reports the neural processor.
+- **Text generation only.** Tools, structured output, images, audio, embeddings and reranking are
+  not served by the ONNX backend yet, and each is refused with a precise error; use the llama.cpp
+  backend for those.
+- **The exported load shape is fixed.** `--ctx`, `--gpu-layers`, `--parallel`, custom batch/device
+  settings and KV-cache quantization are llama.cpp controls and are refused for ONNX rather than
+  accepted and ignored. Per-request sampling and `max_tokens` still work.
+- **CUDA toolkit.** A CUDA ONNX model needs a matching NVIDIA CUDA toolkit installed. The backend
+  tries the CUDA 13 and CUDA 12 builds in turn and loads the one whose toolkit is present; if neither
+  is, it says which libraries were missing.

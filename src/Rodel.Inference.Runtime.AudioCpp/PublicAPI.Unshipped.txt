@@ -1,0 +1,45 @@
+#nullable enable
+const Rodel.Inference.Runtime.AudioCpp.AudioCppPayloadStore.ReleaseTag = "v0.9.9" -> string!
+const Rodel.Inference.Runtime.AudioCpp.AudioCppPayloadStore.Repository = "0xShug0/audio.cpp" -> string!
+override Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.Equals(object? obj) -> bool
+override Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.GetHashCode() -> int
+override Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.ToString() -> string!
+Rodel.Inference.Runtime.AudioCpp.AudioCppPayload
+Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.<Clone>$() -> Rodel.Inference.Runtime.AudioCpp.AudioCppPayload!
+Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.AudioCppPayload(Rodel.Inference.Runtime.AudioCpp.AudioCppVariant Variant, string! Release, string! Directory, string! ServerPath) -> void
+Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.Deconstruct(out Rodel.Inference.Runtime.AudioCpp.AudioCppVariant Variant, out string! Release, out string! Directory, out string! ServerPath) -> void
+Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.Directory.get -> string!
+Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.Directory.init -> void
+Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.Equals(Rodel.Inference.Runtime.AudioCpp.AudioCppPayload? other) -> bool
+Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.Release.get -> string!
+Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.Release.init -> void
+Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.ServerPath.get -> string!
+Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.ServerPath.init -> void
+Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.Variant.get -> Rodel.Inference.Runtime.AudioCpp.AudioCppVariant
+Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.Variant.init -> void
+Rodel.Inference.Runtime.AudioCpp.AudioCppPayloadStore
+Rodel.Inference.Runtime.AudioCpp.AudioCppPayloadStore.AudioCppPayloadStore(System.Net.Http.HttpClient! http, string! rootPath) -> void
+Rodel.Inference.Runtime.AudioCpp.AudioCppPayloadStore.Find(Rodel.Inference.Runtime.AudioCpp.AudioCppVariant variant) -> Rodel.Inference.Runtime.AudioCpp.AudioCppPayload?
+Rodel.Inference.Runtime.AudioCpp.AudioCppPayloadStore.GetInstallDirectory(Rodel.Inference.Runtime.AudioCpp.AudioCppVariant variant) -> string!
+Rodel.Inference.Runtime.AudioCpp.AudioCppPayloadStore.InstallAsync(Rodel.Inference.Runtime.AudioCpp.AudioCppVariant variant, System.IProgress<Rodel.Inference.Payloads.PayloadProgress>? progress = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.Runtime.AudioCpp.AudioCppPayload!>
+Rodel.Inference.Runtime.AudioCpp.AudioCppRuntime
+Rodel.Inference.Runtime.AudioCpp.AudioCppRuntime.AudioCppRuntime(Rodel.Inference.Runtime.AudioCpp.AudioCppPayloadStore! payloads, Rodel.Inference.Runtime.AudioCpp.AudioCppRuntimeOptions! options, Microsoft.Extensions.Logging.ILogger? logger = null) -> void
+Rodel.Inference.Runtime.AudioCpp.AudioCppRuntime.EstimateMemory(Rodel.Inference.ModelInfo! model, Rodel.Inference.ModelLoadOptions! options, Rodel.Inference.HardwareProfile! hardware) -> Rodel.Inference.MemoryEstimate!
+Rodel.Inference.Runtime.AudioCpp.AudioCppRuntime.Id.get -> string!
+Rodel.Inference.Runtime.AudioCpp.AudioCppRuntime.InspectModelAsync(Rodel.Inference.ModelArtifacts! artifacts, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.ModelInfo!>
+Rodel.Inference.Runtime.AudioCpp.AudioCppRuntime.ProbeHardwareAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.HardwareProfile?>
+Rodel.Inference.Runtime.AudioCpp.AudioCppRuntime.StartWorkerAsync(Rodel.Inference.ModelId! model, Rodel.Inference.ModelArtifacts! artifacts, Rodel.Inference.ModelLoadOptions! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.IInferenceWorker!>
+Rodel.Inference.Runtime.AudioCpp.AudioCppRuntimeOptions
+Rodel.Inference.Runtime.AudioCpp.AudioCppRuntimeOptions.AudioCppRuntimeOptions() -> void
+Rodel.Inference.Runtime.AudioCpp.AudioCppRuntimeOptions.PayloadProgress.get -> System.IProgress<Rodel.Inference.Payloads.PayloadProgress>?
+Rodel.Inference.Runtime.AudioCpp.AudioCppRuntimeOptions.PayloadProgress.init -> void
+Rodel.Inference.Runtime.AudioCpp.AudioCppRuntimeOptions.ReadyTimeout.get -> System.TimeSpan
+Rodel.Inference.Runtime.AudioCpp.AudioCppRuntimeOptions.ReadyTimeout.init -> void
+Rodel.Inference.Runtime.AudioCpp.AudioCppVariant
+Rodel.Inference.Runtime.AudioCpp.AudioCppVariant.Cpu = 0 -> Rodel.Inference.Runtime.AudioCpp.AudioCppVariant
+Rodel.Inference.Runtime.AudioCpp.AudioCppVariant.Cuda = 1 -> Rodel.Inference.Runtime.AudioCpp.AudioCppVariant
+Rodel.Inference.Runtime.AudioCpp.AudioCppVariant.Vulkan = 2 -> Rodel.Inference.Runtime.AudioCpp.AudioCppVariant
+static Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.operator !=(Rodel.Inference.Runtime.AudioCpp.AudioCppPayload? left, Rodel.Inference.Runtime.AudioCpp.AudioCppPayload? right) -> bool
+static Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.operator ==(Rodel.Inference.Runtime.AudioCpp.AudioCppPayload? left, Rodel.Inference.Runtime.AudioCpp.AudioCppPayload? right) -> bool
+static Rodel.Inference.Runtime.AudioCpp.AudioCppPayloadStore.Candidates() -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.AudioCpp.AudioCppVariant>!
+static Rodel.Inference.Runtime.AudioCpp.AudioCppRuntime.DescribeUnsupportedLoadOptions(Rodel.Inference.ModelLoadOptions! options) -> string?

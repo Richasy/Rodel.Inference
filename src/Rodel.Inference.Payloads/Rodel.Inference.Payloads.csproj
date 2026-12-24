@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- Fetching a native backend payload is not one backend's private business. Both the llama.cpp
+         and the ONNX Runtime backends download an archive from a GitHub release, verify it against
+         the digest the release API declared, extract it and record what they checked - and the one
+         thing that must never differ between them is the verification. Two copies of a security
+         check drift, and the second copy is also how a release-asset DTO would come to exist twice
+         in assemblies the test project can see at once, which is a CS0104 this repository has
+         already paid for. -->
+    <IsPackable>true</IsPackable>
+    <PackageId>Rodel.Inference.Payloads</PackageId>
+    <RootNamespace>Rodel.Inference.Payloads</RootNamespace>
+    <Description>Digest-verified GitHub release payload acquisition and archive extraction for Rodel.Inference native backends.</Description>
+    <PackageTags>ai;llm;local;inference;payload;integrity;sha256</PackageTags>
+  </PropertyGroup>
+
+  <!-- No project reference at all. This layer knows about archives, digests and releases; it knows
+       nothing about models, workers or scheduling, and handing it the contracts assembly would only
+       invite that to change. -->
+
+</Project>

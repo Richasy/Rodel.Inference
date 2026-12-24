@@ -1,0 +1,128 @@
+---
+title: Storage
+description: Where models live, how to move them, and what to do when a location will not work.
+---
+
+## Layout
+
+Models and backend payloads default to `%LOCALAPPDATA%\Rodel.Inference` — local application data
+rather than the roaming profile, because these are caches measured in gigabytes and roaming them
+between machines would be actively harmful.
+
+```
+models/blobs/sha256-…      weights, addressed by content
+models/manifests/hf/…      names, pointing at digests
+models/partial/            unverified downloads, resumable
+runtimes/llama/b10107-…    the llama.cpp payload
+runtimes/onnx/onnxruntime-1.28.0-win-x64
+                           the ONNX Runtime payload
+```
+
+`runtimes` is one configurable location holding a directory per backend. Two backends' native
+payloads are the same kind of thing under the same integrity rules, and a second setting for the
+second one would be a second answer to a question that already has one.
+
+Names and content are stored separately. Two tags sharing a weights file store it once, and deleting
+one name cannot delete bytes another still needs.
+
+## Changing the location
+
+Both directories are configurable, and they resolve **independently**: models are cold data that
+belong on a large disk, payloads are read on every launch and belong on a fast one.
+
+```powershell
+# Persist a setting
+rin config set --models-dir D:\ai\models
+rin config set --runtimes-dir C:\fast\runtimes
+
+# Both under one root, expanded when saved
+rin config set --home D:\ai
+
+# Just this session
+$env:RODEL_INFERENCE_MODELS = 'D:\ai\models'
+
+# Just this command
+rin run hf:owner/repo:Q4_K_M --models-dir D:\ai\models
+```
+
+## Precedence
+
+The more immediate the source, the higher the priority:
+
+| # | Source |
+|---|---|
+| 1 | `--models-dir` / `--runtimes-dir` |
+| 2 | `RODEL_INFERENCE_MODELS` / `RODEL_INFERENCE_RUNTIMES` |
+| 3 | `config.json` |
+| 4 | Default |
+
+That is the whole rule — there are no special cases.
+
+Each path resolves on its own, so a config file that sets only `runtimesPath` leaves the models path
+free to follow an environment variable.
+
+<Callout title="Why there is no variable that moves both">
+  There was one, and it caused the only precedence defect this feature has had. Being a *root*
+  rather than a path, it did not fit the ordering, and it silently ranked below the config file
+  while the CLI advertised the opposite. It bought nothing that setting both variables does not, so
+  it was removed. `rin config set --home` expands to two concrete paths **when saved**, so nothing
+  general survives into resolution.
+</Callout>
+
+## Seeing what is in effect
+
+```powershell
+rin config
+```
+
+```
+  Paths
+    models    D:\ai\models (from RODEL_INFERENCE_MODELS)
+    runtimes  C:\Users\you\AppData\Local\Rodel.Inference\runtimes
+    config    C:\Users\you\AppData\Local\Rodel.Inference\config.json
+```
+
+Every path reports **which source decided it**. A setting that has no effect is the most common
+configuration complaint in comparable tools, and it is almost always because something else won
+silently.
+
+## When a location will not work
+
+Writability is checked by creating the directory and writing a probe file — an existing directory
+can still be unwritable by the account the process runs as. The check happens **before** a setting
+is saved and **before** anything is downloaded:
+
+```
+> rin config set --models-dir Z:\nonexistent\models
+  x Z:\nonexistent\models
+    cannot be written to: the parent directory does not exist
+    the setting was not saved
+```
+
+A non-ASCII path is flagged rather than refused:
+
+```
+  ! models path contains the non-ASCII character '模', which has broken multimodal model
+    loading in the upstream worker on Windows
+```
+
+The failure it predicts is real but not certain, so the path is allowed — you are simply told while
+it can still be changed.
+
+## Running as a service
+
+An environment variable set in your shell is **not** visible to a service running as another
+account. Use the config file for anything that must survive a service context; that is what it is
+for.
+
+## Concurrent updates
+
+Verified model publication and removal share a store-level filesystem lease across processes.
+Blob checks, loader presentation and manifest publication complete before a collector can inspect
+reachability. Downloads remain outside the lease. If another removal collected required content
+before commit, acquisition fails with a retry instruction instead of publishing a broken model.
+Draft tag kind and exact filename are checked again inside the same transaction.
+
+Core callers publishing verified files should use `ModelStore.CommitAsync`; `WriteAsync` is a
+metadata-only primitive and does not validate blob references. The zero-byte `.mutation.lock`
+file is retained; operating-system handles, not the file's existence, represent ownership.

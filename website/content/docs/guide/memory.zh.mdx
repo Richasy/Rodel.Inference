@@ -1,0 +1,280 @@
+---
+title: 显存与适配
+description: 加载一个模型到底要多少内存、如何在不加载的前提下预测它，以及装不下时该怎么办。
+---
+
+模型的文件大小并不等于它占用的内存。`Qwen3-0.6B-Q4_0` 在磁盘上是 409 MB，但按它完整的训练上下文加载
+需要 **4.8 GB** —— 因为注意力缓存远比权重本身更大。
+
+下方控制台记录采集于单序列默认值修复之前，展示的是当时实际运行的四个 slot 配置。Rodel 现在默认显式启动
+一个序列，`rin fit` 使用同一个数量。全上下文注意力仍使用一个总 token 预算，而递归状态与滑动窗口按配置的
+序列数估算。保留的输出是历史测量记录，不代表今天默认配置的新输出。
+
+`rin fit` 在不真正加载的前提下给出这笔账：
+
+```
+> rin fit hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+
+  hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0                                      409 MB
+    qwen3 · Q4_0 · 28 layers · trained context 40960
+    chat · completion · tools · structured output · reasoning
+
+  Memory                                       ctx 40960 · parallel 4 · KV f16
+    weights   409 MB  █·····························
+    KV cache  4.4 GB  ▓▓▓▓▓▓························
+    compute    30 MB  ▒·····························
+    total     4.8 GB  of 22.5 GB free
+
+  CUDA0                                                NVIDIA GeForce RTX 4090
+  ✓ fits · 28/28 layers on device
+```
+
+产出这些数字的过程中没有加载任何东西。只读了 GGUF 的文件头 —— 一个可能几十 GB 的文件里的几 KB ——
+设备列表则来自真正会执行分配的那个后端。
+
+## 三笔开销
+
+| 部分 | 随什么增长 | 说明 |
+|---|---|---|
+| **权重 weights** | 模型产物 | 由模型和它的量化方案固定。 |
+| **KV 缓存** | 上下文长度 | 通常是最大的一项，也是最出乎意料的一项。 |
+| **计算缓冲 compute** | 批大小 | 临时激活值；数值不大，但它解释了为什么一个能加载成功的模型仍可能在第一条长提示词上失败。 |
+
+KV 缓存 = `层数 x KV 头数 x (key 宽度 + value 宽度) x 上下文 x 每元素字节数`。对这个模型来说是
+28 x 8 x 256 = 每 token 114688 字节，所以 40960 tokens 需要 4480 MiB。真实加载一次，报告的正是这个数：
+
+```
+llama_kv_cache: size = 4480.00 MiB ( 40960 cells,  28 layers,  1/1 seqs), K (f16): 2240.00 MiB, V (f16): 2240.00 MiB
+```
+
+## 混合架构模型并非每层都有缓存
+
+上面公式里的「层数」并不总是模型的层数。**混合架构（hybrid）** 模型会把普通注意力层与另一种层交替
+排布，后者持有的是一份很小的递归状态 —— 相当于把状态空间模型嵌进了 transformer。只有注意力层保有
+会随上下文增长的缓存；其余层无论对话多长，占用都是固定的。
+
+Qwen3.5 声明了 `full_attention_interval = 4`，即每 4 层里只有 1 层做全注意力。32 层中只有 8 层持有
+缓存，几何信息那一行会直接写出来：
+
+```
+> rin fit hf:unsloth/Qwen3.5-9B-GGUF:latest
+
+  hf:unsloth/Qwen3.5-9B-GGUF:latest                                     6.1 GB
+    qwen35 · Q4_K_M · 32 layers, 8 with a KV cache · trained context 262144
+    chat · completion · tools · structured output · reasoning · vision
+
+  Memory                                      ctx 262144 · parallel 4 · KV f16
+    weights    6.1 GB  ████████······················
+    KV cache   8.2 GB  ▓▓▓▓▓▓▓▓▓▓▓···················
+    compute    120 MB  ▒·····························
+    total     14.5 GB  of 22.5 GB free
+
+  CUDA0                                                NVIDIA GeForce RTX 4090
+  ✓ fits · 32/32 layers on device
+```
+
+这正是一个 9B 模型能在 24 GB 显卡上开到 262144 上下文的原因。若按 32 层全部有缓存来计价，同一次加载
+会算成 **38.3 GB** 并被报成装不下 —— 而它实际加载完还剩 9 GB 余量。
+
+<Callout title="为什么这个数字是读出来的，而不是假定的">
+上游没有一条统一规则来判断哪些层做注意力，所以三种写法都要读：显式的 `attention.recurrent_layers`
+映射、`full_attention_interval`，以及逐层 `attention.head_count_kv` 数组里的 0 —— 后者是 Granite 4、
+Jamba、Nemotron-H、PLaMo 2 和 LFM2 表达同一件事的方式。三种都不匹配的就是普通 transformer，每层都有
+缓存。
+
+ollama 是先踩了坑才得出同样结论的：它的估算器
+[假定所有层都做全注意力](https://github.com/ollama/ollama/pull/12186)，把一个 Granite 4 模型算成
+37 GB，而实际只要 8 GB；
+[因此被拒绝加载的报告](https://github.com/ollama/ollama/issues/12692)至今仍是 open。
+</Callout>
+
+递归状态被并入缓存那一项，因为加载器回报时就是这么算的。它是唯一一项随**并发数**而非上下文增长的
+开销：缓存在各 slot 间共享，但每个 slot 有自己的递归单元。对这个模型是每 slot 50 MB，按
+那次历史自动模式运行的 4 个 slot 合计 201 MB。Rodel 现在显式传入默认的 `parallel 1`，估算一份递归状态，
+不会再按四份计算。
+
+## 全递归模型没有 KV 缓存
+
+Mamba、Mamba2 和 RWKV 把同一个思路贯穿整个模型：每个 block 都持有固定递归状态，没有任何 block 持有
+注意力缓存。它们的 GGUF 会刻意声明 `attention.head_count = 0`；这是模型描述，不是元数据缺失。
+
+```
+> rin fit hf:QuantFactory/mamba-130m-hf-GGUF:Q4_K_M
+
+  hf:QuantFactory/mamba-130m-hf-GGUF:Q4_K_M                              86 MB
+    mamba · Q4_K_M · 24 layers, recurrent state only · trained context 1048576
+    completion
+
+  Memory                                     ctx 1048576 · parallel 4 · KV f16
+    weights     86 MB  █·····························
+    KV cache    11 MB  ▓·····························
+    compute     22 MB  ▒·····························
+    total      119 MB  of 22.5 GB free
+```
+
+这一行仍叫 `KV cache`，因为它是 worker 回报的公共内存分区；但对这个模型，11 MB 是 4 份固定递归状态，
+对应那次记录里的 4 个 slot。提高 `--ctx` 不会让它增长，提高并行序列数才会。
+
+<Callout title="这里的长上下文不等于大分配">
+`1048576` 训练上下文是 Mamba 与 RWKV 转换器写入的任意默认值。这些架构不会被注意力缓存限制上下文，
+若把该数字代入 transformer 公式，只会凭空制造一笔 worker 从未分配的巨额内存。
+</Callout>
+
+## 装不下的时候
+
+不是抛一句 out of memory 就结束，而是把可行的方案一并算好：
+
+```
+> rin fit hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --ctx 262144
+
+  Memory                                      ctx 262144 · parallel 4 · KV f16
+    weights    409 MB  █·····························
+    KV cache  28.0 GB  ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
+    compute     30 MB  ▒·····························
+    total     28.4 GB  of 22.5 GB free
+
+  CUDA0                                                NVIDIA GeForce RTX 4090
+  ✗ does not fit · 21/28 layers on device · 7.1 GB spills to host
+
+  What you can do
+    --ctx 65536       7.4 GB  ✓ fits · remembers 65536 tokens instead of 262144
+    --kv-cache q8_0  15.3 GB  ✓ fits
+                              · halves the attention cache, slight quality loss
+    --gpu-layers 21  21.3 GB  ✓ fits
+                              · runs 7 of 28 layers on the CPU, much slower
+```
+
+它们按「代价从小到大」排序，每一条都是可以直接执行的命令。缩短上下文只损失历史长度；量化缓存损失
+一点精度；部分 offload 损失的是吞吐，所以排在最后 —— 哪怕只有十分之一的模型落到 CPU 上，生成速度也
+可能损失大半。
+
+只有**真的装得下**的方案才会被列出。如果没有任何单项改动能解决问题，工具会直接说明，而不是给一条
+同样会失败的建议。
+
+<Callout title="上下文长度是总量，不是每轮对话的量">
+`--ctx` 指的是整个缓存，与 `llama-server --ctx-size` 一致。当 `--parallel 8` 时，引擎把这**一份**分配
+切给 8 个 slot，每个拿到 1/8 的 token —— 而不是分配 8 份缓存。这也是为什么「降低并发」不会被作为省显存
+的方案给出：缓存是共享的，减少 slot 买到的是每轮对话的上下文，而不是空闲显存。
+
+混合架构模型的递归状态是唯一的例外，而它小到不足以改变这条建议：每个 slot 确实各持一份，但对
+Qwen3.5-9B 而言那是 50 MB，而缓存是 8.2 GB。为了回收它把吞吐砍掉四分之三，是把一笔亏本买卖当好事推荐。
+</Callout>
+
+## 为什么估算值不做保守放大
+
+加一个安全余量、让预测永远不会低估，看起来很容易。但这个取舍是错的，而且上游已经量化过它的代价：
+某个估算器把模型多估了 1.2 GiB，刚好越过 24 GB 显卡的边界，于是十分之一的模型被甩到 CPU 上，生成速度
+从 [33.8 tok/s 掉到 4.7 tok/s](https://github.com/ollama/ollama/issues/17099) —— 七倍的损失，完全由
+「谨慎」造成。同一个项目也
+[给自己提过反方向的 bug](https://github.com/ollama/ollama/issues/9987)：估算没跟上一次内存优化，导致
+不必要地溢出到系统内存。
+
+所以这里的数字就是算术本身，不多不少。调度器需要预留余量时，那份余量是显式请求、并且会显示出来的。
+
+## 滑动窗口模型的缓存远比长度看起来少
+
+很多模型并不是每一层都在整个上下文上做注意力。它们把少数**全注意力**层和大量**滑动窗口**层交错排布，
+后者永远只看最近几千个 token —— 而滑动层的缓存装的是窗口，不是上下文。`llama-server` 把两者放在
+各自独立的缓存里，所以在长上下文模型上差距极大：
+
+```
+> rin fit yuxinlu1/gemma-4-12B-...-GGUF:latest
+
+  yuxinlu1/gemma-4-12B-...-GGUF:latest                                  6.9 GB
+    gemma4 · Q4_K_M · 48 layers, 40 sliding over 1024 · trained context 262144
+    chat · completion · tools · structured output
+
+  Memory                                      ctx 262144 · parallel 4 · KV f16
+    weights    6.9 GB  █████████·····················
+    KV cache   5.4 GB  ▓▓▓▓▓▓▓·······················
+    compute    112 MB  ▒·····························
+    total     12.4 GB  of 22.5 GB free
+
+  CUDA0                                                NVIDIA GeForce RTX 4090
+  ✓ fits · 48/48 layers on device
+```
+
+48 层里有 40 层只装 1024 个 token，而不是 262144。若按每层都装满上下文来计价，同一个模型会算成
+**199 GB** —— 报成需要它实际占用的七倍显卡。
+
+几何信息那一行会写出有多少层在滑动，因为否则这个缓存数字对不上账：在 262144 上下文下，48 层配 5.4 GB
+看着就像算错了，直到你知道其中大部分只是在装一个窗口。
+
+<Callout type="warn">
+  这个误差**随上下文增长**，这是最糟糕的形态：短上下文下不明显，而在这类模型真正为之存在的长上下文下
+  变得巨大。ollama 至今仍 open 着同一个问题
+  [#16958](https://github.com/ollama/ollama/issues/16958)，实测在 Gemma 4 26B 上 4k 时高估 4.4 倍、
+  **128k 时高估 18.8 倍** —— 足以让 0 个专家层被放到 GPU 上，把一个本来装得下的模型的吞吐砍掉一半。
+</Callout>
+
+## 预测会被现实检验
+
+没人核对的估算一定会漂移。`rin run` 启动 worker 后会读回它**真实**分配了多少，并与预测并排打印：
+
+```
+> rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --ctx 4096 -p "Reply with exactly: ok"
+
+  Plan                                            qwen3 · 28 layers · ctx 4096
+    weights   409 MB  █·····························
+    KV cache  448 MB  ▓·····························
+    compute    30 MB  ▒·····························
+    total     887 MB  of 22.5 GB free on CUDA0
+
+  ✓ 28/28 layers on device
+
+  Worker                                                               private
+    running in a private worker: --ctx is decided when a model loads, and a
+    running service holds its own copy for every application on this machine.
+  ✓ ready in 1.1s
+
+  Measured                                                    predicted 887 MB
+    CUDA0       798 MB  held
+    difference  -89 MB  10% less than predicted
+```
+
+这个差值是真实的，而且有明确解释：全量 offload 时 token embedding 表仍留在主机内存里，所以约 83 MB
+权重从未进入显卡。预测假定所有权重都落到设备上——在这里，这是偏保守的方向。
+
+这个差值被**打印出来**而不是悄悄吸收掉，因为一个「安静地出错」的估算器，正是让十分之一的模型不知不觉
+跑到 CPU 上的原因。
+
+<Callout title="两个预测值都会被点名">
+测量到的是显存，所以同类比较的对象是「预测会落到设备上的那一份」。当计划预测会溢出时，这一份小于
+总量，标题会把两个数都写出来 —— `predicted 28.4 GB total, 21.3 GB of it on device`。只报那一份会让
+屏幕上出现两个不同的数字却共用一个词；而且那一份被钳制在设备容量上，所以它能显示的误差永远不会超过
+一张卡的容量。
+</Callout>
+
+<Callout title="这个测量值从哪来">
+worker 以 log verbosity 4 启动，这是 `llama-server` 逐条报告它分配了哪些 buffer、落在哪个设备上的
+这些行在流过时被解析——用的是**加载器自己报告的数字**，而不是从系统 API 拿来的第二种说法。
+</Callout>
+
+## 检查你的硬件
+
+`rin doctor` 会报告后端实际能看到什么，包括此刻真正空闲的显存：
+
+```
+  Backend
+    accelerators Cuda, Vulkan
+    candidates   win-cuda-13.3-x64, win-vulkan-x64, win-cpu-x64
+    llama.cpp b10107
+    installed at C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama\b10107-win-cuda-13.3-x64
+  Devices
+    CUDA0      NVIDIA GeForce RTX 4090 · 22.5 GB free of 24.0 GB
+  Neural processors
+    none installed
+```
+
+空闲显存每次都重新读取，绝不缓存。两次加载之间，别的程序可能已经占走了显存，一份过期的读数描述的是
+一台不再存在的机器。
+
+<Callout type="warn" title="集成显卡会被如实报告，而不是被排除">
+与 CPU 共享内存的设备会被标注为 `integrated`，但它**仍然计入**预算：在 Apple Silicon 和 AMD APU 上，
+这块共享内存正是快路径；把它排除掉会让这些机器看起来完全没有 GPU。
+</Callout>
+
+## 分片模型
+
+以分片形式发布的模型，通过它的**第一个**分片来解析，大小则是所有分片之和。指向后续分片会被明确拒绝并
+给出说明，因为只有第一片带着元数据 —— 解析其它分片会在文件头深处失败，看起来像文件损坏。

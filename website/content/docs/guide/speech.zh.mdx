@@ -1,0 +1,291 @@
+---
+title: 语音合成
+description: 通过隔离的原生 audio.cpp v0.9.9 worker 运行 Qwen3-TTS、IndexTTS 2.5、VoxCPM2 与 CosyVoice3。
+---
+
+语音合成是一种独立的模型用途，不是把聊天回复换成音频编码。Rodel 使用
+[audio.cpp](https://github.com/0xShug0/audio.cpp) 作为隔离的原生 worker，并通过 OpenAI
+`POST /v1/audio/speech` 和 Microsoft.Extensions.AI 的 `ITextToSpeechClient` 返回结果。
+
+## 一条命令
+
+正在运行的服务若提供该模型，`rin speak` 就复用服务；没有服务，或自动发现的服务不提供该模型时，命令会
+按需拉取模型并托管一个私有 worker：
+
+```powershell
+rin speak hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base `
+  "Hello from Rodel Inference." `
+  --language English `
+  --voice-ref voice.wav `
+  --reference-text "voice.wav 中说出的文字。"
+```
+
+默认输出是 `speech.wav`。命令先写同目录的临时文件，完整 WAV 就绪后才原子替换旧的 `speech.wav`。
+用 `--output other.wav` 指定名称；写入成功后加 `--play` 才会启动系统默认播放器。
+
+从模型加载到第一次 CUDA graph warm-up 期间，命令会持续显示 spinner；结束后打印音频时长、wall time 与
+RTF。`--local` 始终使用私有 worker；否则 daemon 已经提供该模型时会保留热 worker 供后续调用复用。
+显式配置的 endpoint 是权威选择：它不可用或不提供该模型时，命令会失败，而不会静默改到其他位置执行。
+自动发现的 daemon 也只有在确实不存在时才会回退；认证或健康检查错误会直接报告。带 key 的 daemon 应设置
+`RODEL_INFERENCE_API_KEY`。
+
+## 拉取官方模型
+
+第一批支持的是 Hugging Face 原始 Safetensors 布局的 Qwen3-TTS，不需要转换模型：
+
+```powershell
+rin pull hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base
+```
+
+完整目录会在 immutable revision 上逐文件校验，再按 audio.cpp 需要的路径呈现。`rin show`
+无需加载权重就能读取它：
+
+```text
+hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base                                      2.3 GB
+    audio.cpp · qwen3_tts/base
+    speech synthesis
+
+  Provenance
+    Qwen/Qwen3-TTS-12Hz-0.6B-Base @ 5d839924
+    11 files · apache-2.0 · family qwen3_tts
+```
+
+上游三个变体的声音输入不同：
+
+| 变体 | 声音输入 |
+|---|---|
+| Base | 参考 WAV，可附带转录文本 |
+| CustomVoice | 模型内置的 speaker id，例如 `Vivian` 或 `Ryan` |
+| VoiceDesign | 用自然语言描述想要的声音 |
+
+三个变体对应的 CLI 写法：
+
+```powershell
+# Base：克隆参考 WAV
+rin speak hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base "Hello." `
+  --voice-ref voice.wav --reference-text "参考音频的转录。"
+
+# CustomVoice：模型内置 speaker
+rin speak hf:Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice "Hello." `
+  --voice Vivian --instructions "温暖、愉快。"
+
+# VoiceDesign：描述想要的声音
+rin speak hf:Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign "Hello." `
+  --instructions "平静的成年旁白。"
+```
+
+未指定时沿用模型的采样默认值。需要复现或比较音质时，可使用 `--seed`、`--temperature`、
+`--top-k`、`--top-p`、`--max-tokens` 与 `--repetition-penalty`。参考转录很重要：
+audio.cpp [#67](https://github.com/0xShug0/audio.cpp/issues/67) 表明，看似合理但不正确的转录可能让
+声音克隆结果变得机械或失真。
+
+## IndexTTS 2.5
+
+Rodel 使用从官方 `IndexTeam/IndexTTS-2.5` snapshot 转换得到的 original-dtype standalone GGUF。
+模型仓库记录不可变的源代码与转换器 commit，附带适用的模型许可和衍生品声明，并用 SHA-256 固定 GGUF。
+实际运行推理的机器无需安装 Python 或 PyTorch。
+
+第一次获取必须显式接受许可：
+
+```powershell
+rin speak hf:Richasy/IndexTTS-2.5-GGUF `
+  "这是一段带有克制喜悦的语音。" `
+  --language zh `
+  --voice-ref voice.wav `
+  --instructions "克制而温暖的喜悦" `
+  --accept-license `
+  --play
+```
+
+使用 original-dtype package 和 CUDA 的真实输出：
+
+```text
+  Speech
+  ✓ WAV saved
+    C:\...\cuda-zh.wav
+    audio 2.71s · generated in 1.89s · RTF 0.699
+```
+
+IndexTTS 2.5 只有一种声音克隆输入：
+
+- 必须提供 `--voice-ref`；
+- 必须提供 `--language`，取值为 `zh`、`en`、`ja`、`es` 或 `ar`；
+- `--instructions` 是可选的情绪文本；
+- 不支持 `--voice`；
+- 该模型族不消费参考音频转录，因此传入 `--reference-text` 会被拒绝。
+
+模型受
+[中文管辖的 bilibili 模型使用许可](https://github.com/index-tts/index-tts/blob/a371df7d0746a0ae7fdf075798b6b04e34a0132e/LICENSE_ZH.txt)
+约束；package 同时携带英文译文。分发必须保留两种文本、衍生品免责声明，以及嵌入的 Wav2Vec2-BERT、
+CAMPPlus、BigVGAN、Qwen 和 Amphion 组件的第三方许可，并让下游接收方遵守同一协议；月活超过 1 亿或
+上一年度收入超过人民币 1 亿元时，需要另行取得许可。`rin show` 会打印不可变的中文管辖条款 URL 与接受时间。
+
+<Callout type="warn" title="支持语言不等于文本归一化完全一致">
+  audio.cpp 实现了原生模型图，但没有完整移植官方 WeText 与日语归一化链。
+  [audio.cpp #99](https://github.com/0xShug0/audio.cpp/issues/99) 记录了未经预处理的百分数、分数、日期和
+  英文数字被读错；PR #210 还留下了日语采样一致性问题。五种 language label 用于模型路由，不代表任意
+  未归一化文本都能正确发音。Rodel 会拒绝该模型族输入中的数字、百分号与分数写法，而不是生成已知错误的
+  读音；请先把它们写成文字。
+</Callout>
+
+集成验收运行的是一份驻留 CUDA worker，不只是解析文件。独立的 Whisper large-v3-turbo 对中文、英文和
+西班牙语样本得到完全一致的转录；阿拉伯语规范化字符相似度为 0.947，日语为 0.909。这些结果验证语言
+路由和可懂度，不代表 speaker identity、情绪或韵律质量。一个 6,300 字符的英文请求生成了 265.01 秒音频，
+耗时 52.60 秒（RTF 0.198）；daemon 退出后没有遗留 native worker。
+
+## VoxCPM2 与 CosyVoice3（独立 audio.cpp GGUF）
+
+升级到 `audio.cpp v0.9.9` 后，来自 `audio-cpp/audio.cpp-gguf`（或 ModelScope `HereIsMark/audio.cpp-gguf`）
+的独立 Apache-2.0 GGUF 语音包通过文件头内嵌的 `audiocpp.model_spec.family` 结构化识别 —— 绝不根据
+仓库名或文件名猜测。
+
+### VoxCPM2（`voxcpm2`，48 kHz）
+
+VoxCPM2 原生支持零参考纯 TTS、自然语言音色设计（`--instructions`）、声音克隆（`--voice-ref`）以及
+终极克隆（`--voice-ref` + `--reference-text`），覆盖 30 种语言与 9 种汉语方言，无任何外部音素库依赖：
+
+```powershell
+rin speak hf:audio-cpp/audio.cpp-gguf:voxcpm2-q8_0 `
+  "Hello from Rodel Inference with VoxCPM2." `
+  --instructions "Calm, clear narrator voice" `
+  --seed 42
+```
+
+Windows x64 CUDA 实测输出（`audio.cpp v0.9.9`，`voxcpm2-q8_0.gguf`，2.8 GB）：
+
+```text
+  Speech
+  ✓ WAV saved
+    ...\voxcpm2-e2e.wav
+    audio 2.56s · generated in 0.73s · RTF 0.284
+```
+
+输出为 48 kHz 单声道 16-bit PCM WAV，退出后无残留 `audiocpp_server.exe` 进程。VoxCPM2 自动识别语言（显式传
+`--language` 会被拒绝），接受 `--seed` 与 `--max-tokens`（`2`–`8192`）；不支持的自回归参数（`--temperature`、
+`--top-p`、`--top-k`、`--repetition-penalty`）与 `--voice` 会在加载 Worker 前直接拒绝。
+
+### CosyVoice3（`cosyvoice3`）
+
+CosyVoice3 支持零样本克隆（`--voice-ref` + `--reference-text`）、跨语种克隆（仅 `--voice-ref`）与
+指令控制合成（`--voice-ref` + `--instructions`），覆盖 10 种语言（`zh`、`en`、`ja`、`ko`、`de`、`es`、
+`fr`、`it`、`ru`、`yue`）：
+
+```powershell
+rin speak hf:audio-cpp/audio.cpp-gguf:cosyvoice3-q8_0 `
+  "Please read this with a calm and friendly tone." `
+  --voice-ref voice.wav `
+  --instructions "Speak warmly with clear articulation."
+```
+
+CosyVoice3 根据文本自动推断语言（显式传 `--language` 会被拒绝），接受 `--seed`、`--top-k`（正整数）与
+`--max-tokens`（适配器上限 `2`–`4096`，上游运行时另要求不少于输入文本 token 数的两倍）；不支持 `--voice`、
+同时传 `--instructions` 与 `--reference-text`，以及 `--temperature`、`--top-p`、`--repetition-penalty`。
+
+<Callout type="info" title="为什么没有默认开放 Kokoro 82M">
+  上游 `audio.cpp` Windows 发行包出于 GPL-3.0 隔离刻意未打包 `eSpeak-ng`（且 Kokoro 日语另需 MeCab +
+  UniDic）。在干净 Windows 机器上默认运行时会返回 HTTP 500，违背 `rin` 零外部依赖的开箱原则，因此
+  `ModelResolver` 会在 `pull` 阶段明确拒绝 `kokoro_tts` GGUF，避免下载后无法运行。
+</Callout>
+
+## .NET
+
+```csharp
+#pragma warning disable MEAI001 // M.E.AI 10.8.1 仍将 ITextToSpeechClient 标为 evaluation
+
+using Microsoft.Extensions.AI;
+using Rodel.Inference;
+
+await using var engine = await InferenceEngine.CreateAsync();
+
+ITextToSpeechClient speech =
+    await engine.GetTextToSpeechClientAsync("hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base");
+
+var options = new TextToSpeechOptions
+{
+    Language = "English",
+    AudioFormat = "wav",
+    AdditionalProperties = new AdditionalPropertiesDictionary
+    {
+        ["voice_reference"] = new DataContent(
+            await File.ReadAllBytesAsync("voice.wav"),
+            "audio/wav"),
+        ["reference_text"] = "voice.wav 中说出的文字。",
+        ["seed"] = 42UL,
+    },
+};
+
+TextToSpeechResponse response =
+    await speech.GetAudioAsync("Hello from Rodel Inference.", options);
+
+DataContent audio = response.Contents.OfType<DataContent>().Single();
+await File.WriteAllBytesAsync("out.wav", audio.Data.ToArray());
+```
+
+对于 IndexTTS 2.5，先用 `rin pull ... --accept-license` 获取一次受许可约束的 package，再使用同一个
+client，设置 `Language = "zh"`、`voice_reference` 和可选的 `instructions`。不要添加
+`reference_text`；该模型族会明确拒绝，而不是假装它影响了克隆。
+
+同一个 client 在两种 engine 模式下行为一致。Embedded 模式把原生 worker 作为子进程启动；Client
+模式把请求交给现有 daemon，因此多个应用共享同一份已加载模型。
+
+## HTTP
+
+`POST /v1/audio/speech` 接受 OpenAI 的 `model`、`input`、`voice`、`instructions`、
+`response_format` 和 `speed`。首个版本返回完整 WAV；除 `wav` 以外的格式或非默认语速会被拒绝，
+而不是静默忽略。
+
+Rodel 为声音克隆模型增加一个扩展：
+
+```json
+{
+  "model": "hf:Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+  "input": "Hello from Rodel Inference.",
+  "language": "English",
+  "response_format": "wav",
+  "seed": 42,
+  "voice_reference": {
+    "data": "<base64 WAV>",
+    "media_type": "audio/wav",
+    "transcript": "参考音频中说出的文字。"
+  }
+}
+```
+
+同一请求形状也可用于 IndexTTS 2.5，只需换成对应 model id 并移除 `transcript`。`instructions`
+会被翻译成 emotion text，且必须提供 `language`。
+
+响应为 `audio/wav`。以下 header 是 worker 的实测值：
+
+| Header | 含义 |
+|---|---|
+| `X-Rodel-Audio-Duration-Ms` | 生成音频的时长 |
+| `X-Rodel-Generation-Duration-Ms` | 生成所用 wall time |
+| `X-Rodel-RTF` | wall time 除以音频时长 |
+
+## Worker 与 payload 生命周期
+
+audio.cpp 原生库永远不会加载进 `rin` 或 .NET 应用。一个 `audiocpp_server` 子进程只持有一个模型；
+它被纳入 Windows Job Object，并在卸载、驱逐或父进程退出时结束。
+
+适配器固定使用 audio.cpp `v0.9.9`。Windows 归档从 GitHub release API 选择，解压前校验
+SHA-256，并把结果记录进 `rin-payload.json`。CUDA 安装是由
+`audio-v0.9.9-bin-windows-x64-cuda13.3.zip` 与 `audio-v0.9.9-cudart-windows-x64-cuda13.3.zip`
+组成的一个原子 payload；两者都必须通过校验并写入记录。在 Windows x64 上，候选顺序为
+**CUDA**（存在 `nvcuda.dll` 时）→ **Vulkan**（存在 `vulkan-1.dll` 时）→ **CPU**，回退时保留每个候选的失败原因。
+
+Hugging Face Xet 下载从第一个字节起就使用与断点续传相同的 range 请求。在实测网络中，不带 Range 的
+7.89 GB 请求超过二十分钟仍没有首字节；`Range: bytes=0-` 数秒内就开始传输。
+
+取消意味着终止整棵 worker 进程树。上游无法取消已经进入 GPU native call 的生成；只丢弃 HTTP
+响应会让它继续占用设备。
+
+## 当前边界
+
+- 当前支持的 audio.cpp 语音家族通过 `rin` 均以离线完整 WAV 方式返回。`GetStreamingAudioAsync` 要等完整 WAV 生成后才产生
+  标准 M.E.AI update，不宣称音频是增量到达的。
+- 只输出 WAV。
+- Base 模型的参考音频当前只接受 WAV。
+- audio.cpp 不发布模型的设备分配量。`rin fit` 把模型文件大小明确标成下界，不给出能否装下的结论。
+- 每个新的 audio.cpp 模型族仍需结构化 acquisition recipe、请求映射、许可证审计和一致性测试。
+- 首版不暴露 IndexTTS 2.5 的语速控制、情绪参考音频和 8 维情绪向量，只映射 emotion text；互斥的完整
+  情绪模式需要一个规范化 contract，而不是堆叠一组可同时出现的 backend nullable knobs。

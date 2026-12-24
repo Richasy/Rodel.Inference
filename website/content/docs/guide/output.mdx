@@ -1,0 +1,321 @@
+---
+title: Reading the output
+description: How rin renders an answer, why it waits for a block to finish, and what changes when you redirect it.
+---
+
+`rin run` renders a model's answer as Markdown — headings, lists, tables, fenced code and GitHub
+alerts — because that is what a model writes. Redirect the same command to a file and you get the
+Markdown itself, unchanged.
+
+## What an answer looks like
+
+```
+> rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+
+❯❯❯ How do I deploy this?
+
+── Deploying the model ─────────────────────────────────────────────────────────
+
+Serve Qwen3-0.6B locally in three steps. See the guide for detail.
+
+── Steps ───────────────────────────────────────────────────────────────────────
+
+1. Pull the weights with rin pull
+2. Check what fits with rin fit
+3. Start a conversation
+
+x backend payload verified
+o service installed
+
+╭────────┬─────────┬────────╮
+│ device │ holds   │ layers │
+├────────┼─────────┼────────┤
+│ CUDA0  │ 6.1 GB  │  29/29 │
+│ CPU    │ 83.2 MB │      - │
+╰────────┴─────────┴────────╯
+
+╭─csharp───────────────────────────────────────────────────────────────────────╮
+│ var engine = await InferenceEngine.CreateAsync();                            │
+│ var reply = await engine.Chat("hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0", "Hello");  │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+╭─WARNING──────────────────────────────────────────────────────────────────────╮
+│ A model that spills to host memory runs about seven times slower.            │
+╰──────────────────────────────────────────────────────────────────────────────╯
+```
+
+## Waiting, and thinking
+
+Between sending a turn and the first token there is nothing to draw — a cold worker with a long
+prompt can spend several seconds there — so a spinner runs, and it says what is being waited for:
+
+```
+⠹ thinking
+```
+
+The word comes from the model, not from the stream. A model whose header declares a reasoning
+channel is waited on with `thinking`; anything else says `generating`. That is decidable before the
+request is sent, which is the only window the spinner is alive for.
+
+The spinner stops the moment there is something to show, and erases itself. It is drawn only on a
+terminal — a redirected stream gets no frames at all.
+
+### Reasoning is shown, and kept separate
+
+A reasoning model produces two streams: what it thought, and what it decided to say. Both are shown,
+the reasoning in grey above the answer:
+
+```
+> rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --ctx 4096 -p "What is 6*7? Be brief."
+
+thinking
+Okay, so the user is asking, "What is 6*7?" and wants it to be brief. Let me think. First,
+multiplication is a basic math operation. 6 times 7... Well, 6 multiplied by 7 is straightforward.
+Let me calculate that. 6*7 equals 42. So the answer should be 42. But wait, the user wants it to be
+brief. So maybe just say "42" as the answer. That's concise and clear.
+
+42
+```
+
+The reasoning is written as plain text rather than rendered as Markdown. It is a stream of
+consciousness that routinely ends inside an unclosed fence, and rendering it would give it the same
+weight as the answer it is subordinate to.
+
+`--thinking` decides what happens to it:
+
+| Value | Terminal | Redirected |
+|---|---|---|
+| `auto` (default) | shown | **not written** |
+| `always` | shown | written |
+| `never` | hidden | not written |
+
+`auto` is the default because the two destinations want opposite things. Watching a model work is
+useful; `rin run model "p" > answer.md` is asking for something you can commit, and reasoning is not
+part of the answer. Pass `--thinking always` to archive it anyway.
+
+<Callout type="info">
+  When reasoning is hidden the spinner keeps running for the whole thinking phase, because that is
+  exactly the period during which nothing else appears. Stopping it there would leave a still screen
+  for as long as the model thinks.
+</Callout>
+
+<Callout type="warn">
+  The two streams are never merged. A server that writes reasoning into the answer field is
+  [ollama#9137](https://github.com/ollama/ollama/issues/9137) — the content becomes unpredictable and
+  every downstream tool has to guess where the answer starts. `rin` carries them as separate
+  channels from the worker all the way out to every protocol it speaks, and the display keeps them
+  apart too.
+</Callout>
+
+## Why the answer arrives a block at a time
+
+Text appears when a block finishes, not character by character.
+
+<Callout type="info">
+  A terminal cannot revise a line it has already printed, and Markdown cannot be decided one token
+  at a time: three backticks are not a code block until they close, and a row of pipes is not a
+  table until its delimiter row arrives. Styling each token as it appears means a table is never
+  recognised and long lines wrap wrongly — which is why the equivalent attempt upstream was
+  withdrawn by its own author ([ollama#6374](https://github.com/ollama/ollama/pull/6374): "breaks
+  wordwrap, and doesn't render multi-line things at all - e.g. tables").
+
+  So a block is held until it is provably complete. The wait is one block — in practice one
+  paragraph — and in exchange every construct renders, once, correctly.
+</Callout>
+
+An answer that stops in the middle of a block is still printed. Withholding it to protect the
+formatting would lose the answer, which is the worse outcome.
+
+## What the conversation cost
+
+When a chat session ends — with `/exit`, by closing standard input, or with Ctrl+C — `rin run`
+prints one summary:
+
+```
+  Session                                                              2 turns
+    prompt         55  18 cached, 469.8 tok/s
+    completion  1,306  434.5 tok/s
+    total       1,361
+```
+
+The numbers come from the backend, not from a stopwatch here. `llama-server` reports how many
+prompt tokens it actually computed and how long each phase took on the final frame of every
+response, so the two rates are prefill and generation as the engine measured them.
+
+**`15 cached`** is the part of the prompt served from a reused KV prefix. In a conversation it grows
+with every turn — the second question re-sends the first question and its answer — and it is the one
+observable that says prefix caching is working. The prefill rate is measured over what was
+*computed*, not over what was billed, so a conversation does not appear to accelerate as more of its
+prompt comes from cache.
+
+<Callout type="info">
+  A session rate is the total tokens over the total time, never the average of the per-turn rates.
+  Averaging rates weights a two-token turn the same as a thousand-token one, which is why `rin`
+  carries durations through every layer and divides once, at the end.
+</Callout>
+
+A turn that ended before the backend reported — interrupted, or cut off by a worker that died —
+never delivers the frame carrying its counts, so it is named rather than absorbed:
+
+```
+  x the worker stopped answering: Unable to read data from the transport connection.
+❯❯❯ /exit
+
+  Session                                                              2 turns
+    prompt           11  333.1 tok/s
+    completion      193  372.3 tok/s
+    total           204
+    not counted  1 turn  ended before reporting, so the total is short
+```
+
+<Callout type="warn">
+  Ctrl+C ends the conversation and still prints the summary. Upstream's equivalent did not — "the
+  timing stats do not print when you use CTRL+C to exit interactive mode"
+  ([llama.cpp#1021](https://github.com/ggml-org/llama.cpp/issues/1021)) — which loses the report for
+  exactly the people who stop a run part-way.
+</Callout>
+
+`rin run <model> "<prompt>"` prints no summary. A single prompt is not a conversation, there is
+nothing to accumulate over, and its output is usually the input to something else.
+
+### Getting the same numbers over HTTP
+
+The daemon publishes them too, on the trailing frame that carries `usage`, under the field names
+`llama-server` uses — so a client already written against it needs no change:
+
+```json
+{"choices":[],"usage":{"prompt_tokens":32,"completion_tokens":1174,"total_tokens":1206,
+ "prompt_tokens_details":{"cached_tokens":15}},
+ "timings":{"cache_n":15,"prompt_n":17,"prompt_ms":16.893,"prompt_per_second":1006.33,
+ "predicted_n":1174,"predicted_ms":3310.368,"predicted_per_second":354.64}}
+```
+
+Ask for it with `"stream_options": {"include_usage": true}`. In .NET the same measurement arrives on
+`UsageContent`, with the durations in `UsageDetails.AdditionalCounts` under those same keys.
+
+## Redirecting
+
+Send the output anywhere that is not a terminal and `rin` writes plain text with no escape
+sequences and no drawing at all:
+
+```
+> rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 "Explain KV cache" > answer.md
+```
+
+`answer.md` holds the model's Markdown exactly as it was generated — ready to read, commit or feed
+to another tool. The session summary is not written either, for the same reason.
+
+<Callout type="warn">
+  This is deliberate, and it is not the norm. `ollama run model "prompt" > out.txt` writes terminal
+  cursor codes such as `\x1b[K` into the file, because its width lookup fails when the output is
+  not a terminal and it draws anyway
+  ([ollama#16785](https://github.com/ollama/ollama/issues/16785)). A file with control characters in
+  it is not a file you can use.
+</Callout>
+
+The same rule covers progress bars, section headings and warnings: colour and redraws are for a
+terminal, and a redirected stream gets whole lines instead.
+
+## How the commands are laid out
+
+Every command shares one layout, so `rin fit`, `rin doctor` and `rin list` read as the same program.
+
+```
+> rin list
+
+    MODEL                                         SIZE  REVISION  LICENCE
+    hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0            409 MB  b5f37287  apache-2.0
+    hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0   318 MB  0f741b5a  not declared
+    hf:gpustack/bge-reranker-v2-m3-GGUF:Q4_K_M  418 MB  3093af03  apache-2.0
+    hf:unsloth/Qwen3.5-9B-GGUF:latest           6.1 GB  3885219b  apache-2.0
+
+    4 model(s) · 7.3 GB on disk
+```
+
+Columns are measured from what is in them, so a long model reference widens the column instead of
+pushing every later one out of line. Anything printed in blue is a command you can type.
+
+### Memory is drawn, not summed
+
+`rin fit` and `rin run` show the same prediction, because it is the same prediction:
+
+```
+> rin fit hf:unsloth/Qwen3.5-9B-GGUF:latest
+
+  hf:unsloth/Qwen3.5-9B-GGUF:latest                                     6.1 GB
+    qwen35 · Q4_K_M · 32 layers · trained context 262144
+    chat · completion · tools · structured output · reasoning · vision
+
+  Memory                                      ctx 262144 · parallel 1 · KV f16
+    weights    6.1 GB  ████████······················
+    KV cache  32.0 GB  ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
+    compute    120 MB  ▒·····························
+    total     38.3 GB  of 22.5 GB free
+
+  CUDA0                                                NVIDIA GeForce RTX 4090
+  ✗ does not fit · 18/32 layers on device · 16.7 GB spills to host
+
+  What you can do
+    --ctx 65536      14.3 GB  ✓ fits · remembers 65536 tokens instead of 262144
+    --kv-cache q4_0  15.3 GB  ✓ fits · quarters the attention cache, noticeable
+                              quality loss
+    --gpu-layers 18  21.6 GB  ✓ fits
+                              · runs 14 of 32 layers on the CPU, much slower
+```
+
+The bars are drawn against the **device's free memory**, not against the model's own total. The
+question is whether it fits, so an oversized attention cache — much the most common reason a model
+does not — is visible before any number has been compared.
+
+<Callout type="info">
+  Each band has its own glyph rather than its own colour, and each verdict its own mark. The output
+  therefore still works in a terminal with no colour, in a file, and for the roughly eight percent
+  of men who cannot separate red from green. On a console that cannot draw the block characters the
+  bars fall back to `#`, `=` and `-`, which are three shapes rather than three shades.
+</Callout>
+
+### What was predicted, against what happened
+
+Where the backend reports what it really allocated, `rin run` adds a **Measured** section next to
+the estimate: how much each device holds, and the difference from the prediction as a signed
+number.
+
+The gap is only called out in colour once it passes a tenth. A prediction that is within a few per
+cent is agreement, and naming it as a discrepancy would teach you to ignore the line on the day the
+estimate is genuinely wrong.
+
+## Download progress
+
+`rin pull` shows each file's transfer with a bar, a percentage, the bytes so far and the current
+rate:
+
+```
+> rin pull hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+
+  Fetching
+    Qwen3-0.6B-Q4_0.gguf [====================] 100%  409 MB  22 MB/s
+```
+
+<Callout type="info">
+  The bar never goes backwards. A transfer can legitimately restart from zero — a server that
+  ignores a range request answers with the whole body — but a percentage that falls reads as lost
+  work, which is [ollama#8484](https://github.com/ollama/ollama/issues/8484), 32 reactions and 66
+  comments. The high-water mark is kept per file, so each shard of a split model has its own.
+</Callout>
+
+Stopping a download and starting it again resumes where it left off; nothing already fetched is
+downloaded twice.
+
+Redirected, the same transfer is written as one line every ten percent, so a CI log stays readable
+instead of filling with redraws.
+
+## Markdown that is supported
+
+CommonMark plus the GitHub extensions: headings, emphasis, strikethrough, inline code, links,
+images (shown as their alt text, since a terminal cannot display one), bullet and numbered lists,
+task lists, block quotes, GitHub alerts (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`,
+`[!CAUTION]`), tables with column alignment, fenced code blocks with their language, thematic
+breaks and footnotes.
+
+Raw HTML in an answer is skipped rather than printed, because a terminal cannot render it and the
+tags would only be noise.

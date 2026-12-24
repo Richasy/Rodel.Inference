@@ -1,0 +1,34 @@
+{
+  "name": "rodel-inference-website",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "next build",
+    "postbuild": "node scripts/normalize-export-segments.mjs",
+    "dev": "next dev",
+    "types:check": "next typegen && fumadocs-mdx && tsc --noEmit",
+    "postinstall": "fumadocs-mdx",
+    "lint": "oxlint",
+    "check:static": "node scripts/check-static.mjs",
+    "package:static": "node scripts/package-static.mjs"
+  },
+  "dependencies": {
+    "fumadocs-core": "16.12.1",
+    "fumadocs-mdx": "15.2.0",
+    "lucide-react": "^1.25.0",
+    "next": "16.4.6",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.3",
+    "@types/mdx": "^2.0.14",
+    "@types/node": "^26.1.1",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "oxlint": "^1.74.0",
+    "postcss": "^8.5.21",
+    "tailwindcss": "^4.3.3",
+    "typescript": "^6.0.3"
+  }
+}

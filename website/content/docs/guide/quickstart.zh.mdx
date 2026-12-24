@@ -1,0 +1,143 @@
+---
+title: 快速开始
+description: 一条命令，从零到对话。
+---
+
+## 安装
+
+Rodel.Inference 以单个自包含可执行文件 `rin` 分发，发布后的 NativeAOT 程序无须另装 .NET 运行时。
+文件大小取决于构建和打包组件。
+
+<Callout>
+  可从 [GitHub Releases](https://github.com/Richasy/Rodel.Inference/releases/latest) 获取预编译的
+  `rin.exe`，或从源码构建 —— 详见[安装与环境要求](/zh/docs/guide/install)。
+</Callout>
+
+## 开始对话
+
+```powershell
+rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+```
+
+一条命令覆盖整个首次运行：探测机器、下载匹配的 llama.cpp 后端、解析模型、下载并校验、展示计划、
+启动 worker、进入会话。
+
+```
+  Model
+    ggml-org/Qwen3-0.6B-GGUF @ b5f37287 · Qwen3-0.6B-Q4_0.gguf
+    409 MB · apache-2.0 · base Qwen/Qwen3-0.6B
+    Qwen3-0.6B-Q4_0.gguf [====================] 100%  409 MB
+    sha256 verified
+  Plan
+    context 2048 · layers auto · weights 409 MB
+  Worker
+    ready in 3.0s
+
+❯❯❯
+```
+
+### 输出为什么长这样
+
+溯源信息在**下载开始之前**就打印出来：不可变 revision、要下载的文件、许可证、以及它由什么量化而来。
+上游随时可以把一个 tag 重新指向别处，所以光看名字无法确定即将运行的到底是什么。
+
+所有内容都会对照注册表公布的摘要校验，通过后才入库。
+
+## 单次提问后退出
+
+重定向的 CLI 输出保持纯文本，在 CI 环境中也一样。进度与诊断不会往日志文件中加入终端控制码。
+
+```powershell
+rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --prompt "Reply with exactly: PONG"
+```
+
+## 第二次运行
+
+```
+  Model
+    ggml-org/Qwen3-0.6B-GGUF @ b5f37287 · Q4_0 · 409 MB · apache-2.0
+    already in the store
+  Worker
+    ready in 1.1s
+```
+
+完全不走网络。由于采用内容寻址存储，文件存在就意味着它已经通过校验，无需重复检查。
+
+## 当服务正在运行时
+
+如果你装了[服务](/zh/docs/guide/service)，或者只是让 `rin serve` 开着，那么 `rin run` 会直接用它，
+而不是另起一个自己的 worker：
+
+```
+  Worker
+    using the service at http://127.0.0.1:11923/, which keeps the model loaded for every application.
+    CUDA0 holds 4.8 GB in the service
+```
+
+这正是重点：显存里只有**一份**模型，被这个会话、其他终端、以及所有使用 [.NET 包](/zh/docs/guide/dotnet)
+的应用共享。而且你离开对话后它仍然驻留，下一个要用它的东西不必再等。
+
+Worker 段落上方的 plan 依然是你的 —— 它由模型文件和这台机器算出，两者都不需要拥有 worker。但显存占用
+是**从服务读回来的**，而不是在这里预测：一个描述「本进程并未执行的那次加载」的数字，就是在描述本进程并
+不处于的状态。首次消息之前还没有东西可报，它也会直说：
+
+```
+  Worker
+    using the service at http://127.0.0.1:11923/, which keeps the model loaded for every application.
+    not loaded yet; the service loads it on the first message
+```
+
+### 钉住任何加载选项，就会给你自己的 worker
+
+上下文长度和 GPU 层数是在模型**加载时**决定的，因此无法套用到服务已经持有的那份副本上。传了其中任何一个
+都会走私有 worker，并把原因说出来：
+
+```
+> rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 --ctx 4096
+
+  Worker
+    running in a private worker: --ctx is decided when a model loads, and a running service holds
+    its own copy for every application on this machine.
+    ready in 1.2s
+    CUDA0 holds 798 MB
+    predicted 887 MB on device · 89 MB less than predicted
+```
+
+<Callout type="warn" title="为什么不干脆重载服务那份？">
+  因为那份不归你重载。别的终端、后台应用或网页客户端可能正在用它，为了满足一条命令就把它驱逐，正是一台
+  机器开始把模型在显存里反复换进换出的原因 —— ollama
+  [#8029](https://github.com/ollama/ollama/issues/8029) 就是两个客户端用不同上下文长度做这件事。而**静默
+  忽略**你的 flag 更糟：LM Studio [#1463](https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/1463)
+  就是保存好的上下文长度被悄悄丢掉。私有 worker 是唯一既诚实又无害的答案。
+</Callout>
+
+不想钉任何选项、但就是要一个私有 worker 时，用 `--local`。
+
+当服务并不提供你要的那个模型时，`rin run` 同样保持私有 —— 这会在服务安装时钉的是另一个存储位置时发生。
+它是**去问服务提供哪些模型**，而不是比较路径，所以这个答案不会过期。
+
+## 查看这台机器能跑什么
+
+```powershell
+rin doctor
+```
+
+```
+  Machine
+    24 logical processors · X64 · Microsoft Windows 10.0.26200
+  Registries
+    HuggingFace     598 ms
+    ModelScope      480 ms
+  Backend
+    llama.cpp b10107 · candidates win-cpu-x64
+    not installed yet; it is fetched on first run
+```
+
+注册表可达性是**实测**的，不是从语言环境或 IP 推断的。
+
+## 下一步
+
+<Cards>
+  <Card href="/zh/docs/guide/storage" title="存储位置" description="模型放在哪里，以及如何移动。" />
+  <Card href="/zh/docs/guide/model-references" title="模型引用" description="名字如何解析到权重。" />
+</Cards>

@@ -1,0 +1,198 @@
+---
+title: 模型引用
+description: 名字如何解析到权重，以及为什么这个工具从不猜测。
+---
+
+## 形式
+
+```
+[source:]owner/repository[:quantization]
+```
+
+```powershell
+rin run hf:unsloth/Qwen3.6-27B-GGUF:IQ4_NL   # Hugging Face，指定量化
+rin run ms:unsloth/Qwen3.6-27B-GGUF          # ModelScope，量化由工具选择
+rin run unsloth/Qwen3.6-27B-GGUF             # 任一注册表
+```
+
+**完全限定**的引用总是直接对注册表解析，不依赖任何目录、索引或我们自己的网络服务 —— 这正是防止这些
+东西变成「运行模型的前置条件」的关键。
+
+## 短名字
+
+不含斜杠的名字是**短名字**。短名字用于在 `rin search` 和 `rin doctor` 里指代模型，它们**不可执行**：
+
+```
+> rin run qwen3.6-27b
+
+  Model
+  x 'qwen3.6-27b' is a short name. Short names are not executable.
+
+    Today the index names hf:unsloth/Qwen3.6-27B-MTP-GGUF for it:
+
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF                 the default quantization
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:IQ2_XXS         8.9 GB
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:IQ2_M           10.3 GB
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:Q2_K_XL         11.2 GB
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:IQ3_XXS         11.4 GB
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:Q3_K_S          11.7 GB
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:Q3_K_M          12.9 GB
+
+    That name is one crawl's conclusion about a third-party registry, and a refresh
+    can point it somewhere else — so it is not run for you · 9 models · cached · 2 minute(s) old
+```
+
+每一行都是可以照抄执行的命令。冒号后面**永远是量化**，并且会被带过去，所以
+`rin run qwen3.6-27b:IQ2_M` 只会给出那一个。
+
+<Callout type="warn" title="为什么短名字不替你运行">
+  我们不托管模型。短名字只是某一次爬取对别人仓库得出的结论，它会随下载量排名变化，也会随爬取自身的
+  参数变化 —— 在 `--top 12` 下，`qwen3.6-27b` 指向 `unsloth/Qwen3.6-27B-MTP-GGUF`，一个和普通仓库
+  不同的产物，而改变的只是爬取的深度。底层把 commit 和摘要钉死、顶层名字却在漂移，这种保证恰恰断在
+  你看得见的地方。
+
+  你粘贴下来的限定引用会留在 shell 历史、脚本和笔记里，明年它仍然是同一个东西。
+</Callout>
+
+用 `rin search` 查找：
+
+```
+> rin search qwen3
+
+  qwen3-30b-a3b  ·  from 8.4 GB  ·  IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M, Q3_K_S
+    rin run ms:unsloth/Qwen3-30B-A3B-GGUF
+
+  qwen3-coder-30b-a3b-instruct  ·  from 8.3 GB  ·  BF16, IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M
+    rin run hf:unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF
+
+  qwen3.6-27b  ·  from 8.9 GB  ·  BF16, IQ4_NL, IQ4_XS, Q3_K_M, Q3_K_S, Q4_0
+    rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF
+
+  9 models · cached · 1 minute(s) old
+```
+
+索引里没有的名字，会给出相近项而不是猜一个：
+
+```
+> rin run qwen3.6
+
+  Model
+  x 'qwen3.6' is not a name the model index carries.
+
+    Close matches: qwen3.6-27b
+
+    See what those name:          rin search qwen3.6
+    Or name a repository:         rin run hf:owner/repository:QUANT
+```
+
+### 不会弹出让你选
+
+备选项被打印出来，命令随即退出；不会有菜单要你挑。这正是 winget 的做法 —— 它列出匹配的行，
+提示 `Please refine the input.`，然后以非零码退出。
+
+<Callout type="info" title="出问题的正是「弹出选择」这一步">
+  Podman 的 `enforcing` 短名模式确实会弹出选择，而它的故障也正在那里：在 tmux 和 VS Code 集成终端里，
+  终端检测返回 false（[#16629](https://github.com/containers/podman/issues/16629)）；在非交互的
+  VM shell 里（[#11489](https://github.com/containers/podman/issues/11489)）；以及对 API 客户端
+  （[#12320](https://github.com/containers/podman/issues/12320)）。
+
+  同一套解析要同时服务交互式的 `rin run`、可脚本化的 `rin pull`，以及**永远不可能弹窗**的 SDK。
+  如果它按「输出是不是终端」改变行为，那么在你 shell 里能跑的命令，到 CI 里就会挂。
+</Callout>
+
+## 索引永远不是前置条件
+
+索引回答的是「哪个模型」。运行模型从不需要它：
+
+- **任何运行模型的代码路径都不查索引** —— 解析只接受限定引用；
+- `rin search` 和 `rin doctor` 使用磁盘上的缓存副本，最多每 12 小时刷新一次；
+- 刷新失败时继续用旧副本，并把失败原因打印出来；
+- 没有缓存副本时，使用发行版内置的快照；
+- **年龄永远显示**，所以过期的答案不会被当成最新的呈现。
+
+<Callout type="warn" title="为什么这很重要">
+  把「发现」和「执行」耦合在一起的工具会硬崩。某次注册表故障期间，ollama 用户连**磁盘上已经下载好的**
+  模型都跑不了，因为每次运行都要联网重新校验
+  （[#8873](https://github.com/ollama/ollama/issues/8873)，78 reactions）。在这里，丢掉索引只会让你
+  拿不到推荐，仅此而已 —— 每一个你能叫出名字的模型都照样能跑。
+</Callout>
+
+可以手动刷新，年龄也会出现在 `rin doctor` 里：
+
+```powershell
+rin index refresh
+```
+
+## 量化的选择
+
+如果你不指定，解析器按 `Q4_K_M`、`Q4_K_S`、`IQ4_NL`……的顺序偏好。这是**同一份权重的不同文件**之间
+的选择，所以选得不同只是体积/质量取舍不同，绝不会变成另一个模型。
+
+如果你**确实**指定了，它会与文件名声明的量化做精确匹配，而不是在路径里做子串搜索。`Q4_K` 不会悄悄选中
+`Q4_K_M`。没有匹配项时，错误信息会列出该仓库实际发布了哪些量化。
+
+分片模型会解析到第一个分片。返回后面的分片等于把模型的中段交给你，加载时会报一个指向不明的错误。
+
+## 拉取之后，名字就被钉死了
+
+已经在仓库里的模型直接从仓库读取。索引明天可以开始推荐另一个仓库，但这不会改变一个已经落盘的名字所指的
+内容，也不会有任何东西在你背后重新解析。
+
+## 为什么没有精选模型列表
+
+<Callout type="info" title="二进制里只放算法，不放事实">
+  显存估算是算法，多年有效。「今天值得跑的模型是哪个」是事实，几周就过期。编译进二进制的列表，
+  发布当天就已经过时。
+</Callout>
+
+按热度排序同样行不通。实测 Hugging Face 上下载量第二高的 Qwen3.6 GGUF 仓库，是一个「uncensored」
+衍生版，下载量高于正牌量化。
+
+取而代之的是**结构化**准入。一个仓库合格，当且仅当：
+
+1. 它发布了 GGUF 模型文件，
+2. 它声明了 base model，且关系是**量化** —— 不是微调、adapter 或合并，
+3. 该 base 是**一方**的 —— 沿它自己的 base 声明一路追到根，发布者从不改变，
+4. 它的名字是 base 名的最小扩展，只增加量化词汇。
+
+规则 3 是关键，而且它刻意**不是**「base 自身不再声明 base」。实测 hub 上十二个热门 base 里有五个都声明了
+自己的 base —— `google/gemma-4-12B-it` 是 `google/gemma-4-12B` 的微调，`Qwen/Qwen3.5-4B` 是
+`Qwen/Qwen3.5-4B-Base` 的微调。那是发布者在发布自己的 instruct 版本。规则真正要排除的是**别人**的变体，
+而这恰恰由 owner 变化标记出来：`rinna/llama-3-youko-8b` 追到 `meta-llama`，
+`prithivMLmods/Qwen3-VL-8B-Instruct-abliterated-v1` 追到 `Qwen`。
+
+规则 4 补上缺口：一个仓库可以声明一方 base，却仍然修改了行为。从
+`Qwen3.6-35B-A3B-Uncensored-…-Aggressive` 中减去 base 名，剩下的词并不描述量化。
+
+因为这些规则都不点名任何模型，明天发布的模型明天就会被自动接纳。
+
+## 多个发布者量化了同一个模型时
+
+它们全都合格，但必须选一个。顺序是：模型自己的发布者，然后是一小份知名量化方名单，然后是**名字加得最少的
+那个仓库**，然后是下载量，最后是仓库名本身以保证结果可复现。
+
+「加得最少」这一条来自一个真实结果。第一次爬取时 `qwen3.6-27b` 解析到了
+`unsloth/Qwen3.6-27B-MTP-GGUF` —— 一个 multi-token-prediction 构建，下载量是普通
+`unsloth/Qwen3.6-27B-GGUF` 的四倍。两者是同一份权重，但一个人敲下模型的名字，指的是那个模型，
+而不是它的某个变体。
+
+## 分片模型
+
+大模型会被拆成多个分片发布，命名形如 `…-00001-of-00005.gguf`。它们全都是必需的：第一个分片的头部声明了
+总共有几片，加载器再从你给它的那条路径重建出其余分片的名字。
+
+`rin pull` 和 `rin run` 会取全部分片；缺少任何一片的模型会被报告为**未存储**而不是已存储 ——
+它本来就加载不了，说成已存储只会把失败推迟到加载时，且没有任何东西指向真正的原因。
+
+<Callout type="info" title="同一份字节的两个名字">
+  仓库按内容给文件命名，加载器则坚持要能表达分片位置的名字。两者都没错。于是分片会以加载器期望的名字
+  被再呈现一次，用的是硬链接，所以不会存两份。在没有硬链接的文件系统（FAT、exFAT）上会退化为复制，
+  并且命令会明确告知。
+</Callout>
+
+## 注册表
+
+Hugging Face 与 ModelScope 是对等的。ModelScope 不是降级备胎：主流量化方同样在上面，过滤器所需的
+base model 元数据同样存在，每个文件同样提供 `sha256` 和不可变 revision。
+
+同一份 GGUF 在两边摘要相同，所以换源不会重复占用磁盘。

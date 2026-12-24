@@ -1,0 +1,190 @@
+---
+title: The tray icon
+description: A notification-area icon that shows whether the daemon is running and what it is holding, without opening a terminal.
+---
+
+Everything else about this project needs a terminal. `rin ps` says what is loaded, `rin doctor` says
+what the machine can do, and both require you to go and ask. `rin-tray.exe` is the layer that sits
+on top of those and answers the same questions from the notification area.
+
+```powershell
+rin-tray
+```
+
+It shows an icon, and that is all it does until you click it. There is no window, no chat, no
+settings dialog.
+
+## The icon is the daemon's state, not the service's
+
+| Icon | Means |
+|---|---|
+| Filled, cyan | A daemon of ours answered. This machine can serve a request right now. |
+| Hollow, grey | Nothing answered. |
+| Amber, struck through | Something is listening where the daemon should be, and either requires authentication (`AuthRequired`) or is not ours (`Unrecognized`). |
+
+Distinct states rather than a binary on/off switch, because "nothing is running", "the daemon
+requires an API key", and "something else holds the port" are different problems with different
+fixes, and a tray that collapses them sends you looking in the wrong place.
+
+The icon follows the **daemon**, not the service registration. A service that is registered and
+running but has not finished starting is not a daemon you can send a prompt to, and a `rin serve`
+somebody started in a terminal is — so the icon says so in both cases.
+
+## The menu
+
+```
+  Running as a service
+     http://127.0.0.1:11923/
+  ----
+  Loaded
+     hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 · 4.8 GB on CUDA0 · keep-alive 0:05:00
+  ----
+  Start service   (unavailable)
+     the service is already running
+  Stop service
+  ----
+  Open models folder
+  Documentation
+  Start with Windows
+  ----
+  Exit tray (the daemon keeps running)
+```
+
+The resident models come from the same `/ps` the command line reads, so the numbers are what the
+daemon measured rather than what anything predicted. Opening the menu never blocks the notification
+area on network I/O: the menu opens immediately from cached UI-thread state while refreshing
+residency asynchronously in the background. `No model loaded` appears only when `/ps` actually
+succeeded with zero models; if `/ps` could not be read, the menu reports `Loaded models unavailable`
+instead of claiming nothing is loaded. **Open models folder** resolves your configured storage paths
+(`RODEL_INFERENCE_MODELS`, `config.json`, or the default).
+
+<Callout title="A greyed row always says why">
+  Every unavailable action carries its reason on the line below it. A greyed item with no
+  explanation tells you only that you cannot have what you wanted.
+</Callout>
+
+## Exiting the tray never stops anything
+
+This is the one behaviour worth being certain about, so it is written on the menu item itself.
+
+The tray **observes and controls**; it never owns. It does not start a daemon, does not supervise
+one, and does not stop one on the way out. Closing it removes an icon.
+
+That is deliberate, and it is the opposite of what the closest comparable tool does. Ollama's tray
+runs `ollama serve` as a child process, restarts it a second after any exit, stops it on Quit, and —
+on a port conflict — finds every other `ollama.exe` running a server and kills it. Users filed that
+from both directions: quitting the tray
+[left the server running](https://github.com/ollama/ollama/issues/3623), and killing the server
+[got it restarted](https://github.com/ollama/ollama/issues/14761).
+
+A daemon here is shared. `rin run` attaches to it, the [.NET package](/docs/guide/dotnet) attaches
+to it, and every one of them expects the model to stay loaded. A tray that took the daemon with it
+would break exactly the thing the rest of the design exists to protect.
+
+So the only lifetime the tray touches is the **Windows service**, which belongs to the Service
+Control Manager either way. A daemon you started yourself is shown and left alone:
+
+```
+  Running, started outside the service
+     http://127.0.0.1:11922/
+  ----
+  Stop service   (unavailable)
+     this daemon was not started by the service; stop it where it was started
+```
+
+## Starting and stopping the service
+
+The tray runs as you; the service is machine-wide. Windows will not let one drive the other, so
+choosing **Start service** or **Stop service** raises the ordinary Windows permission prompt.
+
+One click, and it is honest about what is changing. The alternatives were a permanent privileged
+helper process — a large, permanent surface bought for two verbs — or telling you to open an
+elevated terminal, which would defeat the point of having a tray at all.
+
+Dismissing the prompt is a decision, not a failure, and the tray says so rather than reporting an
+error you caused on purpose.
+
+## Start with Windows
+
+Off until you turn it on. Nothing is written to the registry until you choose that menu item.
+
+<Callout type="warn" title="Windows has the last word">
+  If you switch the entry off in **Settings → Apps → Startup**, Windows leaves our registry value
+  alone and records your choice separately. The tray reads that too, shows the item as
+  `turned off in Windows Startup Apps`, and will not turn it back on. An application that
+  re-enables itself after you disabled it is
+  [a bug people file](https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/303), not a
+  feature.
+</Callout>
+
+This is the single most complained-about behaviour in this category of tool. Ollama's
+"[don't automatically start on startup](https://github.com/ollama/ollama/issues/162)" has 120
+reactions and is still open; "[auto-starts without user permission](https://github.com/ollama/ollama/issues/8783)"
+was closed and [reopened](https://github.com/ollama/ollama/issues/14237) because people kept asking.
+
+## Checking what it sees
+
+The tray is a picture on your desktop, which makes "it is showing the wrong thing" hard to report.
+`--status` prints the observation and the menu it produced:
+
+```powershell
+rin-tray --status
+```
+
+```
+  Tray
+    icon      Running
+    daemon    Ours
+    service   Running
+    residency Loaded
+    endpoint  http://127.0.0.1:11923/
+    logon     off
+
+  Menu
+        Running as a service
+           http://127.0.0.1:11923/
+    ----
+        Loaded
+           hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0 · 4.8 GB on CUDA0 · keep-alive 0:05:00
+    ----
+    [ ] Start service   (unavailable)
+           the service is already running
+    [ ] Stop service
+    ----
+    [ ] Open models folder
+    [ ] Documentation
+    [ ] Start with Windows
+    ----
+    [ ] Exit tray (the daemon keeps running)
+```
+
+The menu in that output is rendered by the tray's own menu builder, so it cannot drift from what
+you see when you click.
+
+## How it finds the daemon
+
+The same way everything else here does: `RODEL_INFERENCE_ENDPOINT` if set, then the note a running
+daemon leaves in `C:\ProgramData\Rodel.Inference\daemon.json`, then the well-known port — and
+whatever it finds has to identify itself on `/health` before the tray calls it ours. If the daemon
+requires authentication, set `RODEL_INFERENCE_API_KEY`; without it, the tray reports
+`Authentication required` rather than mistaking the daemon for a foreign process.
+
+That is why the endpoint in the menu changes on its own. Install the service on another port and
+the tray follows it there the moment it starts:
+
+```
+    daemon    Ours
+    endpoint  http://127.0.0.1:11923/
+```
+
+Stop it, and the note is gone, so the tray looks at the default port again — and reports honestly
+whatever is there.
+
+## One tray per signed-in user
+
+Running it twice does nothing: the second one sees the first and exits without a word. You asked
+for a tray icon and there already is one.
+
+The instance is per-session rather than machine-wide, because the notification area is per-user.
+On a machine where two people are signed in, each gets their own tray, and both look at the same
+machine-wide daemon.

@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <OutputType>Exe</OutputType>
+    <EnableMSTestRunner>true</EnableMSTestRunner>
+    <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
+
+    <!-- The tray's Shell record carries fixed-size character buffers, so the recording double that
+         asserts what was sent to the notification area has to read them through a pointer. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+
+    <!-- The test host itself is not AOT-published; opting out keeps the analyzer from flagging the
+         test framework's reflection. The projects under test keep IsAotCompatible=true. -->
+    <IsAotCompatible>false</IsAotCompatible>
+    <!-- Tests describe behavior rather than publish an XML API. -->
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Rodel.Inference.Abstractions\Rodel.Inference.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Rodel.Inference.Core\Rodel.Inference.Core.csproj" />
+    <ProjectReference Include="..\..\src\Rodel.Inference.Payloads\Rodel.Inference.Payloads.csproj" />
+    <ProjectReference Include="..\..\src\Rodel.Inference.Runtime.AudioCpp\Rodel.Inference.Runtime.AudioCpp.csproj" />
+    <ProjectReference Include="..\..\src\Rodel.Inference.Runtime.LlamaCpp\Rodel.Inference.Runtime.LlamaCpp.csproj" />
+    <ProjectReference Include="..\..\src\Rodel.Inference.Runtime.OnnxRuntimeGenAI\Rodel.Inference.Runtime.OnnxRuntimeGenAI.csproj" />
+    <ProjectReference Include="..\..\src\Rodel.Inference.Server\Rodel.Inference.Server.csproj" />
+    <ProjectReference Include="..\..\src\Rodel.Inference.Tray\Rodel.Inference.Tray.csproj" />
+    <ProjectReference Include="..\..\src\Rodel.Inference\Rodel.Inference.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MSTest" />
+    <PackageReference Include="Spectre.Console.Testing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="Fixtures\LlamaV1\*.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

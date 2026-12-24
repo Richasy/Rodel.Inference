@@ -1,0 +1,206 @@
+---
+title: Anthropic 协议面
+description: 提供 /v1/messages，Anthropic 客户端能拿到什么，以及这个 daemon 不声称支持什么。
+---
+
+`rin serve` 除了 OpenAI 的路由之外，还应答 `POST /v1/messages`。把官方 Anthropic SDK 指过来就能用 ——
+同一个 daemon、同一批模型、同一个调度器。
+
+```python
+import anthropic
+
+client = anthropic.Anthropic(base_url="http://127.0.0.1:11922", api_key="unused")
+
+message = client.messages.create(
+    model="unsloth/Qwen3-0.6B-GGUF:Q4_K_M",
+    max_tokens=200,
+    system="You are terse.",
+    messages=[{"role": "user", "content": "Say hi in three words."}],
+)
+```
+
+模型名就是 `rin run` 接受的那个引用；和其他路由一样，只有已经在仓库里的模型才会被提供。
+
+<Callout type="info">
+  这是同一条内部事件流的第二次渲染，而不是对 OpenAI 路由的翻译。两个协议面都读进同一种请求形状、
+  从同一条事件流渲染出去，所以谁也不是用谁定义的，修一边也不会悄悄改到另一边。
+</Callout>
+
+## 流长什么样
+
+每个事件都带 SSE 事件名，并在 data 里带上相同的 `type` —— 这是规范描述的形状，也是非 SDK 客户端所依赖的：
+
+```
+event: message_start
+data: {"type":"message_start","message":{"id":"msg_d2cf00204da54798b4ad6cf989d0bcab","type":"message","role":"assistant","content":[],"model":"unsloth/Qwen3-0.6B-GGUF:Q4_K_M","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Okay"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"max_tokens","stop_sequence":null},"usage":{"input_tokens":27,"output_tokens":512}}
+
+event: message_stop
+data: {"type":"message_stop"}
+```
+
+`message_start` 里的 `input_tokens` 是 `0`，真实数字在 `message_delta` 里给出。daemon 是在生成结束时
+从 worker 那里知道 prompt 大小的，提前报一个猜测值只会把「晚一点的数字」换成「错误的数字」。
+
+## 工具调用
+
+工具参数按 `input_json_delta` 分片下发，与规范一致：开块时带 `"input": {}`，客户端把 `partial_json`
+字符串拼起来。
+
+```
+event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"0xZ9uRKusl8T3SP49RUbfwF5iarZ1cHU","name":"get_weather","input":{}}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"\"location"}}
+
+...
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":1}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"input_tokens":170,"output_tokens":111}}
+```
+
+块的 index 从零开始连续编号，并且是在块真正被打开的那一刻才分配的。SDK 会拿 `index` 直接作为下标去索引
+它正在累加的消息，所以跳号不是外观问题 —— 它会在客户端内部抛 `IndexError`。
+
+只要这一轮产生了工具调用，无论是什么原因停下的，`stop_reason` 都报 `"tool_use"`，因为 agent 循环正是
+按这个字符串分派的。
+
+把调用连同它的结果发回来即可继续对话：
+
+```python
+messages = [
+    {"role": "user", "content": "What is the weather in SF?"},
+    {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "toolu_01", "name": "get_weather",
+         "input": {"location": "San Francisco"}},
+    ]},
+    {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_01", "content": "18C and foggy"},
+    ]},
+]
+```
+
+如果一个 user 轮次里同时带了 `tool_result` 和文本，结果会被放在前面，以保证它和它所回答的那次调用相邻。
+
+## 停止原因
+
+| 报什么 | 什么时候 |
+| --- | --- |
+| `end_turn` | 模型自己停下来了。 |
+| `max_tokens` | 达到了 `max_tokens` 预算。 |
+| `tool_use` | 这一轮至少产生了一次工具调用。 |
+| `null` | 调用方断开了连接。 |
+
+`stop_sequence` 永远在场，且永远是 `null`。
+
+<Callout type="warn">
+  这个 daemon 从不报 `stop_reason: "stop_sequence"`。`stop_sequences` 会被传给后端并确实会终止生成，
+  但后端自己的 API 对「结束符」和「命中停止串」报的是同一个 finish reason，并且会把命中的那个串从输出里
+  删掉 —— 所以既不知道命中的是哪一条，也不知道到底有没有命中。声称知道就等于猜。如果你的应用要按停止串
+  分支，请改为按文本终止，或者用 [JSON schema](/zh/docs/guide/server) 约束输出。
+</Callout>
+
+被取消的一轮报 `null` 而不是某个值。Anthropic 没有表示「调用方走了」的词，而现有的每一个词都会断言一件
+没有发生的事。
+
+## 支持
+
+- `messages`，`content` 可以是字符串也可以是块数组
+- `system`，可以是字符串也可以是文本块数组
+- `max_tokens`、`temperature`、`top_p`、`top_k`、`stop_sequences`
+- `stream`，以及完整响应
+- `tools`（带 `input_schema`）及 `tool_choice`（`auto`、`none`、`any` 或 `{"type": "tool", "name": "..."}`）
+- `thinking`（`enabled` + `budget_tokens`、`disabled` 或 `adaptive`）与 `output_config.effort`
+- 对话历史里的 `tool_use` 与 `tool_result` 块
+- 输出方向的 `thinking` 块，`signature` 为空
+- 设置了 `--api-key` 时，`x-api-key` 与 `Authorization: Bearer` 都接受
+
+## 不支持
+
+| 特性 | 会发生什么 |
+| --- | --- |
+| `image` 与 `document` 块 | 以 `invalid_request_error` 拒绝。就一张模型根本没看到的图作答，和忽略它没有区别。 |
+| 历史里回传的 `thinking` 块 | 原始 `thinking` 文本单独保留在 assistant 这一轮，与可见文本和工具调用一起回传，由模型模板决定如何使用。无法解码的 `redacted_thinking` 状态仍忽略。 |
+| `metadata` | 接受并忽略。 |
+| `stop_reason: "stop_sequence"` | 从不上报，原因见上。 |
+| `pause_turn`、`refusal`、`stop_details` | 不上报。它们描述的是服务端工具与安全回落，这个 daemon 没有。 |
+| `cache_control`、`citations`、服务端工具 | 忽略。 |
+| `usage.cache_read_input_tokens` | 不输出。后端会报前缀缓存命中数，而这个 daemon 目前还没有读它；报一个硬编码的 0 等于声称一次都没命中。 |
+| `/v1/messages/count_tokens`、Batches API | 未注册路由。 |
+| `request_id` | 不返回。它的用途是报给客服工单，而这个 daemon 没有工单系统。 |
+| `ping` 事件 | 不发送。它是可选的，SDK 也会忽略；靠定时器发它只会让帧序列变得不确定，从而无法被钉死。 |
+
+`anthropic-version` 请求头会被接受，但不被使用。
+
+## 错误
+
+错误使用 Anthropic 的信封，外层的 `type` 正是 SDK 分支所依据的：
+
+```
+> curl -s http://127.0.0.1:11922/v1/messages -d '{"model":"nope","max_tokens":16,...}'
+
+{"type":"error","error":{"type":"not_found_error","message":"'nope' is not in the store. Pull it first with: rin pull nope"}}
+```
+
+| 情况 | 状态码 | `error.type` |
+| --- | --- | --- |
+| 请求格式错误 | 400 | `invalid_request_error` |
+| 缺少或错误的 API key | 401 | `authentication_error` |
+| 模型不在仓库里 | 404 | `not_found_error` |
+| 模型装不下，或 daemon 已满载 | 529 | `overloaded_error` |
+| worker 崩溃，或其他任何情况 | 500 | `api_error` |
+
+装载失败回 529 而不是 503，因为 529 才是规范赋予「暂时过载」的状态码，官方 SDK 会对它做退避重试。
+
+流已经开始之后发生的失败，会以一个 `error` 事件到达并结束这条流：
+
+```
+event: error
+data: {"type":"error","error":{"type":"api_error","message":"The worker died."}}
+```
+
+worker 自己说了什么会被折进 `message`（有长度上限），而不是被丢掉。
+
+## 对着 SDK 验证过
+
+```
+> python sdk_check.py
+
+--- non-streaming ---
+stop_reason: max_tokens
+stop_sequence: None
+usage: 23 200
+blocks: ['thinking']
+--- streaming, accumulated by the SDK ---
+stop_reason: end_turn
+blocks: ['thinking', 'text']
+--- streaming with tools ---
+stop_reason: tool_use
+block: thinking
+tool_use: get_weather {'location': 'San Francisco'} dict
+--- error typing ---
+raised: NotFoundError | Error code: 404 - {'type': 'error', 'error': {'type': 'not_found_error', ...}}
+raised: BadRequestError | Error code: 400 - {'type': 'error', 'error': {'type': 'invalid_request_error', ...}}
+```
+
+这次运行用的是 `anthropic` 0.120.0，对着本 daemon 执行。`get_final_message()` 走的正是 SDK 自己的
+累加器 —— 也就是块 index 出错时会抛异常的那段代码；而工具调用最终以一个已解析的 `dict` 到达，这只有在
+分片被正确成帧时才会发生。

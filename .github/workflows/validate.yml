@@ -1,0 +1,112 @@
+name: validate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dotnet:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, Windows, X64, rodel-inference-build]
+    timeout-minutes: 40
+    env:
+      RIN_PUBLIC_NUGET_SOURCE: https://www.nuget.org/api/v2/
+      NuGetAudit: 'false'
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, Node 24
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5, Node 24
+        with:
+          global-json-file: global.json
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}\dotnet
+      - name: Configure reachable public NuGet source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $config = Join-Path $env:RUNNER_TEMP "rin-nuget-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.config"
+          $srcXml = [Security.SecurityElement]::Escape($env:RIN_PUBLIC_NUGET_SOURCE)
+          $content = "<configuration><packageSources><clear /><add key=`"nuget.org`" value=`"$srcXml`" /></packageSources></configuration>"
+          [IO.File]::WriteAllText($config, $content, [Text.UTF8Encoding]::new($false))
+          "RestoreConfigFile=$config" | Out-File -LiteralPath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Restore
+        run: dotnet restore Rodel.Inference.slnx
+      - name: Verify C# conventions
+        shell: pwsh
+        run: ./build/check-style.ps1
+      - name: Build
+        run: dotnet build Rodel.Inference.slnx -c Release --no-restore
+      - name: Test
+        run: dotnet test Rodel.Inference.slnx -c Release --no-build
+      - name: NativeAOT and isolated package consumer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
+          $vswhere = Join-Path $installer 'vswhere.exe'
+          if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
+            throw 'Visual Studio Installer (vswhere.exe) is required for NativeAOT packaging.'
+          }
+          $vsPath = (& $vswhere -latest -prerelease -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1).Trim()
+          if ([string]::IsNullOrWhiteSpace($vsPath)) {
+            throw 'An x64 Visual C++ toolchain is required for NativeAOT packaging.'
+          }
+          $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
+          $cmd = "set `"PATH=$installer;%PATH%`" && call `"$vcvars`" >nul && set `"Platform=`" && pwsh -NoProfile -NonInteractive -File `".\build\pack-onnx-worker.ps1`" -NuGetSource `"$($env:RIN_PUBLIC_NUGET_SOURCE)`""
+          & $env:ComSpec /d /c $cmd
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: NativeAOT tray
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
+          $vswhere = Join-Path $installer 'vswhere.exe'
+          $vsPath = (& $vswhere -latest -prerelease -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1).Trim()
+          $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
+          $cmd = "set `"PATH=$installer;%PATH%`" && call `"$vcvars`" >nul && set `"Platform=`" && dotnet publish src/Rodel.Inference.Tray/Rodel.Inference.Tray.csproj -c Release -r win-x64"
+          & $env:ComSpec /d /c $cmd
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: CLI smoke
+        shell: pwsh
+        run: |
+          & ./bin/Rodel.Inference.Server/Release/net10.0/win-x64/publish/rin.exe --help
+          if ($LASTEXITCODE -ne 0) { throw 'The published CLI did not start.' }
+
+  website:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, Windows, X64, rodel-inference-build]
+    timeout-minutes: 15
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: ${{ github.workspace }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: website
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, Node 24
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6, Node 24
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm audit --audit-level=low
+      - run: npm run lint
+      - run: npm run types:check
+      - run: npm run build
+      - run: npm run check:static

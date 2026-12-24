@@ -1,0 +1,119 @@
+---
+title: 常见问题与排障
+description: 安装、模型引用、代理镜像、GPU 后端、存储迁移、Windows 服务与 .NET SDK 常见问题的直接解答。
+---
+
+## 模型名与下载
+
+### 为什么 `rin run qwen3` 会被拒绝？
+
+短名字天然有歧义：同一个模型家族往往有几十种量化版本、不同仓库和转换产物。静默猜测可能导致下载错几个
+GB 的权重，或在远端标签变更时让脚本悄悄漂移。
+
+先用 `rin search <关键词>` 发现候选模型，再传入完整引用（如 `hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0` 或
+`ms:Qwen/Qwen3-0.6B-GGUF:Q4_0`）。如果希望在本机使用短别名，可以用 `rin profile new` 创建自己的
+[配置档](/zh/docs/guide/profiles)。详见[模型引用](/zh/docs/guide/model-references)。
+
+### Hugging Face 访问慢或不可达怎么办？
+
+Rodel.Inference 将 Hugging Face（`hf:`）与 ModelScope（`ms:`）视为平等注册表：
+
+- 直接使用 `ms:` 前缀从魔搭拉取，例如 `rin pull ms:<owner>/<repo>:<quant>`。
+- 或通过 `HF_ENDPOINT` 环境变量 / `rin config set --hf-endpoint <url>` 配置 Hugging Face 镜像。
+- 运行 `rin doctor` 实测当前网络对两个注册表的真实延迟。
+
+系统与环境变量代理会自动生效，同时指向本机守护进程（`127.0.0.1`）的流量会强制绕过代理。详见
+[代理、镜像与受限网络](/zh/docs/guide/network)。
+
+### HTTP 请求或 `.NET SDK` 会自动下载缺失模型吗？
+
+不会。`rin serve` 与 `InferenceEngine` 只服务已经存入本地仓库的模型（或在显式 `Embedded` 模式下绑定调用方
+自己的本地 GGUF 路径），避免一次拼写错误触发数 GB 的静默下载。请先执行 `rin pull <model>`。
+
+## 存储与磁盘空间
+
+### 如何把模型或后端目录迁出 `C:\`？
+
+使用 `rin config set` 分别设置新路径，或用 `--home` 一次性展开写入两者：
+
+```powershell
+rin config set --models-dir D:\AI\models
+rin config set --runtimes-dir D:\AI\runtimes
+```
+
+`rin config set` 只会更新 `config.json`，不会自动搬运已有文件；如需保留旧文件请手动移动到目标目录，或在新
+目录重新拉取。优先级为：命令行参数 > 环境变量（`RODEL_INFERENCE_MODELS` / `RODEL_INFERENCE_RUNTIMES`）>
+`config.json` > 默认值。
+
+若已安装 [Windows 服务](/zh/docs/guide/service)，必须先停止并卸载旧注册，再重新安装（对已注册的服务直接重复
+运行 `rin service install` 会失败）：
+
+```powershell
+Stop-Service RodelInference
+rin service uninstall
+rin service install
+Start-Service RodelInference
+```
+
+详见[存储位置](/zh/docs/guide/storage)。
+
+## 硬件、GPU 与后端
+
+### 显卡未被使用，或推理回退到了 CPU
+
+先运行 `rin doctor`，最常见的原因如下：
+
+1. **显卡驱动版本低于 CUDA 后端要求**：当 CUDA 构建枚举不到设备时，`rin doctor` 会直接提示，并在下次运行
+   自动回退到 `win-vulkan-x64` 或 `win-cpu-x64`。升级 NVIDIA 驱动或使用 Vulkan 均可解决。
+2. **显式钉住了不匹配的后端变体**：检查 `rin backend ls` 与 `rin backend use`。你显式指定的构建绝不会被静默替换。
+   详见[后端与完整性校验](/zh/docs/guide/backend)。
+3. **Windows Service 在 Session 0 中的 GPU 可见性**：检查 `curl.exe -s http://127.0.0.1:11922/health` 或
+   `rin doctor`，确认 `accelerators` 非空。
+4. **ONNX / NPU 检测**：`rin doctor` 不会加载 ONNX Runtime；请运行 `rin probe` 查看执行提供程序与 NPU 支持情况。
+   详见 [NPU 检测](/zh/docs/guide/npu)。
+
+### 明明开着服务，为什么 `rin run` 又起了私有 Worker？
+
+`rin run` 仅在以下条件同时满足时附着共享服务：
+
+- 未传入 `--local`；
+- 未显式指定加载期选项（`--ctx` 或 `--gpu-layers`）—— 强行重载共享服务的常驻模型会打断其他应用；
+- 该服务对应的模型库里确实存在这个模型。
+
+走私有 Worker 时，终端会在 `Worker` 小节明确写出原因。详见[快速开始](/zh/docs/guide/quickstart)。
+
+## .NET SDK 与 Windows 服务
+
+### 如何确认 `InferenceEngine` 最终选了 `Client` 还是 `Embedded`？
+
+在 `InferenceEngine.CreateAsync()` 返回后直接读取 `engine.Mode`、`engine.Endpoint` 和
+`engine.Resolution.Explanation`。如果你显式指定了 `InferenceEngineOptions.Endpoint` 或
+`RODEL_INFERENCE_ENDPOINT` 但目标无响应，`CreateAsync` 会直接抛错，绝不静默回退到 `Embedded`。详见
+[Rodel.Inference .NET 包](/zh/docs/guide/dotnet)。
+
+### 退出 `rin-tray` 会停掉推理服务或卸载模型吗？
+
+不会。`rin-tray` 只负责观察与触发 SCM 启停，退出托盘仅移除图标，不会终止 `rin serve` 或 Windows 服务。
+详见[托盘图标](/zh/docs/guide/tray)。
+
+### 想玩游戏或编译项目，如何立刻释放显存？
+
+调用卸载端点即可立即释放（无需等待 keep-alive 过期）：
+
+```powershell
+$body = @{ model = 'hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0' } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:11922/models/unload `
+    -ContentType 'application/json' -Body $body
+```
+
+卸载会先等待正在生成的请求完成，随后终止整个 Worker 进程树并回收设备显存。
+
+## 诊断信息与提交反馈
+
+前往 [GitHub Issues](https://github.com/Richasy/Rodel.Inference/issues) 反馈前，建议准备：
+
+1. `rin doctor` 的输出（涉及 ONNX / NPU 时附带 `rin probe --json`）。
+2. 检查 `%LOCALAPPDATA%\Rodel.Inference\logs`（Windows 服务日志位于 `%ProgramData%\Rodel.Inference\logs`）。
+   参见[日志与诊断](/zh/docs/guide/logs)。
+3. **发帖前务必脱敏**：移除 API Key、令牌、个人路径或私密提示词。
+4. 附上 Windows 版本、显卡与驱动版本、完整模型引用、复现命令或 SDK 片段以及完整报错。

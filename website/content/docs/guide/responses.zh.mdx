@@ -1,0 +1,220 @@
+---
+title: Responses 协议面
+description: 服务 /v1/responses、OpenAI Responses 客户端能拿到什么，以及这个守护进程拒绝什么。
+---
+
+`rin serve` 在 Chat Completions 与 Anthropic 路由之外，也应答 `POST /v1/responses`。把官方 OpenAI SDK
+指过来就能用——同一个守护进程、同一批模型、同一个调度器。
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:11922/v1", api_key="unused")
+
+response = client.responses.create(
+    model="hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0",
+    instructions="You are terse.",
+    input="Say hi in three words.",
+    max_output_tokens=64,
+)
+
+print(response.output_text)
+```
+
+模型名就是 `rin run` 接受的那个引用；和其他路由一样，只服务仓库里已有的模型。
+
+<Callout type="info">
+  这是同一条内部事件流的第三种渲染，不是 Chat Completions 路由的转译。三个协议面都读进同一种请求形状、
+  从同一条事件流渲染，所以谁都不是用别人定义的，改动一个不会悄悄改变另一个。
+</Callout>
+
+## 流长什么样
+
+每个事件都带 SSE 事件名，data 里带匹配的 `type`，并且规范标为必填的字段一个不少——包括
+`sequence_number`、`output_index`、`content_index` 和 `logprobs`：
+
+```
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_9898f8681e04493d84857d0b817e9849","object":"response","created_at":1785146574,"status":"in_progress","error":null,"incomplete_details":null,"instructions":null,"max_output_tokens":32,"model":"hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0","output":[],"parallel_tool_calls":true,"previous_response_id":null,"temperature":null,"text":{"format":{"type":"text"}},"tool_choice":"auto","tools":[],"top_p":null,"usage":null,"metadata":null}}
+
+event: response.in_progress
+data: {"type":"response.in_progress","sequence_number":1,"response":{...}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"id":"msg_9898f8681e04493d84857d0b817e9849_0","type":"message","status":"in_progress","role":"assistant","content":[]}}
+
+event: response.content_part.added
+data: {"type":"response.content_part.added","sequence_number":3,"item_id":"msg_9898f8681e04493d84857d0b817e9849_0","output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":4,"item_id":"msg_9898f8681e04493d84857d0b817e9849_0","output_index":0,"content_index":0,"delta":"Hello","logprobs":[]}
+
+event: response.output_text.done
+data: {"type":"response.output_text.done","sequence_number":13,"item_id":"msg_9898f8681e04493d84857d0b817e9849_0","output_index":0,"content_index":0,"text":"Hello! How can I assist you today?","logprobs":[]}
+
+event: response.content_part.done
+data: {"type":"response.content_part.done","sequence_number":14,"item_id":"msg_9898f8681e04493d84857d0b817e9849_0","output_index":0,"content_index":0,"part":{"type":"output_text","text":"Hello! How can I assist you today?","annotations":[]}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":15,"output_index":0,"item":{"id":"msg_9898f8681e04493d84857d0b817e9849_0","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Hello! How can I assist you today?","annotations":[]}]}}
+
+event: response.completed
+data: {"type":"response.completed","sequence_number":16,"response":{"id":"resp_9898f8681e04493d84857d0b817e9849",...,"status":"completed","output":[...],"usage":{"input_tokens":18,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"output_tokens":14,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":32},"metadata":null}}
+```
+
+`sequence_number` 对流里每个事件从零连续计数、不留空档；`output_index` 与 `content_index` 在 item 或
+content part **真正打开时**才分配。
+
+<Callout type="warn">
+  这条路由上**没有** `data: [DONE]` 帧，这是有意的。那是 Chat Completions 的东西；出现在 Responses 流上，
+  Codex CLI 会解析失败，然后静默结束会话、报告成功但没有任何输出、一个工具都没跑。流以
+  `response.completed`、`response.incomplete` 或 `response.failed` 结束。
+</Callout>
+
+## 推理
+
+思考模型的原始推理以 `reasoning` output item 的形式到达，携带 `reasoning_text` content part：
+
+```
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"id":"rs_ac8fa1ad805f42af93356b87507f8983_0","type":"reasoning","status":"in_progress","content":[],"summary":[]}}
+
+event: response.content_part.added
+data: {"type":"response.content_part.added","sequence_number":3,"item_id":"rs_ac8fa1ad805f42af93356b87507f8983_0","output_index":0,"content_index":0,"part":{"type":"reasoning_text","text":""}}
+
+event: response.reasoning_text.delta
+data: {"type":"response.reasoning_text.delta","sequence_number":4,"item_id":"rs_ac8fa1ad805f42af93356b87507f8983_0","output_index":0,"content_index":0,"delta":"Okay"}
+```
+
+`summary` 存在且为空。本地模型吐出的是**原始**思考、不是它的摘要，把它报成
+`reasoning_summary_text` 等于对一段没人总结过的文本做出断言。如果你的客户端只读 `summary`，在这里会
+什么也看不到——请改读 `content`。
+
+## 工具调用
+
+这个协议面的工具定义是**扁平**的——`{"type": "function", "name": ..., "parameters": ...}`——不是
+Chat Completions 里嵌套在 `function` 下面的那种：
+
+```python
+tools = [{
+    "type": "function",
+    "name": "get_weather",
+    "description": "Get the current weather for a city.",
+    "parameters": {
+        "type": "object",
+        "properties": {"city": {"type": "string"}},
+        "required": ["city"],
+    },
+}]
+```
+
+参数按片段下发，并在终止事件上再次给出函数名：
+
+```
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":91,"output_index":1,"item":{"id":"fc_8f8161f128ed4674b93f4979ecbcf627_1","type":"function_call","status":"in_progress","call_id":"Gt6SReSz8C9VUxunWMJVYHTPQqi1tBw5","name":"get_weather","arguments":""}}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":92,"item_id":"fc_8f8161f128ed4674b93f4979ecbcf627_1","output_index":1,"delta":"{"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":94,"item_id":"fc_8f8161f128ed4674b93f4979ecbcf627_1","output_index":1,"delta":"city"}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","sequence_number":99,"item_id":"fc_8f8161f128ed4674b93f4979ecbcf627_1","output_index":1,"arguments":"{\"city\": \"Beijing\"}","name":"get_weather"}
+```
+
+一个 `function_call` item 带**两个**标识符，而且不能混用：`id` 命名的是 output item，`call_id` 才是
+你回传结果时要带上的句柄。
+
+续接对话的方式是把调用和它的结果作为 item 放进 `input`——这个协议面**没有** `tool` 角色：
+
+```python
+response = client.responses.create(
+    model="hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0",
+    input=[
+        {"role": "user", "content": "Use the get_weather tool to find the weather in Beijing."},
+        {"type": "function_call", "call_id": call.call_id,
+         "name": call.name, "arguments": call.arguments},
+        {"type": "function_call_output", "call_id": call.call_id, "output": "22C and sunny"},
+    ],
+    max_output_tokens=512,
+)
+# 'The weather in Beijing is currently 22°C and sunny. If you need more details, feel free to ask!'
+```
+
+连续到达的多个 `function_call` item 会被合并成同一个 assistant 回合。
+
+## 状态与截断
+
+| `status` | 何时 |
+| --- | --- |
+| `completed` | 模型自己停下，或产生了工具调用。 |
+| `incomplete` | 触到 `max_output_tokens`。`incomplete_details.reason` 为 `max_output_tokens`。 |
+| `failed` | worker 中途失败。`error` 带着它自己说的话。 |
+
+被截断的响应是 `incomplete`，绝不是 `completed`：
+
+```python
+short = client.responses.create(model=MODEL, input="Write a long essay.", max_output_tokens=16)
+
+short.status              # 'incomplete'
+short.incomplete_details  # IncompleteDetails(reason='max_output_tokens')
+short.output_text         # 'Rivers are among the most vital natural resources on Earth,'
+```
+
+<Callout type="warn">
+  Python SDK 的 `stream()` 辅助器**处理不了**被截断的响应。`get_final_response()` 只找
+  `response.completed`，当流以 `response.incomplete` 结束时它会抛
+  `RuntimeError: Didn't receive a 'response.completed' event.`——"incomplete" 这个词在它的累加器里
+  一次都没出现。这是 SDK 的限制、不是本守护进程的：改报 `completed` 会让 Node SDK 把截断的文本当作
+  模型已经写完去解析，抛出 `SyntaxError: Unterminated string in JSON`。当 `max_output_tokens` 卡得很紧时，
+  请自己遍历事件，或改用 `responses.create(stream=False)`。
+</Callout>
+
+被取消的流会停在调用方停止收听的地方，之后不再写出任何东西。这里**没有** `response.cancelled` 事件，
+本守护进程也不会编一个出来 —— 规范的事件联合里没有它，而 Node SDK 的累加器遇到不认识的事件类型会直接抛错。
+
+## 支持
+
+- `input`：字符串，或由 `message`、`function_call`、`function_call_output` item 组成的数组
+- `instructions` 作为顶层字段
+- `max_output_tokens`、`temperature`、`top_p`
+- `stream`，以及完整响应
+- `tools`，扁平的 Responses 形状
+- `tool_choice` 的 `auto`、`none`、`required` 以及指定工具 `{"type": "function", "name": "..."}`
+- `reasoning.effort` 与 `reasoning_budget_tokens` 转发给 `llama-server`
+- `text.format` 的 `text`、`json_object` 与 `json_schema`
+- 设置了 `--api-key` 时的 `Authorization: Bearer`
+
+## 不支持
+
+这个协议面是**无状态**的。请求之间什么都不保留；依赖保留的那些能力一律拒绝，而不是收下再悄悄丢掉。
+
+| 能力 | 会发生什么 |
+| --- | --- |
+| `previous_response_id` | 400 拒绝。要支持它就得有响应存储；而忽略它意味着整段前文被丢掉且毫无提示。请把上一回合的 item 放进 `input`。 |
+| `background: true` | 400 拒绝。它承诺"之后可以来取"，而这里没有"之后"。 |
+| 其他类型的 `text.format` | 400 拒绝。 |
+| 其他类型的 `input` item | 400 拒绝，并指出类型名。 |
+| `store` | 收下并忽略。它是请求侧字段，响应对象上根本没有它的位置，所以没有诚实的地方去汇报；后果会在真正要紧的地方浮现——之后那次 `previous_response_id` 被拒。 |
+| `input` 里回传的 `reasoning` item | `content` 中类型为 `reasoning_text` 的原文会保留在 assistant 这一轮，与可见文本及工具调用一起回传。空摘要、不透明或加密的提供方状态仍被接受，但无法还原原始思考。模型模板决定如何使用保留的文本。 |
+| `GET`/`DELETE /v1/responses/{id}`、`/v1/responses/{id}/cancel` | 不注册路由。它们都需要那个存储。 |
+| `/v1/responses/input_tokens` | 不注册路由。这里没有 tokenizer 面。 |
+| `logprobs`、`top_logprobs` | 恒为空数组。 |
+| `usage.output_tokens_details.reasoning_tokens` | 恒为零。后端把推理和正文一起计费，拆分只能靠猜。 |
+| `metadata`、`service_tier`、`prompt_cache_key`、`safety_identifier` | 不回显或忽略；`metadata` 报为 `null`。 |
+| 内置工具、`input_image`、`input_file` | 不服务。 |
+
+```
+> curl -s http://127.0.0.1:11922/v1/responses -d '{"model":"...","input":"hi","previous_response_id":"resp_x"}'
+
+{"error":{"message":"'previous_response_id' is not supported: this server is stateless. Send the prior turn's items in 'input' instead.","type":"invalid_request_error","param":null,"code":null}}
+```
+
+## 错误
+
+流开启之前的错误使用 OpenAI 信封和 HTTP 状态码，与
+[Chat Completions 协议面](/zh/docs/guide/server) 完全一致。响应头发出**之后**的失败没法再变成状态码，
+所以它以 `response.failed` 到达，携带整个响应且 `error` 已填好——而不是一个裸的 `error` 事件，因为那里面
+没有响应对象可供客户端收敛。

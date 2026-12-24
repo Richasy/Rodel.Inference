@@ -1,0 +1,938 @@
+#nullable enable
+~override Rodel.Inference.InferenceUsage.Equals(object obj) -> bool
+~override Rodel.Inference.InferenceUsage.ToString() -> string
+~override Rodel.Inference.RerankedDocument.Equals(object obj) -> bool
+~override Rodel.Inference.RerankedDocument.ToString() -> string
+abstract Rodel.Inference.ContentPart.<Clone>$() -> Rodel.Inference.ContentPart!
+abstract Rodel.Inference.InferenceEvent.<Clone>$() -> Rodel.Inference.InferenceEvent!
+abstract Rodel.Inference.OutputConstraint.<Clone>$() -> Rodel.Inference.OutputConstraint!
+abstract Rodel.Inference.ToolChoice.<Clone>$() -> Rodel.Inference.ToolChoice!
+override Rodel.Inference.ChatMessage.Equals(object? obj) -> bool
+override Rodel.Inference.ChatMessage.GetHashCode() -> int
+override Rodel.Inference.ChatMessage.ToString() -> string!
+override Rodel.Inference.ContentPart.Audio.<Clone>$() -> Rodel.Inference.ContentPart.Audio!
+override Rodel.Inference.ContentPart.Audio.Equals(object? obj) -> bool
+override Rodel.Inference.ContentPart.Audio.GetHashCode() -> int
+override Rodel.Inference.ContentPart.Audio.ToString() -> string!
+override Rodel.Inference.ContentPart.Equals(object? obj) -> bool
+override Rodel.Inference.ContentPart.GetHashCode() -> int
+override Rodel.Inference.ContentPart.Image.<Clone>$() -> Rodel.Inference.ContentPart.Image!
+override Rodel.Inference.ContentPart.Image.Equals(object? obj) -> bool
+override Rodel.Inference.ContentPart.Image.GetHashCode() -> int
+override Rodel.Inference.ContentPart.Image.ToString() -> string!
+override Rodel.Inference.ContentPart.Text.<Clone>$() -> Rodel.Inference.ContentPart.Text!
+override Rodel.Inference.ContentPart.Text.Equals(object? obj) -> bool
+override Rodel.Inference.ContentPart.Text.GetHashCode() -> int
+override Rodel.Inference.ContentPart.Text.ToString() -> string!
+override Rodel.Inference.ContentPart.ToString() -> string!
+override Rodel.Inference.DeviceInfo.Equals(object? obj) -> bool
+override Rodel.Inference.DeviceInfo.GetHashCode() -> int
+override Rodel.Inference.DeviceInfo.ToString() -> string!
+override Rodel.Inference.EmbeddingRequest.Equals(object? obj) -> bool
+override Rodel.Inference.EmbeddingRequest.GetHashCode() -> int
+override Rodel.Inference.EmbeddingRequest.ToString() -> string!
+override Rodel.Inference.EmbeddingResult.Equals(object? obj) -> bool
+override Rodel.Inference.EmbeddingResult.GetHashCode() -> int
+override Rodel.Inference.EmbeddingResult.ToString() -> string!
+override Rodel.Inference.HardwareProfile.Equals(object? obj) -> bool
+override Rodel.Inference.HardwareProfile.GetHashCode() -> int
+override Rodel.Inference.HardwareProfile.ToString() -> string!
+override Rodel.Inference.InferenceError.Equals(object? obj) -> bool
+override Rodel.Inference.InferenceError.GetHashCode() -> int
+override Rodel.Inference.InferenceError.ToString() -> string!
+override Rodel.Inference.InferenceEvent.Completed.<Clone>$() -> Rodel.Inference.InferenceEvent.Completed!
+override Rodel.Inference.InferenceEvent.Completed.Equals(object? obj) -> bool
+override Rodel.Inference.InferenceEvent.Completed.GetHashCode() -> int
+override Rodel.Inference.InferenceEvent.Completed.ToString() -> string!
+override Rodel.Inference.InferenceEvent.Equals(object? obj) -> bool
+override Rodel.Inference.InferenceEvent.Failed.<Clone>$() -> Rodel.Inference.InferenceEvent.Failed!
+override Rodel.Inference.InferenceEvent.Failed.Equals(object? obj) -> bool
+override Rodel.Inference.InferenceEvent.Failed.GetHashCode() -> int
+override Rodel.Inference.InferenceEvent.Failed.ToString() -> string!
+override Rodel.Inference.InferenceEvent.GetHashCode() -> int
+override Rodel.Inference.InferenceEvent.ReasoningDelta.<Clone>$() -> Rodel.Inference.InferenceEvent.ReasoningDelta!
+override Rodel.Inference.InferenceEvent.ReasoningDelta.Equals(object? obj) -> bool
+override Rodel.Inference.InferenceEvent.ReasoningDelta.GetHashCode() -> int
+override Rodel.Inference.InferenceEvent.ReasoningDelta.ToString() -> string!
+override Rodel.Inference.InferenceEvent.Started.<Clone>$() -> Rodel.Inference.InferenceEvent.Started!
+override Rodel.Inference.InferenceEvent.Started.Equals(object? obj) -> bool
+override Rodel.Inference.InferenceEvent.Started.GetHashCode() -> int
+override Rodel.Inference.InferenceEvent.Started.ToString() -> string!
+override Rodel.Inference.InferenceEvent.TextDelta.<Clone>$() -> Rodel.Inference.InferenceEvent.TextDelta!
+override Rodel.Inference.InferenceEvent.TextDelta.Equals(object? obj) -> bool
+override Rodel.Inference.InferenceEvent.TextDelta.GetHashCode() -> int
+override Rodel.Inference.InferenceEvent.TextDelta.ToString() -> string!
+override Rodel.Inference.InferenceEvent.ToolCallArgumentsDelta.<Clone>$() -> Rodel.Inference.InferenceEvent.ToolCallArgumentsDelta!
+override Rodel.Inference.InferenceEvent.ToolCallArgumentsDelta.Equals(object? obj) -> bool
+override Rodel.Inference.InferenceEvent.ToolCallArgumentsDelta.GetHashCode() -> int
+override Rodel.Inference.InferenceEvent.ToolCallArgumentsDelta.ToString() -> string!
+override Rodel.Inference.InferenceEvent.ToolCallCompleted.<Clone>$() -> Rodel.Inference.InferenceEvent.ToolCallCompleted!
+override Rodel.Inference.InferenceEvent.ToolCallCompleted.Equals(object? obj) -> bool
+override Rodel.Inference.InferenceEvent.ToolCallCompleted.GetHashCode() -> int
+override Rodel.Inference.InferenceEvent.ToolCallCompleted.ToString() -> string!
+override Rodel.Inference.InferenceEvent.ToolCallStarted.<Clone>$() -> Rodel.Inference.InferenceEvent.ToolCallStarted!
+override Rodel.Inference.InferenceEvent.ToolCallStarted.Equals(object? obj) -> bool
+override Rodel.Inference.InferenceEvent.ToolCallStarted.GetHashCode() -> int
+override Rodel.Inference.InferenceEvent.ToolCallStarted.ToString() -> string!
+override Rodel.Inference.InferenceEvent.ToString() -> string!
+override Rodel.Inference.InferenceEvent.UsageReported.<Clone>$() -> Rodel.Inference.InferenceEvent.UsageReported!
+override Rodel.Inference.InferenceEvent.UsageReported.Equals(object? obj) -> bool
+override Rodel.Inference.InferenceEvent.UsageReported.GetHashCode() -> int
+override Rodel.Inference.InferenceEvent.UsageReported.ToString() -> string!
+override Rodel.Inference.InferenceRequest.Equals(object? obj) -> bool
+override Rodel.Inference.InferenceRequest.GetHashCode() -> int
+override Rodel.Inference.InferenceRequest.ToString() -> string!
+override Rodel.Inference.InferenceUsage.GetHashCode() -> int
+override Rodel.Inference.MemoryEstimate.Equals(object? obj) -> bool
+override Rodel.Inference.MemoryEstimate.GetHashCode() -> int
+override Rodel.Inference.MemoryEstimate.ToString() -> string!
+override Rodel.Inference.ModelArtifacts.Equals(object? obj) -> bool
+override Rodel.Inference.ModelArtifacts.GetHashCode() -> int
+override Rodel.Inference.ModelArtifacts.ToString() -> string!
+override Rodel.Inference.ModelId.Equals(object? obj) -> bool
+override Rodel.Inference.ModelId.GetHashCode() -> int
+override Rodel.Inference.ModelId.ToString() -> string!
+override Rodel.Inference.ModelInfo.Equals(object? obj) -> bool
+override Rodel.Inference.ModelInfo.GetHashCode() -> int
+override Rodel.Inference.ModelInfo.ToString() -> string!
+override Rodel.Inference.ModelLoadOptions.Equals(object? obj) -> bool
+override Rodel.Inference.ModelLoadOptions.GetHashCode() -> int
+override Rodel.Inference.ModelLoadOptions.ToString() -> string!
+override Rodel.Inference.ModelReference.Equals(object? obj) -> bool
+override Rodel.Inference.ModelReference.GetHashCode() -> int
+override Rodel.Inference.ModelReference.ToString() -> string!
+override Rodel.Inference.OutputConstraint.Equals(object? obj) -> bool
+override Rodel.Inference.OutputConstraint.GetHashCode() -> int
+override Rodel.Inference.OutputConstraint.Grammar.<Clone>$() -> Rodel.Inference.OutputConstraint.Grammar!
+override Rodel.Inference.OutputConstraint.Grammar.Equals(object? obj) -> bool
+override Rodel.Inference.OutputConstraint.Grammar.GetHashCode() -> int
+override Rodel.Inference.OutputConstraint.Grammar.ToString() -> string!
+override Rodel.Inference.OutputConstraint.Json.<Clone>$() -> Rodel.Inference.OutputConstraint.Json!
+override Rodel.Inference.OutputConstraint.Json.Equals(object? obj) -> bool
+override Rodel.Inference.OutputConstraint.Json.GetHashCode() -> int
+override Rodel.Inference.OutputConstraint.Json.ToString() -> string!
+override Rodel.Inference.OutputConstraint.JsonSchema.<Clone>$() -> Rodel.Inference.OutputConstraint.JsonSchema!
+override Rodel.Inference.OutputConstraint.JsonSchema.Equals(object? obj) -> bool
+override Rodel.Inference.OutputConstraint.JsonSchema.GetHashCode() -> int
+override Rodel.Inference.OutputConstraint.JsonSchema.ToString() -> string!
+override Rodel.Inference.OutputConstraint.ToString() -> string!
+override Rodel.Inference.RerankedDocument.GetHashCode() -> int
+override Rodel.Inference.RerankRequest.Equals(object? obj) -> bool
+override Rodel.Inference.RerankRequest.GetHashCode() -> int
+override Rodel.Inference.RerankRequest.ToString() -> string!
+override Rodel.Inference.RerankResult.Equals(object? obj) -> bool
+override Rodel.Inference.RerankResult.GetHashCode() -> int
+override Rodel.Inference.RerankResult.ToString() -> string!
+override Rodel.Inference.SamplingOptions.Equals(object? obj) -> bool
+override Rodel.Inference.SamplingOptions.GetHashCode() -> int
+override Rodel.Inference.SamplingOptions.ToString() -> string!
+override Rodel.Inference.ToolCall.Equals(object? obj) -> bool
+override Rodel.Inference.ToolCall.GetHashCode() -> int
+override Rodel.Inference.ToolCall.ToString() -> string!
+override Rodel.Inference.ToolChoice.Auto.<Clone>$() -> Rodel.Inference.ToolChoice.Auto!
+override Rodel.Inference.ToolChoice.Auto.Equals(object? obj) -> bool
+override Rodel.Inference.ToolChoice.Auto.GetHashCode() -> int
+override Rodel.Inference.ToolChoice.Auto.ToString() -> string!
+override Rodel.Inference.ToolChoice.Equals(object? obj) -> bool
+override Rodel.Inference.ToolChoice.GetHashCode() -> int
+override Rodel.Inference.ToolChoice.Named.<Clone>$() -> Rodel.Inference.ToolChoice.Named!
+override Rodel.Inference.ToolChoice.Named.Equals(object? obj) -> bool
+override Rodel.Inference.ToolChoice.Named.GetHashCode() -> int
+override Rodel.Inference.ToolChoice.Named.ToString() -> string!
+override Rodel.Inference.ToolChoice.None.<Clone>$() -> Rodel.Inference.ToolChoice.None!
+override Rodel.Inference.ToolChoice.None.Equals(object? obj) -> bool
+override Rodel.Inference.ToolChoice.None.GetHashCode() -> int
+override Rodel.Inference.ToolChoice.None.ToString() -> string!
+override Rodel.Inference.ToolChoice.Required.<Clone>$() -> Rodel.Inference.ToolChoice.Required!
+override Rodel.Inference.ToolChoice.Required.Equals(object? obj) -> bool
+override Rodel.Inference.ToolChoice.Required.GetHashCode() -> int
+override Rodel.Inference.ToolChoice.Required.ToString() -> string!
+override Rodel.Inference.ToolChoice.ToString() -> string!
+override Rodel.Inference.ToolDefinition.Equals(object? obj) -> bool
+override Rodel.Inference.ToolDefinition.GetHashCode() -> int
+override Rodel.Inference.ToolDefinition.ToString() -> string!
+override Rodel.Inference.WorkerMetrics.Equals(object? obj) -> bool
+override Rodel.Inference.WorkerMetrics.GetHashCode() -> int
+override Rodel.Inference.WorkerMetrics.ToString() -> string!
+override sealed Rodel.Inference.ContentPart.Audio.Equals(Rodel.Inference.ContentPart? other) -> bool
+override sealed Rodel.Inference.ContentPart.Image.Equals(Rodel.Inference.ContentPart? other) -> bool
+override sealed Rodel.Inference.ContentPart.Text.Equals(Rodel.Inference.ContentPart? other) -> bool
+override sealed Rodel.Inference.InferenceEvent.Completed.Equals(Rodel.Inference.InferenceEvent? other) -> bool
+override sealed Rodel.Inference.InferenceEvent.Failed.Equals(Rodel.Inference.InferenceEvent? other) -> bool
+override sealed Rodel.Inference.InferenceEvent.ReasoningDelta.Equals(Rodel.Inference.InferenceEvent? other) -> bool
+override sealed Rodel.Inference.InferenceEvent.Started.Equals(Rodel.Inference.InferenceEvent? other) -> bool
+override sealed Rodel.Inference.InferenceEvent.TextDelta.Equals(Rodel.Inference.InferenceEvent? other) -> bool
+override sealed Rodel.Inference.InferenceEvent.ToolCallArgumentsDelta.Equals(Rodel.Inference.InferenceEvent? other) -> bool
+override sealed Rodel.Inference.InferenceEvent.ToolCallCompleted.Equals(Rodel.Inference.InferenceEvent? other) -> bool
+override sealed Rodel.Inference.InferenceEvent.ToolCallStarted.Equals(Rodel.Inference.InferenceEvent? other) -> bool
+override sealed Rodel.Inference.InferenceEvent.UsageReported.Equals(Rodel.Inference.InferenceEvent? other) -> bool
+override sealed Rodel.Inference.OutputConstraint.Grammar.Equals(Rodel.Inference.OutputConstraint? other) -> bool
+override sealed Rodel.Inference.OutputConstraint.Json.Equals(Rodel.Inference.OutputConstraint? other) -> bool
+override sealed Rodel.Inference.OutputConstraint.JsonSchema.Equals(Rodel.Inference.OutputConstraint? other) -> bool
+override sealed Rodel.Inference.ToolChoice.Auto.Equals(Rodel.Inference.ToolChoice? other) -> bool
+override sealed Rodel.Inference.ToolChoice.Named.Equals(Rodel.Inference.ToolChoice? other) -> bool
+override sealed Rodel.Inference.ToolChoice.None.Equals(Rodel.Inference.ToolChoice? other) -> bool
+override sealed Rodel.Inference.ToolChoice.Required.Equals(Rodel.Inference.ToolChoice? other) -> bool
+Rodel.Inference.ChatMessage
+Rodel.Inference.ChatMessage.<Clone>$() -> Rodel.Inference.ChatMessage!
+Rodel.Inference.ChatMessage.ChatMessage(Rodel.Inference.ChatRole Role, System.Collections.Generic.IReadOnlyList<Rodel.Inference.ContentPart!>! Content, string? ToolCallId = null, System.Collections.Generic.IReadOnlyList<Rodel.Inference.ToolCall!>? ToolCalls = null) -> void
+Rodel.Inference.ChatMessage.Content.get -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.ContentPart!>!
+Rodel.Inference.ChatMessage.Content.init -> void
+Rodel.Inference.ChatMessage.Deconstruct(out Rodel.Inference.ChatRole Role, out System.Collections.Generic.IReadOnlyList<Rodel.Inference.ContentPart!>! Content, out string? ToolCallId, out System.Collections.Generic.IReadOnlyList<Rodel.Inference.ToolCall!>? ToolCalls) -> void
+Rodel.Inference.ChatMessage.Equals(Rodel.Inference.ChatMessage? other) -> bool
+Rodel.Inference.ChatMessage.ReasoningContent.get -> string?
+Rodel.Inference.ChatMessage.ReasoningContent.init -> void
+Rodel.Inference.ChatMessage.Role.get -> Rodel.Inference.ChatRole
+Rodel.Inference.ChatMessage.Role.init -> void
+Rodel.Inference.ChatMessage.ToolCallId.get -> string?
+Rodel.Inference.ChatMessage.ToolCallId.init -> void
+Rodel.Inference.ChatMessage.ToolCalls.get -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.ToolCall!>?
+Rodel.Inference.ChatMessage.ToolCalls.init -> void
+Rodel.Inference.ChatRole
+Rodel.Inference.ChatRole.Assistant = 2 -> Rodel.Inference.ChatRole
+Rodel.Inference.ChatRole.System = 0 -> Rodel.Inference.ChatRole
+Rodel.Inference.ChatRole.Tool = 3 -> Rodel.Inference.ChatRole
+Rodel.Inference.ChatRole.User = 1 -> Rodel.Inference.ChatRole
+Rodel.Inference.ContentPart
+Rodel.Inference.ContentPart.Audio
+Rodel.Inference.ContentPart.Audio.Audio(System.ReadOnlyMemory<byte> Data, string! MediaType) -> void
+Rodel.Inference.ContentPart.Audio.Data.get -> System.ReadOnlyMemory<byte>
+Rodel.Inference.ContentPart.Audio.Data.init -> void
+Rodel.Inference.ContentPart.Audio.Deconstruct(out System.ReadOnlyMemory<byte> Data, out string! MediaType) -> void
+Rodel.Inference.ContentPart.Audio.Equals(Rodel.Inference.ContentPart.Audio? other) -> bool
+Rodel.Inference.ContentPart.Audio.MediaType.get -> string!
+Rodel.Inference.ContentPart.Audio.MediaType.init -> void
+Rodel.Inference.ContentPart.ContentPart(Rodel.Inference.ContentPart! original) -> void
+Rodel.Inference.ContentPart.Image
+Rodel.Inference.ContentPart.Image.Data.get -> System.ReadOnlyMemory<byte>
+Rodel.Inference.ContentPart.Image.Data.init -> void
+Rodel.Inference.ContentPart.Image.Deconstruct(out System.ReadOnlyMemory<byte> Data, out string! MediaType) -> void
+Rodel.Inference.ContentPart.Image.Equals(Rodel.Inference.ContentPart.Image? other) -> bool
+Rodel.Inference.ContentPart.Image.Image(System.ReadOnlyMemory<byte> Data, string! MediaType) -> void
+Rodel.Inference.ContentPart.Image.MediaType.get -> string!
+Rodel.Inference.ContentPart.Image.MediaType.init -> void
+Rodel.Inference.ContentPart.Text
+Rodel.Inference.ContentPart.Text.Deconstruct(out string! Value) -> void
+Rodel.Inference.ContentPart.Text.Equals(Rodel.Inference.ContentPart.Text? other) -> bool
+Rodel.Inference.ContentPart.Text.Text(string! Value) -> void
+Rodel.Inference.ContentPart.Text.Value.get -> string!
+Rodel.Inference.ContentPart.Text.Value.init -> void
+Rodel.Inference.DeviceInfo
+Rodel.Inference.DeviceInfo.<Clone>$() -> Rodel.Inference.DeviceInfo!
+Rodel.Inference.DeviceInfo.Backend.get -> string!
+Rodel.Inference.DeviceInfo.Backend.init -> void
+Rodel.Inference.DeviceInfo.Deconstruct(out string! Id, out string! Name, out string! Backend, out ulong TotalMemoryBytes, out ulong FreeMemoryBytes, out bool IsIntegrated) -> void
+Rodel.Inference.DeviceInfo.DeviceInfo(string! Id, string! Name, string! Backend, ulong TotalMemoryBytes, ulong FreeMemoryBytes, bool IsIntegrated) -> void
+Rodel.Inference.DeviceInfo.Equals(Rodel.Inference.DeviceInfo? other) -> bool
+Rodel.Inference.DeviceInfo.FreeMemoryBytes.get -> ulong
+Rodel.Inference.DeviceInfo.FreeMemoryBytes.init -> void
+Rodel.Inference.DeviceInfo.Id.get -> string!
+Rodel.Inference.DeviceInfo.Id.init -> void
+Rodel.Inference.DeviceInfo.IsIntegrated.get -> bool
+Rodel.Inference.DeviceInfo.IsIntegrated.init -> void
+Rodel.Inference.DeviceInfo.Name.get -> string!
+Rodel.Inference.DeviceInfo.Name.init -> void
+Rodel.Inference.DeviceInfo.TotalMemoryBytes.get -> ulong
+Rodel.Inference.DeviceInfo.TotalMemoryBytes.init -> void
+Rodel.Inference.EmbeddingRequest
+Rodel.Inference.EmbeddingRequest.<Clone>$() -> Rodel.Inference.EmbeddingRequest!
+Rodel.Inference.EmbeddingRequest.Deconstruct(out System.Collections.Generic.IReadOnlyList<string!>! Inputs) -> void
+Rodel.Inference.EmbeddingRequest.EmbeddingRequest(System.Collections.Generic.IReadOnlyList<string!>! Inputs) -> void
+Rodel.Inference.EmbeddingRequest.Equals(Rodel.Inference.EmbeddingRequest? other) -> bool
+Rodel.Inference.EmbeddingRequest.Inputs.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Rodel.Inference.EmbeddingRequest.Inputs.init -> void
+Rodel.Inference.EmbeddingResult
+Rodel.Inference.EmbeddingResult.<Clone>$() -> Rodel.Inference.EmbeddingResult!
+Rodel.Inference.EmbeddingResult.Deconstruct(out System.Collections.Generic.IReadOnlyList<System.ReadOnlyMemory<float>>! Vectors, out Rodel.Inference.InferenceUsage Usage) -> void
+Rodel.Inference.EmbeddingResult.EmbeddingResult(System.Collections.Generic.IReadOnlyList<System.ReadOnlyMemory<float>>! Vectors, Rodel.Inference.InferenceUsage Usage) -> void
+Rodel.Inference.EmbeddingResult.Equals(Rodel.Inference.EmbeddingResult? other) -> bool
+Rodel.Inference.EmbeddingResult.Usage.get -> Rodel.Inference.InferenceUsage
+Rodel.Inference.EmbeddingResult.Usage.init -> void
+Rodel.Inference.EmbeddingResult.Vectors.get -> System.Collections.Generic.IReadOnlyList<System.ReadOnlyMemory<float>>!
+Rodel.Inference.EmbeddingResult.Vectors.init -> void
+Rodel.Inference.HardwareProfile
+Rodel.Inference.HardwareProfile.<Clone>$() -> Rodel.Inference.HardwareProfile!
+Rodel.Inference.HardwareProfile.BackendId.get -> string!
+Rodel.Inference.HardwareProfile.BackendId.init -> void
+Rodel.Inference.HardwareProfile.Deconstruct(out System.Collections.Generic.IReadOnlyList<Rodel.Inference.DeviceInfo!>! Devices, out ulong TotalSystemMemoryBytes, out ulong FreeSystemMemoryBytes, out string! BackendId) -> void
+Rodel.Inference.HardwareProfile.Devices.get -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.DeviceInfo!>!
+Rodel.Inference.HardwareProfile.Devices.init -> void
+Rodel.Inference.HardwareProfile.Equals(Rodel.Inference.HardwareProfile? other) -> bool
+Rodel.Inference.HardwareProfile.FreeSystemMemoryBytes.get -> ulong
+Rodel.Inference.HardwareProfile.FreeSystemMemoryBytes.init -> void
+Rodel.Inference.HardwareProfile.HardwareProfile(System.Collections.Generic.IReadOnlyList<Rodel.Inference.DeviceInfo!>! Devices, ulong TotalSystemMemoryBytes, ulong FreeSystemMemoryBytes, string! BackendId) -> void
+Rodel.Inference.HardwareProfile.TotalSystemMemoryBytes.get -> ulong
+Rodel.Inference.HardwareProfile.TotalSystemMemoryBytes.init -> void
+Rodel.Inference.IInferenceRuntime
+Rodel.Inference.IInferenceRuntime.EstimateMemory(Rodel.Inference.ModelInfo! model, Rodel.Inference.ModelLoadOptions! options, Rodel.Inference.HardwareProfile! hardware) -> Rodel.Inference.MemoryEstimate!
+Rodel.Inference.IInferenceRuntime.Id.get -> string!
+Rodel.Inference.IInferenceRuntime.InspectModelAsync(Rodel.Inference.ModelArtifacts! artifacts, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.ModelInfo!>
+Rodel.Inference.IInferenceRuntime.ProbeHardwareAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.HardwareProfile?>
+Rodel.Inference.IInferenceRuntime.ProbeModelHardwareAsync(Rodel.Inference.ModelArtifacts! artifacts, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.HardwareProfile?>
+Rodel.Inference.IInferenceRuntime.StartWorkerAsync(Rodel.Inference.ModelId! model, Rodel.Inference.ModelArtifacts! artifacts, Rodel.Inference.ModelLoadOptions! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.IInferenceWorker!>
+Rodel.Inference.IInferenceWorker
+Rodel.Inference.IInferenceWorker.CollectMetricsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.WorkerMetrics!>
+Rodel.Inference.IInferenceWorker.EmbedAsync(Rodel.Inference.EmbeddingRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.EmbeddingResult!>
+Rodel.Inference.IInferenceWorker.InferAsync(Rodel.Inference.InferenceRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Rodel.Inference.InferenceEvent!>!
+Rodel.Inference.IInferenceWorker.IsHealthy.get -> bool
+Rodel.Inference.IInferenceWorker.LoadOptions.get -> Rodel.Inference.ModelLoadOptions!
+Rodel.Inference.IInferenceWorker.Model.get -> Rodel.Inference.ModelId!
+Rodel.Inference.IInferenceWorker.RerankAsync(Rodel.Inference.RerankRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.RerankResult!>
+Rodel.Inference.InferenceError
+Rodel.Inference.InferenceError.<Clone>$() -> Rodel.Inference.InferenceError!
+Rodel.Inference.InferenceError.Deconstruct(out Rodel.Inference.InferenceErrorKind Kind, out string! Message, out string? Detail) -> void
+Rodel.Inference.InferenceError.Detail.get -> string?
+Rodel.Inference.InferenceError.Detail.init -> void
+Rodel.Inference.InferenceError.Equals(Rodel.Inference.InferenceError? other) -> bool
+Rodel.Inference.InferenceError.InferenceError(Rodel.Inference.InferenceErrorKind Kind, string! Message, string? Detail = null) -> void
+Rodel.Inference.InferenceError.Kind.get -> Rodel.Inference.InferenceErrorKind
+Rodel.Inference.InferenceError.Kind.init -> void
+Rodel.Inference.InferenceError.Message.get -> string!
+Rodel.Inference.InferenceError.Message.init -> void
+Rodel.Inference.InferenceErrorKind
+Rodel.Inference.InferenceErrorKind.Internal = 6 -> Rodel.Inference.InferenceErrorKind
+Rodel.Inference.InferenceErrorKind.InvalidRequest = 0 -> Rodel.Inference.InferenceErrorKind
+Rodel.Inference.InferenceErrorKind.ModelLoadFailed = 2 -> Rodel.Inference.InferenceErrorKind
+Rodel.Inference.InferenceErrorKind.ModelNotFound = 1 -> Rodel.Inference.InferenceErrorKind
+Rodel.Inference.InferenceErrorKind.Overloaded = 4 -> Rodel.Inference.InferenceErrorKind
+Rodel.Inference.InferenceErrorKind.Unauthorized = 5 -> Rodel.Inference.InferenceErrorKind
+Rodel.Inference.InferenceErrorKind.WorkerCrashed = 3 -> Rodel.Inference.InferenceErrorKind
+Rodel.Inference.InferenceEvent
+Rodel.Inference.InferenceEvent.Completed
+Rodel.Inference.InferenceEvent.Completed.Completed(Rodel.Inference.InferenceFinishReason Reason, Rodel.Inference.InferenceUsage? Usage) -> void
+Rodel.Inference.InferenceEvent.Completed.Deconstruct(out Rodel.Inference.InferenceFinishReason Reason, out Rodel.Inference.InferenceUsage? Usage) -> void
+Rodel.Inference.InferenceEvent.Completed.Equals(Rodel.Inference.InferenceEvent.Completed? other) -> bool
+Rodel.Inference.InferenceEvent.Completed.Reason.get -> Rodel.Inference.InferenceFinishReason
+Rodel.Inference.InferenceEvent.Completed.Reason.init -> void
+Rodel.Inference.InferenceEvent.Completed.Usage.get -> Rodel.Inference.InferenceUsage?
+Rodel.Inference.InferenceEvent.Completed.Usage.init -> void
+Rodel.Inference.InferenceEvent.Failed
+Rodel.Inference.InferenceEvent.Failed.Deconstruct(out Rodel.Inference.InferenceError! Error) -> void
+Rodel.Inference.InferenceEvent.Failed.Equals(Rodel.Inference.InferenceEvent.Failed? other) -> bool
+Rodel.Inference.InferenceEvent.Failed.Error.get -> Rodel.Inference.InferenceError!
+Rodel.Inference.InferenceEvent.Failed.Error.init -> void
+Rodel.Inference.InferenceEvent.Failed.Failed(Rodel.Inference.InferenceError! Error) -> void
+Rodel.Inference.InferenceEvent.InferenceEvent(Rodel.Inference.InferenceEvent! original) -> void
+Rodel.Inference.InferenceEvent.ReasoningDelta
+Rodel.Inference.InferenceEvent.ReasoningDelta.Deconstruct(out string! Text) -> void
+Rodel.Inference.InferenceEvent.ReasoningDelta.Equals(Rodel.Inference.InferenceEvent.ReasoningDelta? other) -> bool
+Rodel.Inference.InferenceEvent.ReasoningDelta.ReasoningDelta(string! Text) -> void
+Rodel.Inference.InferenceEvent.ReasoningDelta.Text.get -> string!
+Rodel.Inference.InferenceEvent.ReasoningDelta.Text.init -> void
+Rodel.Inference.InferenceEvent.Started
+Rodel.Inference.InferenceEvent.Started.CreatedAt.get -> System.DateTimeOffset
+Rodel.Inference.InferenceEvent.Started.CreatedAt.init -> void
+Rodel.Inference.InferenceEvent.Started.Deconstruct(out string! ResponseId, out Rodel.Inference.ModelId! Model, out System.DateTimeOffset CreatedAt) -> void
+Rodel.Inference.InferenceEvent.Started.Equals(Rodel.Inference.InferenceEvent.Started? other) -> bool
+Rodel.Inference.InferenceEvent.Started.Model.get -> Rodel.Inference.ModelId!
+Rodel.Inference.InferenceEvent.Started.Model.init -> void
+Rodel.Inference.InferenceEvent.Started.ResponseId.get -> string!
+Rodel.Inference.InferenceEvent.Started.ResponseId.init -> void
+Rodel.Inference.InferenceEvent.Started.Started(string! ResponseId, Rodel.Inference.ModelId! Model, System.DateTimeOffset CreatedAt) -> void
+Rodel.Inference.InferenceEvent.TextDelta
+Rodel.Inference.InferenceEvent.TextDelta.Deconstruct(out string! Text) -> void
+Rodel.Inference.InferenceEvent.TextDelta.Equals(Rodel.Inference.InferenceEvent.TextDelta? other) -> bool
+Rodel.Inference.InferenceEvent.TextDelta.Text.get -> string!
+Rodel.Inference.InferenceEvent.TextDelta.Text.init -> void
+Rodel.Inference.InferenceEvent.TextDelta.TextDelta(string! Text) -> void
+Rodel.Inference.InferenceEvent.ToolCallArgumentsDelta
+Rodel.Inference.InferenceEvent.ToolCallArgumentsDelta.ArgumentsJson.get -> string!
+Rodel.Inference.InferenceEvent.ToolCallArgumentsDelta.ArgumentsJson.init -> void
+Rodel.Inference.InferenceEvent.ToolCallArgumentsDelta.CallId.get -> string!
+Rodel.Inference.InferenceEvent.ToolCallArgumentsDelta.CallId.init -> void
+Rodel.Inference.InferenceEvent.ToolCallArgumentsDelta.Deconstruct(out string! CallId, out string! ArgumentsJson) -> void
+Rodel.Inference.InferenceEvent.ToolCallArgumentsDelta.Equals(Rodel.Inference.InferenceEvent.ToolCallArgumentsDelta? other) -> bool
+Rodel.Inference.InferenceEvent.ToolCallArgumentsDelta.ToolCallArgumentsDelta(string! CallId, string! ArgumentsJson) -> void
+Rodel.Inference.InferenceEvent.ToolCallCompleted
+Rodel.Inference.InferenceEvent.ToolCallCompleted.CallId.get -> string!
+Rodel.Inference.InferenceEvent.ToolCallCompleted.CallId.init -> void
+Rodel.Inference.InferenceEvent.ToolCallCompleted.Deconstruct(out string! CallId) -> void
+Rodel.Inference.InferenceEvent.ToolCallCompleted.Equals(Rodel.Inference.InferenceEvent.ToolCallCompleted? other) -> bool
+Rodel.Inference.InferenceEvent.ToolCallCompleted.ToolCallCompleted(string! CallId) -> void
+Rodel.Inference.InferenceEvent.ToolCallStarted
+Rodel.Inference.InferenceEvent.ToolCallStarted.CallId.get -> string!
+Rodel.Inference.InferenceEvent.ToolCallStarted.CallId.init -> void
+Rodel.Inference.InferenceEvent.ToolCallStarted.Deconstruct(out string! CallId, out int Index, out string! ToolName) -> void
+Rodel.Inference.InferenceEvent.ToolCallStarted.Equals(Rodel.Inference.InferenceEvent.ToolCallStarted? other) -> bool
+Rodel.Inference.InferenceEvent.ToolCallStarted.Index.get -> int
+Rodel.Inference.InferenceEvent.ToolCallStarted.Index.init -> void
+Rodel.Inference.InferenceEvent.ToolCallStarted.ToolCallStarted(string! CallId, int Index, string! ToolName) -> void
+Rodel.Inference.InferenceEvent.ToolCallStarted.ToolName.get -> string!
+Rodel.Inference.InferenceEvent.ToolCallStarted.ToolName.init -> void
+Rodel.Inference.InferenceEvent.UsageReported
+Rodel.Inference.InferenceEvent.UsageReported.Deconstruct(out Rodel.Inference.InferenceUsage Usage) -> void
+Rodel.Inference.InferenceEvent.UsageReported.Equals(Rodel.Inference.InferenceEvent.UsageReported? other) -> bool
+Rodel.Inference.InferenceEvent.UsageReported.Usage.get -> Rodel.Inference.InferenceUsage
+Rodel.Inference.InferenceEvent.UsageReported.Usage.init -> void
+Rodel.Inference.InferenceEvent.UsageReported.UsageReported(Rodel.Inference.InferenceUsage Usage) -> void
+Rodel.Inference.InferenceFinishReason
+Rodel.Inference.InferenceFinishReason.Cancelled = 3 -> Rodel.Inference.InferenceFinishReason
+Rodel.Inference.InferenceFinishReason.Length = 1 -> Rodel.Inference.InferenceFinishReason
+Rodel.Inference.InferenceFinishReason.Stop = 0 -> Rodel.Inference.InferenceFinishReason
+Rodel.Inference.InferenceFinishReason.ToolCalls = 2 -> Rodel.Inference.InferenceFinishReason
+Rodel.Inference.InferenceRequest
+Rodel.Inference.InferenceRequest.<Clone>$() -> Rodel.Inference.InferenceRequest!
+Rodel.Inference.InferenceRequest.Constraint.get -> Rodel.Inference.OutputConstraint?
+Rodel.Inference.InferenceRequest.Constraint.init -> void
+Rodel.Inference.InferenceRequest.Deconstruct(out System.Collections.Generic.IReadOnlyList<Rodel.Inference.ChatMessage!>! Messages, out Rodel.Inference.SamplingOptions? Sampling, out System.Collections.Generic.IReadOnlyList<Rodel.Inference.ToolDefinition!>? Tools, out Rodel.Inference.OutputConstraint? Constraint) -> void
+Rodel.Inference.InferenceRequest.Equals(Rodel.Inference.InferenceRequest? other) -> bool
+Rodel.Inference.InferenceRequest.InferenceRequest(System.Collections.Generic.IReadOnlyList<Rodel.Inference.ChatMessage!>! Messages, Rodel.Inference.SamplingOptions? Sampling = null, System.Collections.Generic.IReadOnlyList<Rodel.Inference.ToolDefinition!>? Tools = null, Rodel.Inference.OutputConstraint? Constraint = null) -> void
+Rodel.Inference.InferenceRequest.Messages.get -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.ChatMessage!>!
+Rodel.Inference.InferenceRequest.Messages.init -> void
+Rodel.Inference.InferenceRequest.Sampling.get -> Rodel.Inference.SamplingOptions?
+Rodel.Inference.InferenceRequest.Sampling.init -> void
+Rodel.Inference.InferenceRequest.ToolChoice.get -> Rodel.Inference.ToolChoice?
+Rodel.Inference.InferenceRequest.ToolChoice.init -> void
+Rodel.Inference.InferenceRequest.Tools.get -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.ToolDefinition!>?
+Rodel.Inference.InferenceRequest.Tools.init -> void
+Rodel.Inference.InferenceUsage
+Rodel.Inference.InferenceUsage.CachedPromptTokens.get -> int
+Rodel.Inference.InferenceUsage.CachedPromptTokens.init -> void
+Rodel.Inference.InferenceUsage.CompletionMilliseconds.get -> double?
+Rodel.Inference.InferenceUsage.CompletionMilliseconds.init -> void
+Rodel.Inference.InferenceUsage.CompletionTokens.get -> int
+Rodel.Inference.InferenceUsage.CompletionTokens.init -> void
+Rodel.Inference.InferenceUsage.CompletionTokensPerSecond.get -> double?
+Rodel.Inference.InferenceUsage.Deconstruct(out int PromptTokens, out int CompletionTokens, out int CachedPromptTokens, out int? PromptTokensProcessed, out double? PromptMilliseconds, out double? CompletionMilliseconds) -> void
+Rodel.Inference.InferenceUsage.Equals(Rodel.Inference.InferenceUsage other) -> bool
+Rodel.Inference.InferenceUsage.InferenceUsage() -> void
+Rodel.Inference.InferenceUsage.InferenceUsage(int PromptTokens, int CompletionTokens, int CachedPromptTokens = 0, int? PromptTokensProcessed = null, double? PromptMilliseconds = null, double? CompletionMilliseconds = null) -> void
+Rodel.Inference.InferenceUsage.PromptMilliseconds.get -> double?
+Rodel.Inference.InferenceUsage.PromptMilliseconds.init -> void
+Rodel.Inference.InferenceUsage.PromptTokens.get -> int
+Rodel.Inference.InferenceUsage.PromptTokens.init -> void
+Rodel.Inference.InferenceUsage.PromptTokensPerSecond.get -> double?
+Rodel.Inference.InferenceUsage.PromptTokensProcessed.get -> int?
+Rodel.Inference.InferenceUsage.PromptTokensProcessed.init -> void
+Rodel.Inference.InferenceUsage.TotalTokens.get -> int
+Rodel.Inference.KvCacheType
+Rodel.Inference.KvCacheType.F16 = 0 -> Rodel.Inference.KvCacheType
+Rodel.Inference.KvCacheType.Q4_0 = 2 -> Rodel.Inference.KvCacheType
+Rodel.Inference.KvCacheType.Q8_0 = 1 -> Rodel.Inference.KvCacheType
+Rodel.Inference.MemoryEstimate
+Rodel.Inference.MemoryEstimate.<Clone>$() -> Rodel.Inference.MemoryEstimate!
+Rodel.Inference.MemoryEstimate.ComputeBufferBytes.get -> ulong
+Rodel.Inference.MemoryEstimate.ComputeBufferBytes.init -> void
+Rodel.Inference.MemoryEstimate.Deconstruct(out ulong WeightsBytes, out ulong KvCacheBytes, out ulong ComputeBufferBytes, out ulong DeviceBytes, out ulong HostBytes, out int GpuLayers) -> void
+Rodel.Inference.MemoryEstimate.DeviceBytes.get -> ulong
+Rodel.Inference.MemoryEstimate.DeviceBytes.init -> void
+Rodel.Inference.MemoryEstimate.Equals(Rodel.Inference.MemoryEstimate? other) -> bool
+Rodel.Inference.MemoryEstimate.FitsFullyOnDevices.get -> bool
+Rodel.Inference.MemoryEstimate.GpuLayers.get -> int
+Rodel.Inference.MemoryEstimate.GpuLayers.init -> void
+Rodel.Inference.MemoryEstimate.HostBytes.get -> ulong
+Rodel.Inference.MemoryEstimate.HostBytes.init -> void
+Rodel.Inference.MemoryEstimate.HostProjectorBytes.get -> ulong
+Rodel.Inference.MemoryEstimate.HostProjectorBytes.init -> void
+Rodel.Inference.MemoryEstimate.IsComplete.get -> bool
+Rodel.Inference.MemoryEstimate.IsComplete.init -> void
+Rodel.Inference.MemoryEstimate.KvCacheBytes.get -> ulong
+Rodel.Inference.MemoryEstimate.KvCacheBytes.init -> void
+Rodel.Inference.MemoryEstimate.MemoryEstimate(ulong WeightsBytes, ulong KvCacheBytes, ulong ComputeBufferBytes, ulong DeviceBytes, ulong HostBytes, int GpuLayers) -> void
+Rodel.Inference.MemoryEstimate.SpilledHostBytes.get -> ulong
+Rodel.Inference.MemoryEstimate.TotalBytes.get -> ulong
+Rodel.Inference.MemoryEstimate.WeightsBytes.get -> ulong
+Rodel.Inference.MemoryEstimate.WeightsBytes.init -> void
+Rodel.Inference.ModelArtifactFormat
+Rodel.Inference.ModelArtifactFormat.Gguf = 0 -> Rodel.Inference.ModelArtifactFormat
+Rodel.Inference.ModelArtifactFormat.OnnxGenAiDirectory = 1 -> Rodel.Inference.ModelArtifactFormat
+Rodel.Inference.ModelArtifacts
+Rodel.Inference.ModelArtifacts.<Clone>$() -> Rodel.Inference.ModelArtifacts!
+Rodel.Inference.ModelArtifacts.Deconstruct(out string! ModelPath, out string? ProjectorPath) -> void
+Rodel.Inference.ModelArtifacts.Equals(Rodel.Inference.ModelArtifacts? other) -> bool
+Rodel.Inference.ModelArtifacts.Format.get -> Rodel.Inference.ModelArtifactFormat
+Rodel.Inference.ModelArtifacts.Format.init -> void
+Rodel.Inference.ModelArtifacts.HasProjector.get -> bool
+Rodel.Inference.ModelArtifacts.IsDirectory.get -> bool
+Rodel.Inference.ModelArtifacts.ModelArtifacts(string! ModelPath, string? ProjectorPath = null) -> void
+Rodel.Inference.ModelArtifacts.ModelPath.get -> string!
+Rodel.Inference.ModelArtifacts.ModelPath.init -> void
+Rodel.Inference.ModelArtifacts.ProjectorPath.get -> string?
+Rodel.Inference.ModelArtifacts.ProjectorPath.init -> void
+Rodel.Inference.ModelCapabilities
+Rodel.Inference.ModelCapabilities.Audio = 32 -> Rodel.Inference.ModelCapabilities
+Rodel.Inference.ModelCapabilities.Chat = 1 -> Rodel.Inference.ModelCapabilities
+Rodel.Inference.ModelCapabilities.Completion = 2 -> Rodel.Inference.ModelCapabilities
+Rodel.Inference.ModelCapabilities.Embedding = 4 -> Rodel.Inference.ModelCapabilities
+Rodel.Inference.ModelCapabilities.None = 0 -> Rodel.Inference.ModelCapabilities
+Rodel.Inference.ModelCapabilities.Reasoning = 256 -> Rodel.Inference.ModelCapabilities
+Rodel.Inference.ModelCapabilities.Reranking = 8 -> Rodel.Inference.ModelCapabilities
+Rodel.Inference.ModelCapabilities.StructuredOutput = 128 -> Rodel.Inference.ModelCapabilities
+Rodel.Inference.ModelCapabilities.Tools = 64 -> Rodel.Inference.ModelCapabilities
+Rodel.Inference.ModelCapabilities.Vision = 16 -> Rodel.Inference.ModelCapabilities
+Rodel.Inference.ModelId
+Rodel.Inference.ModelId.<Clone>$() -> Rodel.Inference.ModelId!
+Rodel.Inference.ModelId.Digest.get -> string?
+Rodel.Inference.ModelId.Digest.init -> void
+Rodel.Inference.ModelId.Equals(Rodel.Inference.ModelId? other) -> bool
+Rodel.Inference.ModelId.ModelId() -> void
+Rodel.Inference.ModelId.Name.get -> string!
+Rodel.Inference.ModelId.Name.init -> void
+Rodel.Inference.ModelInfo
+Rodel.Inference.ModelInfo.<Clone>$() -> Rodel.Inference.ModelInfo!
+Rodel.Inference.ModelInfo.Architecture.get -> string!
+Rodel.Inference.ModelInfo.Architecture.init -> void
+Rodel.Inference.ModelInfo.AttentionLayerCount.get -> int
+Rodel.Inference.ModelInfo.AttentionLayerCount.init -> void
+Rodel.Inference.ModelInfo.BlockCount.get -> int
+Rodel.Inference.ModelInfo.BlockCount.init -> void
+Rodel.Inference.ModelInfo.Capabilities.get -> Rodel.Inference.ModelCapabilities
+Rodel.Inference.ModelInfo.Capabilities.init -> void
+Rodel.Inference.ModelInfo.Deconstruct(out string! Architecture, out string? Quantization, out long? ParameterCount, out int TrainedContextLength, out Rodel.Inference.ModelCapabilities Capabilities, out ulong FileSizeBytes, out int BlockCount, out int EmbeddingLength, out ulong KvElementsPerToken, out ulong SwaKvElementsPerToken, out int SlidingWindow, out int KeyLength, out int ValueLength, out int HeadCountKv, out int AttentionLayerCount, out int SlidingLayerCount, out ulong RecurrentStateBytes) -> void
+Rodel.Inference.ModelInfo.EmbeddingLength.get -> int
+Rodel.Inference.ModelInfo.EmbeddingLength.init -> void
+Rodel.Inference.ModelInfo.Equals(Rodel.Inference.ModelInfo? other) -> bool
+Rodel.Inference.ModelInfo.FileSizeBytes.get -> ulong
+Rodel.Inference.ModelInfo.FileSizeBytes.init -> void
+Rodel.Inference.ModelInfo.HasSlidingWindow.get -> bool
+Rodel.Inference.ModelInfo.HeadCountKv.get -> int
+Rodel.Inference.ModelInfo.HeadCountKv.init -> void
+Rodel.Inference.ModelInfo.IsHybrid.get -> bool
+Rodel.Inference.ModelInfo.KeyLength.get -> int
+Rodel.Inference.ModelInfo.KeyLength.init -> void
+Rodel.Inference.ModelInfo.KvElementsPerToken.get -> ulong
+Rodel.Inference.ModelInfo.KvElementsPerToken.init -> void
+Rodel.Inference.ModelInfo.LazyWeightsBytes.get -> ulong
+Rodel.Inference.ModelInfo.LazyWeightsBytes.init -> void
+Rodel.Inference.ModelInfo.ModelInfo(string! Architecture, string? Quantization, long? ParameterCount, int TrainedContextLength, Rodel.Inference.ModelCapabilities Capabilities, ulong FileSizeBytes, int BlockCount, int EmbeddingLength, ulong KvElementsPerToken, ulong SwaKvElementsPerToken, int SlidingWindow, int KeyLength, int ValueLength, int HeadCountKv, int AttentionLayerCount, int SlidingLayerCount, ulong RecurrentStateBytes) -> void
+Rodel.Inference.ModelInfo.ParameterCount.get -> long?
+Rodel.Inference.ModelInfo.ParameterCount.init -> void
+Rodel.Inference.ModelInfo.ProjectorWeightsBytes.get -> ulong
+Rodel.Inference.ModelInfo.ProjectorWeightsBytes.init -> void
+Rodel.Inference.ModelInfo.Quantization.get -> string?
+Rodel.Inference.ModelInfo.Quantization.init -> void
+Rodel.Inference.ModelInfo.RecurrentStateBytes.get -> ulong
+Rodel.Inference.ModelInfo.RecurrentStateBytes.init -> void
+Rodel.Inference.ModelInfo.SlidingLayerCount.get -> int
+Rodel.Inference.ModelInfo.SlidingLayerCount.init -> void
+Rodel.Inference.ModelInfo.SlidingWindow.get -> int
+Rodel.Inference.ModelInfo.SlidingWindow.init -> void
+Rodel.Inference.ModelInfo.SwaKvElementsPerToken.get -> ulong
+Rodel.Inference.ModelInfo.SwaKvElementsPerToken.init -> void
+Rodel.Inference.ModelInfo.TrainedContextLength.get -> int
+Rodel.Inference.ModelInfo.TrainedContextLength.init -> void
+Rodel.Inference.ModelInfo.ValueLength.get -> int
+Rodel.Inference.ModelInfo.ValueLength.init -> void
+Rodel.Inference.ModelLoadOptions
+Rodel.Inference.ModelLoadOptions.<Clone>$() -> Rodel.Inference.ModelLoadOptions!
+Rodel.Inference.ModelLoadOptions.BatchSize.get -> int?
+Rodel.Inference.ModelLoadOptions.BatchSize.init -> void
+Rodel.Inference.ModelLoadOptions.ContextLength.get -> int?
+Rodel.Inference.ModelLoadOptions.ContextLength.init -> void
+Rodel.Inference.ModelLoadOptions.DeviceIds.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Rodel.Inference.ModelLoadOptions.DeviceIds.init -> void
+Rodel.Inference.ModelLoadOptions.Equals(Rodel.Inference.ModelLoadOptions? other) -> bool
+Rodel.Inference.ModelLoadOptions.GpuLayers.get -> int?
+Rodel.Inference.ModelLoadOptions.GpuLayers.init -> void
+Rodel.Inference.ModelLoadOptions.KeepAlive.get -> System.TimeSpan
+Rodel.Inference.ModelLoadOptions.KeepAlive.init -> void
+Rodel.Inference.ModelLoadOptions.KvCacheType.get -> Rodel.Inference.KvCacheType
+Rodel.Inference.ModelLoadOptions.KvCacheType.init -> void
+Rodel.Inference.ModelLoadOptions.ModelLoadOptions() -> void
+Rodel.Inference.ModelLoadOptions.ParallelSequences.get -> int
+Rodel.Inference.ModelLoadOptions.ParallelSequences.init -> void
+Rodel.Inference.ModelLoadOptions.ProjectorMode.get -> Rodel.Inference.ProjectorMode
+Rodel.Inference.ModelLoadOptions.ProjectorMode.init -> void
+Rodel.Inference.ModelLoadOptions.Purpose.get -> Rodel.Inference.WorkerPurpose
+Rodel.Inference.ModelLoadOptions.Purpose.init -> void
+Rodel.Inference.ModelReference
+Rodel.Inference.ModelReference.<Clone>$() -> Rodel.Inference.ModelReference!
+Rodel.Inference.ModelReference.Equals(Rodel.Inference.ModelReference? other) -> bool
+Rodel.Inference.ModelReference.IsQualified.get -> bool
+Rodel.Inference.ModelReference.Name.get -> string!
+Rodel.Inference.ModelReference.Source.get -> Rodel.Inference.ModelSourceId
+Rodel.Inference.ModelReference.Tag.get -> string?
+Rodel.Inference.ModelSourceId
+Rodel.Inference.ModelSourceId.Auto = 0 -> Rodel.Inference.ModelSourceId
+Rodel.Inference.ModelSourceId.HuggingFace = 1 -> Rodel.Inference.ModelSourceId
+Rodel.Inference.ModelSourceId.ModelScope = 2 -> Rodel.Inference.ModelSourceId
+Rodel.Inference.MoeExpertCacheOptions.AllCpuExpertLayers.get -> bool
+Rodel.Inference.MoeExpertCacheOptions.AllCpuExpertLayers.init -> void
+Rodel.Inference.MoeExpertCacheOptions.AutoFit.get -> bool
+Rodel.Inference.MoeExpertCacheOptions.AutoFit.init -> void
+Rodel.Inference.MoeExpertCacheOptions.CacheMiB.get -> int?
+Rodel.Inference.MoeExpertCacheOptions.CpuShare.get -> float?
+Rodel.Inference.OutputConstraint
+Rodel.Inference.OutputConstraint.Grammar
+Rodel.Inference.OutputConstraint.Grammar.Deconstruct(out string! Gbnf) -> void
+Rodel.Inference.OutputConstraint.Grammar.Equals(Rodel.Inference.OutputConstraint.Grammar? other) -> bool
+Rodel.Inference.OutputConstraint.Grammar.Gbnf.get -> string!
+Rodel.Inference.OutputConstraint.Grammar.Gbnf.init -> void
+Rodel.Inference.OutputConstraint.Grammar.Grammar(string! Gbnf) -> void
+Rodel.Inference.OutputConstraint.Json
+Rodel.Inference.OutputConstraint.Json.Equals(Rodel.Inference.OutputConstraint.Json? other) -> bool
+Rodel.Inference.OutputConstraint.Json.Json() -> void
+Rodel.Inference.OutputConstraint.JsonSchema
+Rodel.Inference.OutputConstraint.JsonSchema.Deconstruct(out string! Schema) -> void
+Rodel.Inference.OutputConstraint.JsonSchema.Equals(Rodel.Inference.OutputConstraint.JsonSchema? other) -> bool
+Rodel.Inference.OutputConstraint.JsonSchema.JsonSchema(string! Schema) -> void
+Rodel.Inference.OutputConstraint.JsonSchema.Schema.get -> string!
+Rodel.Inference.OutputConstraint.JsonSchema.Schema.init -> void
+Rodel.Inference.OutputConstraint.OutputConstraint(Rodel.Inference.OutputConstraint! original) -> void
+Rodel.Inference.ProjectorMode
+Rodel.Inference.ProjectorMode.Default = 0 -> Rodel.Inference.ProjectorMode
+Rodel.Inference.ProjectorMode.Disabled = 2 -> Rodel.Inference.ProjectorMode
+Rodel.Inference.ProjectorMode.Host = 1 -> Rodel.Inference.ProjectorMode
+Rodel.Inference.RerankedDocument
+Rodel.Inference.RerankedDocument.Deconstruct(out int Index, out double Score) -> void
+Rodel.Inference.RerankedDocument.Equals(Rodel.Inference.RerankedDocument other) -> bool
+Rodel.Inference.RerankedDocument.Index.get -> int
+Rodel.Inference.RerankedDocument.Index.init -> void
+Rodel.Inference.RerankedDocument.RerankedDocument() -> void
+Rodel.Inference.RerankedDocument.RerankedDocument(int Index, double Score) -> void
+Rodel.Inference.RerankedDocument.Score.get -> double
+Rodel.Inference.RerankedDocument.Score.init -> void
+Rodel.Inference.RerankRequest
+Rodel.Inference.RerankRequest.<Clone>$() -> Rodel.Inference.RerankRequest!
+Rodel.Inference.RerankRequest.Deconstruct(out string! Query, out System.Collections.Generic.IReadOnlyList<string!>! Documents) -> void
+Rodel.Inference.RerankRequest.Documents.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Rodel.Inference.RerankRequest.Documents.init -> void
+Rodel.Inference.RerankRequest.Equals(Rodel.Inference.RerankRequest? other) -> bool
+Rodel.Inference.RerankRequest.Query.get -> string!
+Rodel.Inference.RerankRequest.Query.init -> void
+Rodel.Inference.RerankRequest.RerankRequest(string! Query, System.Collections.Generic.IReadOnlyList<string!>! Documents) -> void
+Rodel.Inference.RerankResult
+Rodel.Inference.RerankResult.<Clone>$() -> Rodel.Inference.RerankResult!
+Rodel.Inference.RerankResult.Deconstruct(out System.Collections.Generic.IReadOnlyList<Rodel.Inference.RerankedDocument>! Documents, out Rodel.Inference.InferenceUsage Usage) -> void
+Rodel.Inference.RerankResult.Documents.get -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.RerankedDocument>!
+Rodel.Inference.RerankResult.Documents.init -> void
+Rodel.Inference.RerankResult.Equals(Rodel.Inference.RerankResult? other) -> bool
+Rodel.Inference.RerankResult.RerankResult(System.Collections.Generic.IReadOnlyList<Rodel.Inference.RerankedDocument>! Documents, Rodel.Inference.InferenceUsage Usage) -> void
+Rodel.Inference.RerankResult.Usage.get -> Rodel.Inference.InferenceUsage
+Rodel.Inference.RerankResult.Usage.init -> void
+Rodel.Inference.SamplingOptions
+Rodel.Inference.SamplingOptions.<Clone>$() -> Rodel.Inference.SamplingOptions!
+Rodel.Inference.SamplingOptions.Equals(Rodel.Inference.SamplingOptions? other) -> bool
+Rodel.Inference.SamplingOptions.FrequencyPenalty.get -> float?
+Rodel.Inference.SamplingOptions.FrequencyPenalty.init -> void
+Rodel.Inference.SamplingOptions.MaxTokens.get -> int?
+Rodel.Inference.SamplingOptions.MaxTokens.init -> void
+Rodel.Inference.SamplingOptions.ReasoningBudgetTokens.get -> int?
+Rodel.Inference.SamplingOptions.ReasoningBudgetTokens.init -> void
+Rodel.Inference.SamplingOptions.ReasoningEffort.get -> string?
+Rodel.Inference.SamplingOptions.ReasoningEffort.init -> void
+Rodel.Inference.SamplingOptions.RepeatPenalty.get -> float?
+Rodel.Inference.SamplingOptions.RepeatPenalty.init -> void
+Rodel.Inference.SamplingOptions.SamplingOptions() -> void
+Rodel.Inference.SamplingOptions.Seed.get -> ulong?
+Rodel.Inference.SamplingOptions.Seed.init -> void
+Rodel.Inference.SamplingOptions.StopSequences.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Rodel.Inference.SamplingOptions.StopSequences.init -> void
+Rodel.Inference.SamplingOptions.Temperature.get -> float?
+Rodel.Inference.SamplingOptions.Temperature.init -> void
+Rodel.Inference.SamplingOptions.TopK.get -> int?
+Rodel.Inference.SamplingOptions.TopK.init -> void
+Rodel.Inference.SamplingOptions.TopP.get -> float?
+Rodel.Inference.SamplingOptions.TopP.init -> void
+Rodel.Inference.SpeculativeMode.DraftDflash2 = 6 -> Rodel.Inference.SpeculativeMode
+Rodel.Inference.SpeculativeMode.DraftLilicorr = 7 -> Rodel.Inference.SpeculativeMode
+Rodel.Inference.ToolCall
+Rodel.Inference.ToolCall.<Clone>$() -> Rodel.Inference.ToolCall!
+Rodel.Inference.ToolCall.ArgumentsJson.get -> string!
+Rodel.Inference.ToolCall.ArgumentsJson.init -> void
+Rodel.Inference.ToolCall.Deconstruct(out string! Id, out string! ToolName, out string! ArgumentsJson) -> void
+Rodel.Inference.ToolCall.Equals(Rodel.Inference.ToolCall? other) -> bool
+Rodel.Inference.ToolCall.Id.get -> string!
+Rodel.Inference.ToolCall.Id.init -> void
+Rodel.Inference.ToolCall.ToolCall(string! Id, string! ToolName, string! ArgumentsJson) -> void
+Rodel.Inference.ToolCall.ToolName.get -> string!
+Rodel.Inference.ToolCall.ToolName.init -> void
+Rodel.Inference.ToolChoice
+Rodel.Inference.ToolChoice.Auto
+Rodel.Inference.ToolChoice.Auto.Auto() -> void
+Rodel.Inference.ToolChoice.Auto.Equals(Rodel.Inference.ToolChoice.Auto? other) -> bool
+Rodel.Inference.ToolChoice.Named
+Rodel.Inference.ToolChoice.Named.Deconstruct(out string! Name) -> void
+Rodel.Inference.ToolChoice.Named.Equals(Rodel.Inference.ToolChoice.Named? other) -> bool
+Rodel.Inference.ToolChoice.Named.Name.get -> string!
+Rodel.Inference.ToolChoice.Named.Name.init -> void
+Rodel.Inference.ToolChoice.Named.Named(string! Name) -> void
+Rodel.Inference.ToolChoice.None
+Rodel.Inference.ToolChoice.None.Equals(Rodel.Inference.ToolChoice.None? other) -> bool
+Rodel.Inference.ToolChoice.None.None() -> void
+Rodel.Inference.ToolChoice.Required
+Rodel.Inference.ToolChoice.Required.Equals(Rodel.Inference.ToolChoice.Required? other) -> bool
+Rodel.Inference.ToolChoice.Required.Required() -> void
+Rodel.Inference.ToolChoice.ToolChoice(Rodel.Inference.ToolChoice! original) -> void
+Rodel.Inference.ToolChoice.Validate(System.Collections.Generic.IReadOnlyList<Rodel.Inference.ToolDefinition!>? tools) -> void
+Rodel.Inference.ToolDefinition
+Rodel.Inference.ToolDefinition.<Clone>$() -> Rodel.Inference.ToolDefinition!
+Rodel.Inference.ToolDefinition.Deconstruct(out string! Name, out string! Description, out string! ParametersSchema) -> void
+Rodel.Inference.ToolDefinition.Description.get -> string!
+Rodel.Inference.ToolDefinition.Description.init -> void
+Rodel.Inference.ToolDefinition.Equals(Rodel.Inference.ToolDefinition? other) -> bool
+Rodel.Inference.ToolDefinition.Name.get -> string!
+Rodel.Inference.ToolDefinition.Name.init -> void
+Rodel.Inference.ToolDefinition.ParametersSchema.get -> string!
+Rodel.Inference.ToolDefinition.ParametersSchema.init -> void
+Rodel.Inference.ToolDefinition.ToolDefinition(string! Name, string! Description, string! ParametersSchema) -> void
+Rodel.Inference.WorkerMetrics
+Rodel.Inference.WorkerMetrics.<Clone>$() -> Rodel.Inference.WorkerMetrics!
+Rodel.Inference.WorkerMetrics.ActiveRequests.get -> int
+Rodel.Inference.WorkerMetrics.ActiveRequests.init -> void
+Rodel.Inference.WorkerMetrics.Deconstruct(out ulong ResidentMemoryBytes, out System.Collections.Generic.IReadOnlyDictionary<string!, ulong>! DeviceMemoryBytes, out int ActiveRequests, out System.DateTimeOffset? IdleSince, out bool DeviceMemoryKnown) -> void
+Rodel.Inference.WorkerMetrics.DeviceMemoryBytes.get -> System.Collections.Generic.IReadOnlyDictionary<string!, ulong>!
+Rodel.Inference.WorkerMetrics.DeviceMemoryBytes.init -> void
+Rodel.Inference.WorkerMetrics.DeviceMemoryKnown.get -> bool
+Rodel.Inference.WorkerMetrics.DeviceMemoryKnown.init -> void
+Rodel.Inference.WorkerMetrics.Equals(Rodel.Inference.WorkerMetrics? other) -> bool
+Rodel.Inference.WorkerMetrics.IdleSince.get -> System.DateTimeOffset?
+Rodel.Inference.WorkerMetrics.IdleSince.init -> void
+Rodel.Inference.WorkerMetrics.ResidentMemoryBytes.get -> ulong
+Rodel.Inference.WorkerMetrics.ResidentMemoryBytes.init -> void
+Rodel.Inference.WorkerMetrics.WorkerMetrics(ulong ResidentMemoryBytes, System.Collections.Generic.IReadOnlyDictionary<string!, ulong>! DeviceMemoryBytes, int ActiveRequests, System.DateTimeOffset? IdleSince, bool DeviceMemoryKnown = true) -> void
+Rodel.Inference.WorkerPurpose
+Rodel.Inference.WorkerPurpose.Embed = 1 -> Rodel.Inference.WorkerPurpose
+Rodel.Inference.WorkerPurpose.Generate = 0 -> Rodel.Inference.WorkerPurpose
+Rodel.Inference.WorkerPurpose.Rerank = 2 -> Rodel.Inference.WorkerPurpose
+static Rodel.Inference.ChatMessage.FromText(Rodel.Inference.ChatRole role, string! text) -> Rodel.Inference.ChatMessage!
+static Rodel.Inference.ChatMessage.operator !=(Rodel.Inference.ChatMessage? left, Rodel.Inference.ChatMessage? right) -> bool
+static Rodel.Inference.ChatMessage.operator ==(Rodel.Inference.ChatMessage? left, Rodel.Inference.ChatMessage? right) -> bool
+static Rodel.Inference.ContentPart.Audio.operator !=(Rodel.Inference.ContentPart.Audio? left, Rodel.Inference.ContentPart.Audio? right) -> bool
+static Rodel.Inference.ContentPart.Audio.operator ==(Rodel.Inference.ContentPart.Audio? left, Rodel.Inference.ContentPart.Audio? right) -> bool
+static Rodel.Inference.ContentPart.Image.operator !=(Rodel.Inference.ContentPart.Image? left, Rodel.Inference.ContentPart.Image? right) -> bool
+static Rodel.Inference.ContentPart.Image.operator ==(Rodel.Inference.ContentPart.Image? left, Rodel.Inference.ContentPart.Image? right) -> bool
+static Rodel.Inference.ContentPart.operator !=(Rodel.Inference.ContentPart? left, Rodel.Inference.ContentPart? right) -> bool
+static Rodel.Inference.ContentPart.operator ==(Rodel.Inference.ContentPart? left, Rodel.Inference.ContentPart? right) -> bool
+static Rodel.Inference.ContentPart.Text.operator !=(Rodel.Inference.ContentPart.Text? left, Rodel.Inference.ContentPart.Text? right) -> bool
+static Rodel.Inference.ContentPart.Text.operator ==(Rodel.Inference.ContentPart.Text? left, Rodel.Inference.ContentPart.Text? right) -> bool
+static Rodel.Inference.DeviceInfo.operator !=(Rodel.Inference.DeviceInfo? left, Rodel.Inference.DeviceInfo? right) -> bool
+static Rodel.Inference.DeviceInfo.operator ==(Rodel.Inference.DeviceInfo? left, Rodel.Inference.DeviceInfo? right) -> bool
+static Rodel.Inference.EmbeddingRequest.operator !=(Rodel.Inference.EmbeddingRequest? left, Rodel.Inference.EmbeddingRequest? right) -> bool
+static Rodel.Inference.EmbeddingRequest.operator ==(Rodel.Inference.EmbeddingRequest? left, Rodel.Inference.EmbeddingRequest? right) -> bool
+static Rodel.Inference.EmbeddingResult.operator !=(Rodel.Inference.EmbeddingResult? left, Rodel.Inference.EmbeddingResult? right) -> bool
+static Rodel.Inference.EmbeddingResult.operator ==(Rodel.Inference.EmbeddingResult? left, Rodel.Inference.EmbeddingResult? right) -> bool
+static Rodel.Inference.HardwareProfile.operator !=(Rodel.Inference.HardwareProfile? left, Rodel.Inference.HardwareProfile? right) -> bool
+static Rodel.Inference.HardwareProfile.operator ==(Rodel.Inference.HardwareProfile? left, Rodel.Inference.HardwareProfile? right) -> bool
+static Rodel.Inference.InferenceError.operator !=(Rodel.Inference.InferenceError? left, Rodel.Inference.InferenceError? right) -> bool
+static Rodel.Inference.InferenceError.operator ==(Rodel.Inference.InferenceError? left, Rodel.Inference.InferenceError? right) -> bool
+static Rodel.Inference.InferenceEvent.Completed.operator !=(Rodel.Inference.InferenceEvent.Completed? left, Rodel.Inference.InferenceEvent.Completed? right) -> bool
+static Rodel.Inference.InferenceEvent.Completed.operator ==(Rodel.Inference.InferenceEvent.Completed? left, Rodel.Inference.InferenceEvent.Completed? right) -> bool
+static Rodel.Inference.InferenceEvent.Failed.operator !=(Rodel.Inference.InferenceEvent.Failed? left, Rodel.Inference.InferenceEvent.Failed? right) -> bool
+static Rodel.Inference.InferenceEvent.Failed.operator ==(Rodel.Inference.InferenceEvent.Failed? left, Rodel.Inference.InferenceEvent.Failed? right) -> bool
+static Rodel.Inference.InferenceEvent.operator !=(Rodel.Inference.InferenceEvent? left, Rodel.Inference.InferenceEvent? right) -> bool
+static Rodel.Inference.InferenceEvent.operator ==(Rodel.Inference.InferenceEvent? left, Rodel.Inference.InferenceEvent? right) -> bool
+static Rodel.Inference.InferenceEvent.ReasoningDelta.operator !=(Rodel.Inference.InferenceEvent.ReasoningDelta? left, Rodel.Inference.InferenceEvent.ReasoningDelta? right) -> bool
+static Rodel.Inference.InferenceEvent.ReasoningDelta.operator ==(Rodel.Inference.InferenceEvent.ReasoningDelta? left, Rodel.Inference.InferenceEvent.ReasoningDelta? right) -> bool
+static Rodel.Inference.InferenceEvent.Started.operator !=(Rodel.Inference.InferenceEvent.Started? left, Rodel.Inference.InferenceEvent.Started? right) -> bool
+static Rodel.Inference.InferenceEvent.Started.operator ==(Rodel.Inference.InferenceEvent.Started? left, Rodel.Inference.InferenceEvent.Started? right) -> bool
+static Rodel.Inference.InferenceEvent.TextDelta.operator !=(Rodel.Inference.InferenceEvent.TextDelta? left, Rodel.Inference.InferenceEvent.TextDelta? right) -> bool
+static Rodel.Inference.InferenceEvent.TextDelta.operator ==(Rodel.Inference.InferenceEvent.TextDelta? left, Rodel.Inference.InferenceEvent.TextDelta? right) -> bool
+static Rodel.Inference.InferenceEvent.ToolCallArgumentsDelta.operator !=(Rodel.Inference.InferenceEvent.ToolCallArgumentsDelta? left, Rodel.Inference.InferenceEvent.ToolCallArgumentsDelta? right) -> bool
+static Rodel.Inference.InferenceEvent.ToolCallArgumentsDelta.operator ==(Rodel.Inference.InferenceEvent.ToolCallArgumentsDelta? left, Rodel.Inference.InferenceEvent.ToolCallArgumentsDelta? right) -> bool
+static Rodel.Inference.InferenceEvent.ToolCallCompleted.operator !=(Rodel.Inference.InferenceEvent.ToolCallCompleted? left, Rodel.Inference.InferenceEvent.ToolCallCompleted? right) -> bool
+static Rodel.Inference.InferenceEvent.ToolCallCompleted.operator ==(Rodel.Inference.InferenceEvent.ToolCallCompleted? left, Rodel.Inference.InferenceEvent.ToolCallCompleted? right) -> bool
+static Rodel.Inference.InferenceEvent.ToolCallStarted.operator !=(Rodel.Inference.InferenceEvent.ToolCallStarted? left, Rodel.Inference.InferenceEvent.ToolCallStarted? right) -> bool
+static Rodel.Inference.InferenceEvent.ToolCallStarted.operator ==(Rodel.Inference.InferenceEvent.ToolCallStarted? left, Rodel.Inference.InferenceEvent.ToolCallStarted? right) -> bool
+static Rodel.Inference.InferenceEvent.UsageReported.operator !=(Rodel.Inference.InferenceEvent.UsageReported? left, Rodel.Inference.InferenceEvent.UsageReported? right) -> bool
+static Rodel.Inference.InferenceEvent.UsageReported.operator ==(Rodel.Inference.InferenceEvent.UsageReported? left, Rodel.Inference.InferenceEvent.UsageReported? right) -> bool
+static Rodel.Inference.InferenceRequest.operator !=(Rodel.Inference.InferenceRequest? left, Rodel.Inference.InferenceRequest? right) -> bool
+static Rodel.Inference.InferenceRequest.operator ==(Rodel.Inference.InferenceRequest? left, Rodel.Inference.InferenceRequest? right) -> bool
+static Rodel.Inference.InferenceUsage.operator !=(Rodel.Inference.InferenceUsage left, Rodel.Inference.InferenceUsage right) -> bool
+static Rodel.Inference.InferenceUsage.operator ==(Rodel.Inference.InferenceUsage left, Rodel.Inference.InferenceUsage right) -> bool
+static Rodel.Inference.MemoryEstimate.operator !=(Rodel.Inference.MemoryEstimate? left, Rodel.Inference.MemoryEstimate? right) -> bool
+static Rodel.Inference.MemoryEstimate.operator ==(Rodel.Inference.MemoryEstimate? left, Rodel.Inference.MemoryEstimate? right) -> bool
+static Rodel.Inference.ModelArtifacts.operator !=(Rodel.Inference.ModelArtifacts? left, Rodel.Inference.ModelArtifacts? right) -> bool
+static Rodel.Inference.ModelArtifacts.operator ==(Rodel.Inference.ModelArtifacts? left, Rodel.Inference.ModelArtifacts? right) -> bool
+static Rodel.Inference.ModelArtifacts.OnnxGenAiDirectory(string! directory) -> Rodel.Inference.ModelArtifacts!
+static Rodel.Inference.ModelId.operator !=(Rodel.Inference.ModelId? left, Rodel.Inference.ModelId? right) -> bool
+static Rodel.Inference.ModelId.operator ==(Rodel.Inference.ModelId? left, Rodel.Inference.ModelId? right) -> bool
+static Rodel.Inference.ModelInfo.operator !=(Rodel.Inference.ModelInfo? left, Rodel.Inference.ModelInfo? right) -> bool
+static Rodel.Inference.ModelInfo.operator ==(Rodel.Inference.ModelInfo? left, Rodel.Inference.ModelInfo? right) -> bool
+static Rodel.Inference.ModelLoadOptions.operator !=(Rodel.Inference.ModelLoadOptions? left, Rodel.Inference.ModelLoadOptions? right) -> bool
+static Rodel.Inference.ModelLoadOptions.operator ==(Rodel.Inference.ModelLoadOptions? left, Rodel.Inference.ModelLoadOptions? right) -> bool
+static Rodel.Inference.ModelReference.operator !=(Rodel.Inference.ModelReference? left, Rodel.Inference.ModelReference? right) -> bool
+static Rodel.Inference.ModelReference.operator ==(Rodel.Inference.ModelReference? left, Rodel.Inference.ModelReference? right) -> bool
+static Rodel.Inference.ModelReference.Parse(string! value) -> Rodel.Inference.ModelReference!
+static Rodel.Inference.ModelReference.TryParse(string! value, out Rodel.Inference.ModelReference? reference) -> bool
+static Rodel.Inference.OutputConstraint.Grammar.operator !=(Rodel.Inference.OutputConstraint.Grammar? left, Rodel.Inference.OutputConstraint.Grammar? right) -> bool
+static Rodel.Inference.OutputConstraint.Grammar.operator ==(Rodel.Inference.OutputConstraint.Grammar? left, Rodel.Inference.OutputConstraint.Grammar? right) -> bool
+static Rodel.Inference.OutputConstraint.Json.operator !=(Rodel.Inference.OutputConstraint.Json? left, Rodel.Inference.OutputConstraint.Json? right) -> bool
+static Rodel.Inference.OutputConstraint.Json.operator ==(Rodel.Inference.OutputConstraint.Json? left, Rodel.Inference.OutputConstraint.Json? right) -> bool
+static Rodel.Inference.OutputConstraint.JsonSchema.operator !=(Rodel.Inference.OutputConstraint.JsonSchema? left, Rodel.Inference.OutputConstraint.JsonSchema? right) -> bool
+static Rodel.Inference.OutputConstraint.JsonSchema.operator ==(Rodel.Inference.OutputConstraint.JsonSchema? left, Rodel.Inference.OutputConstraint.JsonSchema? right) -> bool
+static Rodel.Inference.OutputConstraint.operator !=(Rodel.Inference.OutputConstraint? left, Rodel.Inference.OutputConstraint? right) -> bool
+static Rodel.Inference.OutputConstraint.operator ==(Rodel.Inference.OutputConstraint? left, Rodel.Inference.OutputConstraint? right) -> bool
+static Rodel.Inference.RerankedDocument.operator !=(Rodel.Inference.RerankedDocument left, Rodel.Inference.RerankedDocument right) -> bool
+static Rodel.Inference.RerankedDocument.operator ==(Rodel.Inference.RerankedDocument left, Rodel.Inference.RerankedDocument right) -> bool
+static Rodel.Inference.RerankRequest.operator !=(Rodel.Inference.RerankRequest? left, Rodel.Inference.RerankRequest? right) -> bool
+static Rodel.Inference.RerankRequest.operator ==(Rodel.Inference.RerankRequest? left, Rodel.Inference.RerankRequest? right) -> bool
+static Rodel.Inference.RerankResult.operator !=(Rodel.Inference.RerankResult? left, Rodel.Inference.RerankResult? right) -> bool
+static Rodel.Inference.RerankResult.operator ==(Rodel.Inference.RerankResult? left, Rodel.Inference.RerankResult? right) -> bool
+static Rodel.Inference.SamplingOptions.operator !=(Rodel.Inference.SamplingOptions? left, Rodel.Inference.SamplingOptions? right) -> bool
+static Rodel.Inference.SamplingOptions.operator ==(Rodel.Inference.SamplingOptions? left, Rodel.Inference.SamplingOptions? right) -> bool
+static Rodel.Inference.ToolCall.operator !=(Rodel.Inference.ToolCall? left, Rodel.Inference.ToolCall? right) -> bool
+static Rodel.Inference.ToolCall.operator ==(Rodel.Inference.ToolCall? left, Rodel.Inference.ToolCall? right) -> bool
+static Rodel.Inference.ToolChoice.Auto.operator !=(Rodel.Inference.ToolChoice.Auto? left, Rodel.Inference.ToolChoice.Auto? right) -> bool
+static Rodel.Inference.ToolChoice.Auto.operator ==(Rodel.Inference.ToolChoice.Auto? left, Rodel.Inference.ToolChoice.Auto? right) -> bool
+static Rodel.Inference.ToolChoice.Named.operator !=(Rodel.Inference.ToolChoice.Named? left, Rodel.Inference.ToolChoice.Named? right) -> bool
+static Rodel.Inference.ToolChoice.Named.operator ==(Rodel.Inference.ToolChoice.Named? left, Rodel.Inference.ToolChoice.Named? right) -> bool
+static Rodel.Inference.ToolChoice.None.operator !=(Rodel.Inference.ToolChoice.None? left, Rodel.Inference.ToolChoice.None? right) -> bool
+static Rodel.Inference.ToolChoice.None.operator ==(Rodel.Inference.ToolChoice.None? left, Rodel.Inference.ToolChoice.None? right) -> bool
+static Rodel.Inference.ToolChoice.operator !=(Rodel.Inference.ToolChoice? left, Rodel.Inference.ToolChoice? right) -> bool
+static Rodel.Inference.ToolChoice.operator ==(Rodel.Inference.ToolChoice? left, Rodel.Inference.ToolChoice? right) -> bool
+static Rodel.Inference.ToolChoice.Required.operator !=(Rodel.Inference.ToolChoice.Required? left, Rodel.Inference.ToolChoice.Required? right) -> bool
+static Rodel.Inference.ToolChoice.Required.operator ==(Rodel.Inference.ToolChoice.Required? left, Rodel.Inference.ToolChoice.Required? right) -> bool
+static Rodel.Inference.ToolDefinition.operator !=(Rodel.Inference.ToolDefinition? left, Rodel.Inference.ToolDefinition? right) -> bool
+static Rodel.Inference.ToolDefinition.operator ==(Rodel.Inference.ToolDefinition? left, Rodel.Inference.ToolDefinition? right) -> bool
+static Rodel.Inference.WorkerMetrics.operator !=(Rodel.Inference.WorkerMetrics? left, Rodel.Inference.WorkerMetrics? right) -> bool
+static Rodel.Inference.WorkerMetrics.operator ==(Rodel.Inference.WorkerMetrics? left, Rodel.Inference.WorkerMetrics? right) -> bool
+virtual Rodel.Inference.ContentPart.EqualityContract.get -> System.Type!
+virtual Rodel.Inference.ContentPart.Equals(Rodel.Inference.ContentPart? other) -> bool
+virtual Rodel.Inference.ContentPart.PrintMembers(System.Text.StringBuilder! builder) -> bool
+virtual Rodel.Inference.InferenceEvent.EqualityContract.get -> System.Type!
+virtual Rodel.Inference.InferenceEvent.Equals(Rodel.Inference.InferenceEvent? other) -> bool
+virtual Rodel.Inference.InferenceEvent.PrintMembers(System.Text.StringBuilder! builder) -> bool
+virtual Rodel.Inference.OutputConstraint.EqualityContract.get -> System.Type!
+virtual Rodel.Inference.OutputConstraint.Equals(Rodel.Inference.OutputConstraint? other) -> bool
+virtual Rodel.Inference.OutputConstraint.PrintMembers(System.Text.StringBuilder! builder) -> bool
+override Rodel.Inference.SpeechSynthesisOptions.Equals(object? obj) -> bool
+override Rodel.Inference.SpeechSynthesisOptions.GetHashCode() -> int
+override Rodel.Inference.SpeechSynthesisOptions.ToString() -> string!
+override Rodel.Inference.SpeechSynthesisRequest.Equals(object? obj) -> bool
+override Rodel.Inference.SpeechSynthesisRequest.GetHashCode() -> int
+override Rodel.Inference.SpeechSynthesisRequest.ToString() -> string!
+override Rodel.Inference.SpeechSynthesisResult.Equals(object? obj) -> bool
+override Rodel.Inference.SpeechSynthesisResult.GetHashCode() -> int
+override Rodel.Inference.SpeechSynthesisResult.ToString() -> string!
+override Rodel.Inference.SpeechVoiceReference.Equals(object? obj) -> bool
+override Rodel.Inference.SpeechVoiceReference.GetHashCode() -> int
+override Rodel.Inference.SpeechVoiceReference.ToString() -> string!
+Rodel.Inference.IInferenceWorker.SynthesizeAsync(Rodel.Inference.SpeechSynthesisRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Rodel.Inference.SpeechSynthesisResult!>
+Rodel.Inference.ModelArtifactFormat.AudioCppDirectory = 2 -> Rodel.Inference.ModelArtifactFormat
+Rodel.Inference.ModelArtifacts.RuntimeFamily.get -> string?
+Rodel.Inference.ModelArtifacts.RuntimeFamily.init -> void
+Rodel.Inference.ModelCapabilities.SpeechSynthesis = 512 -> Rodel.Inference.ModelCapabilities
+Rodel.Inference.SpeechSynthesisOptions
+Rodel.Inference.SpeechSynthesisOptions.<Clone>$() -> Rodel.Inference.SpeechSynthesisOptions!
+Rodel.Inference.SpeechSynthesisOptions.Equals(Rodel.Inference.SpeechSynthesisOptions? other) -> bool
+Rodel.Inference.SpeechSynthesisOptions.MaxTokens.get -> int?
+Rodel.Inference.SpeechSynthesisOptions.MaxTokens.init -> void
+Rodel.Inference.SpeechSynthesisOptions.RepetitionPenalty.get -> float?
+Rodel.Inference.SpeechSynthesisOptions.RepetitionPenalty.init -> void
+Rodel.Inference.SpeechSynthesisOptions.Seed.get -> ulong?
+Rodel.Inference.SpeechSynthesisOptions.Seed.init -> void
+Rodel.Inference.SpeechSynthesisOptions.SpeechSynthesisOptions() -> void
+Rodel.Inference.SpeechSynthesisOptions.Temperature.get -> float?
+Rodel.Inference.SpeechSynthesisOptions.Temperature.init -> void
+Rodel.Inference.SpeechSynthesisOptions.TopK.get -> int?
+Rodel.Inference.SpeechSynthesisOptions.TopK.init -> void
+Rodel.Inference.SpeechSynthesisOptions.TopP.get -> float?
+Rodel.Inference.SpeechSynthesisOptions.TopP.init -> void
+Rodel.Inference.SpeechSynthesisRequest
+Rodel.Inference.SpeechSynthesisRequest.<Clone>$() -> Rodel.Inference.SpeechSynthesisRequest!
+Rodel.Inference.SpeechSynthesisRequest.Deconstruct(out string! Text) -> void
+Rodel.Inference.SpeechSynthesisRequest.Equals(Rodel.Inference.SpeechSynthesisRequest? other) -> bool
+Rodel.Inference.SpeechSynthesisRequest.Instructions.get -> string?
+Rodel.Inference.SpeechSynthesisRequest.Instructions.init -> void
+Rodel.Inference.SpeechSynthesisRequest.Language.get -> string?
+Rodel.Inference.SpeechSynthesisRequest.Language.init -> void
+Rodel.Inference.SpeechSynthesisRequest.Options.get -> Rodel.Inference.SpeechSynthesisOptions?
+Rodel.Inference.SpeechSynthesisRequest.Options.init -> void
+Rodel.Inference.SpeechSynthesisRequest.SpeechSynthesisRequest(string! Text) -> void
+Rodel.Inference.SpeechSynthesisRequest.Text.get -> string!
+Rodel.Inference.SpeechSynthesisRequest.Text.init -> void
+Rodel.Inference.SpeechSynthesisRequest.Voice.get -> string?
+Rodel.Inference.SpeechSynthesisRequest.Voice.init -> void
+Rodel.Inference.SpeechSynthesisRequest.VoiceReference.get -> Rodel.Inference.SpeechVoiceReference?
+Rodel.Inference.SpeechSynthesisRequest.VoiceReference.init -> void
+Rodel.Inference.SpeechSynthesisResult
+Rodel.Inference.SpeechSynthesisResult.<Clone>$() -> Rodel.Inference.SpeechSynthesisResult!
+Rodel.Inference.SpeechSynthesisResult.Audio.get -> System.ReadOnlyMemory<byte>
+Rodel.Inference.SpeechSynthesisResult.Audio.init -> void
+Rodel.Inference.SpeechSynthesisResult.AudioDuration.get -> System.TimeSpan?
+Rodel.Inference.SpeechSynthesisResult.AudioDuration.init -> void
+Rodel.Inference.SpeechSynthesisResult.Deconstruct(out System.ReadOnlyMemory<byte> Audio, out string! MediaType, out System.TimeSpan? AudioDuration, out System.TimeSpan? GenerationDuration) -> void
+Rodel.Inference.SpeechSynthesisResult.Equals(Rodel.Inference.SpeechSynthesisResult? other) -> bool
+Rodel.Inference.SpeechSynthesisResult.GenerationDuration.get -> System.TimeSpan?
+Rodel.Inference.SpeechSynthesisResult.GenerationDuration.init -> void
+Rodel.Inference.SpeechSynthesisResult.MediaType.get -> string!
+Rodel.Inference.SpeechSynthesisResult.MediaType.init -> void
+Rodel.Inference.SpeechSynthesisResult.RealTimeFactor.get -> double?
+Rodel.Inference.SpeechSynthesisResult.SpeechSynthesisResult(System.ReadOnlyMemory<byte> Audio, string! MediaType, System.TimeSpan? AudioDuration = null, System.TimeSpan? GenerationDuration = null) -> void
+Rodel.Inference.SpeechVoiceReference
+Rodel.Inference.SpeechVoiceReference.<Clone>$() -> Rodel.Inference.SpeechVoiceReference!
+Rodel.Inference.SpeechVoiceReference.Audio.get -> System.ReadOnlyMemory<byte>
+Rodel.Inference.SpeechVoiceReference.Audio.init -> void
+Rodel.Inference.SpeechVoiceReference.Deconstruct(out System.ReadOnlyMemory<byte> Audio, out string! MediaType, out string? Transcript) -> void
+Rodel.Inference.SpeechVoiceReference.Equals(Rodel.Inference.SpeechVoiceReference? other) -> bool
+Rodel.Inference.SpeechVoiceReference.MediaType.get -> string!
+Rodel.Inference.SpeechVoiceReference.MediaType.init -> void
+Rodel.Inference.SpeechVoiceReference.SpeechVoiceReference(System.ReadOnlyMemory<byte> Audio, string! MediaType, string? Transcript = null) -> void
+Rodel.Inference.SpeechVoiceReference.Transcript.get -> string?
+Rodel.Inference.SpeechVoiceReference.Transcript.init -> void
+Rodel.Inference.WorkerPurpose.Synthesize = 3 -> Rodel.Inference.WorkerPurpose
+static Rodel.Inference.ModelArtifacts.AudioCppDirectory(string! directory, string! family) -> Rodel.Inference.ModelArtifacts!
+static Rodel.Inference.SpeechSynthesisOptions.operator !=(Rodel.Inference.SpeechSynthesisOptions? left, Rodel.Inference.SpeechSynthesisOptions? right) -> bool
+static Rodel.Inference.SpeechSynthesisOptions.operator ==(Rodel.Inference.SpeechSynthesisOptions? left, Rodel.Inference.SpeechSynthesisOptions? right) -> bool
+static Rodel.Inference.SpeechSynthesisRequest.operator !=(Rodel.Inference.SpeechSynthesisRequest? left, Rodel.Inference.SpeechSynthesisRequest? right) -> bool
+static Rodel.Inference.SpeechSynthesisRequest.operator ==(Rodel.Inference.SpeechSynthesisRequest? left, Rodel.Inference.SpeechSynthesisRequest? right) -> bool
+static Rodel.Inference.SpeechSynthesisResult.operator !=(Rodel.Inference.SpeechSynthesisResult? left, Rodel.Inference.SpeechSynthesisResult? right) -> bool
+static Rodel.Inference.SpeechSynthesisResult.operator ==(Rodel.Inference.SpeechSynthesisResult? left, Rodel.Inference.SpeechSynthesisResult? right) -> bool
+static Rodel.Inference.SpeechVoiceReference.operator !=(Rodel.Inference.SpeechVoiceReference? left, Rodel.Inference.SpeechVoiceReference? right) -> bool
+static Rodel.Inference.SpeechVoiceReference.operator ==(Rodel.Inference.SpeechVoiceReference? left, Rodel.Inference.SpeechVoiceReference? right) -> bool
+override Rodel.Inference.SpeculationOptions.Equals(object? obj) -> bool
+override Rodel.Inference.SpeculationOptions.GetHashCode() -> int
+override Rodel.Inference.SpeculationOptions.ToString() -> string!
+Rodel.Inference.InferenceUsage.AcceptedDraftTokens.get -> int?
+Rodel.Inference.InferenceUsage.AcceptedDraftTokens.init -> void
+Rodel.Inference.InferenceUsage.DraftAcceptanceRate.get -> double?
+Rodel.Inference.InferenceUsage.DraftTokens.get -> int?
+Rodel.Inference.InferenceUsage.DraftTokens.init -> void
+Rodel.Inference.KvCacheType.F8_E4M3 = 3 -> Rodel.Inference.KvCacheType
+Rodel.Inference.ModelLoadOptions.Speculation.get -> Rodel.Inference.SpeculationOptions?
+Rodel.Inference.ModelLoadOptions.Speculation.init -> void
+Rodel.Inference.SpeculationOptions
+Rodel.Inference.SpeculationOptions.<Clone>$() -> Rodel.Inference.SpeculationOptions!
+Rodel.Inference.SpeculationOptions.Equals(Rodel.Inference.SpeculationOptions? other) -> bool
+Rodel.Inference.SpeculationOptions.MaxDraftTokens.get -> int
+Rodel.Inference.SpeculationOptions.MaxDraftTokens.init -> void
+Rodel.Inference.SpeculationOptions.Mode.get -> Rodel.Inference.SpeculativeMode
+Rodel.Inference.SpeculationOptions.Mode.init -> void
+Rodel.Inference.SpeculationOptions.SpeculationOptions() -> void
+Rodel.Inference.SpeculationOptions.Validate() -> void
+Rodel.Inference.SpeculativeMode
+Rodel.Inference.SpeculativeMode.NgramSimple = 0 -> Rodel.Inference.SpeculativeMode
+static Rodel.Inference.SpeculationOptions.operator !=(Rodel.Inference.SpeculationOptions? left, Rodel.Inference.SpeculationOptions? right) -> bool
+static Rodel.Inference.SpeculationOptions.operator ==(Rodel.Inference.SpeculationOptions? left, Rodel.Inference.SpeculationOptions? right) -> bool
+override Rodel.Inference.MoeExpertCacheOptions.Equals(object? obj) -> bool
+override Rodel.Inference.MoeExpertCacheOptions.GetHashCode() -> int
+override Rodel.Inference.MoeExpertCacheOptions.ToString() -> string!
+Rodel.Inference.MemoryEstimate.IsPlacementKnown.get -> bool
+Rodel.Inference.MemoryEstimate.IsPlacementKnown.init -> void
+Rodel.Inference.ModelArtifacts.Draft.get -> Rodel.Inference.ModelArtifacts?
+Rodel.Inference.ModelArtifacts.Draft.init -> void
+Rodel.Inference.ModelInfo.DraftInfo.get -> Rodel.Inference.ModelInfo?
+Rodel.Inference.ModelInfo.DraftInfo.init -> void
+Rodel.Inference.ModelInfo.DraftWeightsBytes.get -> ulong
+Rodel.Inference.ModelInfo.DraftWeightsBytes.init -> void
+Rodel.Inference.ModelInfo.ExpertCount.get -> int
+Rodel.Inference.ModelInfo.ExpertCount.init -> void
+Rodel.Inference.ModelLoadOptions.MoeExpertCache.get -> Rodel.Inference.MoeExpertCacheOptions?
+Rodel.Inference.ModelLoadOptions.MoeExpertCache.init -> void
+Rodel.Inference.MoeExpertCacheOptions
+Rodel.Inference.MoeExpertCacheOptions.<Clone>$() -> Rodel.Inference.MoeExpertCacheOptions!
+Rodel.Inference.MoeExpertCacheOptions.CacheMiB.init -> void
+Rodel.Inference.MoeExpertCacheOptions.CpuExpertLayers.get -> int?
+Rodel.Inference.MoeExpertCacheOptions.CpuExpertLayers.init -> void
+Rodel.Inference.MoeExpertCacheOptions.CpuShare.init -> void
+Rodel.Inference.MoeExpertCacheOptions.Equals(Rodel.Inference.MoeExpertCacheOptions? other) -> bool
+Rodel.Inference.MoeExpertCacheOptions.MoeExpertCacheOptions() -> void
+Rodel.Inference.MoeExpertCacheOptions.Validate() -> void
+Rodel.Inference.SpeculationOptions.Algorithm.get -> string!
+Rodel.Inference.SpeculationOptions.DraftGpuLayers.get -> int?
+Rodel.Inference.SpeculationOptions.DraftGpuLayers.init -> void
+Rodel.Inference.SpeculationOptions.DraftMinProbability.get -> float
+Rodel.Inference.SpeculationOptions.DraftMinProbability.init -> void
+Rodel.Inference.SpeculationOptions.DraftModel.get -> Rodel.Inference.ModelId?
+Rodel.Inference.SpeculationOptions.DraftModel.init -> void
+Rodel.Inference.SpeculativeMode.DraftDflash = 3 -> Rodel.Inference.SpeculativeMode
+Rodel.Inference.SpeculativeMode.DraftDspark = 4 -> Rodel.Inference.SpeculativeMode
+Rodel.Inference.SpeculativeMode.DraftEagle3 = 2 -> Rodel.Inference.SpeculativeMode
+Rodel.Inference.SpeculativeMode.DraftMtp = 5 -> Rodel.Inference.SpeculativeMode
+Rodel.Inference.SpeculativeMode.DraftSimple = 1 -> Rodel.Inference.SpeculativeMode
+static Rodel.Inference.MoeExpertCacheOptions.operator !=(Rodel.Inference.MoeExpertCacheOptions? left, Rodel.Inference.MoeExpertCacheOptions? right) -> bool
+static Rodel.Inference.MoeExpertCacheOptions.operator ==(Rodel.Inference.MoeExpertCacheOptions? left, Rodel.Inference.MoeExpertCacheOptions? right) -> bool
+virtual Rodel.Inference.ToolChoice.EqualityContract.get -> System.Type!
+virtual Rodel.Inference.ToolChoice.Equals(Rodel.Inference.ToolChoice? other) -> bool
+virtual Rodel.Inference.ToolChoice.PrintMembers(System.Text.StringBuilder! builder) -> bool

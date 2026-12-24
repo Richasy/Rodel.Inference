@@ -1,0 +1,57 @@
+## .NET / Visual Studio
+bin/
+obj/
+.vs/
+*.user
+*.suo
+
+## Local NuGet feed produced by the pack scripts (the just-built Rodel.Inference.* packages)
+artifacts/
+
+## Rider
+.idea/
+
+## OS
+Thumbs.db
+.DS_Store
+
+## BenchmarkDotNet
+BenchmarkDotNet.Artifacts/
+
+## Verify (snapshot testing) — received files are transient, never committed
+*.received.*
+
+## Test run artifacts
+TestResults/
+**/TestResults/
+
+## Downloaded llama.cpp release payloads (per-RID native backends fetched on demand).
+## These are large upstream binaries, never committed — the runtime resolves or downloads them.
+runtimes/llama/
+*.gguf
+*.bin
+
+## Local model store used during development (content-addressed blobs are large).
+.models/
+
+## Local credentials and large native/model artifacts
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.key
+*.safetensors
+*.onnx
+*.onnx_data
+runtimes/
+
+## Documentation site (Next.js / fumadocs)
+website/node_modules/
+website/.next/
+website/.source/
+website/out/
+
+## Generated model index snapshot. Built by `rin index build` and embedded at release time;
+## it is a fetched fact that changes daily, so it is never committed.
+model-index.json

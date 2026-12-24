@@ -1,0 +1,106 @@
+---
+title: Logs and diagnostics
+description: Where the daemon writes what it is doing, and how to read it when something goes wrong.
+---
+
+Every run of `rin serve` writes a log. It is the thing to look at first when a model will not load,
+a client cannot connect, or the service is running and not answering.
+
+## Where it is
+
+Ask, rather than guess — `rin doctor` prints both locations and how large each one is:
+
+```
+> rin doctor
+
+  Store
+    models    C:\Users\<user>\AppData\Local\Rodel.Inference\models
+    runtimes  C:\Users\<user>\AppData\Local\Rodel.Inference\runtimes
+    2 model(s), 2 blob(s)
+  Logs
+    service   C:\ProgramData\Rodel.Inference\logs\rin.log (not written yet)
+    this user C:\Users\<user>\AppData\Local\Rodel.Inference\logs\rin.log (3 KB)
+```
+
+There are two because two accounts write them. A [Windows service](/docs/guide/service) runs as
+`NT AUTHORITY\LocalService`, whose own application-data folder lives under
+`C:\Windows\ServiceProfiles` where nobody would find it, so a service logs to `%ProgramData%`. A
+foreground `rin serve` logs into your own profile, where it needs no privilege.
+
+<Callout type="info">
+  `rin doctor` runs as you, so it would be misleading for it to print only its own path — the log
+  you want is usually the service's. It prints both and says which is which.
+</Callout>
+
+## What it looks like
+
+```
+2026-07-28 01:34:17.733Z  info  Rodel.Inference[1000]  Rodel.Inference 0.1.0-preview.1+5adc9b5 starting as a foreground process on http://127.0.0.1:11936.
+2026-07-28 01:34:17.733Z  info  Rodel.Inference[1001]  Models C:\Users\<user>\AppData\Local\Rodel.Inference\models; runtimes C:\Users\<user>\AppData\Local\Rodel.Inference\runtimes; log C:\Users\<user>\AppData\Local\Rodel.Inference\logs\rin.log.
+2026-07-28 01:34:17.740Z  info  Microsoft.Hosting.Lifetime[14]  Now listening on: http://127.0.0.1:11936
+2026-07-28 01:34:17.954Z  info  Rodel.Inference[1002]  Backend reports accelerators: CUDA0: NVIDIA GeForce RTX 4090.
+2026-07-29 12:34:22.995Z  warn  Rodel.Inference[1010]  /v1/chat/completions for nope:latest failed: ModelNotFound — 'nope:latest' is not in the store. 'nope' is a short name, which is not executable. Find what it names with: rin search nope
+```
+
+Timestamps are UTC, because a daemon's log is read on a different machine from the one that wrote it
+often enough that a local time is a question rather than a fact.
+
+The first two lines are the ones a support conversation usually needs: which build, which host, which
+endpoint, and which store. The framework's own messages — Kestrel's bind failures, unhandled request
+exceptions — land in the same file.
+
+## What is never in it
+
+**No prompts, no completions, no request bodies.** There is no switch to turn them on. A debugging
+option that writes conversation content to disk is a liability that outlives the debugging session.
+
+## Size
+
+The file is capped at 8 MB and rolls into `rin.log.1` … `rin.log.5`, so the log occupies at most
+48 MB and never grows without bound.
+
+<Callout type="warn">
+  This is a deliberate difference from the tools this project reads. ollama rolls its log only when
+  the server restarts — its own source carries the note *"TODO consider rotation based on size or
+  time, not just every server invocation"* — so a daemon left up for a month has one arbitrarily
+  large file. llama.cpp goes the other way and truncates at every start, which throws away the run
+  that just crashed.
+</Callout>
+
+## The Windows event log
+
+When the daemon runs as a service, the same events also go to the Windows event log, so
+**Event Viewer → Windows Logs → Application** works without knowing where any file is.
+
+`rin service install` registers the event source, which is what makes the entries read
+`Rodel.Inference` instead of `.NET Runtime`. Registration writes under `HKLM` and installation is the
+only elevated moment; if it fails, the entries are still written and still readable, just harder to
+filter for.
+
+## Live tracing
+
+Every log message is also an ETW event, under the standard `Microsoft-Extensions-Logging` provider.
+Nothing is written anywhere until something subscribes, so it costs nothing when unused:
+
+```
+> dotnet-trace collect --providers Microsoft-Extensions-Logging -- rin.exe serve
+```
+
+This works against the released NativeAOT build, not only a debug one.
+
+## Raising the level
+
+The daemon logs at `Information`. ASP.NET Core's own categories are held at `Warning`, because its
+per-request information events say nothing a support ticket needs and would push the interesting
+lines out of a capped file.
+
+## What to send when reporting a problem
+
+`rin doctor` and the tail of the log answer almost every question:
+
+```
+> rin doctor > diagnosis.txt
+> Get-Content $env:LOCALAPPDATA\Rodel.Inference\logs\rin.log -Tail 200 >> diagnosis.txt
+```
+
+For a service, take `C:\ProgramData\Rodel.Inference\logs\rin.log` instead.

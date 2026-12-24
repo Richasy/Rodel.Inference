@@ -1,0 +1,217 @@
+---
+title: Model references
+description: How a name resolves to weights, and why the tool never guesses.
+---
+
+## Shape
+
+```
+[source:]owner/repository[:quantization]
+```
+
+```powershell
+rin run hf:unsloth/Qwen3.6-27B-GGUF:IQ4_NL   # Hugging Face, a named quantization
+rin run ms:unsloth/Qwen3.6-27B-GGUF          # ModelScope, quantization chosen for you
+rin run unsloth/Qwen3.6-27B-GGUF             # either registry
+```
+
+A **fully qualified** reference always resolves directly against the registry. It never depends on
+a catalogue, an index or a network service of ours — which is what stops any of those from becoming
+a prerequisite for running a model.
+
+## Short names
+
+A name without a slash is a **short name**. Short names name models in `rin search` and
+`rin doctor` — they are **not executable**:
+
+```
+> rin run qwen3.6-27b
+
+  Model
+  x 'qwen3.6-27b' is a short name. Short names are not executable.
+
+    Today the index names hf:unsloth/Qwen3.6-27B-MTP-GGUF for it:
+
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF                 the default quantization
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:IQ2_XXS         8.9 GB
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:IQ2_M           10.3 GB
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:Q2_K_XL         11.2 GB
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:IQ3_XXS         11.4 GB
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:Q3_K_S          11.7 GB
+      rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF:Q3_K_M          12.9 GB
+
+    That name is one crawl's conclusion about a third-party registry, and a refresh
+    can point it somewhere else — so it is not run for you · 9 models · cached · 2 minute(s) old
+```
+
+Every line is a command you can run as written. Whatever follows the colon is **always a
+quantization**, and it carries over, so `rin run qwen3.6-27b:IQ2_M` offers exactly that one.
+
+<Callout type="warn" title="Why a short name is not run for you">
+  We do not host models. A short name is one crawl's conclusion about somebody else's repositories,
+  and it moves with download rankings and with the crawl's own settings — at `--top 12`,
+  `qwen3.6-27b` reaches `unsloth/Qwen3.6-27B-MTP-GGUF`, a different artifact from the plain
+  repository, reached by changing nothing but how deep the crawl went. Pinning commits and digests
+  underneath while the top-level name drifts is a guarantee that stops where you can see it.
+
+  The qualified reference you paste stays in your shell history, your scripts and your notes, and it
+  means the same thing next year.
+</Callout>
+
+Find one with `rin search`:
+
+```
+> rin search qwen3
+
+  qwen3-30b-a3b  ·  from 8.4 GB  ·  IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M, Q3_K_S
+    rin run ms:unsloth/Qwen3-30B-A3B-GGUF
+
+  qwen3-coder-30b-a3b-instruct  ·  from 8.3 GB  ·  BF16, IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M
+    rin run hf:unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF
+
+  qwen3.6-27b  ·  from 8.9 GB  ·  BF16, IQ4_NL, IQ4_XS, Q3_K_M, Q3_K_S, Q4_0
+    rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF
+
+  9 models · cached · 1 minute(s) old
+```
+
+A name the index does not hold names the near misses rather than guessing:
+
+```
+> rin run qwen3.6
+
+  Model
+  x 'qwen3.6' is not a name the model index carries.
+
+    Close matches: qwen3.6-27b
+
+    See what those name:          rin search qwen3.6
+    Or name a repository:         rin run hf:owner/repository:QUANT
+```
+
+### Nothing is prompted for
+
+The alternatives are printed and the command exits; you are never asked to pick from a menu. This
+is winget's shape — it prints the matching rows, says `Please refine the input.` and exits non-zero.
+
+<Callout type="info" title="The prompt is the part that breaks">
+  Podman's `enforcing` short-name mode does prompt, and that is where its failures are: inside tmux
+  and the VS Code terminal, where the terminal check reports false
+  ([#16629](https://github.com/containers/podman/issues/16629)); in a non-interactive VM shell
+  ([#11489](https://github.com/containers/podman/issues/11489)); and for API clients
+  ([#12320](https://github.com/containers/podman/issues/12320)).
+
+  One resolution serves an interactive `rin run`, a scriptable `rin pull` and the SDK, which can
+  never prompt. If it changed behaviour based on whether output is a terminal, a command that worked
+  in your shell would fail in CI.
+</Callout>
+
+## The index is never a prerequisite
+
+The index answers "which model". It is never required to run one:
+
+- **nothing that runs a model consults it** — resolution takes qualified references only;
+- `rin search` and `rin doctor` use the copy cached on disk, refreshed at most every twelve hours;
+- if that refresh fails, the previous copy is used and the failure is printed;
+- if there is no cached copy, the snapshot built into the release is used;
+- **the age is always shown**, so a stale answer is never presented as a current one.
+
+<Callout type="warn" title="Why this matters">
+  Tools that couple discovery to execution fail hard. During one registry incident, ollama users
+  could not run models **already on their disks**, because every run re-validated over the network
+  ([#8873](https://github.com/ollama/ollama/issues/8873), 78 reactions). Here, losing the index
+  costs you recommendations and nothing else — every model you can name still runs.
+</Callout>
+
+Refresh it on demand, and see its age in `rin doctor`:
+
+```powershell
+rin index refresh
+```
+
+## Choosing a quantization
+
+If you do not name one, the resolver prefers `Q4_K_M`, then `Q4_K_S`, `IQ4_NL`, and so on. This is a
+choice **between files of the same weights**, so a different pick is a different size/quality
+tradeoff, never a different model.
+
+If you *do* name one, it is matched against the quantization the file declares — not as a substring
+of the file name. `Q4_K` does not silently select `Q4_K_M`. When nothing matches, the error names
+what the repository actually publishes.
+
+Multi-part models resolve to the first shard. Handing back a later shard would give you the middle
+of a model and fail at load time with an error that points nowhere useful.
+
+## Once you have pulled it, the name is pinned
+
+A model in your store is read from the store. The index can start recommending a different
+repository tomorrow without changing what a name already on disk means, and nothing re-resolves
+behind your back.
+
+## Why there is no curated model list
+
+<Callout type="info" title="The binary contains algorithms, not facts">
+  Memory estimation is an algorithm and will be true for years. "The model worth running today" is a
+  fact that goes stale in weeks. A list compiled into the binary is out of date the day it ships.
+</Callout>
+
+Ranking by popularity does not work either. Measured on Hugging Face, the second most downloaded
+Qwen3.6 GGUF repository was an "uncensored" derivative with more downloads than the faithful
+quantization.
+
+Instead, admission to the index is **structural**. A repository qualifies when:
+
+1. it publishes a GGUF model file,
+2. it declares a base model, and the relation is a *quantization* — not a fine-tune, adapter or merge,
+3. that base is **first party** — following its own base declarations to the root never changes
+   publisher, and
+4. its name is a minimal extension of the base name, adding only quantization vocabulary.
+
+Rule 3 does the work, and it is deliberately not "the base declares no base of its own". Measured on
+the hub, five of twelve popular base models declare one — `google/gemma-4-12B-it` is a fine-tune of
+`google/gemma-4-12B`, and `Qwen/Qwen3.5-4B` of `Qwen/Qwen3.5-4B-Base`. Those are publishers releasing
+their own instruction-tuned models. What the rule has to exclude is somebody *else's* variant, and
+that is exactly what a change of owner marks: `rinna/llama-3-youko-8b` reaches `meta-llama`, and
+`prithivMLmods/Qwen3-VL-8B-Instruct-abliterated-v1` reaches `Qwen`.
+
+Rule 4 covers the gap: a repository can declare a first-party base and still have modified behaviour.
+Subtracting the base name from `Qwen3.6-35B-A3B-Uncensored-…-Aggressive` leaves words that do not
+describe a quantization.
+
+Because none of these rules names a model, a model released tomorrow is admitted tomorrow.
+
+## When several publishers quantize the same model
+
+They all pass, and one has to be named. In order: the model's own publisher, then a short list of
+well-known quantizers, then **the repository whose name adds least**, then downloads, then the name
+itself so the result is reproducible.
+
+"Adds least" is there because of a real result. The first crawl resolved `qwen3.6-27b` to
+`unsloth/Qwen3.6-27B-MTP-GGUF` — a multi-token-prediction build with four times the downloads of the
+plain `unsloth/Qwen3.6-27B-GGUF`. Both are the same weights, but somebody typing a model's name means
+the model, not a variant of it.
+
+## Split models
+
+A large model is published as several shards, named `…-00001-of-00005.gguf` and so on. All of them
+are required: the first shard's header declares how many there are, and the loader rebuilds the rest
+of the names from the path it was given.
+
+`rin pull` and `rin run` fetch every shard, and a model missing any of them is reported as **not
+stored** rather than as present — it could not be loaded, and saying otherwise would move the
+failure to load time with nothing pointing at the cause.
+
+<Callout type="info" title="Two names for the same bytes">
+  The store names files after their content, and the loader insists on names that encode shard
+  position. Both are right. Shards are therefore presented a second time under the names the loader
+  expects, using hard links, so nothing is stored twice. On a filesystem without hard links (FAT,
+  exFAT) the bytes are copied instead and the command says so.
+</Callout>
+
+## Registries
+
+Hugging Face and ModelScope are peers. ModelScope is not a degraded fallback: it serves the same
+mainstream quantizers, exposes the same base-model metadata the filter above needs, and publishes
+`sha256` and an immutable revision for every file.
+
+The same GGUF has the same digest from either, so switching registry cannot duplicate stored bytes.

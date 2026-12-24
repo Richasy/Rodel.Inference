@@ -1,0 +1,83 @@
+# Publishes the model index that `rin search` and `rin doctor` answer from.
+#
+# Discovery only: short names are not executable (ADR 0002 D3), so nothing this job produces is on
+# the path that runs a model. A failure here costs recommendations, never inference.
+#
+# The crawl lives here rather than in the client for the reason that ADR gives: fetching per query
+# would couple every installed client to registry API shapes and rate limits, and an upstream change
+# would break all of them at once. Here it breaks one scheduled job.
+#
+# The artifact is attached to a rolling release so clients can fetch it with a conditional request:
+# GitHub serves an entity tag for a release asset, and an unchanged index then costs one round trip
+# and no body.
+name: model-index
+
+on:
+  schedule:
+    # Daily. The index describes which models exist and what they cost, which changes in days.
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      top:
+        description: How many of each registry's most downloaded repositories to consider
+        default: "500"
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, Node 24
+
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5, Node 24
+        with:
+          global-json-file: global.json
+
+      - name: Build the crawler
+        run: dotnet build src/Rodel.Inference.Server/Rodel.Inference.Server.csproj -c Release
+
+      - name: Crawl
+        env:
+          CRAWL_TOP: ${{ inputs.top || '500' }}
+        run: |
+          if ! [[ "$CRAWL_TOP" =~ ^[1-9][0-9]*$ ]]; then
+            echo '::error::top must be a positive integer'
+            exit 1
+          fi
+          dotnet run --project src/Rodel.Inference.Server/Rodel.Inference.Server.csproj \
+            -c Release --no-build -- \
+            index build --top "$CRAWL_TOP" --out "$GITHUB_WORKSPACE/model-index.json"
+        # An absolute path, because `dotnet run --project` runs the application with its working
+        # directory set to the *project* directory. A relative `--out` lands in
+        # src/Rodel.Inference.Server/ and every later step looks in the workspace root, so the crawl
+        # reports "Wrote model-index.json." and the next step fails with FileNotFoundError.
+        #
+        # Each admitted model has 16 MB of its header read over a range request, which is what lets
+        # `rin doctor` say what a machine can run before anything is downloaded. That dominates the
+        # runtime: measured at --top 40, a crawl took 8m24s against 2m28s without it.
+        timeout-minutes: 180
+
+      # A crawl that admitted nothing would replace every client's working copy with an empty one.
+      # `rin index build` already refuses to write in that case; this guards the publish step
+      # against an index that shrank sharply for a reason nobody has looked at yet.
+      - name: Check the index is plausible
+        run: |
+          count=$(python3 -c "import json;print(len(json.load(open('model-index.json'))['models']))")
+          echo "admitted $count models"
+          if [ "$count" -lt 40 ]; then
+            echo "::error::only $count models were admitted; refusing to publish"
+            exit 1
+          fi
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete model-index --yes --cleanup-tag || true
+          gh release create model-index model-index.json \
+            --latest=false \
+            --title "Model index" \
+            --notes "Generated $(date -u +%Y-%m-%dT%H:%M:%SZ). Rebuilt daily; fetched by \`rin\` with a conditional request."

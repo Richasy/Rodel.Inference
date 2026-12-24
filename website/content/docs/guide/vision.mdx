@@ -1,0 +1,133 @@
+---
+title: Images and audio
+description: Sending a picture to a multimodal model, which models can read one, and why this server never fetches a URL for you.
+---
+
+A multimodal model reads an image alongside your words. llama.cpp keeps the vision encoder in a
+separate file — a *projector*, published as `mmproj-*.gguf` beside the weights — so a model can only
+see a picture if that file was pulled with it.
+
+## Pulling a model that can see
+
+`rin pull` fetches the projector automatically when the repository publishes one:
+
+```
+> rin pull hf:ggml-org/SmolVLM-256M-Instruct-GGUF:Q8_0
+
+  Fetching
+    SmolVLM-256M-Instruct-Q8_0.gguf        [====================] 100%  167 MB
+    mmproj-SmolVLM-256M-Instruct-Q8_0.gguf [====================] 100%   99 MB
+    sha256 verified
+  Stored
+    hf:ggml-org/SmolVLM-256M-Instruct-GGUF:Q8_0
+    266 MB · 2 file(s)
+```
+
+`rin fit` reports what the model can do, and `vision` appears only when a projector carrying a
+vision encoder is present:
+
+```
+> rin fit hf:ggml-org/SmolVLM-256M-Instruct-GGUF:Q8_0
+
+  Model
+    hf:ggml-org/SmolVLM-256M-Instruct-GGUF:Q8_0 · llama · Q8_0 · 266 MB
+    30 layers · trained context 8192 · chat, completion, vision, structuredoutput
+```
+
+<Callout type="info">
+The size counts the projector, because it is loaded with the weights and, unless offload is turned
+off, onto the same device. A plan that ignored it would under-predict every multimodal load.
+</Callout>
+
+## Sending an image
+
+Attach the image as a **base64 data URI**. On the OpenAI Chat Completions surface:
+
+```
+> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{
+    "model": "hf:ggml-org/SmolVLM-256M-Instruct-GGUF:Q8_0",
+    "messages": [{"role": "user", "content": [
+      {"type": "text", "text": "What shape and colour is in this image?"},
+      {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KG..."}}
+    ]}]}'
+
+{"choices":[{"message":{"role":"assistant","content":" Red"},"finish_reason":"stop"}],
+ "usage":{"prompt_tokens":91,"completion_tokens":2,"total_tokens":93}}
+```
+
+The image is counted in `prompt_tokens`. That number is the quickest way to tell that a picture
+actually arrived: the same request without the image costs 23 tokens, and the 68 extra are the
+image.
+
+### The three surfaces spell it differently
+
+| Surface | Shape |
+|---|---|
+| `POST /v1/chat/completions` | `{"type":"image_url","image_url":{"url":"data:…"}}` — a nested object |
+| `POST /v1/responses` | `{"type":"input_image","image_url":"data:…"}` — a flat string |
+| `POST /v1/messages` | `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"…"}}` |
+
+Accepted media types are `image/jpeg`, `image/png`, `image/gif` and `image/webp` on every surface.
+`detail` is read and ignored — llama.cpp has no equivalent — and an unfamiliar value is never a
+reason to refuse a request.
+
+## Audio
+
+The Chat Completions surface also carries audio, for a model whose projector declares an audio
+encoder:
+
+```json
+{"type": "input_audio", "input_audio": {"data": "<base64>", "format": "wav"}}
+```
+
+`format` is `wav` or `mp3`. The Responses and Anthropic surfaces have no audio block, so audio is
+Chat Completions only.
+
+<Callout type="warn">
+Audio has been implemented and asserted but **not** exercised against a real audio model — the
+machine this was built on has none. Images were verified end to end.
+</Callout>
+
+## Why a URL is refused
+
+Sending `{"url": "https://example.com/cat.png"}` is answered with `400`:
+
+```
+remote image URLs are not fetched by this server. Download the image and send it as a base64
+data URI, for example 'data:image/png;base64,...'.
+```
+
+This is deliberate. `llama-server` *does* download whatever URL it is handed, and offers no switch
+to stop it, so passing yours through would make this machine issue a request that you chose the
+destination of — a server-side request forgery. It is a well-trodden hole: vLLM shipped it
+([GHSA-3f6c-7fw2-ppm4](https://github.com/vllm-project/vllm/security/advisories/GHSA-3f6c-7fw2-ppm4),
+fixed by adding a domain allow-list), llama-cpp-python still carries it, and LMDeploy has
+CVE-2026-63764 for it. A local inference server has no reason to reach the network on a caller's
+behalf. `file://` is refused for the same reason and a worse one.
+
+## When a model cannot see
+
+A model pulled without a projector refuses the request before any worker is started:
+
+```
+> curl -s http://127.0.0.1:11922/v1/chat/completions -d '{"model":"unsloth/Qwen3-0.6B-GGUF:Q4_K_M", …}'
+
+{"error":{"message":"'unsloth/Qwen3-0.6B-GGUF:Q4_K_M' cannot read images: it was pulled without a
+multimodal projector. Pull a repository that publishes an 'mmproj-*.gguf' beside its weights.",
+"type":"invalid_request_error"}}
+```
+
+<Callout type="info">
+Refusing early matters more than it looks. `llama-server` answers this case with HTTP **500**
+`server_error`, which tells a client that its own request was the server's fault — and only after
+several seconds of loading and a device allocation spent on a request that was never going to work.
+</Callout>
+
+## Limits
+
+The request body limit is 256 MB. Base64 costs about a third on top of the file, and a multi-turn
+conversation replays every earlier image on every request, so the framework default of roughly
+28 MB is reached sooner than it sounds.
+
+Every message is scanned for images, not only the last one, so a follow-up question about a picture
+sent two turns ago works.

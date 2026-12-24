@@ -1,0 +1,293 @@
+name: Release CLI binaries
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag override (leave empty to use v<PackageVersion>, e.g. v0.0.1-preview.1)'
+        type: string
+        required: false
+        default: ''
+      dry_run:
+        description: 'Build, package, and smoke-test the Windows x64 CLI archive without publishing a GitHub Release'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-cli
+  cancel-in-progress: false
+
+jobs:
+  release-win-x64:
+    name: Build and Release Windows x64 CLI (NativeAOT)
+    runs-on: [self-hosted, Windows, X64, rodel-inference-build]
+    timeout-minutes: 40
+    env:
+      RIN_PUBLIC_NUGET_SOURCE: https://www.nuget.org/api/v2/
+      NuGetAudit: 'false'
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: ${{ github.workspace }}
+    steps:
+      - name: Validate release branch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ('${{ inputs.dry_run }}' -ne 'true' -and $env:GITHUB_REF -cne 'refs/heads/main') {
+            throw "GitHub CLI releases must run from refs/heads/main (got '$env:GITHUB_REF')."
+          }
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, Node 24
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5, Node 24
+        with:
+          global-json-file: global.json
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}\dotnet
+
+      - name: Configure reachable public NuGet source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $config = Join-Path $env:RUNNER_TEMP "rin-release-nuget-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.config"
+          $srcXml = [Security.SecurityElement]::Escape($env:RIN_PUBLIC_NUGET_SOURCE)
+          $content = "<configuration><packageSources><clear /><add key=`"nuget.org`" value=`"$srcXml`" /></packageSources></configuration>"
+          [IO.File]::WriteAllText($config, $content, [Text.UTF8Encoding]::new($false))
+          "RestoreConfigFile=$config" | Out-File -LiteralPath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Fetch latest model-index snapshot for offline short-name resolution
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path -LiteralPath 'model-index.json') {
+            Remove-Item -LiteralPath 'model-index.json' -Force
+          }
+          gh release download model-index --repo "${{ github.repository }}" --pattern 'model-index.json' --output 'model-index.json'
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath 'model-index.json')) {
+            throw 'Failed to download model-index.json from the rolling model-index release.'
+          }
+          $index = Get-Content -LiteralPath 'model-index.json' -Raw | ConvertFrom-Json
+          $count = @($index.models).Count
+          if ($count -lt 40) {
+            throw "Downloaded model-index.json has only $count models; refusing to embed an implausible snapshot."
+          }
+          Write-Host "Downloaded model-index.json with $count admitted models."
+
+      - name: Restore, verify style, build, and test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet restore Rodel.Inference.slnx
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./build/check-style.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build Rodel.Inference.slnx -c Release --no-restore
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet test Rodel.Inference.slnx -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish NativeAOT binaries and stage release archive
+        id: bundle
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $packageVersion = (& dotnet msbuild src/Rodel.Inference/Rodel.Inference.csproj -getProperty:PackageVersion | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($packageVersion)) {
+            throw 'Could not resolve PackageVersion.'
+          }
+          $tag = if ([string]::IsNullOrWhiteSpace($env:INPUT_TAG)) { "v$packageVersion" } else { $env:INPUT_TAG.Trim() }
+          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag '$tag'. Expected semver tag starting with 'v'."
+          }
+
+          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
+          $vswhere = Join-Path $installer 'vswhere.exe'
+          if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
+            throw 'Visual Studio Installer (vswhere.exe) is required for NativeAOT publishing.'
+          }
+          $vsPath = (& $vswhere -latest -prerelease -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1).Trim()
+          if ([string]::IsNullOrWhiteSpace($vsPath)) {
+            throw 'An x64 Visual C++ toolchain is required for NativeAOT publishing.'
+          }
+          $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
+
+          function Invoke-VcBuild([string]$Command) {
+            $full = "set `"PATH=$installer;%PATH%`" && call `"$vcvars`" >nul && set `"Platform=`" && $Command"
+            & $env:ComSpec /d /c $full
+            if ($LASTEXITCODE -ne 0) { throw "Command failed with exit code ${LASTEXITCODE}: $Command" }
+          }
+
+          Write-Host '==> Publishing rin-onnx-worker (win-x64, NativeAOT)'
+          Invoke-VcBuild 'dotnet publish src/Rodel.Inference.Worker.Onnx/Rodel.Inference.Worker.Onnx.csproj -c Release -r win-x64'
+          $workerExe = [IO.Path]::GetFullPath('bin/Rodel.Inference.Worker.Onnx/Release/net10.0/win-x64/publish/rin-onnx-worker.exe')
+          if (-not (Test-Path -LiteralPath $workerExe -PathType Leaf)) {
+            throw "Missing published worker binary: $workerExe"
+          }
+
+          Write-Host '==> Publishing rin CLI & server (win-x64, NativeAOT)'
+          Invoke-VcBuild "dotnet publish src/Rodel.Inference.Server/Rodel.Inference.Server.csproj -c Release -r win-x64 -p:RinOnnxWorkerBinary=`"$workerExe`""
+          $serverPub = [IO.Path]::GetFullPath('bin/Rodel.Inference.Server/Release/net10.0/win-x64/publish')
+
+          Write-Host '==> Publishing rin-tray (win-x64, NativeAOT)'
+          Invoke-VcBuild 'dotnet publish src/Rodel.Inference.Tray/Rodel.Inference.Tray.csproj -c Release -r win-x64'
+          $trayPub = [IO.Path]::GetFullPath('bin/Rodel.Inference.Tray/Release/net10.0/win-x64/publish')
+
+          $outRoot = Join-Path $env:RUNNER_TEMP "rin-release-$tag"
+          $stageDir = Join-Path $outRoot 'stage'
+          if (Test-Path -LiteralPath $outRoot) { Remove-Item -LiteralPath $outRoot -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+
+          $filesToStage = @(
+            (Join-Path $serverPub 'rin.exe'),
+            (Join-Path $serverPub 'rin-onnx-worker.exe'),
+            (Join-Path $trayPub 'rin-tray.exe'),
+            (Join-Path $serverPub 'LICENSE'),
+            (Join-Path $serverPub 'NOTICE'),
+            (Join-Path $serverPub 'THIRD-PARTY-NOTICES.txt')
+          )
+          foreach ($srcFile in $filesToStage) {
+            if (-not (Test-Path -LiteralPath $srcFile -PathType Leaf)) {
+              throw "Expected release file not found: $srcFile"
+            }
+            Copy-Item -LiteralPath $srcFile -Destination $stageDir
+          }
+
+          Write-Host '==> Running CLI smoke tests on staged binaries'
+          & (Join-Path $stageDir 'rin.exe') --help | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw 'Staged rin.exe --help failed.' }
+          $verOut = (& (Join-Path $stageDir 'rin.exe') --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($verOut)) { throw 'Staged rin.exe --version failed.' }
+          Write-Host "Staged rin.exe version: $verOut"
+
+          $archiveName = "rin-$tag-win-x64.zip"
+          $archivePath = Join-Path $outRoot $archiveName
+          Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $archivePath -CompressionLevel Optimal -Force
+
+          $zipHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipBytes = (Get-Item -LiteralPath $archivePath).Length
+          $checksumPath = Join-Path $outRoot 'SHA256SUMS.txt'
+          [IO.File]::WriteAllText($checksumPath, "$zipHash  $archiveName`n", [Text.UTF8Encoding]::new($false))
+
+          $notesPath = Join-Path $outRoot 'release-notes.md'
+          $rinSize = [math]::Round((Get-Item (Join-Path $stageDir 'rin.exe')).Length / 1MB, 2)
+          $workerSize = [math]::Round((Get-Item (Join-Path $stageDir 'rin-onnx-worker.exe')).Length / 1MB, 2)
+          $traySize = [math]::Round((Get-Item (Join-Path $stageDir 'rin-tray.exe')).Length / 1MB, 2)
+          $zipMb = [math]::Round($zipBytes / 1MB, 2)
+
+          $notesLines = @(
+            "Preview release of **Rodel.Inference** (``$packageVersion``) — Windows-first local AI operating layer for CLI, shared OpenAI/Anthropic HTTP daemon, and .NET 10 (``Microsoft.Extensions.AI``)."
+            ''
+            '## Windows x64 CLI & Tray Archive'
+            ''
+            "Download **``$archiveName``** ($zipMb MB), extract into a folder on your ``PATH``, and run ``rin doctor``:"
+            ''
+            '| File | Size | Purpose |'
+            '| --- | ---: | --- |'
+            "| ``rin.exe`` | $rinSize MB | Self-contained NativeAOT CLI and HTTP daemon (``rin run``, ``rin serve``, ``rin speak``, ``rin doctor``, ``rin service``) with embedded model index snapshot |"
+            "| ``rin-onnx-worker.exe`` | $workerSize MB | Isolated NativeAOT ONNX Runtime GenAI generation worker |"
+            "| ``rin-tray.exe`` | $traySize MB | Optional Windows notification-area observer |"
+            '| `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt` | — | License and third-party notices |'
+            ''
+            '### Quick start'
+            ''
+            '```powershell'
+            'rin --help'
+            'rin doctor'
+            'rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0'
+            '```'
+            ''
+            '### SHA-256'
+            ''
+            '```text'
+            "$zipHash  $archiveName"
+            '```'
+            ''
+            '## .NET 10 SDK (NuGet)'
+            ''
+            '```powershell'
+            "dotnet add package Rodel.Inference --version $packageVersion"
+            '```'
+            ''
+            '## Links'
+            ''
+            '- Website & Documentation: https://rin.richasy.net/'
+            '- Installation guide: https://rin.richasy.net/docs/guide/install/'
+            "- NuGet package: https://www.nuget.org/packages/Rodel.Inference/$packageVersion"
+          )
+          [IO.File]::WriteAllText($notesPath, ($notesLines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+
+          "tag=$tag" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "package_version=$packageVersion" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "archive_path=$archivePath" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "archive_name=$archiveName" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "checksum_path=$checksumPath" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "notes_path=$notesPath" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "zip_sha256=$zipHash" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          # Remove temporary downloaded model-index.json from workspace
+          if (Test-Path -LiteralPath 'model-index.json') {
+            Remove-Item -LiteralPath 'model-index.json' -Force
+          }
+
+      - name: Upload release bundle artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rin-cli-win-x64-${{ steps.bundle.outputs.tag }}
+          path: |
+            ${{ steps.bundle.outputs.archive_path }}
+            ${{ steps.bundle.outputs.checksum_path }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Publish GitHub Release
+        if: ${{ !inputs.dry_run }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.bundle.outputs.tag }}
+          ARCHIVE_PATH: ${{ steps.bundle.outputs.archive_path }}
+          CHECKSUM_PATH: ${{ steps.bundle.outputs.checksum_path }}
+          NOTES_PATH: ${{ steps.bundle.outputs.notes_path }}
+          ZIP_SHA256: ${{ steps.bundle.outputs.zip_sha256 }}
+          ARCHIVE_NAME: ${{ steps.bundle.outputs.archive_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exists = $false
+          gh release view $env:TAG --repo "${{ github.repository }}" 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) { $exists = $true }
+
+          if ($exists) {
+            gh release upload $env:TAG $env:ARCHIVE_PATH $env:CHECKSUM_PATH --repo "${{ github.repository }}" --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release edit $env:TAG --repo "${{ github.repository }}" --title "Rodel.Inference $env:TAG (Preview)" --notes-file $env:NOTES_PATH --latest
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            gh release create $env:TAG $env:ARCHIVE_PATH $env:CHECKSUM_PATH `
+              --repo "${{ github.repository }}" `
+              --target main `
+              --title "Rodel.Inference $env:TAG (Preview)" `
+              --notes-file $env:NOTES_PATH `
+              --latest
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          @(
+            "### Published GitHub Release ``$env:TAG``"
+            ''
+            "- **Archive:** ``$env:ARCHIVE_NAME``"
+            "- **SHA-256:** ``$env:ZIP_SHA256``"
+            "- **Release:** https://github.com/${{ github.repository }}/releases/tag/$env:TAG"
+          ) | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8

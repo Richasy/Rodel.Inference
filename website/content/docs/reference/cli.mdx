@@ -1,0 +1,589 @@
+---
+title: CLI reference
+description: Every command and option.
+---
+
+## `rin run`
+
+Prepare a model and talk to it.
+
+```powershell
+rin run <model> [--ctx <n>] [--gpu-layers <n>] [--prompt <text>] [--local]
+                [--thinking auto|always|never] [--models-dir <path>]
+```
+
+| Option | Meaning |
+|---|---|
+| `<model>` | A chat profile name, or a chat-model reference like `hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0`. Speech models are refused with the speech API to use instead. Short model names are not accepted — see [Model references](/docs/guide/model-references). |
+| `--ctx` | Context length in tokens for GGUF models. ONNX models use their exported context and currently reject an override. |
+| `--gpu-layers` | GGUF only: layers to offload. Omit to auto-detect; `0` forces CPU. |
+| `--prompt`, `-p` | Run one prompt and exit instead of starting a session. |
+| `--local` | Use a private worker even when a service is available. |
+| `--thinking` | What to do with a reasoning model's thinking. `auto` (default) shows it on a terminal and never in redirected output; `always` includes it wherever the answer goes; `never` hides it. See [Reading the output](/docs/guide/output#waiting-and-thinking). |
+| `--models-dir` | Override the models directory for this command. |
+
+Omitting `--ctx` and `--gpu-layers` is usually right: `llama-server` decides after loading the
+model, so it is better informed than a guess made beforehand.
+
+When a service is running and serves this model, `rin run` uses it rather than loading a second copy
+into device memory. Pinning `--ctx` or `--gpu-layers` runs privately instead, because those are
+decided when a model loads and the service's copy belongs to every application on the machine. The
+command says which it did. See [the quickstart](/docs/guide/quickstart).
+
+Inside a session, `/exit` or `/quit` ends it. `Ctrl+C` cancels generation and reaps the worker.
+
+## `rin speak`
+
+Pull a speech model when needed and synthesize one complete WAV.
+
+```powershell
+rin speak <model> <text> [--voice <id>] [--language <language>]
+          [--instructions <text>] [--reference-audio <wav>]
+          [--reference-text <text>] [--output <wav>] [--local] [--play]
+          [--accept-license]
+```
+
+| Option | Meaning |
+|---|---|
+| `<model>` | Qualified Qwen3-TTS, IndexTTS 2.5, VoxCPM2, or CosyVoice3 model reference. |
+| `<text>` | Text to synthesize. Quote text containing spaces. |
+| `--voice`, `--speaker` | Packaged speaker id for Qwen3-TTS CustomVoice, such as `Vivian` or `Ryan`. |
+| `--language` | Model language hint for Qwen3-TTS; required as `zh`, `en`, `ja`, `es` or `ar` for IndexTTS 2.5; refused on VoxCPM2 and CosyVoice3 (automatic language detection). |
+| `--instructions`, `--instruct` | Qwen3-TTS / VoxCPM2 / CosyVoice3 voice direction, or IndexTTS emotion text. |
+| `--reference-audio`, `--voice-ref` | Reference WAV for voice-cloning models (Qwen3-TTS Base, IndexTTS 2.5, VoxCPM2, CosyVoice3). |
+| `--reference-text` | Reference transcript for Qwen3-TTS Base, VoxCPM2 ultimate clone, or CosyVoice3 zero-shot; IndexTTS 2.5 rejects it. |
+| `--output`, `-o` | Output path, default `speech.wav`. A complete temporary file atomically replaces it. |
+| `--local` | Use a private worker even when a service is available. |
+| `--play` | Open the completed WAV in the default player. |
+| `--accept-license` | Accept restricted model terms before the first download. The acceptance is recorded in the manifest. |
+| `--seed` | Sampling seed from 0 to 4,294,967,295. |
+| `--temperature` | Finite, positive sampling temperature. |
+| `--top-p` | Finite nucleus threshold from 0 to 1; IndexTTS requires it to be greater than 0. |
+| `--top-k` | Non-negative top-k cutoff; Qwen accepts 0, while IndexTTS requires a positive value. |
+| `--max-tokens` | Positive speech-token limit within the model or adapter bounds (at least `2` for VoxCPM2 and CosyVoice3; never above the model/adapter ceiling). |
+| `--repetition-penalty` | Finite, positive repetition penalty. |
+
+`--voice` and `--reference-audio` are different model modes and cannot be combined. The output path
+cannot be the reference path. The command prints audio duration, generation time and RTF; it never
+writes WAV bytes to standard output.
+
+See [Speech synthesis](/docs/guide/speech) for complete Base, CustomVoice and VoiceDesign examples.
+
+## `rin profile`
+
+Named bindings of a model to how it is loaded and prompted. See [Profiles](/docs/guide/profiles).
+
+```powershell
+rin profile ls
+rin profile show <name>
+rin profile new <name> --model <reference>
+```
+
+| Command | Meaning |
+|---|---|
+| `ls` | List the profiles on this machine, with the model each runs. Also what bare `rin profile` does. |
+| `show <name>` | Print what the document parsed to: settings, system prompt and message prefix. |
+| `new <name> --model <ref>` | Write a profile document to edit. |
+
+`show` is worth running after any edit. The message separator is an ordinary Markdown heading, so a
+document that legitimately contains `## user` outside a code fence would be split by it — `show` is
+what makes that visible rather than merely surprising.
+
+`new` refuses a name that is already a model in the store, because a profile of that name would
+shadow it. `ls` exits `1` when a document exists and could not be read, and names the line.
+
+## `rin pull`
+
+Download a model into the store without running it.
+
+```powershell
+rin pull <model> [--draft-file <repository-relative.gguf>] [--models-dir <path>] [--accept-license]
+```
+
+```
+> rin pull hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+
+  Model
+    ggml-org/Qwen3-0.6B-GGUF @ b5f37287 · Qwen3-0.6B-Q4_0.gguf
+    409 MB · apache-2.0 · base Qwen/Qwen3-0.6B
+    Qwen3-0.6B-Q4_0.gguf [====================] 100%  409 MB
+    sha256 verified
+  Stored
+    hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+    409 MB · 1 file(s) · ...\blobs\sha256-da2572f16c06133561ce56accaa822216f2391ef4d37fba427801cd6736417d4
+
+  Run it with: rin run hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+```
+
+The provenance line — repository, immutable revision, size, licence and base model — is printed
+**before** anything is transferred, so you can see what you are about to fetch.
+
+Pulling a model that is already stored transfers nothing and says so, which makes it safe in a
+script that runs on every start.
+
+`--draft-file` acquires an exact GGUF draft model or head, including every declared shard, under a
+separate explicit tag such as `hf:owner/repo:eagle3-Q8_0`. It preserves normal digest verification
+and provenance. Draft-only entries cannot run as chat models; use the stored reference as
+`draftModel` in a [speculative decoding profile](/docs/guide/decoding). An existing tag must keep
+the same exact file and normal/draft-only kind.
+
+`--accept-license` is required only when a model package declares restricted terms and has not been
+stored yet. The immutable terms URL, acceptance time, license and derivative notice remain in the
+manifest and presented directory.
+
+Official Qwen3-TTS repositories are pulled as complete audio.cpp model directories. They are not
+converted to GGUF, and the command does not recommend `rin run` afterward because that command is
+for chat. See [Speech synthesis](/docs/guide/speech).
+
+**Interrupting is safe.** `Ctrl+C` keeps everything that was transferred, and running the same
+command again resumes from there.
+
+<Callout type="info" title="Room is checked first">
+  The bytes still needed are compared against the free space on the store's volume before the first
+  byte moves:
+
+```
+  x Needs 227.3 GB free on C:\ and there is 21.5 GB. Free some space, or move the store with:
+    rin config set --models-dir <path>
+```
+
+  Only what is missing is counted, so a partially fetched model is not charged twice.
+</Callout>
+
+### Split models
+
+Large models are published as several shards (`…-00001-of-00005.gguf`). All of them are required,
+and all of them are fetched:
+
+```
+  Model
+    unsloth/DeepSeek-R1-GGUF @ 4dab99fd · DeepSeek-R1-Q2_K/DeepSeek-R1-Q2_K-00001-of-00005.gguf
+    227.3 GB · mit · base deepseek-ai/DeepSeek-R1
+    split model · 5 shards, all required
+```
+
+A model missing any shard is reported as not stored rather than as present, because it could not be
+loaded. See [Model references](/docs/guide/model-references#split-models).
+
+## `rin fit`
+
+Predict what loading a stored model costs, without loading it, and list what would fit when it does
+not. See [Memory and fit](/docs/guide/memory).
+
+```powershell
+rin fit <model> [--ctx <n>] [--parallel <n>] [--models-dir <path>]
+```
+
+| Option | Meaning |
+|---|---|
+| `<model>` | A model reference that is already in the store. |
+| `--ctx` | GGUF only: context length to price. ONNX models use their exported context. |
+| `--parallel` | GGUF only: concurrent sequences to price. The ONNX worker is single-flight. |
+| `--models-dir` | Override the models directory for this command. |
+
+For a GGUF model, exits `0` when the load fits and `1` when it does not, so it can gate a script.
+For an ONNX or audio.cpp speech model the estimate is an explicitly incomplete lower bound: a
+successful inspection exits `0`, but makes no fit claim and offers no remedies.
+
+## `rin show`
+
+Report what a stored model **is**, as opposed to what it would cost.
+
+```powershell
+rin show <model> [--template [<name>]] [--models-dir <path>]
+```
+
+`--template` lists or reads templates from a GGUF model. ONNX models use
+`tokenizer_config.json`, and speech models have no chat template surface; passing `--template` to
+either is refused rather than ignored.
+
+```
+  qwen2.5-0.5b-instruct                                    qwen2 · 630M · Q2_K
+
+  Identity
+    source        ModelScope · Qwen/Qwen2.5-0.5B-Instruct-GGUF
+    revision      master
+    digest        sha256:9ee...e6cefb67f532f798cb8
+    base model    Qwen/Qwen2.5-0.5B-Instruct
+    licence       apache-2.0
+    fine-tune     qwen2.5-0.5b-instruct
+    capabilities  chat · completion · tools · structured output
+
+  Context                                             32,768 tokens as trained
+
+  Templates                                                          1 carried
+    default  2,509 chars  applied
+
+    read one  rin show <model> --template [name]
+
+  Tokenizer                                                     151,936 tokens
+    family    gpt2
+    bos       151643
+    eos       151645
+    adds bos  no
+```
+
+Every section is here because a documented failure needed it, not for completeness. The full
+vocabulary and the tensor list are deliberately absent — hundreds of rows that answer nothing.
+
+### Templates, and why they are listed rather than counted
+
+A model may carry more than one chat template. Upstream reads the plain `tokenizer.chat_template`
+and, separately, `tokenizer.chat_template.tool_use` — which it applies **instead** whenever a
+request carries tools. Any other name in the file is carried and never applied.
+
+<Callout type="warn" title="This is what the command was written for">
+  Qwen3-Coder published its tool-call syntax only in the named `tool_use` template. A control plane
+  reading the plain one concluded the model had no tools, and tool calling silently returned
+  nothing — [ollama#11621](https://github.com/ollama/ollama/issues/11621), 79 reactions. Nothing in
+  any tool's output would have shown it. `rin show` lists every template and marks which are ever
+  applied, and the capability line is derived from all of them.
+</Callout>
+
+```powershell
+rin show <model> --template            # the applied one
+rin show <model> --template tool_use   # a named one
+```
+
+The template is written raw, so it can be redirected into a file and diffed against another
+model's. A rendering of one is not comparable.
+
+### Context
+
+`32,768 tokens as trained` is what the file declares. When a model reached that by extension the
+line below says so — `extended from 8,192 by yarn` — because "trained for 8K and stretched" and
+"trained for 32K" are different facts about the same number, and only one of them explains quality
+falling off before the limit.
+
+What a *running* model was actually loaded with is a different question, and `rin ps` answers it.
+
+### The tokenizer section
+
+`bos`, `eos` and `eot` are the first diagnostic step for generation that never stops. A model whose
+declared end-of-sequence token is not the one its template emits runs until the token budget does,
+and nothing else on screen distinguishes that from a model being verbose.
+
+## `rin list`
+
+List stored models. Aliased as `rin ls`.
+
+```
+NAME                                  SIZE  REVISION   LICENCE
+hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0    409 MB  b5f37287   apache-2.0
+```
+
+## `rin search`
+
+Find models by short name, from the cached index. Works offline. Each result carries the qualified
+reference that runs it, because a short name does not.
+
+```
+> rin search qwen3
+
+  qwen3-30b-a3b  ·  from 8.4 GB  ·  IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M, Q3_K_S
+    rin run ms:unsloth/Qwen3-30B-A3B-GGUF
+
+  qwen3-coder-30b-a3b-instruct  ·  from 8.3 GB  ·  BF16, IQ4_NL, IQ4_XS, Q2_K, Q2_K_L, Q3_K_M
+    rin run hf:unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF
+
+  qwen3.6-27b  ·  from 8.9 GB  ·  BF16, IQ4_NL, IQ4_XS, Q3_K_M, Q3_K_S, Q4_0
+    rin run hf:unsloth/Qwen3.6-27B-MTP-GGUF
+
+  9 models · cached · 1 minute(s) old
+```
+
+The size is the smallest quantization on offer. The last line is the index's origin and age,
+which is printed every time — a stale answer is never presented as a current one.
+
+## `rin index`
+
+```powershell
+rin index refresh                       # fetch the published index now
+rin index build --out model-index.json  # crawl the registries and write one
+```
+
+`refresh` reports what happened and what is still in use. A failure is not fatal:
+
+```
+> rin index refresh
+
+Endpoint https://github.com/Richasy/Rodel.Inference/releases/download/model-index/model-index.json (default)
+Refresh failed: Response status code does not indicate success: 404 (Not Found).
+Still using: 27 models · cached · 13 minute(s) old
+```
+
+`build` is what the scheduled job runs. It ships in the CLI so the published index can be rebuilt and
+diffed by anybody — an index nobody outside CI can reproduce is a curated list with extra steps.
+`--top` (default 500) sets how many of each registry's most downloaded repositories are considered.
+
+```
+> rin index build --top 30 --out model-index.json
+
+Crawling 2 registries, top 30 of each.
+  qwen3.6-27b                            unsloth/Qwen3.6-27B-GGUF
+  gemma-4-12b-it                         unsloth/gemma-4-12b-it-GGUF
+  ...
+Considered 60, admitted 27.
+  rejected    14  NoBaseModel
+  rejected     7  NameNotMinimalExtension
+  rejected     4  NoModelFile
+  rejected     2  BaseIsThirdParty
+  rejected     2  NotAQuantization
+Wrote model-index.json.
+```
+
+It refuses to write an index with no models in it.
+
+## `rin rm`
+
+Remove a stored model.
+
+```powershell
+rin rm hf:ggml-org/Qwen3-0.6B-GGUF:Q4_0
+```
+
+Content still referenced by another name is kept, and the output says so rather than reporting a
+misleading zero.
+
+## `rin backend`
+
+List, select and reclaim llama.cpp builds. See [The backend](/docs/guide/backend).
+
+```powershell
+rin backend ls                     # what is installed, and which one is in effect
+rin backend ls --available         # what upstream publishes for this machine
+rin backend use                    # choose a variant from a list (a real terminal only)
+rin backend use b10176             # pin a build
+rin backend use --variant cuda-12.4  # pin a variant; the build still follows
+rin backend use --path <dir>       # use a llama-server you compiled
+rin backend use --latest           # clear the build, the variant and the path
+rin backend rm b10180              # reclaim one
+```
+
+A backend is a **build** and a **variant**, and they are pinned separately because they expire
+separately: a build pin is held until an upstream regression is fixed, while a variant is a lasting
+fact about the hardware. `use` saves the setting **and fetches the payload**, so a choice that
+cannot be obtained fails immediately rather than at the next model load.
+
+Both a pinned build and a pinned variant are used **verbatim**: if either cannot be obtained the
+load fails saying so, rather than quietly running something else.
+
+`rin backend use` with nothing stated asks. Where a terminal cannot show a chooser — a pipe, a
+script, CI — it prints the same list, names `--variant` and exits non-zero instead of asking.
+
+`--path` is validated when it is set, by running `llama-server --version` in it. A missing directory
+and a directory holding no server are reported as different failures, because the remedies differ.
+
+Builds are never removed automatically — being able to go back to one is the reason several coexist.
+`rin backend ls` and `rin doctor` inspect installed payloads only and never trigger network downloads
+or installs as a side effect.
+
+## `rin config`
+
+Show the effective paths and where each came from.
+
+```powershell
+rin config
+rin config set --models-dir <path>
+rin config set --runtimes-dir <path>
+rin config set --home <path>
+rin config set --hf-endpoint <url>
+rin config set --index <url>
+```
+
+`--home` expands to both paths when saved. See [Storage](/docs/guide/storage).
+
+`--index` moves the model index endpoint, which matters where GitHub is unreachable. It lives in
+`config.json` only: no standard environment variable names it, and a new one would have to be
+discovered before it could be used. Pass an empty value to clear either endpoint.
+
+The backend settings `llamaCppBuild` and `llamaCppPath` live in the same file and are written by
+`rin backend use`.
+
+## `rin doctor`
+
+Report machine, store, registry reachability, model index age, backend status, the devices the
+backend can see, **where the logs are**, and **what this machine can actually run**.
+
+```
+  Devices
+    CUDA0      NVIDIA GeForce RTX 4090 · 22.5 GB free of 24.0 GB
+
+  Runs on this machine · fully on device at 8192 context
+
+    gemma-4-26b-a4b-it  ·  Q5_K_S  ·  17.6 GB to fetch, 21.4 GB loaded
+      rin run hf:unsloth/gemma-4-26B-A4B-it-GGUF:Q5_K_S
+
+    deepseek-r1-distill-qwen-1.5b  ·  BF16  ·  3.3 GB to fetch, 3.6 GB loaded
+      rin run ms:unsloth/DeepSeek-R1-Distill-Qwen-1.5B-GGUF:BF16
+
+    embeddinggemma-300m  ·  Q8_0  ·  318 MB to fetch, 533 MB loaded
+      rin run hf:ggml-org/embeddinggemma-300M-GGUF:Q8_0
+
+    2 could not be priced; the index has no header for them
+
+    Ordered by size, not by merit: this reports what fits, never what is good.
+```
+
+Each recommendation carries the command that runs it, so nothing has to be translated from a short
+name afterwards. The first figure is what it costs to fetch; the second is what it is predicted to
+occupy once running. Each model appears once, at the largest quantization that fits — six
+quantizations of one model are not six answers.
+
+<Callout type="info" title="Nothing is hidden">
+  Models that do not fit are counted, not dropped, and so are models whose shape the index could not
+  read. A catalogue that quietly removes what a machine cannot use leaves you with no way to tell
+  that anything was removed.
+</Callout>
+
+Machines with no accelerator are priced against free system memory rather than skipped, and the
+answer says so. The speed caveat is a sentence rather than a filter: refusing to list large models
+on a CPU would be this tool deciding for you which sizes are acceptable.
+
+### When a GPU is present but the backend cannot see it
+
+The backend is chosen from which driver libraries exist, which cannot tell whether the driver is new
+enough for the CUDA version that build was made against. When it is not, the payload starts and
+reports no devices at all. `rin doctor` says so, and names what will be tried next:
+
+```
+  Devices
+    Cuda, Vulkan detected, but the win-cuda-13.3-x64 payload enumerates none
+    usually a driver older than the backend's CUDA version;
+    the next candidate is tried on the next run: win-vulkan-x64, win-cpu-x64
+```
+
+The next run installs and tries that candidate, so this repairs itself — on the machine above, a
+Quadro P620 with a driver whose ceiling is CUDA 11.7, the Vulkan payload sees the card and the model
+loads onto it. Either update the driver or let it fall back; both work.
+
+```
+  Index
+    33 models · cached · 12 minute(s) old
+    from https://github.com/Richasy/Rodel.Inference/releases/download/model-index/model-index.json (default)
+```
+
+`doctor` reads the index from disk and never refreshes it: it reports the state of this machine, not
+the state of a machine that has just refreshed.
+
+It also names any neural processor the machine has, in one line:
+
+```
+  Neural processors
+    none installed
+```
+
+Whether one can actually be *used* needs a runtime loaded, which `doctor` deliberately does not do —
+`rin probe` answers that.
+
+## `rin probe`
+
+Report what this machine can run ONNX models on: its neural processors, the execution providers the
+runtime offers, and which one would be chosen.
+
+| Option | Effect |
+|---|---|
+| `--json` | Print the whole capture, for use as a test fixture or a bug report attachment. |
+| `--install` | Fetch an ONNX Runtime payload when none is installed. |
+
+```
+ONNX Runtime
+  Machine   Microsoft Windows 10.0.26200
+  Process   X64 on X64, 24 logical processors
+  Neural processors
+    none installed
+  Payload
+    ONNX Runtime 1.28.0 (win-x64)
+    at C:\Users\you\AppData\Local\Rodel.Inference\runtimes\onnx\onnxruntime-1.28.0-win-x64
+    verified  sha256:abef733dacbe2f571547a7150b479b5cb9cc0df22f96c24983a42cadb1b4f8bc
+  Execution providers
+    CPUExecutionProvider         CPU  13th Gen Intel(R) Core(TM) i7-13700K
+  Selection
+    Cpu
+    CPUExecutionProvider is the only provider offered; this machine runs models on 13th Gen Intel(R) Core(TM) i7-13700K (CPU).
+
+Captured 2026-07-28 09:23:17Z. Run with --json to capture this machine as a test fixture.
+```
+
+The probe runs in a short-lived child process, because ONNX Runtime is an in-process library and a
+native fault in it cannot be caught. See [NPU](/docs/guide/npu) for what the outcomes mean.
+
+## `rin serve`
+
+Run the control plane in the foreground. It serves the OpenAI Chat Completions and Embeddings routes,
+the [OpenAI Responses route](/docs/guide/responses) and the
+[Anthropic Messages route](/docs/guide/anthropic). See [the server](/docs/guide/server).
+
+```
+rin serve [--host <ip>] [--port <n>] [--api-key <token>] [--models-dir <path>] [--runtimes-dir <path>]
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--host` | `127.0.0.1` | Interface to bind. Anything other than loopback requires `--api-key`. |
+| `--port` | `11922` | TCP port. |
+| `--api-key` | none | Bearer token callers must present. |
+
+## `rin service`
+
+Install or remove the daemon as a Windows service. Windows only, and needs an elevated prompt. See
+[running as a service](/docs/guide/service).
+
+```
+rin service install [--host <ip>] [--port <n>] [--api-key <token>]
+rin service uninstall
+```
+
+The service runs as `NT AUTHORITY\LocalService` and is pinned to the paths resolved at install time.
+Binding and `--api-key` rules (non-loopback bindings require `--api-key`, ports must be 1–65535) are
+validated before touching SCM or directory ACLs. There is no `start` or `stop`:
+`Start-Service RodelInference` and `Stop-Service RodelInference` already do that, and installation
+prints them. Service state is reported by `rin doctor`.
+
+## `rin-tray`
+
+A second executable: the notification-area icon. Windows only. See
+[the tray icon](/docs/guide/tray).
+
+```
+rin-tray
+rin-tray --status
+```
+
+`rin-tray` shows the icon and stays resident; a second instance sees the first and exits. It never
+starts or stops a daemon of its own, so leaving it changes nothing that is running.
+
+`--status` prints what the tray currently observes and the menu it would show, then exits. It is a
+GUI-subsystem program, so a shell does not wait for it — redirect the output when you want to
+capture it.
+
+## `rin ps`
+
+Show what the running daemon has loaded.
+
+```
+rin ps [--host <ip>] [--port <n>] [--api-key <token>]
+```
+
+When `--host` and `--port` are omitted, `rin ps` checks `RODEL_INFERENCE_ENDPOINT`, then
+`daemon.json`, then the default loopback port. When `--api-key` is omitted, it forwards
+`RODEL_INFERENCE_API_KEY` as a Bearer token to both `/health` and `/ps`, distinguishing unreachable
+endpoints, authentication failures, and foreign listeners.
+
+## Environment variables
+
+| Variable | Meaning |
+|---|---|
+| `RODEL_INFERENCE_MODELS` | Where models are stored. |
+| `RODEL_INFERENCE_RUNTIMES` | Where backend payloads are installed. |
+| `RODEL_INFERENCE_ENDPOINT` | Explicit daemon endpoint used by `rin ps`, attached `rin run`, `rin-tray`, and the .NET SDK. |
+| `RODEL_INFERENCE_API_KEY` | Bearer token used when a daemon requires authentication. |
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success. |
+| `1` | The operation failed. |
+| `2` | The input was not valid. |
+| `130` | Cancelled with `Ctrl+C`. |

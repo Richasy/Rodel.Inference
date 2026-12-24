@@ -1,0 +1,18 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Rodel.Inference.Abstractions/Rodel.Inference.Abstractions.csproj" />
+    <Project Path="src/Rodel.Inference.Core/Rodel.Inference.Core.csproj" />
+    <Project Path="src/Rodel.Inference.Markdown/Rodel.Inference.Markdown.csproj" />
+    <Project Path="src/Rodel.Inference.Payloads/Rodel.Inference.Payloads.csproj" />
+    <Project Path="src/Rodel.Inference.Runtime.AudioCpp/Rodel.Inference.Runtime.AudioCpp.csproj" />
+    <Project Path="src/Rodel.Inference.Runtime.LlamaCpp/Rodel.Inference.Runtime.LlamaCpp.csproj" />
+    <Project Path="src/Rodel.Inference.Runtime.OnnxRuntimeGenAI/Rodel.Inference.Runtime.OnnxRuntimeGenAI.csproj" />
+    <Project Path="src/Rodel.Inference.Server/Rodel.Inference.Server.csproj" />
+    <Project Path="src/Rodel.Inference.Tray/Rodel.Inference.Tray.csproj" />
+    <Project Path="src/Rodel.Inference.Worker.Onnx/Rodel.Inference.Worker.Onnx.csproj" />
+    <Project Path="src/Rodel.Inference/Rodel.Inference.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Rodel.Inference.Tests/Rodel.Inference.Tests.csproj" />
+  </Folder>
+</Solution>

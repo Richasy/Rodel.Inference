@@ -1,0 +1,45 @@
+<Project>
+
+  <!-- Every package's public API is a contract, so it is declared in a text file that has to be
+       edited on purpose. RS0016 (a symbol that is not in the declared API) and RS0017 (a declared
+       symbol that no longer exists) are errors here like every other warning, which makes an
+       accidental removal, rename, accessibility change or nullability change fail the build rather
+       than reach a consumer.
+
+       This lives in Directory.Build.targets rather than Directory.Build.props because props is
+       imported before a project sets IsPackable, so the condition below would never be true there.
+
+       The .Shipped file records what has been released; the .Unshipped file collects what this
+       working tree adds. Nothing is released yet, so everything currently sits in .Unshipped. -->
+  <ItemGroup Condition="'$(IsPackable)' == 'true'">
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <AdditionalFiles Include="PublicAPI.Shipped.txt" />
+    <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
+    <None Include="$(MSBuildThisFileDirectory)build/nuget/icon.png" Pack="true" PackagePath="/" />
+    <None Include="$(MSBuildThisFileDirectory)build/nuget/README.md" Pack="true" PackagePath="/" />
+    <None Include="$(MSBuildThisFileDirectory)build/nuget/README.zh-CN.md" Pack="true" PackagePath="/" />
+    <None Include="$(MSBuildThisFileDirectory)LICENSE" Pack="true" PackagePath="/" />
+    <None Include="$(MSBuildThisFileDirectory)NOTICE" Pack="true" PackagePath="/" />
+    <None Include="$(MSBuildThisFileDirectory)THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <PropertyGroup Condition="'$(IsPackable)' == 'true'">
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(OutputType)' == 'Exe' Or '$(OutputType)' == 'WinExe'">
+    <None Include="$(MSBuildThisFileDirectory)LICENSE" Link="LICENSE" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)NOTICE" Link="NOTICE" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)THIRD-PARTY-NOTICES.txt" Link="THIRD-PARTY-NOTICES.txt" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(OS)' == 'Windows_NT' And '$(PublishAot)' == 'true'">
+    <!-- Keep native debug symbols portable without embedding the build machine's directory. -->
+    <LinkerArg Include="/PDBALTPATH:$(AssemblyName).pdb" />
+  </ItemGroup>
+
+</Project>

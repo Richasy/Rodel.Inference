@@ -1,0 +1,439 @@
+---
+title: 后端及其校验
+description: llama.cpp 二进制从哪来、执行之前校验了什么、校验失败时会发生什么。
+---
+
+## llama.cpp 1.0 兼容性
+
+语义版本 `v1.0.0` 指向二进制构建 `b12359`。Rodel 会自动跟随发行包中的
+`nightly-tag.txt`；固定版本时使用二进制构建标签，例如
+`rin backend use b12359 --variant cuda-13.5`。从 `rin backend ls --available` 中选择驱动支持的变体。
+这不会升级已经运行的 worker。
+
+自动选择首先从已安装的后端发现带版本的 CUDA 和 ROCm 变体，不访问网络。需要下载时，才读取所选构建
+的发行资产。优先尝试较新的厂商版本，保留设备探测和回退。显式 `--variant` 仍按原样使用。
+通过 `--latest` 清除固定配置后，仍然优先使用已安装后端。
+
+本地构建既可以输出旧式数字版本，也可以输出带 `(build 12359, ...)` 的语义版本；诊断都使用其中的构建号。
+GGUF 检查已识别 Q2_0、F8_E4M3 与 PTQ1_0 张量布局，并会在显存预算中扣除默认 `--lazy-mode auto`
+按需读盘的大于 4 GiB 的逐层词嵌入表；Linux x64 主机也已支持发现上游 Ubuntu CUDA 归档。
+通过格式检查不代表每种后端都能执行所有张量类型。
+
+这个项目不编译 llama.cpp。它从上游 release 下载匹配你硬件的官方预编译归档，解压，然后把其中的
+`llama-server` 作为独立进程运行。
+
+最后那一步正是校验在这里比任何地方都重要的原因：被下载的这个文件**会被执行**，而且可能是被一个 Windows
+服务执行。所以每一个下载下来的归档，在解压之前都会先对着上游公布的 digest 校验一遍。
+
+## 校验什么，对着什么校验
+
+上游不发布 `SHA256SUMS` 文件，不发布签名，Windows 二进制也没有 Authenticode 签名。真正可用的，是 GitHub
+为每一个 release asset 计算、并由 release API 提供的 SHA-256。
+
+这个区别就是全部要点：
+
+- **归档**来自 release CDN
+- **digest** 来自 `api.github.com`，走的是另一条连接
+
+一个和归档放在一起上传的 checksum 文件价值要小得多——因为能替换归档的人，同样能替换旁边那个 checksum。
+校验**索引**声明的哈希，正是 NuGet、pip、npm 所依赖的同一套模型。
+
+<Callout title="没有 digest 就不安装">
+  某个 release 若不为其 asset 公布 digest，则会被拒绝安装，而不是不加校验地装上。这条规则模型仓库早已在
+  用——一个即将被执行、却未经校验的下载，比一次干脆的失败更糟。
+</Callout>
+
+## 当前 release 的打包方式
+
+版本 release 可能只发布 `nightly-tag.txt`，指向实际带二进制资产的构建。目录会读取这个有界构建标签，
+不会把只有标记文件的版本误判成空的二进制 release。显式命令如
+`rin backend use b11748 --variant cuda-13.4` 仍选择确切的已发布构建与变体，不静默替换成另一个。
+
+如果所选 release 另行发布 `cudart-` 配套包，它会按照自己的 release API digest 下载校验，
+并解压到 `llama-server` 旁边。两个校验记录都写入后才发布完整目录。配套下载缺失或损坏不会
+留下新的半成品后端，旧的已安装构建也不会删除；不以全局安装的 CUDA Toolkit 作为安装前提。
+
+## 看清你在跑什么
+
+```powershell
+rin doctor
+```
+
+```
+  Backend
+    accelerators Cuda, Vulkan
+    candidates   win-cuda-13.3-x64, win-vulkan-x64, win-cpu-x64
+    llama.cpp b10107
+    installed at C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama\b10107-win-cuda-13.3-x64
+    verified  sha256:ee48a48839f07b8ac3b5929783bf0320dc370e7ff6cfa567473c8ca11c9b2336
+```
+
+这个 digest 是从安装时写下的一小份记录里**读回来**的，而不是重新计算的——重新哈希一个 CUDA payload 要读上
+一百多兆，只为把一个早就做完的判断再说一遍。
+
+在校验功能存在之前安装的 payload 会显示 `verified unknown`。这刻意**不等于**「未校验」：它的含义是「这个答案
+没有被记录」，重新安装一次后端就会有了。
+
+## 校验失败时
+
+以下两种失败，在朴素的哈希比较眼里长得一模一样，而补救方式恰好相反，所以它们被分开报告。
+
+**连接断了：**
+
+```
+  x Refusing to install 'llama-b10107-bin-win-cuda-13.3-x64.zip': the transfer ended after
+    41288192 of 144420647 bytes. The connection dropped; running the same command again starts a
+    fresh download and usually succeeds.
+```
+
+**字节完整抵达但被改过：**
+
+```
+  x Refusing to install 'llama-b10107-bin-win-cpu-x64.zip': expected sha256:aaaa… but the 42 bytes
+    received hash to sha256:83c1…. The bytes arrived complete and altered, so retrying over the same
+    route is unlikely to help. Anti-virus software rewriting or quarantining the archive, or a proxy
+    that inspects downloads, is the usual cause.
+```
+
+重试对第一种是正解，对第二种则是白费时间——所以这条消息不会在两种情况下都叫你重试。
+
+被拒绝的下载不留任何东西。归档和它的暂存目录都会被删除；而且因为校验发生在**解压之前**，一次失败的下载
+永远不可能影响到一个已经装好、正在正常工作的后端。
+
+## 杀毒软件
+
+上游二进制没有签名，Windows 上的安全软件会经常对它们动手——Defender
+[直接拦截过 release 归档](https://github.com/ggml-org/llama.cpp/issues/15874)，worker 可执行文件也遭遇过同样的事
+（[1](https://github.com/ollama/ollama/issues/2519)、
+[2](https://github.com/ollama/ollama/issues/2648)、
+[3](https://github.com/ollama/ollama/issues/3745)）。
+
+如果解压成功、可执行文件却不见了，你会被告知的正是这件事：
+
+```
+  x Payload 'llama-b10107-bin-win-cpu-x64.zip' verified and extracted, but contains no
+    llama-server.exe. Anti-virus software quarantining the extracted binary is the usual cause;
+    check its quarantine before re-downloading.
+```
+
+走到这一步时归档已经通过了校验，所以说「损坏」是一个已知为假的说法。先去看隔离区。
+
+### 扫描本身也会和安装抢
+
+扫描器不需要隔离任何东西就能弄坏一次安装。解压会一次性写入几十个未签名的可执行文件，扫描器随即把
+它们逐个打开，而 Windows 不允许重命名一个内容被持有的目录——偏偏下一步就是重命名，因为 payload 是先
+解压到 `.partial` 名下、完成后再改名的。
+
+在真机上安装 `b10184-win-cuda-13.3-x64` 时实测到：52 个文件全部就位且正确，`llama-server.exe` 也在，
+重命名仍然失败，报的是**暂存**路径拒绝访问。几分钟后同样的安装成功了，除了时间什么都没变。
+
+所以重命名会重试最多 30 秒。如果仍然做不到，安装会说明原因并清掉暂存文件，让下一次尝试从干净状态
+开始，而不是被上一次留下的东西绊住：
+
+```
+  x The payload was downloaded, verified and extracted, but could not be published as
+    'b10184-win-cuda-13.3-x64' within 30 seconds: ... Anti-virus software holding the freshly
+    extracted binaries open is the usual cause; the same install normally succeeds on a second
+    attempt.
+```
+
+<Callout title="为什么不无限期等下去">
+  一个真正不可写的目录必须被报出来，而且要在你以为命令卡死之前报出来。30 秒足以熬过最大 payload 的
+  一次扫描——AMD 那个构建超过 300 MB——同时又不会把一个权限问题变成一桩悬案。
+</Callout>
+
+## 存在哪里
+
+在 runtimes 目录下，每个 build 与变体一个目录，因此多个可以共存，机器也能从加速构建回落到 CPU 而不必重新
+下载。如何移动它见[存储位置](/zh/docs/guide/storage)。
+
+## 选择跑哪个构建
+
+磁盘上可以并存多个构建，用哪一个由你决定。
+
+```powershell
+rin backend ls
+```
+
+```
+  Selected
+    the newest installed build; the newest upstream one when none is installed
+
+  Installed                                                1 build(s) · 178 MB
+    BUILD     VARIANT              SIZE  VERIFIED
+    ✓ b10181  win-cuda-13.3-x64  178 MB  verified
+    C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama
+
+    pin one with  rin backend use <build>
+    reclaim one with  rin backend rm <build>
+```
+
+`✓` 标记的是此刻加载模型会真正启动的那一个。
+
+## 选择跑哪个变体
+
+后端是**两个**选择而不是一个：**哪个构建**（`b10184`）和**哪个变体**——`cuda-13.3`、`vulkan`、`cpu`
+等等。构建决定代码有多新，变体决定它能驱动什么硬件。两者分开设置，因为它们的有效期不同：构建钉选是
+钉到某个上游回归被修复为止，而「这台机器需要旧的 CUDA 归档」在此后的每个构建上都依然成立。
+
+先看上游为你这台机器发布了什么：
+
+```powershell
+rin backend ls --available
+```
+
+```
+  Published by b10184                                      7 for this platform
+    VARIANT              SIZE  ON THIS MACHINE  STATE
+    cuda-13.3          138 MB  ✓ detected       not installed
+    cuda-12.4          235 MB  ✓ detected       not installed
+    hip-radeon         308 MB  ✓ detected       not installed
+    vulkan              32 MB  ✓ detected       not installed
+    cpu                 18 MB    always works   not installed
+    openvino-2026.2.1   77 MB    not detected   not installed
+    sycl               114 MB    not detected   not installed
+
+    choose one with  rin backend use --variant <variant>
+    or pick from a list  rin backend use
+```
+
+然后要么直接指定，要么从列表里挑：
+
+```powershell
+rin backend use --variant cuda-12.4     # 直接指定
+rin backend use                          # 在真实终端里从列表选择
+rin backend use --latest                 # 清除构建钉选和变体
+```
+
+两者都会保存设置**并立即获取 payload**，所以一个不存在的变体、或者一台连不上 release feed 的机器，会
+在你还在看着屏幕的时候就报错。
+
+传输过程会显示出来，用的是和模型下载同一条进度条：
+
+```
+    llama-b10184-bin-win-vulkan-x64.zip [==========          ]  50%  16 MB
+    llama-b10184-bin-win-vulkan-x64.zip [====================] 100%  32 MB  24 MB/s
+  ✓ b10184 win-vulkan-x64
+    C:\Users\you\AppData\Local\Rodel.Inference\runtimes\llama\b10184-win-vulkan-x64
+```
+
+`rin run` 也会显示——在一台还没有任何后端的机器上第一次运行时。daemon 不显示：服务没有观众可以画进度条，
+它的传输记进日志。
+
+<Callout title="为什么标的是「detected」而不是「recommended」">
+  加速器探测只是一个文件存在性检查——`nvcuda.dll` 在，于是 CUDA 被排在前面。它看不出你的驱动是否新到
+  足以跑这个构建，而且实测出过错：一块 Quadro P620 报告有 CUDA，CUDA payload 装上后却一个设备都枚举
+  不出来，而 Vulkan payload 正常驱动了同一块卡。所有发布的变体都会列出来，无论有没有被探测到，因为
+  有时候正确答案恰恰是探测没找到的那个。
+</Callout>
+
+### 什么时候需要一个没被探测到的变体
+
+两个真实场景，而且都无法从硬件推断出来：
+
+- **新驱动配老 GPU。** GTX 1060 或 1070 Ti 配驱动 582.66 完全支持 CUDA 13——但上游的 `cuda-13.3` 归档
+  里没有这张卡的 kernel，于是退化到 JIT 编译的 PTX，速度从
+  [34 掉到 5 tokens/秒](https://github.com/ollama/ollama/issues/16415)。解法是 `--variant cuda-12.4`，
+  而任何驱动探测都找不到它，因为问题根本不在驱动上。
+- **Intel 的 NPU 或 GPU。** `openvino-…` 和 `sycl` 归档每个构建都发布。除非装了对应的运行时库，否则它们
+  不会被探测到，而 `--variant` 无论如何都能够到。
+
+<Callout type="warn" title="指定了的变体绝不会被替换">
+  一旦你点名了某个变体，就只会尝试它——自动走到下一个候选，恰恰是「点名」要阻止的事情。如果拿不到，
+  加载会明确报错，而不是悄悄跑了别的东西。
+</Callout>
+
+### 装了什么，就跑什么
+
+已安装的后端会被直接使用，**不会去问上游任何事**。这一点有两个理由。
+
+第一是可复现性：每次加载都问一次「最新的 build 是哪个」，意味着同一台机器在不同的日子跑的是不同的代码，
+并且把「跑模型」耦合到了「能连上某个网络服务」。这种耦合就是
+[ollama #8873](https://github.com/ollama/ollama/issues/8873) —— 一次注册表故障期间，用户连**磁盘上已有的
+模型**都跑不了。
+
+第二是它被实测证明会给出错误结果：
+
+<Callout type="warn" title="在 RTX 4090 上实测">
+  上游打出的 `b10180` **只**发布了 Windows CPU 归档 —— 没有 CUDA，没有 Vulkan。于是「取最新构建」这条路
+  越过 CUDA 与 Vulkan，落到 CPU payload 上，让一块 4090 在系统内存里跑模型，而磁盘上明明躺着完整且已校验的
+  `b10176` CUDA payload。同一次运行的 plan 打印的是 `28/28 layers on device`，`/ps` 报告的显存占用却是空的。
+</Callout>
+
+升级从此是一件你主动要求的事：
+
+```powershell
+rin backend use --latest
+```
+
+### 钉住一个构建
+
+后端升级可能把一台本来好好的机器搞坏，而在其它地方，唯一的补救手段是把整个应用降级 ——
+[一次上游同步改了张量命名，模型再也加载不了](https://github.com/ollama/ollama/issues/13529)、
+[启动耗时回归](https://github.com/ollama/ollama/issues/11299)、
+[新后端抬高了驱动门槛，34 tokens/s 掉到 5](https://github.com/ollama/ollama/issues/16415)、
+[某个 runner 不再释放缓存](https://github.com/ollama/ollama/issues/16698)，以及
+[runtime 升级后输出静默损坏](https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/351)。
+
+```powershell
+rin backend use b10176
+```
+
+```
+Pinned to b10176.
+  it is already installed
+
+Saved to C:\Users\you\AppData\Local\Rodel.Inference\config.json
+```
+
+还没装的 build 会在下一次加载模型时取回。钉住是被逐字执行的：
+
+<Callout title="钉住的构建绝不会被替换">
+  如果钉住的 build 拿不到，加载会**失败**并说明原因，同时指出「若解除钉住则会使用哪一个」。悄悄换成别的东西
+  会让钉住这件事完全失去意义 —— 在 ollama 里，指定一个不存在的后端库会让每个候选都被跳过，只留下一行 debug
+  级别的日志，最后落到 CPU 上，[什么都不报](https://github.com/ollama/ollama/issues/3891)。
+</Callout>
+
+这是唯一一处行为与「未钉住的加载」不同的地方 —— 后者**确实**会回退，正是为了让一个「tag 已打、二进制还没传完」
+的 release 无法让所有推理停摆。
+
+### 使用你自己的构建
+
+指向那个存放着你自己编译出的 `llama-server` 的目录：
+
+```powershell
+rin backend use --path C:\src\llama.cpp\build\bin
+```
+
+```
+Using your build at C:\src\llama.cpp\build\bin
+  it reports b10176
+  C:\src\llama.cpp\build\bin\llama-server.exe
+
+  This build is not verified and cannot be: it has no digest published
+  by a release API to compare against. rin doctor reports it as local.
+
+Saved to C:\Users\you\AppData\Local\Rodel.Inference\config.json
+```
+
+build 号来自实际运行 `llama-server --version`，而不是目录名，所以你重新编译过的目录会自动报出新的号码，
+不需要重新保存任何设置。
+
+这个目录在你**设置它的时候**就会被检查，而不是等到下一次加载模型；它可能出错的两种方式被分开报告，因为
+补救办法不同：
+
+```
+  x The llama.cpp build directory 'C:\nope\does\not\exist' does not exist. Point at the directory
+    holding your compiled llama-server.exe, or clear it with: rin backend use --latest
+    the setting was not saved
+```
+
+```
+  x The llama.cpp build directory 'C:\src\llama.cpp' holds no llama-server.exe. A llama.cpp build
+    puts it in the build directory's bin subdirectory.
+    the setting was not saved
+```
+
+你的目录不会被复制、不会被记录、也不会被回收。它是你的，这个项目只读它。
+
+### 回收磁盘空间
+
+构建**永远不会**被自动删除，这是刻意的：多个构建能够并存的全部理由就是你可能需要退回某一个，所以一条
+「自动删除旧构建」的规则，删掉的恰恰是这套安排存在的意义。
+
+```powershell
+rin backend rm b10180
+```
+
+```
+Removed b10180 win-cpu-x64
+45 MB reclaimed.
+```
+
+当前被钉住的那个会被拒绝删除，因为删掉它会让配置指向一个不存在的东西：
+
+```
+  x b10176 is pinned, so removing it would leave nothing to run.
+    pin another build first, or: rin backend use --latest
+```
+
+### 看清当前生效的是哪一个
+
+`rin doctor` 会报告解析结果，以及背后是哪个设置决定的：
+
+```
+  Backend
+    accelerators  Cuda, Vulkan
+    candidates    win-cuda-13.3-x64, win-vulkan-x64, win-cpu-x64
+    selected      b10180, pinned (llamaCppBuild)
+    ✓ llama.cpp b10180 win-cpu-x64
+    at        C:\Users\you\AppDa...rence\runtimes\llama\b10180-win-cpu-x64
+    verified  sha256:55d092fa5cd85...f427b313267dc27a18f8eb3f6ad3530782d41e0
+    ✗ this build has no accelerator support although Cuda, Vulkan was detected
+      models will run in system memory  rin backend ls
+
+  Devices
+    ✗ Cuda, Vulkan detected, but b10180 is a win-cpu-x64 build with no
+      accelerator support
+      pick one that has it  rin backend ls
+```
+
+一个用不上本机加速器的后端，代价是一个数量级，而且从表现上无法和「这台机器就是慢」区分开来，所以它被明确
+说出来，而不是留给你自己去发现 —— 这正是
+[ollama #14258](https://github.com/ollama/ollama/issues/14258) 记录的失败：三条各自独立的代码路径，全都
+一声不吭。
+
+注意 *Devices* 那一行在这里**没有**归咎于驱动。CPU 构建枚举不到加速器，和「加速构建看不到设备」是两回事，
+让一个驱动本来好好的人去更新驱动，比什么都不说更糟。
+
+钉住的构建无法兑现时也会被报告，而不是被悄悄替换：
+
+```
+    selected      b10180, pinned (llamaCppBuild)
+    ✗ Build b10180 is pinned but could not be obtained for this machine, and a
+      pinned build is never substituted. b10181 is installed and would be used if
+      the pin were cleared: rin backend use --latest
+```
+
+本地构建报告的是 `verified local`。这刻意是与 `verified <digest>`、`unknown` 并列的**第三个词**：它根本
+不存在任何可供比对的 release digest，而一项被静默跳过的检查，比一项如实说明自己做了什么的检查更糟。
+
+### 设置存在哪里
+
+两个设置都只在 `config.json` 里：
+
+| 设置 | 作用 |
+|---|---|
+| `llamaCppBuild` | 钉住一个 build，例如 `b10176`。 |
+| `llamaCppPath` | 存放你自己的 `llama-server` 的目录。优先级高于钉住。 |
+
+两者都**没有**对应的环境变量，理由和[模型索引端点](/zh/docs/guide/network)没有环境变量是同一个：没有任何
+已有的标准变量指代这件事，新造一个就意味着它必须先被发现才能被使用 —— 而配置文件才是那个「服务以另一个
+账户运行时依然读得到」的层级。
+
+解析是一条有序列表：
+
+1. `llamaCppPath` —— 你自己的构建
+2. `llamaCppBuild` —— 钉住的构建
+3. 本机已安装的最新构建
+4. 上游最新的构建，仅在什么都没装时才去取
+
+## 拿不到某个构建时
+
+一台什么都没装的机器必须去取一个，钉住了一个尚未落盘的 build 时也一样。当这次获取失败、且没有钉住任何东西
+时，会改用本机已装的最新构建，并把这次回退记进[日志](/zh/docs/guide/logs)：
+
+```
+warn  Rodel.Inference.Backend[1107]  Using the installed backend b10145 because b10156 could not be
+      obtained: Release b10156 publishes no asset named 'llama-b10156-bin-win-cuda-13.3-x64.zip'.
+```
+
+<Callout type="warn">
+  这不是假想情况。上游在提交落地时就打 tag，二进制随后才上传，所以有几分钟到几小时的窗口里，「最新构建」
+  是一个**一个资产都没有**的 release —— 在 `b10156` 上实测到的正是零资产。把它当作致命错误，意味着一台
+  磁盘上躺着两个完整且已校验的 payload 的机器，一个模型都跑不了。落后一个 build 的后端，远好过完全无法推理。
+</Callout>
+
+拿不到的候选也不再中止整个搜索：会继续试下一个候选 —— 和「装好了却看不到任何设备」的候选早就享有的待遇一致。
+
+**钉住的构建不会回退。** 那是唯一一处「失败才是正确答案」的情况，因为有人明确说了他要哪一个构建，而替代品不是它。

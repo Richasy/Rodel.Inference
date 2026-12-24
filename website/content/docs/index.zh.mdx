@@ -1,0 +1,42 @@
+---
+title: Rodel.Inference
+description: .NET 的本地模型操作层 —— 一个常驻推理服务 + CLI，以及可被其它应用引用的 NuGet 核心包。
+---
+
+Rodel.Inference 不是推理引擎，而是引擎之上的**操作层**：llama.cpp、ONNX Runtime GenAI 和 audio.cpp
+是可替换的驱动程序，产品本身是它们之上的调度、分发、协议与治理。
+
+<Callout type="warn" title="当前状态">
+  当前为预览版。模型可以被下载、校验、加载并对话；daemon 以调度器为后端提供三个协议面 —— OpenAI Chat
+  Completions、OpenAI Responses 与 Anthropic Messages；NuGet 包让 .NET 应用用同一套 API 获得两种模式。
+  Windows Service、CUDA 优先的 ONNX 后端和 audio.cpp 语音合成均已实现。
+  可通过 GitHub Releases / NuGet 安装或从源码构建；原生后端可用性与验证范围取决于平台、硬件和模型。
+</Callout>
+
+## 它的不同之处
+
+C# 控制平面**监管原生 worker 进程**，而不是把推理内核加载进自己的地址空间。一次 access violation、
+原生断言或驱动崩溃只会杀死一个 worker，服务本身继续运行。
+
+这不是什么新想法 —— Ollama 自研了进程内引擎，然后砍掉了它，最终收敛到的正是这个形态。本项目从那次
+迁移的终点开始。
+
+它填补的空白，是专门给 .NET 的可靠本地模型层：
+
+<Cards>
+  <Card title="Windows 一等公民" description="Service 托管、Job Object 进程树回收、ETW、ARM64、企业代理与私有 CA。" />
+  <Card title="Worker 隔离" description="独立原生 Worker、内存实测、有界恢复和崩溃退避。" />
+  <Card title="双注册表" description="Hugging Face 与 ModelScope 平等对待，任一不可用时另一条路仍然通。" />
+  <Card title="嵌入式与客户端双模式" description="进程内托管引擎，或连接共享服务 —— 同一套 API。" />
+</Cards>
+
+## 开始使用
+
+<Cards>
+  <Card href="/zh/docs/guide/install" title="安装与环境要求" description="从 GitHub Releases 获取 rin、通过 NuGet 安装 SDK，或从源码构建。" />
+  <Card href="/zh/docs/guide/quickstart" title="快速开始" description="一条命令，从零到对话。" />
+  <Card href="/zh/docs/guide/dotnet" title=".NET 包" description="加一个包就能本地对话，两种模式通用。" />
+  <Card href="/zh/docs/guide/server" title="HTTP 服务" description="用统一调度器向 OpenAI 与 Anthropic 客户端提供本地服务。" />
+  <Card href="/zh/docs/reference/cli" title="CLI 参考" description="全部命令、选项、环境变量与退出码。" />
+  <Card href="/zh/docs/reference/http-api" title="HTTP API 速查" description="全部 13 条端点、安全守卫与调用示例。" />
+</Cards>

@@ -1,0 +1,130 @@
+---
+title: Proxies, mirrors and restricted networks
+description: Reaching Hugging Face through a mirror, what already works behind a corporate proxy, and how to tell which is in effect.
+---
+
+Two different problems get confused with each other. A **proxy** relays your connection to a host;
+a **mirror** replaces the host. If Hugging Face is unreachable where you are, a proxy is one answer
+and a mirror is the other, and only one of them needs configuration here.
+
+## A proxy needs no configuration — except for loopback
+
+.NET already does this for anything that leaves your machine, and this project does nothing to get
+in its way — those HTTP clients are plain ones, so all of the following applies without any setting
+of ours:
+
+| You set | What happens |
+|---|---|
+| nothing | The Windows system proxy is used, including "automatically detect settings" and a PAC script |
+| `HTTPS_PROXY` or `https_proxy` | That proxy is used. Both spellings work |
+| `NO_PROXY` | Those hosts bypass the proxy |
+
+<Callout type="warn" title="Loopback is not exempt, so we exempt it">
+  .NET has **no** implicit bypass for `127.0.0.1` — it consults `NO_PROXY` and nothing else. With
+  `HTTP_PROXY` or `ALL_PROXY` set, a request to `127.0.0.1` really is sent to your proxy, which
+  would break the daemon talking to its own workers and `rin`, the tray and the NuGet package
+  talking to the daemon. So every client here that connects to this machine is built with the proxy
+  switched off. You do not need to add anything to `NO_PROXY`, and `rin doctor` reports loopback as
+  `direct (loopback is never proxied)` to say so.
+
+  An endpoint you state yourself that is *not* on this machine — a daemon on another host — still
+  goes through the proxy, because that is what a proxy is for.
+</Callout>
+
+<Callout title="There is deliberately no proxy setting">
+  Adding one would mean two answers to the same question — ours and the framework's — and a user who
+  set the standard variable would have to discover that it was being ignored. What was missing was
+  not a setting but a way to see which proxy is in effect, which `rin doctor` now reports.
+</Callout>
+
+## A mirror is a setting, because it changes the host
+
+```powershell
+# For this session
+$env:HF_ENDPOINT = "https://hf-mirror.com"
+
+# Persisted, and visible to a service running as another account
+rin config set --hf-endpoint https://hf-mirror.com
+
+# Back to the public hub
+rin config set --hf-endpoint ""
+```
+
+`HF_ENDPOINT` is not a name this project invented — it is the variable `huggingface_hub` reads. If
+you have followed mirror instructions before, it is already set, and it already works here.
+
+Both the metadata lookups and the file downloads go through it, so a mirror redirects the whole
+transfer rather than only the search.
+
+ModelScope has no equivalent setting. It is the registry people reach *for* when the hub is blocked,
+so a mirror of it would be a knob nobody would turn.
+
+## Seeing what is in effect
+
+```powershell
+rin config
+```
+
+```
+  Registry
+    huggingface  https://hf-mirror.com/ (HF_ENDPOINT)
+    modelscope   https://modelscope.cn/ (default)
+```
+
+The bracket is what decided it. Nobody being able to tell which setting won is the most reported
+configuration failure in this class of tool, so the origin travels with the value everywhere it is
+printed.
+
+```powershell
+rin doctor
+```
+
+```
+  Registries
+    huggingface  https://hf-mirror.com/ (HF_ENDPOINT)
+    proxy        direct (Windows settings)
+    HuggingFace     229 ms
+    ModelScope      392 ms
+```
+
+The latencies are measured against the endpoint actually in effect, so a mirror that is slower than
+the hub — or a mirror that is not there at all — shows up here rather than as a download that
+mysteriously fails later:
+
+```
+  Registries
+    huggingface  https://this-mirror-does-not-exist.invalid/ (HF_ENDPOINT)
+    proxy        direct (Windows settings)
+    HuggingFace  unreachable
+    ModelScope      237 ms
+```
+
+## Precedence
+
+| Order | Source |
+|---|---|
+| 1 | `HF_ENDPOINT` |
+| 2 | `config.json` |
+| 3 | the public hub |
+
+The configuration file is there for the same reason it is there for storage paths: a Windows service
+runs as another account and never sees a variable you exported into your shell. If you install the
+service and want it to use a mirror, use `rin config set`, not the variable.
+
+A value that is not an `http` or `https` endpoint is refused when you set it, rather than being
+quietly replaced by the default:
+
+```
+  x 'ftp://nope' is not an http or https endpoint.
+    expected something like https://hf-mirror.com
+```
+
+## Custom certificate authorities
+
+A TLS-inspecting corporate proxy re-signs traffic with its own CA. If that CA is installed in the
+Windows certificate store — which is what a managed machine does — .NET trusts it with no
+configuration here.
+
+There is deliberately no option to skip certificate validation. Downloads are verified by digest
+([models](/docs/guide/storage), [backends](/docs/guide/backend)), so the transport is not the only
+thing standing between you and a bad file, and an "insecure" switch tends to become permanent.

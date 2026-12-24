@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- The stable ABI floor. Downstream applications bind to these contracts, so this project
+         deliberately takes NO dependency beyond the BCL: adding one here would propagate to every
+         consumer of the NuGet core package. -->
+    <IsPackable>true</IsPackable>
+    <PackageId>Rodel.Inference.Abstractions</PackageId>
+    <Description>Zero-dependency contracts for Rodel.Inference: runtime, worker, model, hardware, and canonical streaming event abstractions.</Description>
+    <PackageTags>ai;llm;local;inference;abstractions;contracts</PackageTags>
+
+    <!-- ProcessJob's kernel32 LibraryImports generate marshalling code that needs this. It is an
+         internal supervision helper, not part of the ABI floor - no public API and no dependency
+         beyond the BCL is added by it. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+</Project>

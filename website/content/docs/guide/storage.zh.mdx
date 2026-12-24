@@ -1,0 +1,114 @@
+---
+title: 存储位置
+description: 模型放在哪里、如何移动，以及位置不可用时会发生什么。
+---
+
+## 布局
+
+模型与后端产物默认位于 `%LOCALAPPDATA%\Rodel.Inference` —— 用的是本地应用数据目录而非漫游
+配置文件，因为这些是 GB 级缓存，跟着漫游在机器间同步只会有害。
+
+```
+models/blobs/sha256-…      权重，按内容寻址
+models/manifests/hf/…      名字，指向摘要
+models/partial/            未校验完的下载，可续传
+runtimes/llama/b10107-…    llama.cpp 产物
+runtimes/onnx/onnxruntime-1.28.0-win-x64
+                           ONNX Runtime 产物
+```
+
+`runtimes` 是一个可配置位置，每个后端在它下面占一个目录。两个后端的原生产物是同一类东西、
+受同一套完整性规则约束，为第二个后端再加一个设置项，等于给已有答案的问题再给一个答案。
+
+名字与内容分开存储。两个 tag 共用同一份权重时只存一份，删掉其中一个名字也不会删除另一个仍需要的字节。
+
+## 更改位置
+
+两个目录都可配置，且**各自独立解析**：模型是冷数据，该放大容量磁盘；产物每次启动都读，该放高速磁盘。
+
+```powershell
+# 持久化设置
+rin config set --models-dir D:\ai\models
+rin config set --runtimes-dir C:\fast\runtimes
+
+# 两者放在同一个根下，保存时展开
+rin config set --home D:\ai
+
+# 仅本次会话
+$env:RODEL_INFERENCE_MODELS = 'D:\ai\models'
+
+# 仅本次命令
+rin run hf:owner/repo:Q4_K_M --models-dir D:\ai\models
+```
+
+## 优先级
+
+越直接的来源，优先级越高：
+
+| # | 来源 |
+|---|---|
+| 1 | `--models-dir` / `--runtimes-dir` |
+| 2 | `RODEL_INFERENCE_MODELS` / `RODEL_INFERENCE_RUNTIMES` |
+| 3 | `config.json` |
+| 4 | 默认值 |
+
+规则就这一条，没有例外。
+
+每条路径独立解析，所以只设置了 `runtimesPath` 的配置文件不会影响 models 路径跟随环境变量。
+
+<Callout title="为什么没有「一次移动两者」的环境变量">
+  曾经有过，而它是这个特性唯一出过的优先级缺陷的成因。它是一个「根」而不是「路径」，塞不进那个顺序，
+  于是悄悄排到了配置文件下面，而 CLI 却宣称的是相反的顺序。它能做的事，设置两个变量都能做，所以被
+  删掉了。`rin config set --home` 在**保存时**就展开成两条具体路径，运行时不留任何笼统的概念。
+</Callout>
+
+## 查看当前生效值
+
+```powershell
+rin config
+```
+
+```
+  Paths
+    models    D:\ai\models (from RODEL_INFERENCE_MODELS)
+    runtimes  C:\Users\you\AppData\Local\Rodel.Inference\runtimes
+    config    C:\Users\you\AppData\Local\Rodel.Inference\config.json
+```
+
+每条路径都会报告**是哪个来源决定的**。「设置了但没生效」是同类工具中最常见的配置抱怨，而原因几乎
+总是别的东西悄悄赢了。
+
+## 位置不可用时
+
+可写性通过「创建目录 + 写探针文件」来检测 —— 一个已存在的目录，当前账户仍可能写不进去。检测发生在
+设置**保存之前**，也在任何下载**开始之前**：
+
+```
+> rin config set --models-dir Z:\nonexistent\models
+  x Z:\nonexistent\models
+    cannot be written to: the parent directory does not exist
+    the setting was not saved
+```
+
+非 ASCII 路径只会告警，不会被拒绝：
+
+```
+  ! models path contains the non-ASCII character '模', which has broken multimodal model
+    loading in the upstream worker on Windows
+```
+
+它预测的故障真实存在但并非必然，所以路径仍然可用 —— 只是在还能改的时候先告诉你。
+
+## 以服务方式运行时
+
+在你的 shell 里设置的环境变量，**对以另一账户运行的服务不可见**。任何需要在服务上下文中生效的设置，
+请使用配置文件 —— 它存在的意义正在于此。
+
+## 并发更新
+
+已校验模型的发布与删除共用跨进程的仓库文件租约。检查 blob、呈现加载目录和发布 manifest 完成后，
+回收操作才能检查引用关系；下载本身不持有租约。如果提交前所需内容已被另一次删除回收，获取操作会报错并提示重试，
+不会发布缺少文件的模型。草稿标签的用途与精确文件名也会在同一事务内再次检查。
+
+Core 调用方发布已校验文件时应使用 `ModelStore.CommitAsync`；`WriteAsync` 是不验证 blob 引用的元数据原语。
+零字节的 `.mutation.lock` 文件会保留，实际所有权取决于操作系统句柄，而非文件是否存在。

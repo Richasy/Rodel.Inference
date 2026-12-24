@@ -1,0 +1,77 @@
+#nullable enable
+const Rodel.Inference.InferenceEngineOptions.ApiKeyVariable = "RODEL_INFERENCE_API_KEY" -> string!
+const Rodel.Inference.InferenceEngineOptions.EndpointVariable = "RODEL_INFERENCE_ENDPOINT" -> string!
+override Rodel.Inference.InferenceEngine.ToString() -> string!
+override Rodel.Inference.InferenceEngineOptions.Equals(object? obj) -> bool
+override Rodel.Inference.InferenceEngineOptions.GetHashCode() -> int
+override Rodel.Inference.InferenceEngineOptions.ToString() -> string!
+override Rodel.Inference.ModeResolution.Equals(object? obj) -> bool
+override Rodel.Inference.ModeResolution.GetHashCode() -> int
+override Rodel.Inference.ModeResolution.ToString() -> string!
+override Rodel.Inference.ResolvedEndpoint.Equals(object? obj) -> bool
+override Rodel.Inference.ResolvedEndpoint.GetHashCode() -> int
+override Rodel.Inference.ResolvedEndpoint.ToString() -> string!
+Rodel.Inference.EndpointOrigin
+Rodel.Inference.EndpointOrigin.CallerOptions = 3 -> Rodel.Inference.EndpointOrigin
+Rodel.Inference.EndpointOrigin.DaemonRegistration = 1 -> Rodel.Inference.EndpointOrigin
+Rodel.Inference.EndpointOrigin.Default = 0 -> Rodel.Inference.EndpointOrigin
+Rodel.Inference.EndpointOrigin.Environment = 2 -> Rodel.Inference.EndpointOrigin
+Rodel.Inference.InferenceEngine
+Rodel.Inference.InferenceEngine.DisposeAsync() -> System.Threading.Tasks.ValueTask
+Rodel.Inference.InferenceEngine.Endpoint.get -> System.Uri?
+Rodel.Inference.InferenceEngine.GetChatClientAsync(string! model, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Microsoft.Extensions.AI.IChatClient!>!
+Rodel.Inference.InferenceEngine.GetChatClientWithOptionsAsync(string! model, Rodel.Inference.ModelLoadOptions! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Microsoft.Extensions.AI.IChatClient!>!
+Rodel.Inference.InferenceEngine.GetChatClientFromFilesAsync(Rodel.Inference.ModelArtifacts! artifacts, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Microsoft.Extensions.AI.IChatClient!>!
+Rodel.Inference.InferenceEngine.GetChatClientFromFilesWithOptionsAsync(Rodel.Inference.ModelArtifacts! artifacts, Rodel.Inference.ModelLoadOptions! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Microsoft.Extensions.AI.IChatClient!>!
+Rodel.Inference.InferenceEngine.GetEmbeddingGeneratorAsync(string! model, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Microsoft.Extensions.AI.IEmbeddingGenerator<string!, Microsoft.Extensions.AI.Embedding<float>!>!>!
+Rodel.Inference.InferenceEngine.GetModelsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<string!>!>!
+Rodel.Inference.InferenceEngine.GetTextToSpeechClientAsync(string! model, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Microsoft.Extensions.AI.ITextToSpeechClient!>!
+Rodel.Inference.InferenceEngine.Mode.get -> Rodel.Inference.InferenceMode
+Rodel.Inference.InferenceEngine.Resolution.get -> Rodel.Inference.ModeResolution!
+Rodel.Inference.InferenceEngineOptions
+Rodel.Inference.InferenceEngineOptions.<Clone>$() -> Rodel.Inference.InferenceEngineOptions!
+Rodel.Inference.InferenceEngineOptions.ApiKey.get -> string?
+Rodel.Inference.InferenceEngineOptions.ApiKey.init -> void
+Rodel.Inference.InferenceEngineOptions.Endpoint.get -> System.Uri?
+Rodel.Inference.InferenceEngineOptions.Endpoint.init -> void
+Rodel.Inference.InferenceEngineOptions.Equals(Rodel.Inference.InferenceEngineOptions? other) -> bool
+Rodel.Inference.InferenceEngineOptions.HttpClient.get -> System.Net.Http.HttpClient?
+Rodel.Inference.InferenceEngineOptions.HttpClient.init -> void
+Rodel.Inference.InferenceEngineOptions.InferenceEngineOptions() -> void
+Rodel.Inference.InferenceEngineOptions.Mode.get -> Rodel.Inference.InferenceMode?
+Rodel.Inference.InferenceEngineOptions.Mode.init -> void
+Rodel.Inference.InferenceMode
+Rodel.Inference.InferenceMode.Client = 0 -> Rodel.Inference.InferenceMode
+Rodel.Inference.InferenceMode.Embedded = 1 -> Rodel.Inference.InferenceMode
+Rodel.Inference.ModeResolution
+Rodel.Inference.ModeResolution.<Clone>$() -> Rodel.Inference.ModeResolution!
+Rodel.Inference.ModeResolution.Deconstruct(out Rodel.Inference.InferenceMode Mode, out Rodel.Inference.ResolvedEndpoint? Endpoint, out string! Explanation) -> void
+Rodel.Inference.ModeResolution.Endpoint.get -> Rodel.Inference.ResolvedEndpoint?
+Rodel.Inference.ModeResolution.Endpoint.init -> void
+Rodel.Inference.ModeResolution.Equals(Rodel.Inference.ModeResolution? other) -> bool
+Rodel.Inference.ModeResolution.Explanation.get -> string!
+Rodel.Inference.ModeResolution.Explanation.init -> void
+Rodel.Inference.ModeResolution.Mode.get -> Rodel.Inference.InferenceMode
+Rodel.Inference.ModeResolution.Mode.init -> void
+Rodel.Inference.ModeResolution.ModeResolution(Rodel.Inference.InferenceMode Mode, Rodel.Inference.ResolvedEndpoint? Endpoint, string! Explanation) -> void
+Rodel.Inference.ResolvedEndpoint
+Rodel.Inference.ResolvedEndpoint.<Clone>$() -> Rodel.Inference.ResolvedEndpoint!
+Rodel.Inference.ResolvedEndpoint.Deconstruct(out System.Uri! Endpoint, out Rodel.Inference.EndpointOrigin Origin, out string! Source) -> void
+Rodel.Inference.ResolvedEndpoint.Endpoint.get -> System.Uri!
+Rodel.Inference.ResolvedEndpoint.Endpoint.init -> void
+Rodel.Inference.ResolvedEndpoint.Equals(Rodel.Inference.ResolvedEndpoint? other) -> bool
+Rodel.Inference.ResolvedEndpoint.IsExplicit.get -> bool
+Rodel.Inference.ResolvedEndpoint.Origin.get -> Rodel.Inference.EndpointOrigin
+Rodel.Inference.ResolvedEndpoint.Origin.init -> void
+Rodel.Inference.ResolvedEndpoint.ResolvedEndpoint(System.Uri! Endpoint, Rodel.Inference.EndpointOrigin Origin, string! Source) -> void
+Rodel.Inference.ResolvedEndpoint.Source.get -> string!
+Rodel.Inference.ResolvedEndpoint.Source.init -> void
+Rodel.Inference.UsageDetailsExtensions
+static Rodel.Inference.InferenceEngine.CreateAsync(Rodel.Inference.InferenceEngineOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Rodel.Inference.InferenceEngine!>!
+static Rodel.Inference.InferenceEngineOptions.operator !=(Rodel.Inference.InferenceEngineOptions? left, Rodel.Inference.InferenceEngineOptions? right) -> bool
+static Rodel.Inference.InferenceEngineOptions.operator ==(Rodel.Inference.InferenceEngineOptions? left, Rodel.Inference.InferenceEngineOptions? right) -> bool
+static Rodel.Inference.ModeResolution.operator !=(Rodel.Inference.ModeResolution? left, Rodel.Inference.ModeResolution? right) -> bool
+static Rodel.Inference.ModeResolution.operator ==(Rodel.Inference.ModeResolution? left, Rodel.Inference.ModeResolution? right) -> bool
+static Rodel.Inference.ResolvedEndpoint.operator !=(Rodel.Inference.ResolvedEndpoint? left, Rodel.Inference.ResolvedEndpoint? right) -> bool
+static Rodel.Inference.ResolvedEndpoint.operator ==(Rodel.Inference.ResolvedEndpoint? left, Rodel.Inference.ResolvedEndpoint? right) -> bool
+static Rodel.Inference.UsageDetailsExtensions.ToInferenceUsage(this Microsoft.Extensions.AI.UsageDetails! details) -> Rodel.Inference.InferenceUsage
