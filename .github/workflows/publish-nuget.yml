@@ -28,10 +28,14 @@ concurrency:
 jobs:
   verify:
     name: Pack and Verify Rodel.Inference Packages
-    runs-on: windows-latest
+    runs-on: [self-hosted, Windows, X64, rodel-inference-build]
     timeout-minutes: 40
     permissions:
       contents: read
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: ${{ github.workspace }}
     outputs:
       package_version: ${{ steps.pack.outputs.package_version }}
       manifest_sha256: ${{ steps.pack.outputs.manifest_sha256 }}
@@ -45,6 +49,8 @@ jobs:
         uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5, Node 24
         with:
           global-json-file: global.json
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}\dotnet
 
       - name: Restore
         run: dotnet restore Rodel.Inference.slnx
@@ -72,7 +78,18 @@ jobs:
             Remove-Item -LiteralPath 'artifacts/packages' -Recurse -Force
           }
 
-          ./build/pack-onnx-worker.ps1
+          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
+          $vswhere = Join-Path $installer 'vswhere.exe'
+          if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
+            throw 'Visual Studio Installer (vswhere.exe) is required for NativeAOT packaging.'
+          }
+          $vsPath = (& $vswhere -latest -prerelease -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1).Trim()
+          if ([string]::IsNullOrWhiteSpace($vsPath)) {
+            throw 'An x64 Visual C++ toolchain is required for NativeAOT packaging.'
+          }
+          $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
+          $packCmd = "set `"PATH=$installer;%PATH%`" && call `"$vcvars`" >nul && set `"Platform=`" && pwsh -NoProfile -NonInteractive -File `".\build\pack-onnx-worker.ps1`""
+          & $env:ComSpec /d /c $packCmd
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $packageVersion = (& dotnet msbuild src/Rodel.Inference/Rodel.Inference.csproj -getProperty:PackageVersion | Out-String).Trim()
@@ -160,7 +177,7 @@ jobs:
     name: Push to nuget.org (Trusted Publishing)
     needs: verify
     if: ${{ !inputs.dry_run }}
-    runs-on: windows-latest
+    runs-on: [self-hosted, Windows, X64, rodel-inference-build]
     timeout-minutes: 20
     environment: nuget-publish
     permissions:
