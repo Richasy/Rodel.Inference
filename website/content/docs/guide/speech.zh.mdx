@@ -1,6 +1,6 @@
 ---
 title: 语音合成
-description: 通过隔离的原生 audio.cpp worker 运行 Qwen3-TTS 与 IndexTTS 2.5。
+description: 通过隔离的原生 audio.cpp v0.9.9 worker 运行 Qwen3-TTS、IndexTTS 2.5、VoxCPM2 与 CosyVoice3。
 ---
 
 语音合成是一种独立的模型用途，不是把聊天回复换成音频编码。Rodel 使用
@@ -133,6 +133,60 @@ CAMPPlus、BigVGAN、Qwen 和 Amphion 组件的第三方许可，并让下游接
 路由和可懂度，不代表 speaker identity、情绪或韵律质量。一个 6,300 字符的英文请求生成了 265.01 秒音频，
 耗时 52.60 秒（RTF 0.198）；daemon 退出后没有遗留 native worker。
 
+## VoxCPM2 与 CosyVoice3（独立 audio.cpp GGUF）
+
+升级到 `audio.cpp v0.9.9` 后，来自 `audio-cpp/audio.cpp-gguf`（或 ModelScope `HereIsMark/audio.cpp-gguf`）
+的独立 Apache-2.0 GGUF 语音包通过文件头内嵌的 `audiocpp.model_spec.family` 结构化识别 —— 绝不根据
+仓库名或文件名猜测。
+
+### VoxCPM2（`voxcpm2`，48 kHz）
+
+VoxCPM2 原生支持零参考纯 TTS、自然语言音色设计（`--instructions`）、声音克隆（`--voice-ref`）以及
+终极克隆（`--voice-ref` + `--reference-text`），覆盖 30 种语言与 9 种汉语方言，无任何外部音素库依赖：
+
+```powershell
+rin speak hf:audio-cpp/audio.cpp-gguf:voxcpm2-q8_0 `
+  "Hello from Rodel Inference with VoxCPM2." `
+  --instructions "Calm, clear narrator voice" `
+  --seed 42
+```
+
+Windows x64 CUDA 实测输出（`audio.cpp v0.9.9`，`voxcpm2-q8_0.gguf`，2.8 GB）：
+
+```text
+  Speech
+  ✓ WAV saved
+    ...\voxcpm2-e2e.wav
+    audio 2.56s · generated in 0.73s · RTF 0.284
+```
+
+输出为 48 kHz 单声道 16-bit PCM WAV，退出后无残留 `audiocpp_server.exe` 进程。VoxCPM2 自动识别语言（显式传
+`--language` 会被拒绝），接受 `--seed` 与 `--max-tokens`（`2`–`8192`）；不支持的自回归参数（`--temperature`、
+`--top-p`、`--top-k`、`--repetition-penalty`）与 `--voice` 会在加载 Worker 前直接拒绝。
+
+### CosyVoice3（`cosyvoice3`）
+
+CosyVoice3 支持零样本克隆（`--voice-ref` + `--reference-text`）、跨语种克隆（仅 `--voice-ref`）与
+指令控制合成（`--voice-ref` + `--instructions`），覆盖 10 种语言（`zh`、`en`、`ja`、`ko`、`de`、`es`、
+`fr`、`it`、`ru`、`yue`）：
+
+```powershell
+rin speak hf:audio-cpp/audio.cpp-gguf:cosyvoice3-q8_0 `
+  "Please read this with a calm and friendly tone." `
+  --voice-ref voice.wav `
+  --instructions "Speak warmly with clear articulation."
+```
+
+CosyVoice3 根据文本自动推断语言（显式传 `--language` 会被拒绝），接受 `--seed`、`--top-k`（正整数）与
+`--max-tokens`（适配器上限 `2`–`4096`，上游运行时另要求不少于输入文本 token 数的两倍）；不支持 `--voice`、
+同时传 `--instructions` 与 `--reference-text`，以及 `--temperature`、`--top-p`、`--repetition-penalty`。
+
+<Callout type="info" title="为什么没有默认开放 Kokoro 82M">
+  上游 `audio.cpp` Windows 发行包出于 GPL-3.0 隔离刻意未打包 `eSpeak-ng`（且 Kokoro 日语另需 MeCab +
+  UniDic）。在干净 Windows 机器上默认运行时会返回 HTTP 500，违背 `rin` 零外部依赖的开箱原则，因此
+  `ModelResolver` 会在 `pull` 阶段明确拒绝 `kokoro_tts` GGUF，避免下载后无法运行。
+</Callout>
+
 ## .NET
 
 ```csharp
@@ -213,10 +267,11 @@ Rodel 为声音克隆模型增加一个扩展：
 audio.cpp 原生库永远不会加载进 `rin` 或 .NET 应用。一个 `audiocpp_server` 子进程只持有一个模型；
 它被纳入 Windows Job Object，并在卸载、驱逐或父进程退出时结束。
 
-适配器固定使用 audio.cpp `release-0.6`。Windows 归档从 GitHub release API 选择，解压前校验
-SHA-256，并把结果记录进 `rin-payload.json`。CUDA 安装是由 profile 归档与共享 CUDA runtime 归档
-组成的一个原子 payload；两者都必须通过校验，记录中也必须同时出现。检测到 NVIDIA 驱动时先尝试 CUDA；
-加载失败后转向 CPU 归档，并保留两个候选各自的原因。
+适配器固定使用 audio.cpp `v0.9.9`。Windows 归档从 GitHub release API 选择，解压前校验
+SHA-256，并把结果记录进 `rin-payload.json`。CUDA 安装是由
+`audio-v0.9.9-bin-windows-x64-cuda13.3.zip` 与 `audio-v0.9.9-cudart-windows-x64-cuda13.3.zip`
+组成的一个原子 payload；两者都必须通过校验并写入记录。在 Windows x64 上，候选顺序为
+**CUDA**（存在 `nvcuda.dll` 时）→ **Vulkan**（存在 `vulkan-1.dll` 时）→ **CPU**，回退时保留每个候选的失败原因。
 
 Hugging Face Xet 下载从第一个字节起就使用与断点续传相同的 range 请求。在实测网络中，不带 Range 的
 7.89 GB 请求超过二十分钟仍没有首字节；`Range: bytes=0-` 数秒内就开始传输。
@@ -226,7 +281,7 @@ Hugging Face Xet 下载从第一个字节起就使用与断点续传相同的 ra
 
 ## 当前边界
 
-- 固定版本中的 Qwen3-TTS 与 IndexTTS 2.5 都只有 offline 模式。`GetStreamingAudioAsync` 要等完整 WAV 生成后才产生
+- 当前支持的 audio.cpp 语音家族通过 `rin` 均以离线完整 WAV 方式返回。`GetStreamingAudioAsync` 要等完整 WAV 生成后才产生
   标准 M.E.AI update，不宣称音频是增量到达的。
 - 只输出 WAV。
 - Base 模型的参考音频当前只接受 WAV。

@@ -370,18 +370,85 @@ internal sealed class AudioCppWorker : IInferenceWorker
     {
         var options = request.Options;
         Dictionary<string, string>? workerOptions = null;
-        if (descriptor.Family is "index_tts2")
-        {
-            workerOptions = new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["language"] = request.Language!.ToLowerInvariant(),
-            };
 
-            if (request.Instructions is { Length: > 0 } emotion)
-            {
-                workerOptions["use_emotion_text"] = "true";
-                workerOptions["emotion_text"] = emotion;
-            }
+        switch (descriptor.Family)
+        {
+            case "cosyvoice3":
+                workerOptions = new Dictionary<string, string>(StringComparer.Ordinal);
+                string? cosyRefText = null;
+                if (AudioCppSpeechRequestPolicy.HasText(request.Instructions))
+                {
+                    workerOptions["template_name"] = "instruct";
+                    workerOptions["instruct"] = request.Instructions!.Trim();
+                }
+                else if (AudioCppSpeechRequestPolicy.HasText(request.VoiceReference?.Transcript))
+                {
+                    workerOptions["template_name"] = "zero_shot";
+                    cosyRefText = request.VoiceReference!.Transcript!.Trim();
+                }
+                else
+                {
+                    workerOptions["template_name"] = "cross_lingual";
+                }
+
+                return new AudioCppSpeechRequestDto
+                {
+                    Input = request.Text,
+                    VoiceRef = referencePath,
+                    ReferenceText = cosyRefText,
+                    Seed = options?.Seed?.ToString(CultureInfo.InvariantCulture),
+                    TopK = options?.TopK,
+                    MaxTokens = options?.MaxTokens,
+                    Options = workerOptions,
+                };
+
+            case "voxcpm2":
+                var voxInput = AudioCppSpeechRequestPolicy.HasText(request.Instructions)
+                    ? $"({request.Instructions!.Trim()}){request.Text}"
+                    : request.Text;
+                var voxRefText = AudioCppSpeechRequestPolicy.HasText(request.VoiceReference?.Transcript)
+                    ? request.VoiceReference!.Transcript!.Trim()
+                    : null;
+                if (referencePath is not null && voxRefText is not null)
+                {
+                    workerOptions = new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        ["ultimate_clone"] = "true",
+                    };
+                }
+
+                return new AudioCppSpeechRequestDto
+                {
+                    Input = voxInput,
+                    VoiceRef = referencePath,
+                    ReferenceText = voxRefText,
+                    Seed = options?.Seed?.ToString(CultureInfo.InvariantCulture),
+                    MaxTokens = options?.MaxTokens,
+                    Options = workerOptions,
+                };
+
+            case "index_tts2":
+                workerOptions = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["language"] = request.Language!.ToLowerInvariant(),
+                };
+
+                if (request.Instructions is { Length: > 0 } emotion)
+                {
+                    workerOptions["use_emotion_text"] = "true";
+                    workerOptions["emotion_text"] = emotion;
+                }
+
+                break;
+
+            case "qwen3_tts" when descriptor.Variant is "base"
+                && referencePath is not null
+                && string.IsNullOrWhiteSpace(request.VoiceReference?.Transcript):
+                workerOptions = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["x_vector_only_mode"] = "true",
+                };
+                break;
         }
 
         return new AudioCppSpeechRequestDto

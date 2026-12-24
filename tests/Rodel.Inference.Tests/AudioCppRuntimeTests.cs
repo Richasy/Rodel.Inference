@@ -69,18 +69,19 @@ public sealed class AudioCppRuntimeTests
     }
 
     [TestMethod]
-    public async Task StartWorkerAsync_FallsBackFromCudaToCpu()
+    public async Task StartWorkerAsync_FallsBackFromCudaToVulkanToCpu()
     {
-        var launcher = new RecordingLauncher { FailFirst = true };
+        var launcher = new RecordingLauncher { FailCount = 2 };
         var store = Store();
         InstallMarker(store, AudioCppVariant.Cuda);
+        InstallMarker(store, AudioCppVariant.Vulkan);
         InstallMarker(store, AudioCppVariant.Cpu);
         var runtime = new AudioCppRuntime(
             store,
             new AudioCppRuntimeOptions(),
             logger: null,
             launcher,
-            () => [AudioCppVariant.Cuda, AudioCppVariant.Cpu]);
+            () => [AudioCppVariant.Cuda, AudioCppVariant.Vulkan, AudioCppVariant.Cpu]);
 
         await using var worker = await runtime.StartWorkerAsync(
             new ModelId { Name = "qwen" },
@@ -88,7 +89,7 @@ public sealed class AudioCppRuntimeTests
             new ModelLoadOptions { Purpose = WorkerPurpose.Synthesize });
 
         CollectionAssert.AreEqual(
-            new[] { AudioCppVariant.Cuda, AudioCppVariant.Cpu },
+            new[] { AudioCppVariant.Cuda, AudioCppVariant.Vulkan, AudioCppVariant.Cpu },
             launcher.Variants.ToArray());
     }
 
@@ -97,12 +98,13 @@ public sealed class AudioCppRuntimeTests
     {
         var archive = Zip(("audiocpp_server.exe", "server"));
         var digest = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(archive));
-        var assetUrl = "https://example.test/audiocpp-windows-cpu-balance-test.zip";
+        var assetName = $"audio-{AudioCppPayloadStore.ReleaseTag}-bin-windows-x64-cpu.zip";
+        var assetUrl = $"https://example.test/{assetName}";
         var release = $$"""
             {
               "tag_name":"{{AudioCppPayloadStore.ReleaseTag}}",
               "assets":[{
-                "name":"audiocpp-windows-cpu-balance-test.zip",
+                "name":"{{assetName}}",
                 "browser_download_url":"{{assetUrl}}",
                 "size":{{archive.Length}},
                 "digest":"{{digest}}"
@@ -122,31 +124,64 @@ public sealed class AudioCppRuntimeTests
     }
 
     [TestMethod]
+    public async Task PayloadStore_VerifiesAndPublishesThePinnedVulkanAsset()
+    {
+        var archive = Zip(("audiocpp_server.exe", "server"));
+        var digest = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(archive));
+        var assetName = $"audio-{AudioCppPayloadStore.ReleaseTag}-bin-windows-x64-vulkan.zip";
+        var assetUrl = $"https://example.test/{assetName}";
+        var release = $$"""
+            {
+              "tag_name":"{{AudioCppPayloadStore.ReleaseTag}}",
+              "assets":[{
+                "name":"{{assetName}}",
+                "browser_download_url":"{{assetUrl}}",
+                "size":{{archive.Length}},
+                "digest":"{{digest}}"
+              }]
+            }
+            """;
+        using var http = new HttpClient(new PayloadHandler(release, assetUrl, archive));
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("test");
+        var store = new AudioCppPayloadStore(http, _root);
+
+        var payload = await store.InstallAsync(AudioCppVariant.Vulkan);
+
+        Assert.AreEqual(AudioCppVariant.Vulkan, payload.Variant);
+        Assert.IsTrue(File.Exists(payload.ServerPath));
+        var record = PayloadRecord.Read(payload.Directory);
+        Assert.IsNotNull(record);
+        Assert.AreEqual(digest, record.Assets.Single().Digest);
+    }
+
+    [TestMethod]
     public async Task PayloadStore_VerifiesBothCudaArchivesAsOneAtomicPayload()
     {
-        var profile = Zip(("audiocpp_server.exe", "server"), ("README.md", "profile"));
-        var runtime = Zip(
+        var binArchive = Zip(("audiocpp_server.exe", "server"), ("ggml-cuda.dll", "ggml-cuda"));
+        var cudartArchive = Zip(
+            ("cudart64_13.dll", "cudart"),
             ("cublas64_13.dll", "cublas"),
             ("cublasLt64_13.dll", "cublas-lt"),
-            ("cufft64_12.dll", "cufft"),
-            ("README.md", "runtime"));
-        const string profileUrl = "https://example.test/audiocpp-windows-cuda-balance-test.zip";
-        const string runtimeUrl = "https://example.test/audiocpp-windows-cuda-runtime.zip";
+            ("cufft64_12.dll", "cufft"));
+        var binName = $"audio-{AudioCppPayloadStore.ReleaseTag}-bin-windows-x64-cuda13.3.zip";
+        var cudartName = $"audio-{AudioCppPayloadStore.ReleaseTag}-cudart-windows-x64-cuda13.3.zip";
+        var binUrl = $"https://example.test/{binName}";
+        var cudartUrl = $"https://example.test/{cudartName}";
         var release = $$"""
             {
               "tag_name":"{{AudioCppPayloadStore.ReleaseTag}}",
               "assets":[
                 {
-                  "name":"audiocpp-windows-cuda-balance-test.zip",
-                  "browser_download_url":"{{profileUrl}}",
-                  "size":{{profile.Length}},
-                  "digest":"sha256:{{Convert.ToHexStringLower(SHA256.HashData(profile))}}"
+                  "name":"{{binName}}",
+                  "browser_download_url":"{{binUrl}}",
+                  "size":{{binArchive.Length}},
+                  "digest":"sha256:{{Convert.ToHexStringLower(SHA256.HashData(binArchive))}}"
                 },
                 {
-                  "name":"audiocpp-windows-cuda-runtime.zip",
-                  "browser_download_url":"{{runtimeUrl}}",
-                  "size":{{runtime.Length}},
-                  "digest":"sha256:{{Convert.ToHexStringLower(SHA256.HashData(runtime))}}"
+                  "name":"{{cudartName}}",
+                  "browser_download_url":"{{cudartUrl}}",
+                  "size":{{cudartArchive.Length}},
+                  "digest":"sha256:{{Convert.ToHexStringLower(SHA256.HashData(cudartArchive))}}"
                 }
               ]
             }
@@ -155,8 +190,8 @@ public sealed class AudioCppRuntimeTests
             release,
             new Dictionary<string, byte[]>(StringComparer.Ordinal)
             {
-                [profileUrl] = profile,
-                [runtimeUrl] = runtime,
+                [binUrl] = binArchive,
+                [cudartUrl] = cudartArchive,
             }));
         http.DefaultRequestHeaders.UserAgent.ParseAdd("test");
         var store = new AudioCppPayloadStore(http, _root);
@@ -164,8 +199,9 @@ public sealed class AudioCppRuntimeTests
         var payload = await store.InstallAsync(AudioCppVariant.Cuda);
 
         Assert.IsTrue(File.Exists(payload.ServerPath));
+        Assert.IsTrue(File.Exists(Path.Combine(payload.Directory, "ggml-cuda.dll")));
+        Assert.IsTrue(File.Exists(Path.Combine(payload.Directory, "cudart64_13.dll")));
         Assert.IsTrue(File.Exists(Path.Combine(payload.Directory, "cublas64_13.dll")));
-        Assert.AreEqual("runtime", File.ReadAllText(Path.Combine(payload.Directory, "README.md")));
         Assert.HasCount(2, PayloadRecord.Read(payload.Directory)!.Assets);
     }
 
@@ -183,25 +219,27 @@ public sealed class AudioCppRuntimeTests
     [TestMethod]
     public async Task PayloadStore_RejectsAssetsThatOverwriteEachOther()
     {
-        var profile = Zip(("audiocpp_server.exe", "profile"));
-        var runtime = Zip(("audiocpp_server.exe", "replacement"));
-        const string profileUrl = "https://example.test/profile.zip";
-        const string runtimeUrl = "https://example.test/audiocpp-windows-cuda-runtime.zip";
+        var binArchive = Zip(("audiocpp_server.exe", "profile"));
+        var cudartArchive = Zip(("audiocpp_server.exe", "replacement"));
+        var binName = $"audio-{AudioCppPayloadStore.ReleaseTag}-bin-windows-x64-cuda13.3.zip";
+        var cudartName = $"audio-{AudioCppPayloadStore.ReleaseTag}-cudart-windows-x64-cuda13.3.zip";
+        var binUrl = $"https://example.test/{binName}";
+        var cudartUrl = $"https://example.test/{cudartName}";
         var release = $$"""
             {
               "tag_name":"{{AudioCppPayloadStore.ReleaseTag}}",
               "assets":[
                 {
-                  "name":"audiocpp-windows-cuda-balance-test.zip",
-                  "browser_download_url":"{{profileUrl}}",
-                  "size":{{profile.Length}},
-                  "digest":"sha256:{{Convert.ToHexStringLower(SHA256.HashData(profile))}}"
+                  "name":"{{binName}}",
+                  "browser_download_url":"{{binUrl}}",
+                  "size":{{binArchive.Length}},
+                  "digest":"sha256:{{Convert.ToHexStringLower(SHA256.HashData(binArchive))}}"
                 },
                 {
-                  "name":"audiocpp-windows-cuda-runtime.zip",
-                  "browser_download_url":"{{runtimeUrl}}",
-                  "size":{{runtime.Length}},
-                  "digest":"sha256:{{Convert.ToHexStringLower(SHA256.HashData(runtime))}}"
+                  "name":"{{cudartName}}",
+                  "browser_download_url":"{{cudartUrl}}",
+                  "size":{{cudartArchive.Length}},
+                  "digest":"sha256:{{Convert.ToHexStringLower(SHA256.HashData(cudartArchive))}}"
                 }
               ]
             }
@@ -210,8 +248,8 @@ public sealed class AudioCppRuntimeTests
             release,
             new Dictionary<string, byte[]>(StringComparer.Ordinal)
             {
-                [profileUrl] = profile,
-                [runtimeUrl] = runtime,
+                [binUrl] = binArchive,
+                [cudartUrl] = cudartArchive,
             }));
         var store = new AudioCppPayloadStore(http, _root);
 
@@ -332,6 +370,102 @@ public sealed class AudioCppRuntimeTests
                 },
                 artifacts),
             "not a valid WAV");
+    }
+
+    [TestMethod]
+    public void StandaloneGgufFamilies_ValidatePoliciesAndMapToV099WorkerDtos()
+    {
+        // CosyVoice3: instruct / zero_shot / cross_lingual modes + strict sampler policy
+        var cosyArtifacts = StandaloneGgufDirectory("cosyvoice3", "cosyvoice3-q8_0.gguf");
+        var cosyDescriptor = AudioCppModelInspector.Read(cosyArtifacts);
+        Assert.AreEqual("cosyvoice3/0.5b", cosyDescriptor.Info.Architecture);
+        var cosyZeroShot = new SpeechSynthesisRequest("Hello.")
+        {
+            VoiceReference = new SpeechVoiceReference(MinimalWave(), "audio/wav", "Reference words."),
+            Options = new SpeechSynthesisOptions { TopK = 25, MaxTokens = 1024 },
+        };
+        Assert.IsNull(AudioCppSpeechRequestPolicy.ValidateForModel(cosyZeroShot, cosyArtifacts));
+        var cosyZeroShotDto = AudioCppWorker.ToDto(cosyZeroShot, "ref.wav", cosyDescriptor);
+        Assert.AreEqual("zero_shot", cosyZeroShotDto.Options!["template_name"]);
+        Assert.AreEqual("Reference words.", cosyZeroShotDto.ReferenceText);
+
+        var cosyInstruct = new SpeechSynthesisRequest("Hello.")
+        {
+            VoiceReference = new SpeechVoiceReference(MinimalWave(), "audio/wav"),
+            Instructions = "Speak warmly.",
+        };
+        Assert.IsNull(AudioCppSpeechRequestPolicy.ValidateForModel(cosyInstruct, cosyArtifacts));
+        var cosyInstructDto = AudioCppWorker.ToDto(cosyInstruct, "ref.wav", cosyDescriptor);
+        Assert.AreEqual("instruct", cosyInstructDto.Options!["template_name"]);
+        Assert.AreEqual("Speak warmly.", cosyInstructDto.Options["instruct"]);
+
+        var cosyCross = new SpeechSynthesisRequest("Hello.")
+        {
+            VoiceReference = new SpeechVoiceReference(MinimalWave(), "audio/wav"),
+        };
+        Assert.AreEqual("cross_lingual", AudioCppWorker.ToDto(cosyCross, "ref.wav", cosyDescriptor).Options!["template_name"]);
+        StringAssert.Contains(
+            AudioCppSpeechRequestPolicy.ValidateForModel(cosyInstruct with { VoiceReference = new SpeechVoiceReference(MinimalWave(), "audio/wav", "conflict") }, cosyArtifacts),
+            "cannot combine");
+        StringAssert.Contains(
+            AudioCppSpeechRequestPolicy.ValidateForModel(cosyZeroShot with { Options = new SpeechSynthesisOptions { Temperature = 0.7F } }, cosyArtifacts),
+            "supports seed, top_k, and max_tokens");
+        StringAssert.Contains(
+            AudioCppSpeechRequestPolicy.ValidateForModel(cosyZeroShot with { Language = "en" }, cosyArtifacts),
+            "does not accept --language");
+        StringAssert.Contains(
+            AudioCppSpeechRequestPolicy.ValidateForModel(cosyZeroShot with { Options = new SpeechSynthesisOptions { MaxTokens = 1 } }, cosyArtifacts),
+            "at least 2");
+        var cosyWhitespaceInstruct = cosyZeroShot with { Instructions = "   " };
+        Assert.IsNull(AudioCppSpeechRequestPolicy.ValidateForModel(cosyWhitespaceInstruct, cosyArtifacts));
+        var cosyWhitespaceDto = AudioCppWorker.ToDto(cosyWhitespaceInstruct, "ref.wav", cosyDescriptor);
+        Assert.AreEqual("zero_shot", cosyWhitespaceDto.Options!["template_name"]);
+        Assert.AreEqual("Reference words.", cosyWhitespaceDto.ReferenceText);
+
+        // VoxCPM2: voice design prefix, ultimate_clone flag, rejects packaged voice, --language & AR knobs
+        var voxArtifacts = StandaloneGgufDirectory("voxcpm2", "voxcpm2-q8_0.gguf");
+        var voxDescriptor = AudioCppModelInspector.Read(voxArtifacts);
+        Assert.AreEqual("voxcpm2/2b", voxDescriptor.Info.Architecture);
+        Assert.AreEqual(8192, voxDescriptor.MaxTokens);
+        var voxDesign = new SpeechSynthesisRequest("Hello from VoxCPM2.")
+        {
+            Instructions = "Calm narrator",
+            Options = new SpeechSynthesisOptions { MaxTokens = 8192 },
+        };
+        Assert.IsNull(AudioCppSpeechRequestPolicy.ValidateForModel(voxDesign, voxArtifacts));
+        Assert.AreEqual("(Calm narrator)Hello from VoxCPM2.", AudioCppWorker.ToDto(voxDesign, null, voxDescriptor).Input);
+        StringAssert.Contains(
+            AudioCppSpeechRequestPolicy.ValidateForModel(voxDesign with { Voice = "Vivian" }, voxArtifacts),
+            "does not use a packaged voice id");
+        StringAssert.Contains(
+            AudioCppSpeechRequestPolicy.ValidateForModel(voxDesign with { Language = "en" }, voxArtifacts),
+            "does not accept --language");
+        StringAssert.Contains(
+            AudioCppSpeechRequestPolicy.ValidateForModel(voxDesign with { Options = new SpeechSynthesisOptions { MaxTokens = 1 } }, voxArtifacts),
+            "at least 2");
+        StringAssert.Contains(
+            AudioCppSpeechRequestPolicy.ValidateForModel(voxDesign with { Options = new SpeechSynthesisOptions { TopP = 0.9F } }, voxArtifacts),
+            "supports seed and max_tokens");
+
+        var voxUltimate = new SpeechSynthesisRequest("Hello.")
+        {
+            VoiceReference = new SpeechVoiceReference(MinimalWave(), "audio/wav", "Prompt text."),
+        };
+        var voxUltimateDto = AudioCppWorker.ToDto(voxUltimate, "ref.wav", voxDescriptor);
+        Assert.AreEqual("true", voxUltimateDto.Options!["ultimate_clone"]);
+        Assert.AreEqual("Prompt text.", voxUltimateDto.ReferenceText);
+
+        // Qwen3-TTS Base without transcript sets x_vector_only_mode=true for v0.9.9
+        var qwenBase = AudioCppModelInspector.Read(QwenDirectory("base"));
+        var qwenNoTranscript = new SpeechSynthesisRequest("Hello.")
+        {
+            VoiceReference = new SpeechVoiceReference(MinimalWave(), "audio/wav"),
+        };
+        Assert.AreEqual("true", AudioCppWorker.ToDto(qwenNoTranscript, "ref.wav", qwenBase).Options!["x_vector_only_mode"]);
+
+        // Inspector rejects mismatched GGUF family header
+        var mismatched = StandaloneGgufDirectory("voxcpm2", "bad.gguf", actualFamily: "cosyvoice3");
+        Assert.ThrowsExactly<InvalidDataException>(() => AudioCppModelInspector.Read(mismatched));
     }
 
     [TestMethod]
@@ -780,10 +914,56 @@ public sealed class AudioCppRuntimeTests
         File.WriteAllText(Path.Combine(directory, "audiocpp_server.exe"), "marker");
         if (variant is AudioCppVariant.Cuda)
         {
-            foreach (var file in new[] { "cublas64_13.dll", "cublasLt64_13.dll", "cufft64_12.dll" })
+            foreach (var file in new[] { "ggml-cuda.dll", "cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll", "cufft64_12.dll" })
             {
                 File.WriteAllText(Path.Combine(directory, file), "marker");
             }
+        }
+    }
+
+    private ModelArtifacts StandaloneGgufDirectory(string declaredFamily, string fileName, string? actualFamily = null)
+    {
+        var directory = Path.Combine(_root, declaredFamily + "-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        File.WriteAllBytes(
+            Path.Combine(directory, fileName),
+            BuildAudioCppGgufHeader(actualFamily ?? declaredFamily));
+        return ModelArtifacts.AudioCppDirectory(directory, declaredFamily);
+    }
+
+    internal static byte[] BuildAudioCppGgufHeader(string family, string architecture = "audiocpp")
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
+        writer.Write("GGUF"u8);
+        writer.Write(3u); // version
+        writer.Write(0UL); // tensor count
+        writer.Write(3UL); // kv count
+
+        WriteKvString(writer, "general.architecture", architecture);
+        WriteKvUInt32(writer, "audiocpp.model_spec.version", 1u);
+        WriteKvString(writer, "audiocpp.model_spec.family", family);
+        return stream.ToArray();
+
+        static void WriteString(BinaryWriter w, string value)
+        {
+            var bytes = Encoding.UTF8.GetBytes(value);
+            w.Write((ulong)bytes.Length);
+            w.Write(bytes);
+        }
+
+        static void WriteKvString(BinaryWriter w, string key, string value)
+        {
+            WriteString(w, key);
+            w.Write(8u);
+            WriteString(w, value);
+        }
+
+        static void WriteKvUInt32(BinaryWriter w, string key, uint value)
+        {
+            WriteString(w, key);
+            w.Write(4u);
+            w.Write(value);
         }
     }
 
@@ -843,7 +1023,7 @@ public sealed class AudioCppRuntimeTests
 
     private sealed class RecordingLauncher : IAudioCppWorkerLauncher
     {
-        public bool FailFirst { get; init; }
+        public int FailCount { get; init; }
 
         public List<AudioCppVariant> Variants { get; } = [];
 
@@ -856,9 +1036,9 @@ public sealed class AudioCppRuntimeTests
             CancellationToken cancellationToken)
         {
             Variants.Add(payload.Variant);
-            if (FailFirst && Variants.Count == 1)
+            if (Variants.Count <= FailCount)
             {
-                throw new InvalidOperationException("CUDA provider did not load.");
+                throw new InvalidOperationException($"{payload.Variant} provider did not load.");
             }
 
             return ValueTask.FromResult<IInferenceWorker>(new SpeechWorker(model, options));

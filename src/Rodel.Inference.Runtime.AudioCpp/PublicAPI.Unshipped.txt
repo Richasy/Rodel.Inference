@@ -1,5 +1,5 @@
 #nullable enable
-const Rodel.Inference.Runtime.AudioCpp.AudioCppPayloadStore.ReleaseTag = "release-0.6" -> string!
+const Rodel.Inference.Runtime.AudioCpp.AudioCppPayloadStore.ReleaseTag = "v0.9.9" -> string!
 const Rodel.Inference.Runtime.AudioCpp.AudioCppPayloadStore.Repository = "0xShug0/audio.cpp" -> string!
 override Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.Equals(object? obj) -> bool
 override Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.GetHashCode() -> int
@@ -38,6 +38,7 @@ Rodel.Inference.Runtime.AudioCpp.AudioCppRuntimeOptions.ReadyTimeout.init -> voi
 Rodel.Inference.Runtime.AudioCpp.AudioCppVariant
 Rodel.Inference.Runtime.AudioCpp.AudioCppVariant.Cpu = 0 -> Rodel.Inference.Runtime.AudioCpp.AudioCppVariant
 Rodel.Inference.Runtime.AudioCpp.AudioCppVariant.Cuda = 1 -> Rodel.Inference.Runtime.AudioCpp.AudioCppVariant
+Rodel.Inference.Runtime.AudioCpp.AudioCppVariant.Vulkan = 2 -> Rodel.Inference.Runtime.AudioCpp.AudioCppVariant
 static Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.operator !=(Rodel.Inference.Runtime.AudioCpp.AudioCppPayload? left, Rodel.Inference.Runtime.AudioCpp.AudioCppPayload? right) -> bool
 static Rodel.Inference.Runtime.AudioCpp.AudioCppPayload.operator ==(Rodel.Inference.Runtime.AudioCpp.AudioCppPayload? left, Rodel.Inference.Runtime.AudioCpp.AudioCppPayload? right) -> bool
 static Rodel.Inference.Runtime.AudioCpp.AudioCppPayloadStore.Candidates() -> System.Collections.Generic.IReadOnlyList<Rodel.Inference.Runtime.AudioCpp.AudioCppVariant>!

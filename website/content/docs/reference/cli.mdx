@@ -45,13 +45,13 @@ rin speak <model> <text> [--voice <id>] [--language <language>]
 
 | Option | Meaning |
 |---|---|
-| `<model>` | Qualified Qwen3-TTS or IndexTTS 2.5 model reference. |
+| `<model>` | Qualified Qwen3-TTS, IndexTTS 2.5, VoxCPM2, or CosyVoice3 model reference. |
 | `<text>` | Text to synthesize. Quote text containing spaces. |
-| `--voice`, `--speaker` | Packaged speaker id for CustomVoice, such as `Vivian` or `Ryan`. |
-| `--language` | Model language hint; required as `zh`, `en`, `ja`, `es` or `ar` for IndexTTS 2.5. |
-| `--instructions`, `--instruct` | Qwen voice direction, or IndexTTS emotion text. |
-| `--reference-audio`, `--voice-ref` | Reference WAV for a Base voice-cloning model. |
-| `--reference-text` | Qwen Base transcript; IndexTTS 2.5 rejects it because it is not consumed. |
+| `--voice`, `--speaker` | Packaged speaker id for Qwen3-TTS CustomVoice, such as `Vivian` or `Ryan`. |
+| `--language` | Model language hint for Qwen3-TTS; required as `zh`, `en`, `ja`, `es` or `ar` for IndexTTS 2.5; refused on VoxCPM2 and CosyVoice3 (automatic language detection). |
+| `--instructions`, `--instruct` | Qwen3-TTS / VoxCPM2 / CosyVoice3 voice direction, or IndexTTS emotion text. |
+| `--reference-audio`, `--voice-ref` | Reference WAV for voice-cloning models (Qwen3-TTS Base, IndexTTS 2.5, VoxCPM2, CosyVoice3). |
+| `--reference-text` | Reference transcript for Qwen3-TTS Base, VoxCPM2 ultimate clone, or CosyVoice3 zero-shot; IndexTTS 2.5 rejects it. |
 | `--output`, `-o` | Output path, default `speech.wav`. A complete temporary file atomically replaces it. |
 | `--local` | Use a private worker even when a service is available. |
 | `--play` | Open the completed WAV in the default player. |
@@ -60,7 +60,7 @@ rin speak <model> <text> [--voice <id>] [--language <language>]
 | `--temperature` | Finite, positive sampling temperature. |
 | `--top-p` | Finite nucleus threshold from 0 to 1; IndexTTS requires it to be greater than 0. |
 | `--top-k` | Non-negative top-k cutoff; Qwen accepts 0, while IndexTTS requires a positive value. |
-| `--max-tokens` | Positive speech-token limit, no greater than the selected package declares. |
+| `--max-tokens` | Positive speech-token limit within the model or adapter bounds (at least `2` for VoxCPM2 and CosyVoice3; never above the model/adapter ceiling). |
 | `--repetition-penalty` | Finite, positive repetition penalty. |
 
 `--voice` and `--reference-audio` are different model modes and cannot be combined. The output path

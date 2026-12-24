@@ -1,6 +1,6 @@
 ---
 title: Speech synthesis
-description: Running Qwen3-TTS and IndexTTS 2.5 through an isolated native audio.cpp worker.
+description: Running Qwen3-TTS, IndexTTS 2.5, VoxCPM2, and CosyVoice3 through an isolated native audio.cpp v0.9.9 worker.
 ---
 
 Speech synthesis is a separate model job, not a chat response encoded as audio. Rodel uses
@@ -146,6 +146,66 @@ language routing and intelligibility, not speaker identity, emotion or prosody. 
 English request produced 265.01 seconds of audio in 52.60 seconds (RTF 0.198), and daemon shutdown
 left no native worker.
 
+## VoxCPM2 and CosyVoice3 (standalone audio.cpp GGUF)
+
+With `audio.cpp v0.9.9`, standalone Apache-2.0 GGUF speech packages from
+`audio-cpp/audio.cpp-gguf` (or ModelScope `HereIsMark/audio.cpp-gguf`) are identified structurally
+from their embedded `audiocpp.model_spec.family` GGUF header — never from repository names or file
+extensions.
+
+### VoxCPM2 (`voxcpm2`, 48 kHz)
+
+VoxCPM2 supports plain zero-input TTS, natural-language voice design (`--instructions`), voice
+cloning (`--voice-ref`), and ultimate cloning (`--voice-ref` + `--reference-text`) across 30
+languages and 9 Chinese dialects with zero external phonemizer dependencies:
+
+```powershell
+rin speak hf:audio-cpp/audio.cpp-gguf:voxcpm2-q8_0 `
+  "Hello from Rodel Inference with VoxCPM2." `
+  --instructions "Calm, clear narrator voice" `
+  --seed 42
+```
+
+Measured end-to-end on Windows x64 CUDA (`audio.cpp v0.9.9`, `voxcpm2-q8_0.gguf`, 2.8 GB):
+
+```text
+  Speech
+  ✓ WAV saved
+    ...\voxcpm2-e2e.wav
+    audio 2.56s · generated in 0.73s · RTF 0.284
+```
+
+The output is 48 kHz mono 16-bit PCM WAV, and no `audiocpp_server.exe` process remains after exit.
+VoxCPM2 detects language automatically (explicit `--language` is refused) and accepts `--seed` and
+`--max-tokens` (`2`–`8192`); unsupported autoregressive knobs (`--temperature`, `--top-p`,
+`--top-k`, `--repetition-penalty`) and `--voice` are refused before loading the worker.
+
+### CosyVoice3 (`cosyvoice3`)
+
+CosyVoice3 supports zero-shot cloning (`--voice-ref` + `--reference-text`), cross-lingual cloning
+(`--voice-ref` alone), and instruction-conditioned speech (`--voice-ref` + `--instructions`) across
+10 languages (`zh`, `en`, `ja`, `ko`, `de`, `es`, `fr`, `it`, `ru`, `yue`):
+
+```powershell
+rin speak hf:audio-cpp/audio.cpp-gguf:cosyvoice3-q8_0 `
+  "Please read this with a calm and friendly tone." `
+  --voice-ref voice.wav `
+  --instructions "Speak warmly with clear articulation."
+```
+
+CosyVoice3 infers language from the text (explicit `--language` is refused) and accepts `--seed`,
+`--top-k` (positive), and `--max-tokens` (`2`–`4096` adapter ceiling; upstream also requires at
+least twice the target text token count at runtime). Passing `--voice`, combining `--instructions`
+with `--reference-text`, or passing `--temperature`, `--top-p`, or `--repetition-penalty` is
+refused up front.
+
+<Callout type="info" title="Why Kokoro 82M is not enabled out of the box">
+  Upstream `audio.cpp` release archives intentionally omit `eSpeak-ng` because it is GPL-3.0, and
+  Kokoro Japanese additionally requires MeCab + UniDic. Admitting a family that fails with HTTP 500
+  on clean Windows installations would break Rodel's zero-dependency CLI guarantee, so `ModelResolver`
+  refuses `kokoro_tts` GGUFs at pull time rather than downloading weights that cannot run.
+</Callout>
+
 ## .NET
 
 ```csharp
@@ -228,11 +288,12 @@ The audio.cpp native library is never loaded into `rin` or into a .NET applicati
 `audiocpp_server` child owns one model; it is enrolled in a Windows Job Object and exits on unload,
 eviction or parent death.
 
-The adapter pins audio.cpp `release-0.6`. Its Windows archives are selected from the GitHub release
+The adapter pins audio.cpp `v0.9.9`. Its Windows archives are selected from the GitHub release
 API, SHA-256 verified before extraction, and recorded in `rin-payload.json`. A CUDA install is one
-atomic payload composed from the selected profile archive and the shared CUDA runtime archive; both
-must verify and both are named in the record. CUDA is tried when an NVIDIA driver is present; a load
-failure moves to the CPU archive and keeps both reasons.
+atomic payload composed from `audio-v0.9.9-bin-windows-x64-cuda13.3.zip` and
+`audio-v0.9.9-cudart-windows-x64-cuda13.3.zip`; both must verify and both are named in the record.
+On Windows x64, candidate order is **CUDA** (when `nvcuda.dll` is present) → **Vulkan** (when
+`vulkan-1.dll` is present) → **CPU**, keeping each candidate's failure reason on fallback.
 
 Hugging Face Xet downloads use the same ranged request from byte zero that interrupted transfers
 use later. On the measured network an un-ranged 7.89 GB request delivered no first byte for more
@@ -243,7 +304,7 @@ the GPU call, and merely abandoning the HTTP response would leave it consuming t
 
 ## Current boundaries
 
-- Qwen3-TTS and IndexTTS 2.5 are offline-only in the pinned release. `GetStreamingAudioAsync` produces the standard
+- All supported audio.cpp speech families currently run in offline WAV mode through `rin`. `GetStreamingAudioAsync` produces the standard
   M.E.AI update after the complete WAV exists; it does not claim incremental audio.
 - WAV is the only output format.
 - Base-model reference audio is currently WAV.

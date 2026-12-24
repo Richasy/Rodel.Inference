@@ -46,7 +46,12 @@ internal sealed class AudioCppProcessLauncher(
             var config = new AudioCppServerConfig
             {
                 Port = port,
-                Backend = payload.Variant is AudioCppVariant.Cuda ? "cuda" : "cpu",
+                Backend = payload.Variant switch
+                {
+                    AudioCppVariant.Cuda => "cuda",
+                    AudioCppVariant.Vulkan => "vulkan",
+                    _ => "cpu",
+                },
                 Threads = payload.Variant is AudioCppVariant.Cpu ? Math.Max(1, Environment.ProcessorCount) : 1,
                 Models =
                 [

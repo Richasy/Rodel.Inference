@@ -100,6 +100,21 @@ public interface IModelSource
         ValueTask.FromException<string>(
             new NotSupportedException("This model source does not support reading structured config files."));
 
+    /// <summary>Reads up to <paramref name="maxBytes"/> from the start of a file at an immutable revision.</summary>
+    /// <param name="repository">Repository path, as <c>owner/name</c>.</param>
+    /// <param name="revision">Immutable revision to read from.</param>
+    /// <param name="filePath">Path within the repository.</param>
+    /// <param name="maxBytes">Maximum leading bytes to read.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The leading bytes, or <see langword="null"/> when prefix inspection is unsupported.</returns>
+    ValueTask<byte[]?> ReadFilePrefixAsync(
+        string repository,
+        string revision,
+        string filePath,
+        int maxBytes = 65_536,
+        CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult<byte[]?>(null);
+
     /// <summary>
     /// Measures how reachable this registry is from the current network.
     /// </summary>
@@ -150,5 +165,73 @@ internal static class ModelSourceFile
         }
 
         return System.Text.Encoding.UTF8.GetString(memory.GetBuffer(), 0, total);
+    }
+
+    private static readonly TimeSpan DefaultPrefixTimeout = TimeSpan.FromSeconds(30);
+
+    internal static async ValueTask<byte[]?> ReadPrefixAsync(
+        HttpClient http,
+        Uri uri,
+        int maxBytes,
+        CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(maxBytes, 0);
+        var bounded = Math.Min(maxBytes, MaximumBytes);
+        var deadline = http.Timeout > TimeSpan.Zero && http.Timeout < DefaultPrefixTimeout
+            ? http.Timeout
+            : DefaultPrefixTimeout;
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(deadline);
+        var effectiveToken = timeoutCts.Token;
+
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, bounded - 1);
+
+            using var response = await http
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, effectiveToken)
+                .ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+
+            if (response.StatusCode is System.Net.HttpStatusCode.PartialContent)
+            {
+                var contentRange = response.Content.Headers.ContentRange;
+                if (contentRange is null || contentRange.From != 0)
+                {
+                    throw new InvalidDataException(
+                        $"Server returned an unexpected Content-Range '{contentRange}' for prefix read of '{uri}'.");
+                }
+            }
+            else if (response.StatusCode is not System.Net.HttpStatusCode.OK)
+            {
+                throw new InvalidDataException(
+                    $"Server returned HTTP {(int)response.StatusCode} for prefix read of '{uri}'.");
+            }
+
+            await using var source = await response.Content.ReadAsStreamAsync(effectiveToken).ConfigureAwait(false);
+            var buffer = new byte[bounded];
+            var total = 0;
+            while (total < bounded)
+            {
+                var read = await source
+                    .ReadAsync(buffer.AsMemory(total, bounded - total), effectiveToken)
+                    .ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                total += read;
+            }
+
+            return total == buffer.Length ? buffer : buffer[..total];
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"Timed out after {deadline.TotalSeconds:0.#}s while inspecting GGUF header prefix at '{uri}'.");
+        }
     }
 }

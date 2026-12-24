@@ -1012,7 +1012,9 @@ Rodel.Inference.Core.DirectoryModelResolution.Precision.init -> void
 Rodel.Inference.Core.DirectoryModelResolution.RuntimeFamily.get -> string?
 Rodel.Inference.Core.DirectoryModelResolution.RuntimeFamily.init -> void
 Rodel.Inference.Core.DirectoryModelResolution.TotalSizeBytes.get -> long
+Rodel.Inference.Core.HuggingFaceSource.ReadFilePrefixAsync(string! repository, string! revision, string! filePath, int maxBytes = 65536, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<byte[]?>
 Rodel.Inference.Core.HuggingFaceSource.ReadTextFileAsync(string! repository, string! revision, string! filePath, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<string!>
+Rodel.Inference.Core.IModelSource.ReadFilePrefixAsync(string! repository, string! revision, string! filePath, int maxBytes = 65536, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<byte[]?>
 Rodel.Inference.Core.IModelSource.ReadTextFileAsync(string! repository, string! revision, string! filePath, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<string!>
 Rodel.Inference.Core.ModelDirectory
 Rodel.Inference.Core.ModelDirectory.Presentation
@@ -1028,6 +1030,7 @@ Rodel.Inference.Core.ModelManifest.RuntimeFamily.get -> string?
 Rodel.Inference.Core.ModelManifest.RuntimeFamily.init -> void
 Rodel.Inference.Core.ModelResolution.Directory.get -> Rodel.Inference.Core.DirectoryModelResolution?
 Rodel.Inference.Core.ModelResolution.Directory.init -> void
+Rodel.Inference.Core.ModelScopeSource.ReadFilePrefixAsync(string! repository, string! revision, string! filePath, int maxBytes = 65536, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<byte[]?>
 Rodel.Inference.Core.ModelScopeSource.ReadTextFileAsync(string! repository, string! revision, string! filePath, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<string!>
 Rodel.Inference.Core.ModelStoreLayout.DirectoryModelsPath.get -> string!
 static Rodel.Inference.Core.DirectoryModelResolution.operator !=(Rodel.Inference.Core.DirectoryModelResolution? left, Rodel.Inference.Core.DirectoryModelResolution? right) -> bool

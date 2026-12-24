@@ -44,13 +44,13 @@ rin speak <model> <text> [--voice <id>] [--language <language>]
 
 | 选项 | 含义 |
 |---|---|
-| `<model>` | 完整的 Qwen3-TTS 或 IndexTTS 2.5 模型引用。 |
+| `<model>` | 完整的 Qwen3-TTS、IndexTTS 2.5、VoxCPM2 或 CosyVoice3 模型引用。 |
 | `<text>` | 要合成的文字；包含空格时需要引号。 |
-| `--voice`、`--speaker` | CustomVoice 的内置 speaker id，例如 `Vivian` 或 `Ryan`。 |
-| `--language` | 模型语言提示；IndexTTS 2.5 必须显式使用 `zh`、`en`、`ja`、`es` 或 `ar`。 |
-| `--instructions`、`--instruct` | Qwen 声音方向，或 IndexTTS emotion text。 |
-| `--reference-audio`、`--voice-ref` | Base 声音克隆模型使用的参考 WAV。 |
-| `--reference-text` | Qwen Base 的参考转录；IndexTTS 2.5 不消费该字段，因此会拒绝。 |
+| `--voice`、`--speaker` | Qwen3-TTS CustomVoice 的内置 speaker id，例如 `Vivian` 或 `Ryan`。 |
+| `--language` | Qwen3-TTS 的语言提示；IndexTTS 2.5 必须显式使用 `zh`、`en`、`ja`、`es` 或 `ar`；VoxCPM2 与 CosyVoice3 自动检测语言并拒绝该项。 |
+| `--instructions`、`--instruct` | Qwen3-TTS / VoxCPM2 / CosyVoice3 的声音方向，或 IndexTTS emotion text。 |
+| `--reference-audio`、`--voice-ref` | 声音克隆模型使用的参考 WAV（Qwen3-TTS Base、IndexTTS 2.5、VoxCPM2、CosyVoice3）。 |
+| `--reference-text` | Qwen3-TTS Base、VoxCPM2 终极克隆或 CosyVoice3 零样本克隆的参考转录；IndexTTS 2.5 会拒绝。 |
 | `--output`、`-o` | 输出路径，默认 `speech.wav`；完整临时文件会原子替换它。 |
 | `--local` | 即使服务可用，也使用私有 worker。 |
 | `--play` | 完整 WAV 写入后用默认播放器打开。 |
@@ -59,7 +59,7 @@ rin speak <model> <text> [--voice <id>] [--language <language>]
 | `--temperature` | 有限正数采样温度。 |
 | `--top-p` | 0 到 1 的有限 nucleus threshold；IndexTTS 要求大于 0。 |
 | `--top-k` | 非负 top-k cutoff；Qwen 接受 0，IndexTTS 要求正数。 |
-| `--max-tokens` | 正数 speech token 上限，不能超过所选 package 的声明值。 |
+| `--max-tokens` | 正数 speech token 上限，须位于模型或适配器边界内（VoxCPM2 与 CosyVoice3 至少为 `2`，且不超过模型/适配器上限）。 |
 | `--repetition-penalty` | 有限正数重复惩罚。 |
 
 `--voice` 与 `--reference-audio` 属于不同模型模式，不能并用；输出路径也不能覆盖参考音频。命令会打印
