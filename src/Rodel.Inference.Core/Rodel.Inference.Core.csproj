@@ -5,7 +5,8 @@
          deliverable for applications that embed the engine instead of talking to the daemon. -->
     <IsPackable>true</IsPackable>
     <PackageId>Rodel.Inference.Core</PackageId>
-    <Description>Orchestration core for Rodel.Inference: content-addressed model store, memory-aware scheduler and native worker supervision.</Description>
+    <Description>Orchestration core for Rodel.Inference: content-addressed model store, fit planner, memory-aware scheduler, daemon discovery, and worker supervision.</Description>
+    <PackageTags>ai;llm;local;inference;scheduler;model-store</PackageTags>
 
     <!-- One P/Invoke, CreateHardLinkW, which the store uses to present a split model's shards under
          the names its loader requires. LibraryImport generates marshalling code that needs this;

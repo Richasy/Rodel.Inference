@@ -71,6 +71,47 @@ public sealed class PackageContractTests
     }
 
     [TestMethod]
+    public void PackableProjectsConfigurePackageIconAndSdkReadme()
+    {
+        var root = RepositoryRoot();
+        var targets = XDocument.Load(Path.Combine(root, "Directory.Build.targets"));
+
+        Assert.AreEqual(
+            "icon.png",
+            targets.Descendants("PackageIcon").Select(e => e.Value).FirstOrDefault());
+        Assert.AreEqual(
+            "README.md",
+            targets.Descendants("PackageReadmeFile").Select(e => e.Value).FirstOrDefault());
+
+        var packedIncludes = targets
+            .Descendants("None")
+            .Where(e => string.Equals(e.Attribute("Pack")?.Value, "true", StringComparison.OrdinalIgnoreCase))
+            .Select(e => e.Attribute("Include")?.Value ?? string.Empty)
+            .ToArray();
+
+        foreach (var expectedAsset in new[] { "build/nuget/icon.png", "build/nuget/README.md", "build/nuget/README.zh-CN.md" })
+        {
+            Assert.IsTrue(
+                packedIncludes.Any(include => include.EndsWith(expectedAsset, StringComparison.OrdinalIgnoreCase)),
+                $"Directory.Build.targets must pack '{expectedAsset}'.");
+        }
+
+        var iconPath = Path.Combine(root, "build", "nuget", "icon.png");
+        Assert.IsTrue(File.Exists(iconPath), "Missing NuGet icon at build/nuget/icon.png.");
+        var iconLength = new FileInfo(iconPath).Length;
+        Assert.IsTrue(iconLength is > 0 and < 1_048_576, $"NuGet icon size {iconLength} must be between 1 byte and 1 MB.");
+
+        foreach (var readme in new[] { "README.md", "README.zh-CN.md" })
+        {
+            var readmePath = Path.Combine(root, "build", "nuget", readme);
+            Assert.IsTrue(File.Exists(readmePath), $"Missing NuGet readme at build/nuget/{readme}.");
+            var content = File.ReadAllText(readmePath);
+            StringAssert.Contains(content, "InferenceEngine.CreateAsync");
+            Assert.IsFalse(content.Contains("<div align=", StringComparison.Ordinal), $"NuGet {readme} should stay pure Markdown without raw HTML header wrappers.");
+        }
+    }
+
+    [TestMethod]
     public void ProjectDependencyGraphRespectsLayerBoundaries()
     {
         var graph = LoadSourceProjectGraph();

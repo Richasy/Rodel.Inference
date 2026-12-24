@@ -6,7 +6,8 @@
          See ADR 0001 D2. -->
     <IsPackable>true</IsPackable>
     <PackageId>Rodel.Inference.Runtime.LlamaCpp</PackageId>
-    <Description>llama.cpp backend for Rodel.Inference: supervises upstream llama-server worker processes and resolves per-RID native payloads.</Description>
+    <Description>llama.cpp worker runtime for Rodel.Inference: supervises isolated upstream llama-server processes with verified per-RID payloads.</Description>
+    <PackageTags>ai;llm;local;inference;llama.cpp;gguf;cuda;vulkan</PackageTags>
 
     <!-- Scoped to this project rather than Directory.Build.props: the LibraryImport source
          generator emits unsafe code, and this is the only project that P/Invokes. Keeping the
